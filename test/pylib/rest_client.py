@@ -129,9 +129,11 @@ class RESTClient(metaclass=ABCMeta):
 
     async def delete(self, resource_uri: str, host: Optional[str] = None,
                      port: Optional[int] = None, params: Optional[dict[str, str]] = None,
-                     json: Optional[Mapping] = None, timeout: Optional[float] = None) -> None:
-        await self._fetch("DELETE", resource_uri, host = host, port = port, params = params,
-                          json = json, timeout = timeout)
+                     json: Optional[Mapping] = None, response_type: Optional[str] = None,
+                     timeout: Optional[float] = None) -> Any:
+        ret = await self._fetch("DELETE", resource_uri, response_type = response_type, host = host,
+                                port = port, params = params, json = json, timeout = timeout)
+        return ret
 
 
 class TCPRESTClient(RESTClient):
@@ -544,6 +546,11 @@ class ScyllaRESTAPIClient:
             **({"kn": keyspace} if keyspace else {}),
         }
         await self.client.delete("/storage_service/snapshots", host=node_ip, params=params)
+
+    async def clear_cluster_snapshot(self, node_ip: str, tag: str) -> str:
+        """Clear a cluster snapshot; returns the task id"""
+        return await self.client.delete("/storage_service/tablets/snapshots", response_type="json",
+                                        host=node_ip, params={"tag": tag})
 
     async def backup_cluster_snapshot_to_locations(self, node_ip: str, ks: str, snapshot: str, locations: list, tables: list[str] = None) -> str:
         """Backup cluster snapshot"""

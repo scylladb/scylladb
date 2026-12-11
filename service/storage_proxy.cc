@@ -517,6 +517,28 @@ public:
         });
     }
 
+    future<bool> snapshot_in_progress(sstring tag) {
+        if (this_shard_id() != 0) {
+            // group0 is only set on shard 0
+            co_return co_await _sp.container().invoke_on(0, [&] (storage_proxy& sp) {
+                return sp.remote().snapshot_in_progress(tag);
+            });
+        }
+        // The guard brings the local topology state up to date.
+        group0_guard guard = co_await _group0_client.start_operation(_group0_as, raft_timeout{});
+        auto ids = _topology_state_machine._topology.global_requests_queue;
+        if (const auto& id = _topology_state_machine._topology.global_request_id) {
+            ids.push_back(*id);
+        }
+        for (const auto& id : ids) {
+            const auto entry = co_await _sys_ks.local().get_topology_request_entry_opt(id);
+            if (entry && entry->snapshot_tag == tag) {
+                co_return true;
+            }
+        }
+        co_return false;
+    }
+
     future<> send_truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms) {
         auto s = _sp.local_db().find_schema(keyspace, cfname);
         auto erm_ptr = s->table().get_effective_replication_map();
@@ -7495,6 +7517,10 @@ future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstri
         | std::ranges::to<std::vector>()
         ;
     co_await remote().snapshot_with_tablets(table_pairs, tag, opts);
+}
+
+future<bool> storage_proxy::snapshot_in_progress(sstring tag) {
+    co_return co_await remote().snapshot_in_progress(tag);
 }
 
 db::system_keyspace& storage_proxy::system_keyspace() {

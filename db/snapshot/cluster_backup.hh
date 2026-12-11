@@ -11,11 +11,13 @@
 
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <seastar/core/future.hh>
 
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
 #include "schema/schema_fwd.hh"
+#include "utils/chunked_vector.hh"
 
 namespace db {
 class snapshot_ctl;
@@ -27,6 +29,7 @@ class storage_proxy;
 }
 
 namespace replica {
+    class database;
     class table;
 }
 
@@ -40,11 +43,28 @@ std::string snapshot_prefix_from_manifest(std::string_view manifest_path);
 // Throws std::invalid_argument naming the tables that the committed snapshot attempt lacks.
 future<> check_snapshot_has_tables(db::snapshot_table_helper&, std::string_view tag, std::string_view committed_name, const std::set<std::pair<sstring, sstring>>& tables);
 
+// Releases the references and deletes the catalog rows written under
+// `name`, the catalog name of one snapshot attempt. `tables` are the names on
+// the schema rows of `name`, written before the attempt's RPCs, so they cover
+// tables dropped since. A reference may be a compacted-away sstable's last
+// claim, so it is released, not deleted, and its components go with it. Local
+// tables have no references, their residue is the rows alone. The schema rows
+// and the attempt row of `name` are left to the caller.
+future<> collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
+        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth);
+
 // named_tables are the tables the request named explicitly, which the snapshot must hold.
 future<tasks::task_id> 
 start_global_backup(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files);
 
 future<>
 backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move);
+
+// Clears a cluster snapshot. It deletes the snapshot directories of the tag, the
+// references of its object-storage tables and its catalog rows. A backup of it stays.
+// Rejects the request with std::invalid_argument before starting the task when
+// the tag is unknown, or when a snapshot or a backup of it is in progress.
+future<tasks::task_id>
+start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name);
 
 }

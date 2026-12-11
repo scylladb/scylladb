@@ -811,6 +811,10 @@ public:
      */
     future<> snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts);
 
+    // True while a cluster snapshot request of `tag` is queued or running. The request stays in the
+    // topology state until the coordinator finalizes it, after the commit marker is written.
+    future<bool> snapshot_in_progress(sstring tag);
+
     /*
      * Executes data query on the whole cluster.
      *

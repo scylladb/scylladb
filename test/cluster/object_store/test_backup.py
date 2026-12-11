@@ -3392,7 +3392,7 @@ async def test_cluster_backup_holds_its_own_references(manager: ScyllaClusterMan
         refs = {k for k in backup if '/refs/' in k}
         assert refs == expected_refs, f'Unexpected references of the backup: {sorted(refs ^ expected_refs)}'
 
-        await asyncio.gather(*(manager.api.delete_snapshot(s.ip_addr, tag) for s in servers))
+        await clear_cluster_snapshot(manager, server, tag)
         await cql.run_async(f"DROP KEYSPACE {ks}")
         assert bucket_objects(object_storage, f'{prefix}/') == backup, 'Clearing the snapshot and dropping the keyspace changed the backup'
 
@@ -4252,6 +4252,49 @@ async def test_object_storage_snapshot_concurrent_duplicate_tag(manager: ScyllaC
 
             assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
 
+async def fabricate_failed_snapshot_attempt(cql, object_storage, tag, ks, cf, server, host_id, host):
+    """Fabricate the residue of a crashed snapshot attempt for this
+    node: an uncommitted snapshot_attempts row, the schema row the coordinator
+    writes before the RPCs, reference objects in the bucket and
+    catalog rows under the attempt's name (exactly what a crash
+    between the refs and the coordinator's commit leaves behind).
+    The collector enumerates the tables from the schema rows and the
+    residue partitions from the snapshot_nodes row.
+    Returns the attempt's catalog name and the node's sid -> generation map."""
+    # Collect this node's live sstables from its
+    # node references, and the version/format for fabricating parseable
+    # toc_names.
+    node_ref_regex = re.compile(r'sstables/(?P<sid>[^/]+)/refs/nodes/(?P<host>[^/]+)/(?P<gen>[^/]+)')
+    node_ssts = {m.group('sid'): m.group('gen')
+                 for k in object_storage_keys(object_storage)
+                 if (m := node_ref_regex.fullmatch(k)) and m.group('host') == str(host_id)}
+    assert node_ssts
+    reg_row = (await cql.run_async("SELECT version, format FROM system.sstables LIMIT 1", host=host))[0]
+
+    failed_attempt = uuid.uuid1()
+    failed_name = f'{tag}/{failed_attempt}'
+    table_id = (await cql.run_async("SELECT id FROM system_schema.tables WHERE keyspace_name = %s AND table_name = %s", [ks, cf]))[0].id
+    await cql.run_async("INSERT INTO system_distributed.snapshot_attempts (tag, attempt, committed) VALUES (%s, %s, false)",
+                        [tag, failed_attempt])
+    await cql.run_async("INSERT INTO system_distributed.snapshot_tables (snapshot_name, keyspace_name, table_name, table_id, type, table_schema)"
+                        " VALUES (%s, %s, %s, %s, 0, 'fabricated')",
+                        [failed_name, ks, cf, table_id])
+    await cql.run_async("INSERT INTO system_distributed.snapshot_nodes (snapshot_name, datacenter, rack, node) VALUES (%s, %s, %s, %s)",
+                        [failed_name, server.datacenter, server.rack, uuid.UUID(str(host_id))])
+    for sid, gen in node_ssts.items():
+        object_storage.put_object(f'sstables/{sid}/refs/snapshot-{failed_name}/{gen}')
+    insert = cql.prepare(f"""
+        INSERT INTO system_distributed.snapshot_sstables
+        (snapshot_name, "keyspace", "table", datacenter, rack, first_token, sstable_id,
+         last_token, toc_name, prefix, node, tablet, state, repaired_at, data_size, index_size)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+    for i, (sid, gen) in enumerate(node_ssts.items()):
+        toc_name = f'{reg_row.version}-{gen}-{reg_row.format}-TOC.txt'
+        await cql.run_async(insert, [failed_name, ks, cf, server.datacenter, server.rack, i, uuid.UUID(sid),
+                                     i, toc_name, '', uuid.UUID(str(host_id)), 0, 1, 0, 0, 0])
+    return failed_name, node_ssts
+
+
 async def test_object_storage_snapshot_residue_release_unpins_sstables(manager: ScyllaClusterManager, object_storage):
     """A crashed attempt leaves references that keep pinning sstables compacted
     away afterwards. Retaking the tag must release them fully and delete the
@@ -4275,44 +4318,7 @@ async def test_object_storage_snapshot_residue_release_unpins_sstables(manager: 
             await prepare_write_workload(cql, tbl, flush=False)
             await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
 
-            # Collect this node's live sstables from its
-            # node references, and the version/format for fabricating parseable
-            # toc_names.
-            node_ref_regex = re.compile(r'sstables/(?P<sid>[^/]+)/refs/nodes/(?P<host>[^/]+)/(?P<gen>[^/]+)')
-            node0_ssts = {m.group('sid'): m.group('gen')
-                          for k in object_storage_keys(object_storage)
-                          if (m := node_ref_regex.fullmatch(k)) and m.group('host') == str(host0)}
-            assert node0_ssts
-            reg_row = (await cql.run_async("SELECT version, format FROM system.sstables LIMIT 1", host=h0))[0]
-
-            # Fabricate the residue of a crashed snapshot attempt for this
-            # node: an uncommitted snapshot_attempts row, the schema row the coordinator
-            # writes before the RPCs, reference objects in the bucket and
-            # catalog rows under the attempt's name (exactly what a crash
-            # between the refs and the coordinator's commit leaves behind).
-            # The collector enumerates the tables from the schema rows and the
-            # residue partitions from the snapshot_nodes row.
-            failed_attempt = uuid.uuid1()
-            failed_name = f'{tag}/{failed_attempt}'
-            table_id = (await cql.run_async("SELECT id FROM system_schema.tables WHERE keyspace_name = %s AND table_name = %s", [ks, cf]))[0].id
-            await cql.run_async("INSERT INTO system_distributed.snapshot_attempts (tag, attempt, committed) VALUES (%s, %s, false)",
-                                [tag, failed_attempt])
-            await cql.run_async("INSERT INTO system_distributed.snapshot_tables (snapshot_name, keyspace_name, table_name, table_id, type, table_schema)"
-                                " VALUES (%s, %s, %s, %s, 0, 'fabricated')",
-                                [failed_name, ks, cf, table_id])
-            await cql.run_async("INSERT INTO system_distributed.snapshot_nodes (snapshot_name, datacenter, rack, node) VALUES (%s, %s, %s, %s)",
-                                [failed_name, server.datacenter, server.rack, uuid.UUID(str(host0))])
-            for sid, gen in node0_ssts.items():
-                object_storage.put_object(f'sstables/{sid}/refs/snapshot-{failed_name}/{gen}')
-            insert = cql.prepare(f"""
-                INSERT INTO system_distributed.snapshot_sstables
-                (snapshot_name, "keyspace", "table", datacenter, rack, first_token, sstable_id,
-                 last_token, toc_name, prefix, node, tablet, state, repaired_at, data_size, index_size)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-            for i, (sid, gen) in enumerate(node0_ssts.items()):
-                toc_name = f'{reg_row.version}-{gen}-{reg_row.format}-TOC.txt'
-                await cql.run_async(insert, [failed_name, ks, cf, server.datacenter, server.rack, i, uuid.UUID(sid),
-                                             i, toc_name, '', uuid.UUID(str(host0)), 0, 1, 0, 0, 0])
+            _, node0_ssts = await fabricate_failed_snapshot_attempt(cql, object_storage, tag, ks, cf, server, host0, h0)
 
             # Compact the sstables away: their node references disappear, but
             # the fabricated snapshot references keep the components pinned.
@@ -4711,3 +4717,469 @@ async def test_object_storage_backup_survives_table_drop(manager: ScyllaClusterM
                 status = await manager.api.wait_task(server.ip_addr, tid)
                 assert status is not None and status.get('state') == 'done', f'Restore failed: {status}'
                 await check_mutation_replicas(cql, manager, servers, range(50), topology, logger, ks2, cf2)
+
+
+def get_snapshot_catalog_rows(cql, name, ks, cf, servers):
+    rows = list(cql.execute(f"SELECT * FROM system_distributed.snapshot_tables WHERE snapshot_name = '{name}'"))
+    rows += list(cql.execute(f"SELECT * FROM system_distributed.snapshot_nodes WHERE snapshot_name = '{name}'"))
+    for dc, rack in {(s.datacenter, s.rack) for s in servers}:
+        rows += list(cql.execute(f"""
+                    SELECT * FROM system_distributed.snapshot_sstables WHERE
+                    snapshot_name = '{name}' AND \"keyspace\" = '{ks}' AND
+                    \"table\" = '{cf}' AND datacenter = '{dc}' AND rack = '{rack}'
+                    """))
+    return rows
+
+
+def snapshot_location_rows(cql, names):
+    rows = []
+    for name in names:
+        rows += list(cql.execute(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{name}'"))
+    return rows
+
+
+def assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers, backed_up=False):
+    """No snapshot refs, no orphaned components, no catalog rows.
+    Every remaining sid is claimed by a reference. The manifest and
+    the location rows of a backed-up tag stay."""
+    keys = object_storage_keys(object_storage)
+    leftover_refs = [k for k in keys if f'/refs/snapshot-{tag}/' in k]
+    assert not leftover_refs, f'Snapshot references survived the clear: {leftover_refs}'
+    component_sids = {k.split('/')[1] for k in keys
+                      if k.startswith('sstables/') and not k.endswith('/') and '/refs/' not in k and not k.startswith('sstables/snapshots/')}
+    claimed_sids = {k.split('/')[1] for k in keys if '/refs/' in k}
+    orphans = component_sids - claimed_sids
+    assert not orphans, f'Orphaned components after the clear: {sorted(orphans)}'
+    manifests = [k for k in keys if k.endswith(f'/{tag}/manifest.json')]
+    assert bool(manifests) == backed_up, f'The manifests of {tag} after the clear: {manifests}'
+    assert not snapshot_commit_rows(cql, tag), 'The commit marker survived the clear'
+    assert not snapshot_attempt_rows(cql, tag), 'The attempts survived the clear'
+    locations = snapshot_location_rows(cql, names)
+    assert bool(locations) == backed_up, f'The backup locations of {tag} after the clear: {locations}'
+    for name in names:
+        rows = get_snapshot_catalog_rows(cql, name, ks, cf, servers)
+        assert not rows, f'Catalog rows under {name} survived the clear: {rows}'
+
+
+def snapshot_names(cql, tag):
+    """The names the tag's catalog rows are written under"""
+    return [f'{tag}/{r.attempt}' for r in snapshot_attempt_rows(cql, tag)]
+
+
+async def clear_cluster_snapshot(manager, server, tag, expect='done'):
+    tid = await manager.api.clear_cluster_snapshot(server.ip_addr, tag)
+    status = await manager.api.wait_task(server.ip_addr, tid)
+    assert status is not None and status.get('state') == expect, f'Clear of {tag}: expected {expect}, got {status}'
+
+
+async def local_snapshot_dirs(manager, servers, ks, tag):
+    """The snapshot directories of the tag on every node, those that exist."""
+    dirs = []
+    for s in servers:
+        workdir = await manager.server_get_workdir(s.server_id)
+        if not os.path.isdir(f'{workdir}/data/{ks}'):
+            continue
+        for cf_dir in os.listdir(f'{workdir}/data/{ks}'):
+            path = f'{workdir}/data/{ks}/{cf_dir}/snapshots/{tag}'
+            if os.path.isdir(path):
+                dirs.append(path)
+    return dirs
+
+
+@pytest.mark.parametrize("storage", ["object_storage", "local"])
+async def test_clear_snapshot(manager: ScyllaClusterManager, object_storage, storage):
+    """Clearing a snapshot deletes its catalog rows and, for a table on object storage, its references
+    and the components if they are no longer referenced by any snapshot or live table, for a local
+    table its snapshot directories."""
+    remote = storage == 'object_storage'
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    if remote:
+        ks_opts = keyspace_options(object_storage, rf=topology.rf)
+    else:
+        ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}"
+
+    async with new_test_keyspace(manager, ks_opts + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            names = snapshot_names(cql, tag)
+            if remote:
+                snapshotted = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            else:
+                assert len(snapshot_commit_rows(cql, tag)) == 1
+                assert get_snapshot_catalog_rows(cql, names[0], ks, cf, servers)
+                assert len(await local_snapshot_dirs(manager, servers, ks, tag)) == len(servers)
+
+            # Compact the snapshotted sstables away, so the snapshot is the
+            # only claim left on their components.
+            await prepare_write_workload(cql, tbl, flush=False)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await asyncio.gather(*(manager.api.keyspace_compaction(s.ip_addr, ks) for s in servers))
+            if remote:
+                await wait_node_refs_gone(object_storage, snapshotted)
+                keys = object_storage_keys(object_storage)
+                assert all(any(k.startswith(f'sstables/{sid}/') and '/refs/' not in k for k in keys) for sid in snapshotted), \
+                    'The snapshotted components should still be pinned by the snapshot'
+            else:
+                assert all(any(f.endswith('TOC.txt') for f in os.listdir(d)) for d in await local_snapshot_dirs(manager, servers, ks, tag)), \
+                    'The snapshotted sstables should still be held by the snapshot hardlinks'
+
+            if remote:
+                # The node-local clear has no snapshot directory to remove for a table or a keyspace on object storage.
+                for params in ({"tag": tag, "kn": ks, "cf": cf}, {"tag": tag, "kn": ks}):
+                    with pytest.raises(HTTPError, match='use the cluster clearsnapshot API') as e:
+                        await manager.api.client.delete("/storage_service/snapshots", host=server.ip_addr, params=params)
+                    assert e.value.code == 400
+
+            await clear_cluster_snapshot(manager, server, tag)
+
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            if remote:
+                assert not any(k.startswith(f'sstables/{sid}/') for sid in snapshotted for k in object_storage_keys(object_storage)), \
+                    'The components the snapshot was the last claim on survived the clear'
+            assert not await local_snapshot_dirs(manager, servers, ks, tag), 'A snapshot directory survived the clear'
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 100
+
+            # Clearing an unknown tag fails cleanly.
+            with pytest.raises(HTTPError, match='No snapshot named') as e:
+                await manager.api.clear_cluster_snapshot(server.ip_addr, tag)
+            assert e.value.code == 400
+
+
+@pytest.mark.parametrize("dropped", ["table", "keyspace"])
+async def test_object_storage_clear_snapshot_of_dropped_table(manager: ScyllaClusterManager, object_storage, dropped):
+    """A snapshot outlives its table. Clearing it after the table, or its whole keyspace,
+    was dropped still releases the references and deletes the components: the clear takes
+    the table's location from the snapshot's catalog rows, not from the live schema."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        cf = unique_name('test_cf')
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} (key int PRIMARY KEY, c1 text, c2 text)")
+        await prepare_write_workload(cql, f'{ks}.{cf}', flush=False, n=50)
+        await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+        await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+        snapshotted = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+        names = snapshot_names(cql, tag)
+
+        await cql.run_async(f"DROP TABLE {ks}.{cf}" if dropped == 'table' else f"DROP KEYSPACE {ks}")
+        # destroy() of the dropped table's sstables runs asynchronously.
+        await wait_node_refs_gone(object_storage, snapshotted)
+        keys = object_storage_keys(object_storage)
+        assert all(any(k.startswith(f'sstables/{sid}/') and '/refs/' not in k for k in keys) for sid in snapshotted), \
+            'The snapshotted components should still be pinned by the snapshot'
+
+        await clear_cluster_snapshot(manager, server, tag)
+
+        assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+        assert not any(k.startswith(f'sstables/{sid}/') for sid in snapshotted for k in object_storage_keys(object_storage)), \
+            'The components of the dropped table survived the clear'
+
+
+async def test_object_storage_clear_snapshot_shared_sstables(manager: ScyllaClusterManager, object_storage):
+    """Two snapshots pin the same sstables. Clearing one releases only its own
+    references, the other keeps its refs, its data and its catalog rows."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag_a = unique_name('snap_a_')
+    tag_b = unique_name('snap_b_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag_a, tables=[cf])
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag_b, tables=[cf])
+            refs_b = assert_snapshot_committed_and_consistent(cql, object_storage, tag_b, ks, cf, servers)
+            names_a = snapshot_names(cql, tag_a)
+            names_b = snapshot_names(cql, tag_b)
+            before = bucket_objects(object_storage)
+
+            await clear_cluster_snapshot(manager, server, tag_a)
+
+            # Only tag_a's references disappeared.
+            after = bucket_objects(object_storage)
+            gone = set(before) - set(after)
+            assert gone and all(f'/refs/snapshot-{tag_a}/' in k for k in gone), f'Clear of {tag_a} removed: {sorted(gone)}'
+            assert_objects_intact({k: v for k, v in before.items() if k in after}, after, 'clear')
+            assert_snapshot_cleared(cql, object_storage, tag_a, names_a, ks, cf, servers)
+            assert snapshot_ref_gens(object_storage_keys(object_storage), tag_b)[0] == refs_b
+            assert_snapshot_committed_and_consistent(cql, object_storage, tag_b, ks, cf, servers)
+
+            # Clearing the second snapshot releases everything.
+            await clear_cluster_snapshot(manager, server, tag_b)
+            assert_snapshot_cleared(cql, object_storage, tag_b, names_b, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50
+
+
+@pytest.mark.parametrize("storage", ["object_storage", "local"])
+async def test_clear_backed_up_snapshot(manager: ScyllaClusterManager, object_storage, storage):
+    """Clearing a backed-up snapshot removes the snapshot only: its references (a table on object
+    storage) or its snapshot directories (a local table), and its catalog rows. The backup stays, its
+    manifest, its references and the components they hold, and it still restores."""
+    remote = storage == 'object_storage'
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    prefix = 'sstables' if remote else unique_name('bk_')
+    if remote:
+        ks_opts = keyspace_options(object_storage, rf=topology.rf)
+    else:
+        ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}"
+    ks_opts += " AND tablets = {'initial': 4}"
+    schema = "key int, c1 text, c2 text, PRIMARY KEY (key)"
+
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, schema) as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            if remote:
+                await take_in_place_backup(manager, server, object_storage, ks, cf, tag)
+            else:
+                await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+                await run_cluster_backup(object_storage, prefix, manager, tag, ks, cf, servers)
+            manifest = f'{prefix}/snapshots/{ks}/{cf}/{tag}/manifest.json'
+            names = snapshot_names(cql, tag)
+            locations = snapshot_location_rows(cql, names)
+            assert locations
+            assert len(await local_snapshot_dirs(manager, servers, ks, tag)) == (0 if remote else len(servers))
+
+            backed_up = set()
+            if remote:
+                # Compact the backed-up sstables away, so the snapshot and the
+                # backup are the only claims left on their components.
+                backup_refs = backup_ref_keys(object_storage_keys(object_storage), tag)
+                backed_up = set(backup_refs.values())
+                assert backed_up
+                await prepare_write_workload(cql, tbl, flush=False)
+                await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+                await asyncio.gather(*(manager.api.keyspace_compaction(s.ip_addr, ks) for s in servers))
+                await wait_node_refs_gone(object_storage, backed_up)
+            before = bucket_objects(object_storage)
+            assert manifest in before
+
+            await clear_cluster_snapshot(manager, server, tag)
+
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers, backed_up=True)
+            assert snapshot_location_rows(cql, names) == locations, 'The clear changed the location rows of the backup'
+            assert not await local_snapshot_dirs(manager, servers, ks, tag), 'A snapshot directory survived the clear'
+
+            # Only snapshot references are gone, and components no backup reference holds.
+            after = bucket_objects(object_storage)
+            lost = sorted(k for k in set(before) - set(after)
+                          if f'/refs/snapshot-{tag}/' not in k and (not remote or k.split('/')[1] in backed_up))
+            assert not lost, f'The clear removed objects of the backup: {lost}'
+            assert manifest in after
+            if remote:
+                assert backup_ref_keys(after, tag) == backup_refs
+
+            async with new_test_keyspace(manager, ks_opts) as ks2:
+                async with new_test_table(manager, ks2, schema) as tbl2:
+                    tid = await manager.api.restore_tablets(server.ip_addr, ks2, tbl2.split('.')[1], tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name, prefix=prefix,
+                                                            source_ks=ks, source_cf=cf)
+                    status = await manager.api.wait_task(server.ip_addr, tid)
+                    assert status is not None and status.get('state') == 'done', f'Restore of the backup failed after the clear: {status}'
+                    assert len(list(cql.execute(f"SELECT key FROM {tbl2}"))) == 50
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_object_storage_clear_snapshot_failure_resume(manager: ScyllaClusterManager, object_storage):
+    """A clear that fails midway leaves the catalog rows in place, so
+    re-running it converges to a fully cleared snapshot."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            refs = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            names = snapshot_names(cql, tag)
+
+            await manager.api.enable_injection(server.ip_addr, 'cluster_clear_snapshot_collect', one_shot=True)
+            await clear_cluster_snapshot(manager, server, tag, expect='failed')
+
+            # The rows go last, so the failed clear left them for the re-run.
+            assert len(snapshot_commit_rows(cql, tag)) == 1
+            assert [r.committed for r in snapshot_attempt_rows(cql, tag)] == [False]
+            assert snapshot_ref_gens(object_storage_keys(object_storage), tag)[0] == refs
+
+            await clear_cluster_snapshot(manager, server, tag)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50
+
+
+async def test_object_storage_clear_snapshot_uncommitted(manager: ScyllaClusterManager, object_storage):
+    """A snapshot that failed before writing its commit marker leaves catalog
+    rows and bucket references behind. Clearing such a tag releases the
+    references and deletes the rows."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            refs = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            names = snapshot_names(cql, tag)
+
+            # Fabricate the residue of an attempt that failed right before the
+            # commit marker: delete only the marker of a complete snapshot.
+            cql.execute(SimpleStatement(f"DELETE FROM system_distributed.snapshots WHERE name = '{tag}'",
+                                        consistency_level=ConsistencyLevel.QUORUM))
+            assert not snapshot_commit_rows(cql, tag)
+            assert snapshot_ref_gens(object_storage_keys(object_storage), tag)[0] == refs
+
+            await clear_cluster_snapshot(manager, server, tag)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50
+
+
+async def test_object_storage_clear_snapshot_failed_and_committed_attempts(manager: ScyllaClusterManager, object_storage):
+    """A failed attempt the coordinator did not collect stays in the catalog next to
+    the committed one. The clear collects both: the references and the rows of each."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, host_ids = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    h0 = (await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60))[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+
+            # Fabricated after the commit, so the coordinator does not collect it.
+            failed_name, _ = await fabricate_failed_snapshot_attempt(cql, object_storage, tag, ks, cf, server, host_ids[server.server_id], h0)
+            names = snapshot_names(cql, tag)
+            assert failed_name in names and len(names) == 2
+            assert sorted(r.committed for r in snapshot_attempt_rows(cql, tag)) == [False, True]
+            assert len(snapshot_ref_attempts(object_storage_keys(object_storage), tag)) == 2
+
+            await clear_cluster_snapshot(manager, server, tag)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_clear_snapshot_rejected_during_snapshot(manager: ScyllaClusterManager, object_storage):
+    """A snapshot that is still being taken has attempt rows and no commit marker, like
+    the residue of a failed one. A clear of its tag is rejected on every node while the
+    request is in the topology state, and the snapshot commits intact."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, host_ids = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    coordinator_host = await get_topology_coordinator(manager)
+    coordinator = next(s for s in servers if str(host_ids[s.server_id]) == str(coordinator_host))
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+
+            # Pause the coordinator between its prepare step, which writes the
+            # attempt row, and the node RPCs.
+            await manager.api.enable_injection(coordinator.ip_addr, 'snapshot_table_wait', one_shot=True)
+            snap_task = asyncio.create_task(manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf]))
+            await manager.api.wait_for_injection_enter(coordinator.ip_addr, 'snapshot_table_wait')
+            assert not snapshot_commit_rows(cql, tag)
+            assert [r.committed for r in snapshot_attempt_rows(cql, tag)] == [False]
+
+            for s in servers:
+                with pytest.raises(HTTPError, match='is being taken') as e:
+                    await manager.api.clear_cluster_snapshot(s.ip_addr, tag)
+                assert e.value.code == 400
+
+            await manager.api.message_injection(coordinator.ip_addr, 'snapshot_table_wait')
+            await snap_task
+            assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            names = snapshot_names(cql, tag)
+
+            await clear_cluster_snapshot(manager, server, tag)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_clear_snapshot_rejected_during_backup(manager: ScyllaClusterManager, object_storage):
+    """A clear is rejected while a backup of the tag runs and goes through once the backup
+    is done. The check reads the tasks of the node that gets the request, so the clear is
+    sent to the node running the backup."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    prefix = unique_name('bk_')
+    ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}} AND tablets = {{'initial': 4}}"
+
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            names = snapshot_names(cql, tag)
+
+            # Park the backup before this node's first upload.
+            await manager.api.enable_injection(server.ip_addr, 'backup_task_pre_upload', one_shot=True)
+            backup_tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter, object_storage.address,
+                                                                   object_storage.bucket_name, prefix, tables=[cf])
+            await manager.api.wait_for_injection_enter(server.ip_addr, 'backup_task_pre_upload')
+
+            with pytest.raises(HTTPError, match='is being backed up') as e:
+                await manager.api.clear_cluster_snapshot(server.ip_addr, tag)
+            assert e.value.code == 400
+            assert len(snapshot_commit_rows(cql, tag)) == 1
+            assert len(await local_snapshot_dirs(manager, servers, ks, tag)) == len(servers)
+
+            await manager.api.message_injection(server.ip_addr, 'backup_task_pre_upload')
+            status = await manager.api.wait_task(server.ip_addr, backup_tid)
+            assert status is not None and status.get('state') == 'done', f'Cluster backup failed: {status}'
+
+            await clear_cluster_snapshot(manager, server, tag)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers, backed_up=True)
+            assert not await local_snapshot_dirs(manager, servers, ks, tag), 'A snapshot directory survived the clear'

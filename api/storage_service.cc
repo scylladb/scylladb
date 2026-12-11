@@ -1812,6 +1812,22 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         }
     });
 
+    ss::clear_cluster_snapshot.set(r, [&snap_ctl](std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+        apilog.info("clear_cluster_snapshot: {}", req->get_query_params());
+        auto tag = req->get_query_param("tag");
+        try {
+            auto task_id = co_await snap_ctl.local().clear_cluster_snapshot(tag);
+            co_return json::json_return_type(fmt::to_string(task_id));
+        } catch (const std::invalid_argument& e) {
+            // Rejected before its task started: the tag is unknown,
+            // or in use by a backup or a snapshot.
+            throw httpd::bad_param_exception(e.what());
+        } catch (...) {
+            apilog.error("clear_cluster_snapshot failed: {:t}", std::current_exception());
+            throw;
+        }
+    });
+
     ss::del_snapshot.set(r, [&snap_ctl](std::unique_ptr<http::request> req) -> future<json::json_return_type> {
         apilog.info("del_snapshot: {}", req->get_query_params());
         auto tag = req->get_query_param("tag");
@@ -1822,6 +1838,8 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
             co_await snap_ctl.local().clear_snapshot(tag, keynames, column_family);
             co_return json_void();
         } catch (const data_dictionary::no_such_column_family& e) {
+            throw httpd::bad_param_exception(e.what());
+        } catch (const std::invalid_argument& e) {
             throw httpd::bad_param_exception(e.what());
         } catch (...) {
             apilog.error("del_snapshot failed: {:t}", std::current_exception());
@@ -1921,6 +1939,7 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
 void unset_snapshot(http_context& ctx, routes& r) {
     ss::get_snapshot_details.unset(r);
     ss::take_snapshot.unset(r);
+    ss::clear_cluster_snapshot.unset(r);
     ss::del_snapshot.unset(r);
     ss::true_snapshots_size.unset(r);
     ss::start_backup.unset(r);

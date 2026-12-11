@@ -672,9 +672,41 @@ a) Collection of failed attempts, done by the coordinator after the commit. For 
 stopped being replicas since. A failed request collects its own attempt the same way. A crash between the group0 write of the
 attempt and its snapshot_attempts row leaves an attempt named only in the request entry.
 b) Boot GC, it's node local, it reaps the registry entries of sstables whose creation or removal did not complete, deleting their refs and components if the last ref was dropped.
-c) (future work) `clearsnapshot --force` it's operator driven which is able to delete garbage if no re-take happens for a previously crashed tag.
+c) `nodetool cluster clearsnapshot`, operator driven. It collects every attempt of the tag the same way, the committed one included, and the residue of a tag that never committed, when no re-take is wanted. See "Clearing a snapshot" below.
 d) (future work) background healing operation as a last resort process: cleaning refs whose rows are gone, also covers some edge cases like
 departed nodes or tables dropped in a particular bad moment. It'll also do automatic expiration of snapshots.
+
+### Clearing a snapshot
+
+`nodetool cluster clearsnapshot -t tag` runs as a task on the node that gets the request. It reads the marker, the
+`snapshot_attempts` catalog and the schema rows of every attempt, and
+rejects the request (HTTP 400) when the tag is unknown and when a backup or a snapshot of it is in progress.
+A snapshot is in progress while its request is queued or running in the topology state. That is what tells a running
+attempt from the residue of a failed one, neither has a marker. The request is also rejected until every node
+supports the RPC below (cluster feature `CLUSTER_CLEAR_SNAPSHOT`). Then, in this order:
+
+1. the committed attempt is flipped to `committed=false`, so a backup started from now on finds no committed attempt instead of writing under a tag going away;
+2. the snapshot directories of the tag, one RPC to every member of the cluster that is not excluded. The `snapshot_nodes` rows do not name every node that has them: a node can fail after it created its directories and before it wrote its row. The node removes every directory named by the tag, like the node-local clearsnapshot, so a node-local snapshot with the same tag goes too;
+3. for every attempt: its references and rows through the collector the coordinator uses for failed attempts, its schema rows and its catalog row;
+4. the marker last.
+
+A backup of the tag is not touched: its manifests, its `refs/backups/{tag}/{gen}` references and the components they
+hold stay in the bucket, and it can still be restored. Its `snapshot_remote_locations` rows stay as well, they are
+the catalog's record of the backup.
+
+A crash anywhere leaves the marker, so the clear is accepted again and resumes from whatever is left;
+until the marker is gone the tag cannot be retaken. Nodes that left the cluster keep their snapshot directories.
+A member that is down fails the clear, unless it is excluded.
+
+The clear does not need the tables of the snapshot to exist. Whether a table is on object storage, and its endpoint and
+bucket, come from the `CREATE KEYSPACE` statement in the attempt's `snapshot_keyspaces` row, so the references and
+components of a dropped table or keyspace are released like those of a live one. The live table is consulted only
+if that row is missing. The endpoint must still be configured on the node, otherwise the clear fails.
+
+A snapshot taken by 2026.4 or older has no attempts. Its marker and its catalog rows are under the plain tag, all
+written with a 3 day TTL, and it has only local tables. The clear removes its directories and its marker and leaves
+the other rows to expire. Once the marker expired the tag is unknown, and the directories go with the node-local
+clearsnapshot. Such a snapshot cannot be backed up either, the backup needs a committed attempt.
 
 ### Layout examples for local and remote tables
 

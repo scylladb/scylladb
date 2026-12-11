@@ -26,6 +26,7 @@
 #include "db/schema_tables.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "index/secondary_index_manager.hh"
+#include "gms/feature_service.hh"
 #include "replica/database.hh"
 #include "replica/schema_describe_helper.hh"
 #include "sstables/sstables_manager.hh"
@@ -64,10 +65,18 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         };
         return backup_sstables(table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move);
     });
+    ser::snapshot_backup_rpc_verbs::register_clear_snapshot_directory(&_ms, [this] (sstring tag) {
+        // An empty tag would match every snapshot on the node.
+        if (!db::is_valid_user_snapshot_tag(tag)) {
+            return make_exception_future<>(std::invalid_argument(fmt::format("Invalid snapshot tag '{}'", tag)));
+        }
+        return clear_snapshot(std::move(tag), {}, "");
+    });
 }
 
 future<> snapshot_ctl::stop() {
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }
@@ -280,12 +289,26 @@ future<> snapshot_ctl::clear_snapshot(sstring tag, std::vector<sstring> keyspace
             // Resolve every keyspace first so a later failure doesn't delete
             // snapshots that were already matched in earlier keyspaces.
             for (const auto& ks_name : keyspace_names) {
-                resolved_targets.emplace_back(ks_name, resolve_table_name(ks_name, cf_name));
+                auto resolved = resolve_table_name(ks_name, cf_name);
+                // A table on object storage has no snapshot directory to clear,
+                // its snapshots are references in the bucket and catalog rows.
+                if (_db.local().find_column_family(ks_name, resolved).get_storage_options().is_object_storage_type()) {
+                    throw std::invalid_argument(fmt::format(
+                            "Cannot clear a snapshot of {}.{}: the table is on object storage, use the cluster clearsnapshot API", ks_name, resolved));
+                }
+                resolved_targets.emplace_back(ks_name, std::move(resolved));
             }
             for (auto& [ks_name, resolved_cf_name] : resolved_targets) {
                 co_await _db.local().clear_snapshot(tag, {ks_name}, std::move(resolved_cf_name));
             }
             co_return;
+        }
+        // Same for a keyspace on object storage. A dropped keyspace can still have directories.
+        for (const auto& ks_name : keyspace_names) {
+            if (_db.local().has_keyspace(ks_name) && _db.local().find_keyspace(ks_name).metadata()->get_storage_options().is_object_storage_type()) {
+                throw std::invalid_argument(fmt::format(
+                        "Cannot clear a snapshot of keyspace {}: the keyspace is on object storage, use the cluster clearsnapshot API", ks_name));
+            }
         }
         co_await _db.local().clear_snapshot(std::move(tag), std::move(keyspace_names), cf_name);
     });
@@ -383,6 +406,23 @@ future<tasks::task_id> snapshot_ctl::start_backup(snapshot_dc_location location,
         return state->run(self.get_abort_source());
     });
     co_return task->id();
+}
+
+future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag) {
+    if (this_shard_id() != 0) {
+        co_return co_await container().invoke_on(0, [&] (auto& local) {
+            return local.clear_cluster_snapshot(tag);
+        });
+    }
+    if (!_sp.local().features().cluster_clear_snapshot) {
+        throw std::invalid_argument("Cannot clear a cluster snapshot. Feature 'cluster_clear_snapshot' is not available in cluster");
+    }
+    if (!db::is_valid_user_snapshot_tag(tag)) {
+        throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty and must not contain '/'", tag));
+    }
+    co_await coroutine::switch_to(_config.backup_sched_group);
+    co_return co_await snapshot::start_cluster_clear_snapshot(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module),
+            std::string(tag));
 }
 
 future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstring, snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag, bool move_files) {
