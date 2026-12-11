@@ -98,6 +98,7 @@ from cassandra.query import PreparedStatement
 
 from test.cluster.tools.porcupine import run_porcupine_checker
 from test.cluster.strong_consistency.outcomes import (
+    RESET,
     ExceptionPolicy,
     FailureContext,
     Outcome,
@@ -239,6 +240,14 @@ class HistoryRecorder:
 
         return first_op_id, self._next_id - 1
 
+    def ok_reads(self, key: int, value: int) -> list[tuple[int, int]]:
+        """``(op_id, t_call_ns)`` of every ``ok`` read of ``key`` that returned
+        ``value``, in the order they returned."""
+        calls = {e["id"]: e for e in self._events if e["kind"] == "call"}
+        return [(e["id"], calls[e["id"]]["time_ns"]) for e in self._events
+                if e["kind"] == "return" and e["op"] == "read" and e["key"] == key
+                and e["value"] == value and e["status"] == Outcome.OK]
+
     def to_jsonl(self) -> str:
         """Serialize all recorded events to a JSON-lines string."""
         return "".join(
@@ -335,11 +344,6 @@ class ResetWindow:
         return f"#{self.first_op_id}-#{self.last_op_id}"
 
 
-#: Name of the window :meth:`RegisterWorkload.reset_window` opens.  A test's
-#: own windows may take any other name.
-RESET = "reset"
-
-
 @dataclass
 class DisruptionWindow:
     """One stretch of ``time.monotonic_ns()`` during which the cluster was broken.
@@ -364,6 +368,21 @@ class DisruptionWindow:
         if self.end_ns is None:
             return t_return_ns >= self.start_ns
         return intervals_overlap(t_call_ns, t_return_ns, self.start_ns, self.end_ns)
+
+
+@dataclass(frozen=True)
+class IndeterminateOp:
+    """An operation the policy called ``unknown``, with the error that made it so.
+
+    The history keeps such an operation as a call without a return, which is
+    all the checker needs.  A check that knows more about some error than
+    "it may or may not have happened" needs the error too, and the value.
+    """
+
+    ctx: FailureContext
+    op_id: int
+    value: int
+    exc: BaseException
 
 
 #: The table every :class:`RegisterWorkload` runs against; ``c`` is the register.
@@ -414,6 +433,8 @@ class RegisterWorkload:
 
     # stats() of the whole run, counted once when run_workload() finishes.
     totals: Optional[Stats] = field(default=None, init=False)
+    # Every operation recorded as indeterminate, in the order it failed.
+    indeterminate: list[IndeterminateOp] = field(default_factory=list, init=False)
 
     _next_value: int = field(default=1, init=False)
     # Every window opened so far by name, resets included, open ones too.
@@ -603,7 +624,9 @@ class RegisterWorkload:
             t_call_ns=t_call_ns, t_return_ns=time.monotonic_ns(),
         )
         outcome = self._classify(exc, ctx)  # raises if the policy says no
-        if outcome is not Outcome.UNKNOWN:
+        if outcome is Outcome.UNKNOWN:
+            self.indeterminate.append(IndeterminateOp(ctx, op_id, value, exc))
+        else:
             self.history.record_return(
                 op_id, client_id, op, key, value, outcome, ctx.t_return_ns)
 
