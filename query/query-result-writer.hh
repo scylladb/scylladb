@@ -166,6 +166,12 @@ public:
                 return std::move(pw).skip_key();
             }
         }();
+        // The writer takes the snapshot of the digest which retract()
+        // restores. The snapshot includes the key, so the digest covers the
+        // key of a partition which the result omits. Such a partition holds
+        // a tombstone which the replica cannot purge yet. Replicas which
+        // differ in such a partition then have different digests, and the
+        // reconciliation repairs them.
         if (_request != result_request::only_result) {
             _digest.feed_hash(key, s);
         }
@@ -207,8 +213,28 @@ class mutation_querier {
     bool _live_data_in_static_row{};
     uint64_t _live_clustering_rows = 0;
     std::optional<ser::qr_partition__rows<bytes_ostream>> _rows_wr;
+    // What proves that the static row is live. The digest covers it if the
+    // partition returns only its static row. See
+    // query::digest_covers_liveness().
+    struct static_row_witness {
+        // Whether a selected static cell is live. The digest covers the
+        // selected cells anyway, so the fields below are unused.
+        bool selected_cell_is_live;
+        // The hash of the live static cells.
+        uint64_t live_cells_hash = 0;
+        // The latest timestamp of these cells.
+        api::timestamp_type last_modified = api::missing_timestamp;
+    };
+    // Engaged if the digest covers liveness, and the partition has a live
+    // static row and can return it alone.
+    std::optional<static_row_witness> _static_row_witness;
 private:
-    void query_static_row(const row& r, tombstone current_tombstone);
+    // Writes the static row `r`, and feeds the digest with its selected
+    // cells. Returns whether a selected cell is live.
+    bool query_static_row(const row& r, tombstone current_tombstone);
+    // Whether the query returns a partition which has a live static row but
+    // no live clustering row.
+    bool returns_static_content_on_partition_with_no_rows() const;
     void prepare_writers();
 public:
     mutation_querier(const schema& s, query::result::partition_writer pw,
@@ -228,8 +254,32 @@ class query_result_builder {
     std::optional<mutation_querier> _mutation_consumer;
     // We need to remember that we requested stop, to mark the read as short in the end.
     stop_iteration _stop;
+    // The partition which the page starts inside, if any.
+    const partition_key* _start_partition;
+    // Whether the page has yet to consume its first partition.
+    bool _before_first_partition = true;
+    // While the page may be in its start partition, before the position
+    // where it starts there, the key of the page's first partition, which
+    // the compactor keeps until the partition ends. The page's start there
+    // is the start of the partition's first clustering range.
+    //
+    // This is used to avoid counting replayed fragments (static row,
+    // open range tombstone) against the limits.
+    // This ensures progress regardless of how low the limits are,
+    // as long as they are positive.
+    const partition_key* _first_partition = nullptr;
+
+    stop_iteration count_tombstone(position_in_partition_view pos);
 public:
-    query_result_builder(const schema& s, query::result::builder& rb) noexcept;
+    // `start_partition` is the partition which the page starts inside, if
+    // any. See start_partition_of(). It must stay alive while the builder
+    // consumes.
+    query_result_builder(const schema& s, query::result::builder& rb, const partition_key* start_partition = nullptr) noexcept;
+
+    // The partition which a page of `range` starts inside, if any: the first
+    // partition of the range, if the range includes it. It belongs to
+    // `range`.
+    static const partition_key* start_partition_of(const dht::partition_range& range);
 
     void consume_new_partition(const dht::decorated_key& dk);
     void consume(tombstone t);

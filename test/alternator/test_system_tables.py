@@ -5,6 +5,8 @@
 # Tests for accessing Scylla-only system tables. All tests are marked
 # "scylla_only" so are skipped on DynamoDB.
 
+import uuid
+
 import pytest
 import requests
 
@@ -12,7 +14,7 @@ from botocore.exceptions import ClientError
 from boto3.dynamodb.conditions import Key
 
 from test.pylib.skip_types import skip_env
-from .util import full_scan, scylla_config_read, scylla_config_temporary
+from .util import full_scan, scylla_config_read, scylla_config_temporary, scylla_config_write
 
 internal_prefix = '.scylla.alternator.'
 
@@ -65,6 +67,59 @@ def test_page_break_over_range_tombstone_asan(scylla_only, dynamodb, rest_api, c
             args['ExclusiveStartKey'] = pos
 
     assert items_found == [ 'eee7eb26-a372-4eb4-aeaa-82f224cf0000', 'eee7eb26-a372-4eb4-aeaa-82f224cf0019' ]
+
+# A partition with a live static row and no live clustering row yields one
+# static-only item. A page which stops inside such a partition, on its dead
+# rows, cannot tell yet whether the partition yields that item, so it returns
+# none, and the next page must return it. LastEvaluatedKey must carry that
+# promise to the next page, or the item is lost.
+# system.repair_history has static columns: keyspace_name and table_name.
+@pytest.mark.parametrize("op", ["scan", "query"])
+def test_static_only_item_after_page_break_over_dead_rows(scylla_only, dynamodb, cql, op):
+    client = dynamodb.meta.client
+    table_uuid = str(uuid.uuid4())
+    dead_rows = 20
+    try:
+        cql.execute(f"INSERT INTO system.repair_history (table_uuid, keyspace_name, table_name) VALUES ({table_uuid}, 'ks', 'tab')")
+        for i in range(dead_rows):
+            cql.execute(f"DELETE FROM system.repair_history WHERE table_uuid = {table_uuid} AND repair_time = {i} "
+                        f"AND repair_uuid = {table_uuid} AND range_start = {i} AND range_end = {i + 1}")
+        qualified_name = f"{internal_prefix}system.repair_history"
+        if op == "scan":
+            args = {}
+            read = client.scan
+        else:
+            args = {'KeyConditionExpression': 'table_uuid = :u', 'ExpressionAttributeValues': {':u': table_uuid}}
+            read = client.query
+        items = []
+        stops_inside_partition = 0
+        # Each page stops after a few dead rows of the partition.
+        original_limit = scylla_config_read(dynamodb, 'query_tombstone_page_limit')
+        try:
+            scylla_config_write(dynamodb, 'query_tombstone_page_limit', '5')
+        except ClientError as e:
+            if 'alternator_allow_system_table_write' in str(e):
+                skip_env('need alternator_allow_system_table_write=true')
+            raise
+        try:
+            while True:
+                response = read(TableName=qualified_name, **args)
+                page_items = [i for i in response['Items'] if i['table_uuid'] == table_uuid]
+                items += page_items
+                pos = response.get('LastEvaluatedKey')
+                if not pos:
+                    break
+                if pos['table_uuid'] == table_uuid and 'repair_time' in pos:
+                    stops_inside_partition += 1
+                    # The page stopped before it could decide the item.
+                    assert page_items == []
+                args['ExclusiveStartKey'] = pos
+        finally:
+            scylla_config_write(dynamodb, 'query_tombstone_page_limit', original_limit)
+        assert stops_inside_partition > 0
+        assert items == [{'table_uuid': table_uuid, 'keyspace_name': 'ks', 'table_name': 'tab'}]
+    finally:
+        cql.execute(f"DELETE FROM system.repair_history WHERE table_uuid = {table_uuid}")
 
 # Test that fetching key columns from system tables works
 def test_fetch_from_system_tables(scylla_only, dynamodb, rest_api):

@@ -735,13 +735,18 @@ future<page_consume_result<ResultBuilder>> read_page(
         reader = make_mutation_reader<multi_range_reader>(s, ctx->permit(), std::move(reader), ranges);
     }
 
+    // A mutation reply with a frontier holds the skips of the read, so the
+    // consumer of the page must record them.
+    static_assert(!std::same_as<typename ResultBuilder::result_type, reconcilable_result> || PartitionSkipConsumer<ResultBuilder>);
     // Use coroutine::as_future to prevent exception on timesout.
     auto f = co_await coroutine::as_future(consume_page(reader, compaction_state, cmd.slice, result_builder_factory(), cmd.get_row_limit(),
                 cmd.partition_limit, cmd.timestamp));
     if (!f.failed()) {
         // no exceptions are thrown in this block
         auto result = std::move(f).get();
-        if (compaction_state->are_limits_reached() || result.is_short_read()) {
+        if (cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+            ResultBuilder::set_frontier(*s, result, *compaction_state);
+        } else if (compaction_state->are_limits_reached() || result.is_short_read()) {
             ResultBuilder::maybe_set_last_position(result, compaction_state->current_full_position());
         }
         const auto& cstats = compaction_state->stats();
@@ -836,6 +841,13 @@ future<foreign_ptr<lw_shared_ptr<typename ResultBuilder::result_type>>> do_query
         if (!query_cmd.partition_limit || !query_cmd.get_row_limit() || r.is_short_read()) {
             break;
         }
+        // A frontier tells whether the read stopped before the end of its
+        // range. The counts above do not tell it for a digest-only result,
+        // which has none. A read of the next tablet would leave a gap, and
+        // the merged result would have no frontier.
+        if (const auto frontier = r.frontier(); frontier && !frontier->reached_end()) {
+            break;
+        }
     }
 
     co_return result_builder.merge(std::move(results));
@@ -852,6 +864,10 @@ static future<std::tuple<foreign_ptr<lw_shared_ptr<typename ResultBuilder::resul
         bool tombstone_gc_enabled,
         std::function<ResultBuilder(query::result_memory_accounter&&)> result_builder_factory) {
     if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
+        // A frontier would have to point before the start of the ranges.
+        if (cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+            on_internal_error(mq_log, "A read which asks for a frontier has a zero limit");
+        }
         co_return std::tuple(
                 make_foreign(make_lw_shared<typename ResultBuilder::result_type>()),
                 db.local().find_column_family(s).get_global_cache_hit_rate());
@@ -893,12 +909,14 @@ private:
     reconcilable_result_builder _builder;
     schema_ptr _s;
     bool _tombstone_gc_enabled;
+    bool _send_read_frontier;
 
 public:
     mutation_query_result_builder(const schema& s, const query::partition_slice& slice, query::result_memory_accounter&& accounter, bool tombstone_gc_enabled)
         : _builder(s, slice, std::move(accounter))
         , _s(s.shared_from_this())
         , _tombstone_gc_enabled(tombstone_gc_enabled)
+        , _send_read_frontier(slice.options.contains<query::partition_slice::option::send_read_frontier>())
      { }
 
     void consume_new_partition(const dht::decorated_key& dk) { _builder.consume_new_partition(dk); }
@@ -907,6 +925,7 @@ public:
     stop_iteration consume(clustering_row&& cr, row_tombstone t, bool is_alive) { return _builder.consume(std::move(cr), t, is_alive); }
     stop_iteration consume(range_tombstone_change&& rtc) { return _builder.consume(std::move(rtc)); }
     stop_iteration consume_end_of_partition()  { return _builder.consume_end_of_partition(); }
+    void consume_partition_skip(position_in_partition pos) { _builder.consume_partition_skip(std::move(pos)); }
     result_type consume_end_of_stream() { return _builder.consume_end_of_stream(); }
 
     future<foreign_ptr<lw_shared_ptr<result_type>>> query(
@@ -922,7 +941,11 @@ public:
 
     foreign_ptr<lw_shared_ptr<result_type>> merge(std::vector<foreign_ptr<lw_shared_ptr<result_type>>> results) {
         if (results.empty()) {
-            return make_foreign(make_lw_shared<result_type>());
+            auto result = make_lw_shared<result_type>();
+            if (_send_read_frontier) {
+                result->set_frontier(query::read_frontier::end());
+            }
+            return make_foreign(std::move(result));
         }
         auto& first = results.front();
         for (auto it = results.begin() + 1; it != results.end(); ++it) {
@@ -932,7 +955,14 @@ public:
     }
 
     static void maybe_set_last_position(result_type& r, std::optional<full_position> full_position) { }
-    static uint32_t get_partition_count(result_type& r) { return r.partitions().size(); }
+    static void set_frontier(const schema& s, result_type& r, const compact_for_query_state& state) {
+        r.set_frontier(state.frontier());
+    }
+    // Counts only the partitions with live rows, like the partition limit
+    // of the compactor. A partition with only tombstones does not count.
+    static uint32_t get_partition_count(result_type& r) {
+        return std::ranges::count_if(r.partitions(), [] (const partition& p) { return p.row_count() > 0; });
+    }
     static uint64_t get_row_count(result_type& r) { return r.row_count(); }
 };
 
@@ -944,13 +974,15 @@ private:
     std::unique_ptr<query::result::builder> _res_builder;
     query_result_builder _builder;
     query::result_options _opts;
+    bool _send_read_frontier;
 
 public:
     data_query_result_builder(const schema& s, const query::partition_slice& slice, query::result_options opts,
-            query::result_memory_accounter&& accounter, uint64_t tombstone_limit)
+            query::result_memory_accounter&& accounter, uint64_t tombstone_limit, const partition_key* start_partition)
         : _res_builder(std::make_unique<query::result::builder>(slice, opts, std::move(accounter), tombstone_limit))
-        , _builder(s, *_res_builder)
+        , _builder(s, *_res_builder, start_partition)
         , _opts(opts)
+        , _send_read_frontier(slice.options.contains<query::partition_slice::option::send_read_frontier>())
     { }
 
     void consume_new_partition(const dht::decorated_key& dk) { _builder.consume_new_partition(dk); }
@@ -979,7 +1011,11 @@ public:
 
     foreign_ptr<lw_shared_ptr<result_type>> merge(std::vector<foreign_ptr<lw_shared_ptr<result_type>>> results) {
         if (results.empty()) {
-            return make_foreign(make_lw_shared<result_type>());
+            auto result = make_lw_shared<result_type>();
+            if (_send_read_frontier) {
+                result->set_frontier(query::read_frontier::end());
+            }
+            return make_foreign(std::move(result));
         }
         query::result_merger merger(query::max_rows, query::max_partitions);
         merger.reserve(results.size());
@@ -991,6 +1027,9 @@ public:
 
     static void maybe_set_last_position(result_type& r, std::optional<full_position> full_position) {
         r.set_last_position(std::move(full_position));
+    }
+    static void set_frontier(const schema& s, result_type& r, const compact_for_query_state& state) {
+        r.set_frontier(state.frontier());
     }
     static uint32_t get_partition_count(result_type& r) {
         r.ensure_counts();
@@ -1027,8 +1066,9 @@ future<std::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
         tracing::trace_state_ptr trace_state,
         db::timeout_clock::time_point timeout) {
     return do_query_on_all_shards<data_query_result_builder>(db, query_schema, cmd, ranges, std::move(trace_state), timeout, true,
-            [query_schema, &cmd, opts] (query::result_memory_accounter&& accounter) {
-        return data_query_result_builder(*query_schema, cmd.slice, opts, std::move(accounter), cmd.tombstone_limit);
+            [query_schema, &cmd, &ranges, opts] (query::result_memory_accounter&& accounter) {
+        return data_query_result_builder(*query_schema, cmd.slice, opts, std::move(accounter), cmd.tombstone_limit,
+                ranges.empty() ? nullptr : query_result_builder::start_partition_of(ranges.front()));
     });
 }
 

@@ -218,6 +218,13 @@ public:
         // timestamps and expiries to support WRITETIME(col[key])/TTL(col[key])
         // and WRITETIME(col.field)/TTL(col.field) selectors.
         send_collection_timestamps,
+        // When set, a reply tells how far the replica read: a data or digest
+        // reply holds a query::read_frontier instead of the last position, and
+        // a mutation reply holds one too. The wire carries the frontier's stop
+        // in the place of the last position, so the receiver must know that
+        // it asked, see query::result::reinterpret_position_as_frontier().
+        // Only a coordinator with the READ_FRONTIERS cluster feature sets it.
+        send_read_frontier,
     };
     using option_set = enum_set<super_enum<option,
         option::send_clustering_key,
@@ -234,7 +241,8 @@ public:
         option::always_return_static_content,
         option::range_scan_data_variant,
         option::allow_mutation_read_page_without_live_row,
-        option::send_collection_timestamps>>;
+        option::send_collection_timestamps,
+        option::send_read_frontier>>;
     clustering_row_ranges _row_ranges;
 public:
     column_id_vector static_columns; // TODO: consider using bitmap
@@ -302,6 +310,24 @@ public:
     friend std::ostream& operator<<(std::ostream& out, const partition_slice& ps);
     friend std::ostream& operator<<(std::ostream& out, const specific_ranges& ps);
 };
+
+// The number of live rows which a read takes from each partition. A DISTINCT
+// query takes one row from each partition, unless its slice sets a
+// per-partition row limit and asks for a frontier. The limit then applies
+// instead. CQL rejects PER PARTITION LIMIT with DISTINCT, so the slice of a
+// DISTINCT statement sets none. A coordinator can set one to ask for more
+// rows of a partition, see frontier_reconciliation.
+//
+// A coordinator older than READ_FRONTIERS also sets a per-partition limit on
+// a DISTINCT slice, the page size of a filtering query, and expects one row
+// of each partition. It never asks for a frontier.
+inline uint64_t effective_partition_row_limit(const partition_slice& slice) {
+    if (slice.options.contains<partition_slice::option::distinct>()
+            && (slice.partition_row_limit() == partition_max_rows || !slice.options.contains<partition_slice::option::send_read_frontier>())) {
+        return 1;
+    }
+    return slice.partition_row_limit();
+}
 
 // See docs/dev/reverse-reads.md
 // In the following functions, `schema` may be reversed or not (both work).

@@ -215,6 +215,13 @@ public:
     // Gates repairing each tablet after a tablet-aware restore: the restore_repair transition stage and
     // the restore_repair column of system.topology_requests, which nodes without this feature cannot parse.
     gms::feature tablet_restore_repair { *this, "TABLET_RESTORE_REPAIR"sv };
+    // Gates what the coordinator relies on in the replies of replicas:
+    // - the frontier of each reply, query::read_frontier, which states how far
+    //   the replica read. Older replicas do not send it;
+    // - query::digest_algorithm::xxHash_v2. Digests are
+    //   only comparable between replicas which use the same algorithm, so the
+    //   whole cluster must support it.
+    gms::feature read_frontiers { *this, "READ_FRONTIERS"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

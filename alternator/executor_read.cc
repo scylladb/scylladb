@@ -602,16 +602,35 @@ static rjson::value encode_paging_state(const schema& schema, const service::pag
             ++cdef_it;
         }
     }
-    // To avoid possible conflicts (and thus having to reserve these names) we
-    // avoid adding the weight and region fields of the position to the paging
-    // state. Alternator will never need these as it doesn't have range
-    // tombstones (the only thing that can generate a position other than at(row)).
-    // We conditionally include these fields when reading CQL tables through alternator.
-    if (!is_alternator_keyspace(schema.ks_name()) && (!pos.has_key() || pos.get_bound_weight() != bound_weight::equal)) {
+    // To avoid possible conflicts (and thus having to reserve these names), we
+    // add the weight and region fields of the position to the paging state of
+    // an Alternator table only if the position has no clustering key. A page
+    // can end at the end of a partition (see query::read_frontier), or after
+    // a partition which holds only a partition tombstone, which a CQL DELETE
+    // can write. Without these fields, such a position would have no sort
+    // key, and pos_from_json() would reject it. Other positions of an
+    // Alternator table are rows, or right after rows, and the next page
+    // starts after the row's key either way. A table without a sort key does
+    // not decode the position at all.
+    // We conditionally include these fields when reading CQL tables through
+    // alternator, also for positions after a row or at a range tombstone.
+    const bool is_alternator_table = is_alternator_keyspace(schema.ks_name());
+    if (is_alternator_table ? (schema.clustering_key_size() > 0 && !pos.has_key())
+            : (!pos.has_key() || pos.get_bound_weight() != bound_weight::equal)) {
         rjson::add_with_string_name(last_evaluated_key, scylla_paging_region, rjson::empty_object());
         rjson::add(last_evaluated_key[scylla_paging_region.data()], "S", rjson::from_string(fmt::to_string(pos.region())));
         rjson::add_with_string_name(last_evaluated_key, scylla_paging_weight, rjson::empty_object());
         rjson::add(last_evaluated_key[scylla_paging_weight.data()], "N", static_cast<int>(pos.get_bound_weight()));
+    }
+    // The page stopped inside a partition, before deciding whether the
+    // partition yields a static-only row. The next page must still return
+    // that row. Alternator issues no DISTINCT query, which is the other case
+    // of this flag, and its own tables have no static columns.
+    // The flag is an N rather than a BOOL, because a client may expect only
+    // the types of key attributes (S, N or B) in LastEvaluatedKey.
+    if (!is_alternator_keyspace(schema.ks_name()) && paging_state.get_partition_row_pending()) {
+        rjson::add_with_string_name(last_evaluated_key, scylla_paging_static_row_pending, rjson::empty_object());
+        rjson::add(last_evaluated_key[scylla_paging_static_row_pending.data()], "N", rjson::from_string("1"));
     }
     return last_evaluated_key;
 }
@@ -661,7 +680,9 @@ static future<executor::request_return_type> do_query(service::storage_proxy& pr
         if (table_schema->clustering_key_size() > 0) {
             pos = pos_from_json(*exclusive_start_key, table_schema);
         }
-        old_paging_state = make_lw_shared<service::pager::paging_state>(pk, pos, query::max_partitions, query_id::create_null_id(), service::pager::paging_state::replicas_per_token_range{}, std::nullopt, 0, std::nullopt);
+        const bool static_row_pending = static_row_pending_from_json(*exclusive_start_key, *table_schema);
+        old_paging_state = make_lw_shared<service::pager::paging_state>(pk, pos, query::max_partitions, query_id::create_null_id(), service::pager::paging_state::replicas_per_token_range{}, std::nullopt, 0, std::nullopt,
+                static_row_pending);
     }
 
     co_await verify_permission(enforce_authorization, warn_authorization, client_state, table_schema, auth::permission::SELECT, stats);

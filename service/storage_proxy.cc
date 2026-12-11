@@ -25,6 +25,7 @@
 #include "db/consistency_level.hh"
 #include "db/commitlog/commitlog.hh"
 #include "storage_proxy.hh"
+#include "service/read_page_resolution.hh"
 #include "service/topology_state_machine.hh"
 #include "db/view/view_building_state.hh"
 #include "unimplemented.hh"
@@ -426,9 +427,15 @@ public:
             locator::host_id addr, storage_proxy::clock_type::time_point timeout, abort_source& as, tracing::trace_state_ptr tr_state,
             const query::read_command& cmd, const dht::partition_range& pr,
             fencing_token fence) {
+        // The caller can free `cmd` before the reply arrives, for example when
+        // another request of the same round fails.
+        const bool asked_for_frontier = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
         auto&& [result, hit_rate, opt_exception] = co_await ser::storage_proxy_rpc_verbs::send_read_mutation_data(&_ms, addr, timeout, as, cmd, pr, fence);
         if (opt_exception.has_value() && *opt_exception) {
             co_await coroutine::return_exception_ptr((*opt_exception).into_exception_ptr());
+        }
+        if (asked_for_frontier) {
+            result.reinterpret_position_as_frontier();
         }
 
         co_return rpc::tuple{make_foreign(::make_lw_shared<reconcilable_result>(std::move(result))), hit_rate.value_or(cache_temperature::invalid())};
@@ -440,10 +447,15 @@ public:
             const query::read_command& cmd, const dht::partition_range& pr,
             query::digest_algorithm digest_algo, db::per_partition_rate_limit::info rate_limit_info,
             fencing_token fence) {
+        // See send_read_mutation_data().
+        const bool asked_for_frontier = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
         auto&& [result, hit_rate, opt_exception] =
             co_await ser::storage_proxy_rpc_verbs::send_read_data(&_ms, addr, timeout, as, cmd, pr, digest_algo, rate_limit_info, fence);
         if (opt_exception.has_value() && *opt_exception) {
             co_await coroutine::return_exception_ptr((*opt_exception).into_exception_ptr());
+        }
+        if (asked_for_frontier) {
+            result.reinterpret_position_as_frontier();
         }
 
         co_return rpc::tuple{make_foreign(::make_lw_shared<query::result>(std::move(result))), hit_rate.value_or(cache_temperature::invalid())};
@@ -1359,7 +1371,27 @@ using namespace exceptions;
 
 static inline
 query::digest_algorithm digest_algorithm(service::storage_proxy& proxy) {
-    return query::digest_algorithm::xxHash;
+    return proxy.features().read_frontiers ? query::digest_algorithm::xxHash_v2 : query::digest_algorithm::xxHash;
+}
+
+// The digest algorithm of a read which asks for frontiers, or does not. Both
+// come with the READ_FRONTIERS cluster feature, so a read decides both at
+// once, see storage_proxy::do_query().
+static inline
+query::digest_algorithm digest_algorithm(bool read_frontiers) {
+    return read_frontiers ? query::digest_algorithm::xxHash_v2 : query::digest_algorithm::xxHash;
+}
+
+// Fails a replica's read whose command asks for a frontier and whose reply
+// has none. The wire does not tell a missing frontier from one which reached
+// the end of the ranges, see query::result::reinterpret_position_as_frontier().
+// So the coordinator would take such a reply for a complete read.
+template <typename Result>
+static inline
+void check_reply_has_frontier(const query::read_command& cmd, const Result& reply) {
+    if (cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>() && !reply.has_frontier()) [[unlikely]] {
+        on_internal_error(slogger, "A reply to a read which asks for a frontier has none");
+    }
 }
 
 static inline
@@ -2446,10 +2478,8 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
         size_t errors = 0;
         sstring errors_message;
         exceptions::replica_failure_map failed_replicas;
-        // Whether the value of the requested key received from participating replicas match.
-        bool digests_match = true;
-        // Digest corresponding to the value of the requested key received from participating replicas.
-        std::optional<query::result_digest> digest;
+        // The values of the requested key which the participating replicas returned.
+        prepare_reply_collector values;
         // the promise can be set before all replies are received at which point
         // the optional will be disengaged so further replies are ignored
         std::optional<promise<paxos::prepare_summary>> p = promise<paxos::prepare_summary>();
@@ -2475,7 +2505,10 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
                 // To generate less network traffic, only the closest replica (first one in the list of participants)
                 // sends query result content while other replicas send digests needed to check consistency.
                 bool only_digest = peer != _live_endpoints[0];
-                auto da = digest_algorithm(*_proxy);
+                // A command which asks for frontiers comes with the new digest,
+                // see prepare_serial_read().
+                auto da = _cmd->slice.options.contains<query::partition_slice::option::send_read_frontier>()
+                        ? digest_algorithm(true) : digest_algorithm(*_proxy);
                 const auto& topo = get_effective_replication_map()->get_topology();
                 if (topo.is_me(peer)) {
                     tracing::trace(tr_state, "prepare_ballot: prepare {} locally", ballot);
@@ -2559,35 +2592,19 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
                     }
 
                     // Check if the query result attached to the promise matches query results received from other participants.
-                    if (request_tracker.digests_match) {
-                        if (response.data_or_digest) {
-                            foreign_ptr<lw_shared_ptr<query::result>> data;
-                            if (std::holds_alternative<foreign_ptr<lw_shared_ptr<query::result>>>(*response.data_or_digest)) {
-                                data = std::move(std::get<foreign_ptr<lw_shared_ptr<query::result>>>(*response.data_or_digest));
-                            }
-                            auto& digest = data ? data->digest() : std::get<query::result_digest>(*response.data_or_digest);
-                            if (request_tracker.digest) {
-                                if (*request_tracker.digest != digest) {
-                                    request_tracker.digests_match = false;
-                                }
-                            } else {
-                                request_tracker.digest = digest;
-                            }
-                            if (request_tracker.digests_match && !summary.data && data) {
-                                summary.data = std::move(data);
-                            }
-                        } else {
-                            request_tracker.digests_match = false;
-                        }
-                        if (!request_tracker.digests_match) {
-                            request_tracker.digest.reset();
-                            summary.data.reset();
-                        }
-                    }
+                    request_tracker.values.add(*_schema, std::move(response.data_or_digest), std::move(response.frontier));
 
                     if (summary.committed_ballots_by_replica.size() == _required_participants) { // got all replies
                         tracing::trace(tr_state, "prepare_ballot: got enough replies to proceed");
                         paxos::paxos_state::logger.trace("CAS[{}] prepare_ballot: got enough replies to proceed", _id);
+                        // take_values() can throw, for example when it trims
+                        // the data. The promise must still be set.
+                        try {
+                            summary.data = request_tracker.values.take_values(*_schema, *_cmd);
+                        } catch (...) {
+                            request_tracker.set_exception(std::current_exception());
+                            return;
+                        }
                         request_tracker.set_value(std::move(summary));
                     }
                 } else {
@@ -5086,103 +5103,51 @@ public:
     }
 };
 
-struct digest_read_result {
-    foreign_ptr<lw_shared_ptr<query::result>> result;
-    bool digests_match;
-};
-
 class digest_read_resolver : public abstract_read_resolver {
-    struct digest_and_last_pos {
-        query::result_digest digest;
-        std::optional<full_position> last_pos;
-
-        digest_and_last_pos(query::result_digest digest, std::optional<full_position> last_pos)
-            : digest(std::move(digest)), last_pos(std::move(last_pos))
-        { }
-    };
 private:
-    size_t _block_for;
-    size_t _cl_responses = 0;
-    promise<result<digest_read_result>> _cl_promise; // cl is reached
-    bool _cl_reported = false;
-    foreign_ptr<lw_shared_ptr<query::result>> _data_result;
-    utils::small_vector<digest_and_last_pos, 3> _digest_results;
-    api::timestamp_type _last_modified = api::missing_timestamp;
+    foreground_reply_collector _replies;
     size_t _target_count_for_cl; // number of targets that count towards CL
     exceptions::replica_failure_map _failed_replicas; // replicas counted in _failed
     noncopyable_function<void()> _on_disconnect;
 
     void on_timeout() override {
-        fail_request(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _cl_responses, _block_for, _data_result));
+        fail_request(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _replies.cl_responses(), _replies.block_for(), _replies.has_data()));
     }
     void on_failure(exceptions::coordinator_exception_container&& ex) override {
-        if (!_cl_reported) {
-            _cl_promise.set_value(std::move(ex));
-        }
-        // we will not need them any more
-        _data_result = foreign_ptr<lw_shared_ptr<query::result>>();
-        _digest_results.clear();
+        _replies.fail(std::move(ex));
         _on_disconnect = {};
     }
 public:
     digest_read_resolver(schema_ptr schema, db::consistency_level cl, size_t block_for, size_t target_count_for_cl, storage_proxy::clock_type::time_point timeout)
         : abstract_read_resolver(std::move(schema), cl, 0, timeout)
-        , _block_for(block_for)
+        , _replies(_schema, block_for)
         , _target_count_for_cl(target_count_for_cl)
     {}
     virtual size_t response_count() const override {
-        return _digest_results.size();
+        return _replies.response_count();
     }
     void add_data(foreign_ptr<lw_shared_ptr<query::result>> result) {
         if (!_stopped) {
-            // if only one target was queried digest_check() will be skipped so we can also skip digest calculation
-            _digest_results.emplace_back(_targets_count == 1 ? query::result_digest() : *result->digest(), result->last_position());
-            _last_modified = std::max(_last_modified, result->last_modified());
-            if (!_data_result) {
-                _data_result = std::move(result);
-            }
+            _replies.add_data(std::move(result));
             got_response();
         }
     }
-    void add_digest(query::result_digest digest, api::timestamp_type last_modified, std::optional<full_position> last_pos) {
+    void add_digest(query::result_digest digest, api::timestamp_type last_modified, std::optional<full_position> last_pos,
+            std::optional<query::read_frontier> frontier) {
         if (!_stopped) {
-            _digest_results.emplace_back(std::move(digest), std::move(last_pos));
-            _last_modified = std::max(_last_modified, last_modified);
+            _replies.add_digest(std::move(digest), last_modified, std::move(last_pos), std::move(frontier));
             got_response();
         }
     }
-    bool digests_match() const {
-        SCYLLA_ASSERT(response_count());
-        if (response_count() == 1) {
-            return true;
-        }
-        auto it = std::ranges::begin(_digest_results);
-        const auto& first_digest = it->digest;
-        return std::ranges::all_of(std::ranges::subrange(++it, std::ranges::end(_digest_results)),
-                                   [&first_digest] (const digest_and_last_pos& digest) {
-                                       return digest.digest == first_digest;
-                                   });
-    }
-    const std::optional<full_position>& min_position() const {
-        return std::min_element(_digest_results.begin(), _digest_results.end(), [this] (const digest_and_last_pos& a, const digest_and_last_pos& b) {
-            // last_pos can be disengaged when there are not results whatsoever
-            if (!a.last_pos || !b.last_pos) {
-                return bool(a.last_pos) < bool(b.last_pos);
-            }
-            return full_position::cmp(*_schema, *a.last_pos, *b.last_pos) < 0;
-        })->last_pos;
+    const foreground_reply_collector& replies() const {
+        return _replies;
     }
 private:
     void got_response() {
-        if (!_cl_reported) {
-            _cl_responses++;
-            if (_cl_responses >= _block_for && _data_result) {
-                _cl_reported = true;
-                _cl_promise.set_value(digest_read_result{std::move(_data_result), digests_match()});
-                // The remaining responses are not needed.
-                _on_disconnect = {};
-                cancel_requests();
-            }
+        if (_replies.cl_reported()) {
+            // The remaining responses are not needed.
+            _on_disconnect = {};
+            cancel_requests();
         }
     }
     void on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) override {
@@ -5191,24 +5156,25 @@ private:
         if (kind == error_kind::DISCONNECT && _on_disconnect) {
             _on_disconnect();
         }
-        if (kind == error_kind::DISCONNECT && _block_for == _target_count_for_cl) {
+        if (kind == error_kind::DISCONNECT && _replies.block_for() == _target_count_for_cl) {
             // if the error is because of a connection disconnect and there are
             // no extra targets in _targets to speculate with, wait for timeout
             // in hope that the client will issue a retry.
             // FIXME: resolver should have access to all replicas and try
             // another one in this case.
-            fail_request(read_failure_exception_with_timeout(_schema->ks_name(), _schema->cf_name(), _cl, _cl_responses, _failed, _block_for, _data_result, _timeout.get_timeout(),
-                    std::move(_failed_replicas)));
+            fail_request(read_failure_exception_with_timeout(_schema->ks_name(), _schema->cf_name(), _cl, _replies.cl_responses(), _failed, _replies.block_for(),
+                    _replies.has_data(), _timeout.get_timeout(), std::move(_failed_replicas)));
             return;
         }
-        if (_block_for + _failed > _target_count_for_cl) {
+        if (_replies.block_for() + _failed > _target_count_for_cl) {
             switch (kind) {
             case error_kind::RATE_LIMIT:
                 fail_request(exceptions::rate_limit_exception(_schema->ks_name(), _schema->cf_name(), db::operation_type::read, false));
                 break;
             case error_kind::DISCONNECT:
             case error_kind::FAILURE:
-                fail_request(read_failure_exception(_schema->ks_name(), _schema->cf_name(), _cl, _cl_responses, _failed, _block_for, _data_result, std::move(_failed_replicas)));
+                fail_request(read_failure_exception(_schema->ks_name(), _schema->cf_name(), _cl, _replies.cl_responses(), _failed, _replies.block_for(),
+                        _replies.has_data(), std::move(_failed_replicas)));
                 break;
             }
         }
@@ -5216,98 +5182,24 @@ private:
 
 public:
     bool cl_reported() const noexcept {
-        return _cl_reported;
+        return _replies.cl_reported();
     }
     future<result<digest_read_result>> has_cl() {
-        return _cl_promise.get_future();
+        return _replies.has_cl();
     }
     void set_on_disconnect(noncopyable_function<void()> cb) {
         _on_disconnect = std::move(cb);
     }
     bool has_data() {
-        return _data_result;
+        return _replies.has_data();
     }
     void add_wait_targets(size_t targets_count) {
-        _targets_count += targets_count;
-    }
-    api::timestamp_type last_modified() const {
-        return _last_modified;
+        _replies.add_wait_targets(targets_count);
     }
 };
 
 class data_read_resolver : public abstract_read_resolver {
-    struct reply {
-        locator::host_id from;
-        foreign_ptr<lw_shared_ptr<reconcilable_result>> result;
-        bool reached_end = false;
-        reply(locator::host_id from_, foreign_ptr<lw_shared_ptr<reconcilable_result>> result_) : from(std::move(from_)), result(std::move(result_)) {}
-    };
-    struct version {
-        locator::host_id from;
-        std::optional<partition> par;
-        bool reached_end;
-        bool reached_partition_end;
-        version(locator::host_id from_, std::optional<partition> par_, bool reached_end, bool reached_partition_end)
-                : from(std::move(from_)), par(std::move(par_)), reached_end(reached_end), reached_partition_end(reached_partition_end) {}
-    };
-    struct mutation_and_live_row_count {
-        mutation mut;
-        uint64_t live_row_count;
-    };
-
-    // For reversed queries, the resolver works with the reversed (query)
-    // schema and with mutations in native reversed format, so rows are always
-    // ordered in query order. All comparisons and "last row" lookups below
-    // can therefore use the forward logic, regardless of the query direction.
-    struct primary_key {
-        dht::decorated_key partition;
-        std::optional<clustering_key> clustering;
-
-        class less_compare_clustering {
-            clustering_key::less_compare _ck_cmp;
-        public:
-            explicit less_compare_clustering(const schema& s)
-                : _ck_cmp(s) { }
-
-            bool operator()(const primary_key& a, const primary_key& b) const {
-                if (!b.clustering) {
-                    return false;
-                }
-                if (!a.clustering) {
-                    return true;
-                }
-                return _ck_cmp(*a.clustering, *b.clustering);
-            }
-        };
-
-        class less_compare {
-            const schema& _schema;
-            less_compare_clustering _ck_cmp;
-        public:
-            explicit less_compare(const schema& s)
-                : _schema(s), _ck_cmp(s) { }
-
-            bool operator()(const primary_key& a, const primary_key& b) const {
-                auto pk_result = a.partition.tri_compare(_schema, b.partition);
-                if (pk_result != 0) {
-                    return pk_result < 0;
-                }
-                return _ck_cmp(a, b);
-            }
-        };
-    };
-
-    uint64_t _total_live_count = 0;
-    uint64_t _max_live_count = 0;
-    uint32_t _short_read_diff = 0;
-    uint64_t _max_per_partition_live_count = 0;
-    uint32_t _partition_count = 0;
-    uint32_t _live_partition_count = 0;
-    bool _increase_per_partition_limit = false;
-    bool _all_reached_end = true;
-    query::short_read _is_short_read;
-    std::vector<reply> _data_results;
-    mutations_per_partition_key_map _diffs;
+    std::vector<mutation_page_reply> _data_results;
     promise<result<>> _done_promise; // all targets responded
 private:
     void on_timeout() override {
@@ -5322,194 +5214,8 @@ private:
     virtual size_t response_count() const override {
         return _data_results.size();
     }
-
-    void register_live_count(const std::vector<version>& replica_versions, uint64_t reconciled_live_rows, uint64_t limit) {
-        bool any_not_at_end = std::ranges::any_of(replica_versions, [] (const version& v) {
-            return !v.reached_partition_end;
-        });
-        if (any_not_at_end && reconciled_live_rows < limit && limit - reconciled_live_rows > _short_read_diff) {
-            _short_read_diff = limit - reconciled_live_rows;
-            _max_per_partition_live_count = reconciled_live_rows;
-        }
-    }
-    void find_short_partitions(const std::vector<mutation_and_live_row_count>& rp, const utils::chunked_vector<std::vector<version>>& versions,
-                               uint64_t per_partition_limit, uint64_t row_limit, uint32_t partition_limit) {
-        // Go through the partitions that weren't limited by the total row limit
-        // and check whether we got enough rows to satisfy per-partition row
-        // limit.
-        auto partitions_left = partition_limit;
-        auto rows_left = row_limit;
-        auto pv = versions.rbegin();
-        for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
-            if (row_count < rows_left && partitions_left) {
-                rows_left -= row_count;
-                partitions_left -= !!row_count;
-                register_live_count(*pv, row_count, per_partition_limit);
-            } else {
-                break;
-            }
-            ++pv;
-        }
-    }
-
-    static primary_key get_last_row(const schema& s, const partition& p) {
-        return {p.mut().decorated_key(s), p.mut().partition().last_row_key()};
-    }
-
-    // Returns the highest row sent by the specified replica, according to the (query) schema.
-    // versions is a table where rows are partitions in descending order and the columns identify the partition
-    // sent by a particular replica.
-    static primary_key get_last_row(const schema& s, const utils::chunked_vector<std::vector<version>>& versions, uint32_t replica) {
-        const partition* last_partition = nullptr;
-        // Versions are in the reversed order.
-        for (auto&& pv : versions) {
-            const std::optional<partition>& p = pv[replica].par;
-            if (p) {
-                last_partition = &p.value();
-                break;
-            }
-        }
-        SCYLLA_ASSERT(last_partition);
-        return get_last_row(s, *last_partition);
-    }
-
-    static primary_key get_last_reconciled_row(const schema& s, const mutation_and_live_row_count& m_a_rc, const query::read_command& cmd, uint64_t limit) {
-        const auto& m = m_a_rc.mut;
-        auto mp = mutation_partition(s, m.partition());
-        auto&& ranges = cmd.slice.row_ranges(s, m.key());
-        bool always_return_static_content = cmd.slice.options.contains<query::partition_slice::option::always_return_static_content>();
-        mp.compact_for_query(s, m.decorated_key(), cmd.timestamp, ranges, always_return_static_content, limit);
-        return primary_key{m.decorated_key(), get_last_reconciled_row(s, mp)};
-    }
-
-    static primary_key get_last_reconciled_row(const schema& s, const mutation_and_live_row_count& m_a_rc) {
-        const auto& m = m_a_rc.mut;
-        return primary_key{m.decorated_key(), get_last_reconciled_row(s, m.partition())};
-    }
-
-    static std::optional<clustering_key> get_last_reconciled_row(const schema& s, const mutation_partition& mp) {
-        std::optional<clustering_key> ck;
-        if (!mp.clustered_rows().empty()) {
-            ck = mp.clustered_rows().rbegin()->key();
-        }
-        return ck;
-    }
-
-    static bool got_incomplete_information_in_partition(const schema& s, const primary_key& last_reconciled_row, const std::vector<version>& versions) {
-        primary_key::less_compare_clustering ck_cmp(s);
-        for (auto&& v : versions) {
-            if (!v.par || v.reached_partition_end) {
-                continue;
-            }
-            auto replica_last_row = get_last_row(s, *v.par);
-            if (ck_cmp(replica_last_row, last_reconciled_row)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool got_incomplete_information_across_partitions(const schema& s, const query::read_command& cmd,
-                                                      const primary_key& last_reconciled_row, std::vector<mutation_and_live_row_count>& rp,
-                                                      const utils::chunked_vector<std::vector<version>>& versions) {
-        bool short_reads_allowed = cmd.slice.options.contains<query::partition_slice::option::allow_short_read>();
-        bool always_return_static_content = cmd.slice.options.contains<query::partition_slice::option::always_return_static_content>();
-        primary_key::less_compare cmp(s);
-        std::optional<primary_key> shortest_read;
-        auto num_replicas = versions[0].size();
-        for (uint32_t i = 0; i < num_replicas; ++i) {
-            if (versions.front()[i].reached_end) {
-                continue;
-            }
-            auto replica_last_row = get_last_row(s, versions, i);
-            if (cmp(replica_last_row, last_reconciled_row)) {
-                if (short_reads_allowed) {
-                    if (!shortest_read || cmp(replica_last_row, *shortest_read)) {
-                        shortest_read = std::move(replica_last_row);
-                    }
-                } else {
-                    return true;
-                }
-            }
-        }
-
-        // Short reads are allowed, trim the reconciled result.
-        if (shortest_read) {
-            _is_short_read = query::short_read::yes;
-
-            // Prepare to remove all partitions past shortest_read
-            auto it = rp.begin();
-            for (; it != rp.end() && shortest_read->partition.less_compare(s, it->mut.decorated_key()); ++it) { }
-
-            // Remove all clustering rows past shortest_read
-            if (it != rp.end() && it->mut.decorated_key().equal(s, shortest_read->partition)) {
-                if (!shortest_read->clustering) {
-                    ++it;
-                } else {
-                    std::vector<query::clustering_range> ranges;
-                    ranges.emplace_back(query::clustering_range::make_ending_with(std::move(*shortest_read->clustering)));
-                    it->live_row_count = it->mut.partition().compact_for_query(s, it->mut.decorated_key(), cmd.timestamp, ranges, always_return_static_content,
-                            query::partition_max_rows);
-                }
-            }
-
-            // Actually remove all partitions past shortest_read
-            rp.erase(rp.begin(), it);
-
-            // Update total live count and live partition count
-            _live_partition_count = 0;
-            _total_live_count = std::ranges::fold_left(rp, uint64_t(0), [this] (uint64_t lc, const mutation_and_live_row_count& m_a_rc) {
-                _live_partition_count += !!m_a_rc.live_row_count;
-                return lc + m_a_rc.live_row_count;
-            });
-        }
-
-        return false;
-    }
-
-    bool got_incomplete_information(const schema& s, const query::read_command& cmd, uint64_t original_row_limit, uint64_t original_per_partition_limit,
-                            uint64_t original_partition_limit, std::vector<mutation_and_live_row_count>& rp, const utils::chunked_vector<std::vector<version>>& versions) {
-        // We need to check whether the reconciled result contains all information from all available
-        // replicas. It is possible that some of the nodes have returned less rows (because the limit
-        // was set and they had some tombstones missing) than the others. In such cases we cannot just
-        // merge all results and return that to the client as the replicas that returned less row
-        // may have newer data for the rows they did not send than any other node in the cluster.
-        //
-        // This function is responsible for detecting whether such problem may happen. We get partition
-        // and clustering keys of the last row that is going to be returned to the client and check if
-        // it is in range of rows returned by each replicas that returned as many rows as they were
-        // asked for (if a replica returned less rows it means it returned everything it has).
-        auto rows_left = original_row_limit;
-        auto partitions_left = original_partition_limit;
-        auto pv = versions.rbegin();
-        for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
-            if (row_count < rows_left && partitions_left > !!row_count) {
-                rows_left -= row_count;
-                partitions_left -= !!row_count;
-                if (original_per_partition_limit < query:: max_rows_if_set) {
-                    auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, original_per_partition_limit);
-                    if (got_incomplete_information_in_partition(s, last_row, *pv)) {
-                        _increase_per_partition_limit = true;
-                        return true;
-                    }
-                }
-            } else {
-                auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, rows_left);
-                return got_incomplete_information_across_partitions(s, cmd, last_row, rp, versions);
-            }
-            ++pv;
-        }
-        if (rp.empty()) {
-            return false;
-        }
-        auto&& last_row = get_last_reconciled_row(s, *rp.begin());
-        return got_incomplete_information_across_partitions(s, cmd, last_row, rp, versions);
-    }
 public:
-    data_read_resolver(schema_ptr schema, db::consistency_level cl, size_t targets_count, storage_proxy::clock_type::time_point timeout) : abstract_read_resolver(std::move(schema), cl, targets_count, timeout),
-    _diffs(10, partition_key::hashing(*_schema), partition_key::equality(*_schema)) {
+    data_read_resolver(schema_ptr schema, db::consistency_level cl, size_t targets_count, storage_proxy::clock_type::time_point timeout) : abstract_read_resolver(std::move(schema), cl, targets_count, timeout) {
         _data_results.reserve(targets_count);
     }
     future<result<>> done() {
@@ -5517,8 +5223,7 @@ public:
     }
     void add_mutate_data(locator::host_id from, foreign_ptr<lw_shared_ptr<reconcilable_result>> result) {
         if (!_stopped) {
-            _max_live_count = std::max(result->row_count(), _max_live_count);
-            _data_results.emplace_back(std::move(from), std::move(result));
+            _data_results.push_back(mutation_page_reply{std::move(from), std::move(result)});
             if (_data_results.size() == _targets_count) {
                 _timeout.cancel();
                 _done_promise.set_value(bo::success());
@@ -5540,232 +5245,9 @@ public:
             break;
         }
     }
-    uint32_t max_live_count() const {
-        return _max_live_count;
-    }
-    bool any_partition_short_read() const {
-        return _short_read_diff > 0;
-    }
-    bool increase_per_partition_limit() const {
-        return _increase_per_partition_limit;
-    }
-    uint32_t max_per_partition_live_count() const {
-        return _max_per_partition_live_count;
-    }
-    uint32_t partition_count() const {
-        return _partition_count;
-    }
-    uint32_t live_partition_count() const {
-        return _live_partition_count;
-    }
-    bool all_reached_end() const {
-        return _all_reached_end;
-    }
-    future<std::optional<reconcilable_result>> resolve(const query::read_command& cmd, uint64_t original_row_limit, uint64_t original_per_partition_limit,
-            uint32_t original_partition_limit) {
-        SCYLLA_ASSERT(_data_results.size());
-
-        if (_data_results.size() == 1) {
-            // if there is a result only from one node there is nothing to reconcile
-            // should happen only for range reads since single key reads will not
-            // try to reconcile for CL=ONE
-            auto& p = _data_results[0].result;
-            co_return reconcilable_result(p->row_count(), p->partitions(), p->is_short_read());
-        }
-
-        const auto& schema = *_schema;
-
-        // return true if lh > rh
-        auto cmp = [&schema](reply& lh, reply& rh) {
-            if (lh.result->partitions().size() == 0) {
-                return false; // reply with empty partition array goes to the end of the sorted array
-            } else if (rh.result->partitions().size() == 0) {
-                return true;
-            } else {
-                auto lhk = lh.result->partitions().back().mut().key();
-                auto rhk = rh.result->partitions().back().mut().key();
-                return lhk.ring_order_tri_compare(schema, rhk) > 0;
-            }
-        };
-
-        // this array will have an entry for each partition which will hold all available versions
-        // Use chunked_vector to avoid a single large contiguous reallocation: when partitions are
-        // small (e.g. Alternator items), a 1 MB page can carry thousands of partitions.  A plain
-        // std::vector would double its buffer on overflow, easily producing a >128 KB allocation
-        // (the seastar large-allocation warning threshold).  chunked_vector caps each individual
-        // allocation at 128 KB regardless of the total number of partitions or replica divergence.
-        utils::chunked_vector<std::vector<version>> versions;
-        versions.reserve(_data_results.front().result->partitions().size());
-
-        for (auto& r : _data_results) {
-            _is_short_read = _is_short_read || r.result->is_short_read();
-            r.reached_end = !r.result->is_short_read() && r.result->row_count() < cmd.get_row_limit()
-                            && (cmd.partition_limit == query::max_partitions
-                                || std::ranges::count_if(r.result->partitions(), [] (const partition& p) {
-                                    return p.row_count();
-                                }) < cmd.partition_limit);
-            _all_reached_end = _all_reached_end && r.reached_end;
-        }
-
-        do {
-            // after this sort reply with largest key is at the beginning
-            std::ranges::sort(_data_results, cmp);
-            if (_data_results.front().result->partitions().empty()) {
-                break; // if top of the heap is empty all others are empty too
-            }
-            const auto& max_key = _data_results.front().result->partitions().back().mut().key();
-            versions.emplace_back();
-            std::vector<version>& v = versions.back();
-            v.reserve(_targets_count);
-            for (reply& r : _data_results) {
-                auto pit = r.result->partitions().rbegin();
-                if (pit != r.result->partitions().rend() && pit->mut().key().legacy_equal(schema, max_key)) {
-                    bool reached_partition_end = pit->row_count() < cmd.slice.partition_row_limit();
-                    v.emplace_back(r.from, std::move(*pit), r.reached_end, reached_partition_end);
-                    r.result->partitions().pop_back();
-                } else {
-                    // put empty partition for destination without result
-                    v.emplace_back(r.from, std::optional<partition>(), r.reached_end, true);
-                }
-            }
-
-            std::ranges::sort(v, std::less<locator::host_id>(), std::mem_fn(&version::from));
-        } while(true);
-
-        std::vector<mutation_and_live_row_count> reconciled_partitions;
-        reconciled_partitions.reserve(versions.size());
-
-        // reconcile all versions
-        for (std::vector<version>& v : versions) {
-            auto it = std::ranges::find_if(v, [] (auto&& ver) {
-                    return bool(ver.par);
-            });
-            // The first version has nothing to be merged with, so it is unfrozen
-            // into the reconciled mutation directly instead of being applied to it.
-            auto m = co_await unfreeze_gently(it->par->mut(), _schema);
-            for (auto i = std::next(it); i != v.end(); ++i) {
-                if (i->par) {
-                    mutation_application_stats app_stats;
-                    co_await apply_gently(m.partition(), schema, i->par->mut().partition(), schema, app_stats);
-                }
-            }
-            auto live_row_count = m.live_row_count();
-            _total_live_count += live_row_count;
-            _live_partition_count += !!live_row_count;
-            reconciled_partitions.emplace_back(mutation_and_live_row_count{ std::move(m), live_row_count });
-            co_await coroutine::maybe_yield();
-        }
-        _partition_count = reconciled_partitions.size();
-
-        bool has_diff = false;
-
-        // A logstor write replaces the replica's whole partition record, so the repair of a
-        // logstor table sends whole partitions instead of cell-level diffs.
-        const bool whole_partition_repair = schema.logstor_enabled();
-
-        // Per replica, whether it reported a partition higher than the one being processed.
-        // Partitions come in descending key order, so this is set as the loop descends, once
-        // the replica reports its first (= highest) partition. Indexed like the version
-        // vectors, which hold one entry per target in the same order for every partition.
-        utils::small_vector<bool, 3> reported_higher_partition;
-        if (whole_partition_repair && !versions.empty()) {
-            reported_higher_partition.resize(versions.front().size());
-        }
-
-        // Сalculate differences: iterate over the versions from all the nodes and calculate the difference with the reconciled result.
-        for (auto z : std::views::zip(versions, reconciled_partitions)) {
-            const mutation& m = std::get<1>(z).mut;
-            size_t replica = 0;
-            for (const version& v : std::get<0>(z)) {
-                const auto replica_index = replica++;
-                auto diff = v.par
-                          ? m.partition().difference(schema, (co_await unfreeze_gently(v.par->mut(), _schema)).partition())
-                          : mutation_partition(schema, m.partition());
-                std::optional<mutation> mdiff;
-                if (!diff.empty()) {
-                    has_diff = true;
-                    if (whole_partition_repair) {
-                        // The replica's result covers this partition when the replica returned
-                        // everything it has for the range, or when it reported a higher
-                        // partition - a result is truncated at its high end, never in the
-                        // middle. Only then does a missing version mean a missing record.
-                        const bool covered_by_result = v.reached_end || reported_higher_partition[replica_index];
-
-                        // Send the full reconciled partition. It replaces the stored record
-                        // on every divergent replica, converging them on the reconciled value.
-                        //
-                        // Not, however, to a replica whose result stops before this partition:
-                        // it can hold a version this reconciliation never saw, and replacing
-                        // its record would drop the cells only it has. Such a partition is
-                        // always outside the reconciled result the client gets, which
-                        // got_incomplete_information() keeps within what every replica
-                        // reported, so skipping it does not weaken the read.
-                        if (v.par || covered_by_result) {
-                            mdiff = m;
-                        }
-                    } else {
-                        mdiff = mutation(_schema, m.decorated_key(), std::move(diff));
-                    }
-                }
-                // The next partitions are lower than this one, so from now on this replica
-                // has reported a higher partition.
-                if (whole_partition_repair && v.par) {
-                    reported_higher_partition[replica_index] = true;
-                }
-                if (auto [it, added] = _diffs[m.key()].try_emplace(v.from, std::move(mdiff)); !added) {
-                    // A collision could happen only in 2 cases:
-                    // 1. We have 2 versions for the same node.
-                    // 2. `versions` (and or) `reconciled_partitions` are not unique per partition key.
-                    // Both cases are not possible unless there is a bug in the reconcilliation code.
-                    on_internal_error(slogger, fmt::format("Partition key conflict, key: {}, node: {}, table: {}.", m.key(), v.from, schema.ks_name()));
-                }
-                co_await coroutine::maybe_yield();
-            }
-        }
-
-        if (has_diff) {
-            if (got_incomplete_information(schema, cmd, original_row_limit, original_per_partition_limit,
-                                           original_partition_limit, reconciled_partitions, versions)) {
-                co_return std::nullopt;
-            }
-            // filter out partitions with empty diffs
-            for (auto it = _diffs.begin(); it != _diffs.end();) {
-                if (std::ranges::none_of(it->second | std::views::values, std::mem_fn(&std::optional<mutation>::operator bool))) {
-                    it = _diffs.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        } else {
-            _diffs.clear();
-        }
-
-        find_short_partitions(reconciled_partitions, versions, original_per_partition_limit, original_row_limit, original_partition_limit);
-
-        bool allow_short_reads = cmd.slice.options.contains<query::partition_slice::option::allow_short_read>();
-        if (allow_short_reads && _max_live_count >= original_row_limit && _total_live_count < original_row_limit && _total_live_count) {
-            // We ended up with less rows than the client asked for (but at least one),
-            // avoid retry and mark as short read instead.
-            _is_short_read = query::short_read::yes;
-        }
-
-        // build reconcilable_result from reconciled data
-        // traverse backwards since large keys are at the start
-        utils::chunked_vector<partition> vec;
-        vec.reserve(_partition_count);
-        for (auto it = reconciled_partitions.rbegin(); it != reconciled_partitions.rend(); it++) {
-            const mutation_and_live_row_count& m_a_rc = *it;
-            vec.emplace_back(partition(m_a_rc.live_row_count, freeze(m_a_rc.mut)));
-            co_await coroutine::maybe_yield();
-        }
-
-        co_return reconcilable_result(_total_live_count, std::move(vec), _is_short_read);
-    }
-    auto total_live_count() const {
-        return _total_live_count;
-    }
-    auto get_diffs_for_repair() {
-        return std::move(_diffs);
+    // Hands over the replies of all targets. Call only after done() resolved successfully.
+    std::vector<mutation_page_reply> take_replies() {
+        return std::move(_data_results);
     }
 };
 
@@ -5794,6 +5276,9 @@ protected:
     lw_shared_ptr<replica::column_family> _cf;
     service_permit _permit; // holds admission permit until operation completes
     db::per_partition_rate_limit::info _rate_limit_info;
+    reconciliation_limit_exponents _reconciliation_exponents;
+    uint64_t _reconciliation_row_limit_cap = query::max_rows;
+    suggested_reconciliation_limit_exponents _suggested_reconciliation_exponents;
 
 private:
     void on_read_resolved() noexcept {
@@ -5814,7 +5299,8 @@ public:
                          , _effective_replication_map_ptr(std::move(ermp))
                          , _cmd(std::move(cmd)), _partition_range(std::move(pr)), _block_for(block_for), _targets(std::move(targets)), _trace_state(std::move(trace_state)),
                            _cf(std::move(cf)), _permit(std::move(permit)), _rate_limit_info(rate_limit_info), _cl(cl),
-                           _native_reversed_queries_enabled(_proxy->features().native_reverse_queries) {
+                           _native_reversed_queries_enabled(_proxy->features().native_reverse_queries),
+                           _read_frontiers(_cmd->slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
         _proxy->get_stats().reads++;
         _proxy->get_stats().foreground_reads++;
     }
@@ -5831,19 +5317,36 @@ public:
         return _used_targets;
     }
 
+    // Sets the exponents of the limits of the reconciliation rounds, and the
+    // largest row limit of a round. Call before execute().
+    void set_reconciliation_limits(reconciliation_limit_exponents exponents, uint64_t row_limit_cap) {
+        _reconciliation_exponents = exponents;
+        _reconciliation_row_limit_cap = row_limit_cap;
+    }
+
+    // The exponents which the reconciliation of the page suggests, see
+    // frontier_reconciliation::suggested_limit_exponents(). Both are nullopt
+    // if the page needed no reconciliation. Call only after execute()'s
+    // future is ready.
+    const suggested_reconciliation_limit_exponents& suggested_reconciliation_exponents() const {
+        return _suggested_reconciliation_exponents;
+    }
+
 protected:
-    future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> make_mutation_data_request(lw_shared_ptr<query::read_command> cmd, locator::host_id ep, clock_type::time_point timeout, abort_source& as) {
+    // `range` must stay alive until the request completes.
+    future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> make_mutation_data_request(lw_shared_ptr<query::read_command> cmd,
+            const dht::partition_range& range, locator::host_id ep, clock_type::time_point timeout, abort_source& as) {
         ++_proxy->get_stats().mutation_data_read_attempts.get_ep_stat(get_topology(), ep);
         auto fence = storage_proxy::get_fence(*_effective_replication_map_ptr);
         if (_proxy->is_me(*_effective_replication_map_ptr, ep)) {
             tracing::trace(_trace_state, "read_mutation_data: querying locally");
-            return _proxy->apply_fence_on_ready(_proxy->query_mutations_locally(_schema, cmd, _partition_range, timeout, _trace_state), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
+            return _proxy->apply_fence_on_ready(_proxy->query_mutations_locally(_schema, cmd, range, timeout, _trace_state), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
         } else {
             tracing::trace(_trace_state, "read_mutation_data: sending a message to /{}", ep);
             const bool format_reverse_required = cmd->slice.is_reversed() && !_native_reversed_queries_enabled;
             cmd = format_reverse_required ? reversed(::make_lw_shared(*cmd)) : cmd;
 
-            auto f = _proxy->remote().send_read_mutation_data(ep, timeout, as, _trace_state, *cmd, _partition_range, fence);
+            auto f = _proxy->remote().send_read_mutation_data(ep, timeout, as, _trace_state, *cmd, range, fence);
             if (format_reverse_required) {
                 f = f.then([](auto r) {
                     auto&& [result, hit_rate] = r;
@@ -5858,7 +5361,7 @@ protected:
     future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> make_data_request(locator::host_id ep, clock_type::time_point timeout, abort_source& as, bool want_digest) {
         ++_proxy->get_stats().data_read_attempts.get_ep_stat(get_topology(), ep);
         auto opts = want_digest
-                  ? query::result_options{query::result_request::result_and_digest, digest_algorithm(*_proxy)}
+                  ? query::result_options{query::result_request::result_and_digest, digest_algorithm(_read_frontiers)}
                   : query::result_options{query::result_request::only_result, query::digest_algorithm::none};
         auto fence = storage_proxy::get_fence(*_effective_replication_map_ptr);
         if (_proxy->is_me(*_effective_replication_map_ptr, ep)) {
@@ -5877,19 +5380,21 @@ protected:
         if (_proxy->is_me(*_effective_replication_map_ptr, ep)) {
             tracing::trace(_trace_state, "read_digest: querying locally");
             return _proxy->apply_fence_on_ready(_proxy->query_result_local_digest(_effective_replication_map_ptr, _schema, _cmd, _partition_range, _trace_state,
-                        timeout, digest_algorithm(*_proxy), adjust_rate_limit_for_local_operation(_rate_limit_info)), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
+                        timeout, digest_algorithm(_read_frontiers), adjust_rate_limit_for_local_operation(_rate_limit_info)), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
         } else {
             tracing::trace(_trace_state, "read_digest: sending a message to /{}", ep);
             const bool format_reverse_required = _cmd->slice.is_reversed() && !_native_reversed_queries_enabled;
             auto cmd = format_reverse_required ? reversed(::make_lw_shared(*_cmd)) : _cmd;
-            return _proxy->remote().send_read_digest(ep, timeout, as, _trace_state, *cmd, _partition_range, digest_algorithm(*_proxy), _rate_limit_info, fence);
+            return _proxy->remote().send_read_digest(ep, timeout, as, _trace_state, *cmd, _partition_range, digest_algorithm(_read_frontiers), _rate_limit_info, fence);
         }
     }
-    void make_mutation_data_requests(lw_shared_ptr<query::read_command> cmd, data_resolver_ptr resolver, targets_iterator begin, targets_iterator end, clock_type::time_point timeout) {
+    // `range` is the range of the round. The requests keep it alive.
+    void make_mutation_data_requests(lw_shared_ptr<query::read_command> cmd, lw_shared_ptr<const dht::partition_range> range, data_resolver_ptr resolver,
+            targets_iterator begin, targets_iterator end, clock_type::time_point timeout) {
         auto start = latency_clock::now();
         for (const locator::host_id& ep : std::ranges::subrange(begin, end)) {
             // Waited on indirectly, shared_from_this keeps `this` alive
-            (void)make_mutation_data_request(cmd, ep, timeout, resolver->get_abort_source()).then_wrapped([this, resolver, ep, start, exec = shared_from_this()] (future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> f) {
+            (void)make_mutation_data_request(cmd, *range, ep, timeout, resolver->get_abort_source()).then_wrapped([this, resolver, ep, start, range, exec = shared_from_this()] (future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> f) {
                 std::exception_ptr ex;
                 try {
                   if (!f.failed()) {
@@ -5957,7 +5462,13 @@ protected:
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_digest: got response from /{}", ep);
                     _cf->set_hit_rate(ep, std::get<2>(v));
-                    resolver->add_digest(std::get<0>(v), std::get<1>(v), std::get<3>(std::move(v)));
+                    // The replica sent its frontier in the place of the
+                    // last position, if the command asked for it.
+                    if (_read_frontiers) {
+                        resolver->add_digest(std::get<0>(v), std::get<1>(v), std::nullopt, query::read_frontier{std::get<3>(std::move(v))});
+                    } else {
+                        resolver->add_digest(std::get<0>(v), std::get<1>(v), std::get<3>(std::move(v)), std::nullopt);
+                    }
                     ++_proxy->get_stats().digest_read_completed.get_ep_stat(get_topology(), ep);
                     _used_targets.push_back(ep);
                     register_request_latency(latency_clock::now() - start);
@@ -5987,27 +5498,89 @@ protected:
         make_digest_requests(resolver, _targets.begin() + 1, _targets.end(), timeout);
     }
     virtual void got_cl() {}
-    uint64_t original_row_limit() const {
-        return _cmd->get_row_limit();
-    }
-    uint64_t original_per_partition_row_limit() const {
-        return _cmd->slice.partition_row_limit();
-    }
-    uint32_t original_partition_limit() const {
-        return _cmd->partition_limit;
-    }
     virtual void adjust_targets_for_reconciliation() {}
+    // Repairs the replicas, and then returns the reconciled page.
+    void accept_reconciled_page(accepted_mutation_page page, shared_ptr<abstract_read_executor> exec) {
+        tracing::trace(_trace_state, "Read stage is done for read-repair");
+
+        auto result = ::make_foreign(::make_lw_shared<query::result>(std::move(page.result)));
+        qlogger.trace("reconciled: {}", result->pretty_printer(_schema, _cmd->slice));
+
+        // wait for write to complete before returning result to prevent multiple concurrent read requests to
+        // trigger repair multiple times and to prevent quorum read to return an old value, even after a quorum
+        // another read had returned a newer value (but the newer value had not yet been sent to the other replicas)
+        // Waited on indirectly.
+        (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(page.repair_diffs), _cl, _trace_state, _permit).then(utils::result_wrap([this, result = std::move(result)] () mutable {
+            _result_promise.set_value(std::move(result));
+            return make_ready_future<::result<>>(bo::success());
+        })).then_wrapped([this, exec] (future<::result<>>&& f) {
+            // All errors are handled, it's OK to discard the result.
+            (void)utils::result_try([&] {
+                return f.get();
+            },  utils::result_catch<mutation_write_timeout_exception>([&] (const auto&) -> ::result<> {
+                // convert write error to read error
+                _result_promise.set_value(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true));
+                return bo::success();
+            }), utils::result_catch_dots([&] (auto&& handle) -> ::result<> {
+                handle.forward_to_promise(_result_promise);
+                return bo::success();
+            }));
+            on_read_resolved();
+        });
+    }
+    // Runs a round of `reconciliation`, and the rounds after it until one
+    // decides the page. See frontier_reconciliation.
+    void reconcile_by_frontiers(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<frontier_reconciliation> reconciliation) {
+        adjust_targets_for_reconciliation();
+        data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), timeout);
+        auto exec = shared_from_this();
+
+        // Waited on indirectly.
+        make_mutation_data_requests(reconciliation->round_command(), make_lw_shared<const dht::partition_range>(reconciliation->round_range()), data_resolver,
+                _targets.begin(), _targets.end(), timeout);
+
+        // Waited on indirectly.
+        (void)data_resolver->done().then_wrapped([this, exec_ = std::move(exec), data_resolver_ = std::move(data_resolver), reconciliation_ = std::move(reconciliation),
+                cl_ = cl, timeout_ = timeout] (future<result<>> f) mutable -> future<> {
+            // move captures to coroutine stack frame
+            // to prevent use after free
+            auto exec = std::move(exec_);
+            auto data_resolver = std::move(data_resolver_);
+            auto reconciliation = std::move(reconciliation_);
+            auto cl = cl_;
+            auto timeout = timeout_;
+            try {
+                result<> res = f.get();
+                if (!res) {
+                    _result_promise.set_value(std::move(res).as_failure());
+                    on_read_resolved();
+                    co_return;
+                }
+                auto page = co_await reconciliation->add_round(data_resolver->take_replies());
+                if (page) {
+                    _suggested_reconciliation_exponents = reconciliation->suggested_limit_exponents();
+                    accept_reconciled_page(std::move(*page), std::move(exec));
+                } else {
+                    tracing::trace(_trace_state, "The replies do not decide the page, reading another round for read-repair");
+                    _proxy->get_stats().read_retries++;
+                    slogger.trace("Reading another round with command {} and range {}", *reconciliation->round_command(), reconciliation->round_range());
+                    reconcile_by_frontiers(cl, timeout, std::move(reconciliation));
+                }
+            } catch (...) {
+                _result_promise.set_exception(std::current_exception());
+                on_read_resolved();
+            }
+        });
+    }
     void reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
         adjust_targets_for_reconciliation();
         data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), timeout);
         auto exec = shared_from_this();
 
-        if (_proxy->features().empty_replica_mutation_pages) {
-            cmd->slice.options.set<query::partition_slice::option::allow_mutation_read_page_without_live_row>();
-        }
+        prepare_mutation_read(*cmd, _proxy->features().empty_replica_mutation_pages);
 
         // Waited on indirectly.
-        make_mutation_data_requests(cmd, data_resolver, _targets.begin(), _targets.end(), timeout);
+        make_mutation_data_requests(cmd, make_lw_shared<const dht::partition_range>(_partition_range), data_resolver, _targets.begin(), _targets.end(), timeout);
 
         // Waited on indirectly.
         (void)data_resolver->done().then_wrapped([this, exec_ = std::move(exec), data_resolver_ = std::move(data_resolver), cmd_ = std::move(cmd), cl_ = cl, timeout_ = timeout] (future<result<>> f) mutable -> future<> {
@@ -6025,101 +5598,14 @@ protected:
                     on_read_resolved();
                     co_return;
                 }
-                auto rr_opt = co_await data_resolver->resolve(*cmd, original_row_limit(), original_per_partition_row_limit(), original_partition_limit()); // reconciliation happens here
+                auto resolution = co_await resolve_mutation_page(_schema, *_cmd, *cmd, data_resolver->take_replies()); // reconciliation happens here
 
-                // We generate a retry if at least one node reply with count live columns but after merge we have less
-                // than the total number of column we are interested in (which may be < count on a retry).
-                // So in particular, if no host returned count live columns, we know it's not a short read due to
-                // row or partition limits being exhausted and retry is not needed.
-                if (rr_opt && (rr_opt->is_short_read()
-                               || data_resolver->all_reached_end()
-                               || rr_opt->row_count() >= original_row_limit()
-                               || data_resolver->live_partition_count() >= original_partition_limit())
-                        && !data_resolver->any_partition_short_read()) {
-                    tracing::trace(_trace_state, "Read stage is done for read-repair");
-                    mlogger.trace("reconciled: {}", rr_opt->pretty_printer(_schema));
-
-                    auto result = ::make_foreign(::make_lw_shared<query::result>(
-                            co_await to_data_query_result(std::move(*rr_opt), _schema, _cmd->slice, _cmd->get_row_limit(), _cmd->partition_limit)));
-                    qlogger.trace("reconciled: {}", result->pretty_printer(_schema, _cmd->slice));
-
-                    // Un-reverse mutations for reversed queries. When a mutation comes from a node in mixed-node cluster
-                    // it is reversed in make_mutation_data_request(). So we always deal here with reversed mutations for
-                    // reversed queries. No matter what format. Forward mutations are sent to spare replicas from reversing
-                    // them in the write-path.
-                    auto diffs = data_resolver->get_diffs_for_repair();
-                    if (_cmd->slice.is_reversed()) {
-                        for (auto&& [token, diff] : diffs) {
-                            for (auto&& [address, opt_mut] : diff) {
-                                if (opt_mut) {
-                                    opt_mut = reverse(std::move(opt_mut.value()));
-                                    co_await coroutine::maybe_yield();
-                                }
-                            }
-                        }
-                    }
-
-                    // wait for write to complete before returning result to prevent multiple concurrent read requests to
-                    // trigger repair multiple times and to prevent quorum read to return an old value, even after a quorum
-                    // another read had returned a newer value (but the newer value had not yet been sent to the other replicas)
-                    // Waited on indirectly.
-                    (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit).then(utils::result_wrap([this, result = std::move(result)] () mutable {
-                        _result_promise.set_value(std::move(result));
-                        return make_ready_future<::result<>>(bo::success());
-                    })).then_wrapped([this, exec] (future<::result<>>&& f) {
-                        // All errors are handled, it's OK to discard the result.
-                        (void)utils::result_try([&] {
-                            return f.get();
-                        },  utils::result_catch<mutation_write_timeout_exception>([&] (const auto&) -> ::result<> {
-                            // convert write error to read error
-                            _result_promise.set_value(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true));
-                            return bo::success();
-                        }), utils::result_catch_dots([&] (auto&& handle) -> ::result<> {
-                            handle.forward_to_promise(_result_promise);
-                            return bo::success();
-                        }));
-                        on_read_resolved();
-                    });
+                if (auto* page = std::get_if<accepted_mutation_page>(&resolution)) {
+                    accept_reconciled_page(std::move(*page), std::move(exec));
                 } else {
                     tracing::trace(_trace_state, "Not enough data, need a retry for read-repair");
                     _proxy->get_stats().read_retries++;
-                    _retry_cmd = make_lw_shared<query::read_command>(*cmd);
-                    // We asked t (= cmd->get_row_limit()) live columns and got l (=data_resolver->total_live_count) ones.
-                    // From that, we can estimate that on this row, for x requested
-                    // columns, only l/t end up live after reconciliation. So for next
-                    // round we want to ask x column so that x * (l/t) == t, i.e. x = t^2/l.
-                    auto x = [](uint64_t t, uint64_t l) -> uint64_t {
-                        using uint128_t = unsigned __int128;
-                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 ? t + 1 : (uint128_t) t * t / l + 1);
-                        return static_cast<uint64_t>(ret);
-                    };
-                    auto all_partitions_x = [](uint64_t x, uint32_t partitions) -> uint64_t {
-                        using uint128_t = unsigned __int128;
-                        auto ret = std::min<uint128_t>(query::max_rows, (uint128_t) x * partitions);
-                        return static_cast<uint64_t>(ret);
-                    };
-                    if (data_resolver->any_partition_short_read() || data_resolver->increase_per_partition_limit()) {
-                        // The number of live rows was bounded by the per partition limit.
-                        auto new_partition_limit = x(cmd->slice.partition_row_limit(), data_resolver->max_per_partition_live_count());
-                        _retry_cmd->slice.set_partition_row_limit(new_partition_limit);
-                        auto new_limit = all_partitions_x(new_partition_limit, data_resolver->partition_count());
-                        _retry_cmd->set_row_limit(std::max(cmd->get_row_limit(), new_limit));
-                    } else {
-                        // The number of live rows was bounded by the total row limit or partition limit.
-                        if (cmd->partition_limit != query::max_partitions) {
-                            _retry_cmd->partition_limit = std::min<uint64_t>(query::max_partitions, x(cmd->partition_limit, data_resolver->live_partition_count()));
-                        }
-                        if (cmd->get_row_limit() != query::max_rows) {
-                            _retry_cmd->set_row_limit(x(cmd->get_row_limit(), data_resolver->total_live_count()));
-                        }
-                    }
-
-                    // We may be unable to send a single live row because of replicas bailing out too early.
-                    // If that is the case disallow short reads so that we can make progress.
-                    if (!data_resolver->total_live_count()) {
-                        _retry_cmd->slice.options.remove<query::partition_slice::option::allow_short_read>();
-                    }
-
+                    _retry_cmd = std::move(std::get<mutation_page_retry>(resolution).cmd);
                     slogger.trace("Retrying query with command {} (previous is {})", *_retry_cmd, *cmd);
                     reconcile(cl, timeout, _retry_cmd);
                 }
@@ -6149,7 +5635,12 @@ protected:
         return cmd;
     }
     void reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout) {
-        reconcile(cl, timeout, make_reconcile_command());
+        if (_read_frontiers) {
+            reconcile_by_frontiers(cl, timeout, make_lw_shared<frontier_reconciliation>(_schema, _cmd, _partition_range,
+                    _reconciliation_exponents, _reconciliation_row_limit_cap));
+        } else {
+            reconcile(cl, timeout, make_reconcile_command());
+        }
     }
 
 public:
@@ -6174,17 +5665,11 @@ public:
                 if (!res) {
                     return std::move(res).as_failure();
                 }
-                auto&& [result, digests_match] = res.value();
+                auto decision = decide_digest_page(*exec->_schema, *exec->_cmd, std::move(res).value(), digest_resolver->replies(),
+                        exec->_proxy->features().empty_replica_pages, exec->_read_frontiers);
 
-                if (digests_match) {
-                    if (exec->_proxy->features().empty_replica_pages && digest_resolver->response_count() > 1) {
-                        auto& mp = digest_resolver->min_position();
-                        auto& lp = result->last_position();
-                        if (!mp || bool(lp) < bool(mp) || full_position::cmp(*exec->_schema, *mp, *lp) < 0) {
-                            result->set_last_position(mp);
-                        }
-                    }
-                    exec->_result_promise.set_value(std::move(result));
+                if (auto* page = std::get_if<accepted_digest_page>(&decision)) {
+                    exec->_result_promise.set_value(std::move(page->result));
                     exec->on_read_resolved();
                 } else { // digest mismatch
                     // Skip cross-DC repair optimization in the following cases:
@@ -6195,9 +5680,9 @@ public:
                     // that are too far apart. We only need to perform this optimization for reads that
                     // occur within write_timeout of a write, as these are the cases where repair is most
                     // beneficial.
-                    if (is_datacenter_local(exec->_cl) && exec->_cmd->read_timestamp >= 0 && digest_resolver->last_modified() >= 0) {
+                    if (is_datacenter_local(exec->_cl) && exec->_cmd->read_timestamp >= 0 && digest_resolver->replies().last_modified() >= 0) {
                         auto write_timeout = exec->_proxy->_timeout_config.write_timeout_in_ms() * 1000;
-                        auto delta = int64_t(digest_resolver->last_modified()) - int64_t(exec->_cmd->read_timestamp);
+                        auto delta = int64_t(digest_resolver->replies().last_modified()) - int64_t(exec->_cmd->read_timestamp);
                         if (std::abs(delta) <= write_timeout) {
                             exec->_proxy->get_stats().global_read_repairs_canceled_due_to_concurrent_write++;
                             // if CL is local and non matching data is modified less than write_timeout ms ago do only local repair
@@ -6247,6 +5732,11 @@ protected:
     bool _foreground = true;
 private:
     const bool _native_reversed_queries_enabled;
+protected:
+    // Whether the command asks the replicas for frontiers, so that the
+    // executor decides by them. See storage_proxy::do_query(), which decides
+    // it once for the whole read.
+    const bool _read_frontiers;
 };
 
 class never_speculating_read_executor : public abstract_read_executor {
@@ -6418,7 +5908,7 @@ future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, 
 storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, query::digest_algorithm da, db::per_partition_rate_limit::info rate_limit_info) {
     return query_result_local(std::move(erm), std::move(query_schema), std::move(cmd), pr, query::result_options::only_digest(da), std::move(trace_state), timeout, rate_limit_info).then([] (rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature> result_and_hit_rate) {
         auto&& [result, hit_rate] = result_and_hit_rate;
-        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->last_position()));
+        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->wire_position()));
     });
 }
 
@@ -6435,6 +5925,7 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
             tracing::trace(trace_state, "Start querying singular range {}", prv.front());
             auto s = co_await coroutine::try_future(gs.get(timeout));
             auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info));
+            check_reply_has_frontier(*cmd, *f);
             tracing::trace(trace_state, "Querying is done");
             co_return rpc::tuple(make_foreign(std::move(f)), ht);
         });
@@ -6514,6 +6005,7 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         if (!r_read_executor) {
             co_return std::move(r_read_executor).as_failure();
         }
+        r_read_executor.value()->set_reconciliation_limits(query_options.reconciliation_exponents, query_options.reconciliation_row_limit_cap);
 
         exec.emplace_back(r_read_executor.value(), std::move(token_range));
     }
@@ -6522,6 +6014,8 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
     }
 
     replicas_per_token_range used_replicas;
+    // The largest suggestions of the reads.
+    suggested_reconciliation_limit_exponents reconciliation_exponents;
 
     // keeps sp alive for the co-routine lifetime
     auto p = shared_from_this();
@@ -6538,6 +6032,7 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         auto handle_completion = [&] (std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) {
                 auto& [rex, token_range] = executor_and_token_range;
                 used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+                reconciliation_exponents.merge(rex->suggested_reconciliation_exponents());
                 auto latency = rex->max_request_latency();
                 if (latency) {
                     rex->get_cf()->add_coordinator_read_latency(*latency);
@@ -6575,7 +6070,7 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         co_return std::move(result).as_failure();
     }
 
-    co_return coordinator_query_result(std::move(result).value(), std::move(used_replicas));
+    co_return make_non_serial_read_result(std::move(result).value(), *cmd, reconciliation_exponents, std::move(used_replicas));
 }
 
 bool storage_proxy::is_worth_merging_for_range_query(
@@ -6616,8 +6111,12 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
         uint32_t remaining_partition_count,
         replicas_per_token_range preferred_replicas,
         service_permit permit,
-        node_local_only node_local_only) {
+        node_local_only node_local_only,
+        reconciliation_limit_exponents reconciliation_exponents,
+        uint64_t reconciliation_row_limit_cap) {
     std::vector<foreign_ptr<lw_shared_ptr<query::result>>> results;
+    // The largest suggestions of the reads, see query_singular().
+    suggested_reconciliation_limit_exponents suggested_reconciliation_exponents;
     schema_ptr schema = local_schema_registry().get(cmd->schema_version);
     auto p = shared_from_this();
     auto cf = _db.local().find_column_family(schema).shared_from_this();
@@ -6774,6 +6273,7 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
             }
 
             exec.push_back(::make_shared<never_speculating_read_executor>(schema, cf, p, erm, cmd, std::move(range), cl, std::move(filtered_endpoints), trace_state, permit, std::monostate()));
+            exec.back()->set_reconciliation_limits(reconciliation_exponents, reconciliation_row_limit_cap);
             ranges_per_exec.emplace(exec.back().get(), std::move(merged_ranges));
         }
 
@@ -6791,8 +6291,13 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
         }
 
         foreign_ptr<lw_shared_ptr<query::result>> result = std::move(wrapped_result).value();
+        for (auto& e : exec) {
+            suggested_reconciliation_exponents.merge(e->suggested_reconciliation_exponents());
+        }
         result->ensure_counts();
         remaining_row_count -= result->row_count().value();
+        // The cap bounds the rows of the whole page, like the row limit.
+        reconciliation_row_limit_cap -= std::min(reconciliation_row_limit_cap, result->row_count().value());
         remaining_partition_count -= result->partition_count().value();
         // Stop on a short read too: result_merger discards everything after
         // the first short result, so reading further ranges is wasted work.
@@ -6810,7 +6315,7 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
                     used_replicas.emplace(std::move(r), e->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
                 }
             }
-            co_return query_partition_key_range_concurrent_result{std::move(results), std::move(used_replicas)};
+            co_return query_partition_key_range_concurrent_result{std::move(results), std::move(used_replicas), suggested_reconciliation_exponents};
         } else {
             cmd->set_row_limit(remaining_row_count);
             cmd->partition_limit = remaining_partition_count;
@@ -6864,7 +6369,9 @@ storage_proxy::query_partition_key_range(lw_shared_ptr<query::read_command> cmd,
             cmd->partition_limit,
             std::move(query_options.preferred_replicas),
             std::move(query_options.permit),
-            query_options.node_local_only);
+            query_options.node_local_only,
+            query_options.reconciliation_exponents,
+            query_options.reconciliation_row_limit_cap);
 
     if (!wrapped_result) {
         co_return bo::failure(std::move(wrapped_result).assume_error());
@@ -6881,7 +6388,7 @@ storage_proxy::query_partition_key_range(lw_shared_ptr<query::read_command> cmd,
         merger(std::move(r));
     }
 
-    co_return coordinator_query_result(merger.get(), std::move(used_replicas));
+    co_return make_non_serial_read_result(merger.get(), *cmd, query_result.reconciliation_exponents, std::move(used_replicas));
 }
 
 future<storage_proxy::coordinator_query_result>
@@ -7004,6 +6511,17 @@ storage_proxy::do_query(schema_ptr s,
         lc.start();
         auto p = shared_from_this();
 
+        // The read checks the feature only here, so that all its executors
+        // decide alike, also if the feature becomes enabled during the read.
+        // The feature is never disabled, so a command which already asks for
+        // frontiers keeps asking.
+        //
+        // A logstor table reads without frontiers. The repair of a logstor
+        // table must write whole partitions, see
+        // abstract_read_executor::make_reconcile_command(), and
+        // frontier_reconciliation writes differences of cells.
+        prepare_non_serial_read(*cmd, features().read_frontiers && !s->logstor_enabled());
+
         if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
             try {
                 return query_singular(cmd,
@@ -7046,22 +6564,78 @@ storage_proxy::do_query_with_paxos(schema_ptr s,
     db::timeout_clock::time_point cas_timeout = db::timeout_clock::now() +
             std::chrono::milliseconds(_timeout_config.cas_timeout_in_ms());
 
-    struct read_cas_request : public cas_request {
-        foreign_ptr<lw_shared_ptr<query::result>> res;
-        std::optional<mutation> apply(foreign_ptr<lw_shared_ptr<query::result>> qr,
-            const query::partition_slice& slice, api::timestamp_type ts, cdc::per_request_options&) {
-            res = std::move(qr);
-            return std::nullopt;
-        }
-    };
+    // A logstor table reads without frontiers, see do_query(). A round which
+    // cannot use the PREPARE values reads them at QUORUM with a copy of this
+    // command, and that read repairs by frontiers if the command asks for them.
+    prepare_serial_read(*cmd, features().read_frontiers && !s->logstor_enabled());
 
-    auto request = std::make_unique<read_cas_request>();
+    auto request = std::make_unique<serial_read_request>();
     auto* request_ptr = request.get();
 
     return cas(std::move(s), std::move(cas_shard), *request_ptr, cmd, std::move(partition_ranges), std::move(query_options),
-            cl, db::consistency_level::ANY, timeout, cas_timeout, false).then([request = std::move(request)] (cas_result) mutable {
-        return make_ready_future<coordinator_query_result>(std::move(request->res));
+            cl, db::consistency_level::ANY, timeout, cas_timeout, false).then([request = std::move(request)] (cas_result r) mutable {
+        return make_ready_future<coordinator_query_result>(request->take_result(r));
     });
+}
+
+// Whether every limit of `cmd` is positive. A replica fails a read which asks
+// for a frontier and has a zero limit. A coordinator sends a zero limit only
+// for a crafted paging state, and a read without frontiers returns an empty
+// page for it.
+static bool has_positive_limits(const query::read_command& cmd) {
+    return cmd.get_row_limit() > 0 && cmd.partition_limit > 0 && cmd.slice.partition_row_limit() > 0;
+}
+
+void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers) {
+    if (read_frontiers && has_positive_limits(cmd)) {
+        cmd.slice.options.set<query::partition_slice::option::send_read_frontier>();
+    }
+}
+
+void prepare_serial_read(query::read_command& cmd, bool read_frontiers) {
+    if (read_frontiers && has_positive_limits(cmd)) {
+        cmd.slice.options.set<query::partition_slice::option::send_read_frontier>();
+    }
+}
+
+storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
+        suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas) {
+    storage_proxy_coordinator_query_result qr(std::move(result), std::move(last_replicas));
+    // The executors decide by frontiers if the command asks for them. See
+    // prepare_non_serial_read().
+    qr.rows_decided_before_cursor = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
+    qr.reconciliation_exponents = reconciliation_exponents;
+    return qr;
+}
+
+future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
+        const query::read_command& cmd,
+        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read,
+        storage_proxy_cas_result& cas) {
+    if (prefetched) {
+        // PREPARE decides the values by frontiers if the command asks for
+        // them, see prepare_reply_collector.
+        cas.rows_decided_before_cursor = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
+        cas.reconciliation_exponents = {};
+        co_return prefetched;
+    }
+    auto cqr = co_await read(make_lw_shared<query::read_command>(cmd));
+    cas.rows_decided_before_cursor = cqr.rows_decided_before_cursor;
+    cas.reconciliation_exponents = cqr.reconciliation_exponents;
+    co_return std::move(cqr.query_result);
+}
+
+std::optional<mutation> serial_read_request::apply(foreign_ptr<lw_shared_ptr<query::result>> qr, const query::partition_slice& slice,
+        api::timestamp_type ts, cdc::per_request_options& cdc_opts) {
+    _result = std::move(qr);
+    return std::nullopt;
+}
+
+storage_proxy_coordinator_query_result serial_read_request::take_result(const storage_proxy_cas_result& cas) {
+    storage_proxy_coordinator_query_result qr(std::move(_result));
+    qr.rows_decided_before_cursor = cas.rows_decided_before_cursor;
+    qr.reconciliation_exponents = cas.reconciliation_exponents;
+    return qr;
 }
 
 static lw_shared_ptr<query::read_command> read_nothing_read_command(schema_ptr schema) {
@@ -7219,11 +6793,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
     utils::latency_counter lc;
     lc.start();
 
-    bool condition_met;
-    // Accumulates coordinator-side large data guardrail soft limit violations
-    // detected while proposing the client-requested mutation, returned to the
-    // CQL layer so it can surface them to the client as a response warning.
-    db::large_data_violation_type large_data_violations = db::large_data_violation_type::none;
+    cas_result result;
 
     try {
         auto update_stats = seastar::defer ([&] noexcept {
@@ -7257,20 +6827,20 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
                         handler->id());
                 tracing::trace(handler->tr_state, "Reading existing values for CAS precondition");
                 ++get_stats().cas_failed_read_round_optimization;
-
-                auto pr = partition_ranges; // cannot move original because it can be reused during retry
-                auto cqr = co_await query(schema, cmd, std::move(pr), cl, query_options);
-                qr = std::move(cqr.query_result);
             }
+            qr = co_await read_cas_values(std::move(qr), *cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
+                auto pr = partition_ranges; // cannot move original because it can be reused during retry
+                return query(schema, std::move(read_cmd), std::move(pr), cl, query_options);
+            }, result);
 
             auto mutation = request.apply(std::move(qr), cmd->slice, utils::UUID_gen::micros_timestamp(ballot), cdc_opts);
-            condition_met = true;
+            result.is_applied = true;
             if (!mutation) {
                 if (write) {
                     paxos::paxos_state::logger.debug("CAS[{}] precondition does not match current values", handler->id());
                     tracing::trace(handler->tr_state, "CAS precondition does not match current values");
                     ++get_stats().cas_write_condition_not_met;
-                    condition_met = false;
+                    result.is_applied = false;
                 }
                 // If a condition is not met we still need to complete paxos round to achieve
                 // linearizability otherwise next write attempt may read different value as described
@@ -7281,7 +6851,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
                 handler->set_cl_for_learn(db::consistency_level::ANY);
             } else {
                 ld_guardrail->check_coordinator(
-                        *schema, mutation->partition(), mutation->key(), &large_data_violations);
+                        *schema, mutation->partition(), mutation->key(), &result.large_data_violations);
                 paxos::paxos_state::logger.debug("CAS[{}] precondition is met; proposing client-requested updates for {}",
                         handler->id(), ballot);
                 tracing::trace(handler->tr_state, "CAS precondition is met; proposing client-requested updates for {}", ballot);
@@ -7364,7 +6934,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
         }
     }
 
-    co_return cas_result{condition_met, large_data_violations};
+    co_return result;
 }
 
 host_id_vector_replica_set storage_proxy::get_live_endpoints(const locator::effective_replication_map& erm, const dht::token& token) const {
@@ -7540,6 +7110,7 @@ storage_proxy::query_mutations_locally(schema_ptr query_schema, lw_shared_ptr<qu
                 -> future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> {
             auto s = co_await coroutine::try_future(gs.get(timeout));
             auto [result, ht] = co_await coroutine::try_future(db.query_mutations(std::move(s), *cmd, pr, gt, timeout));
+            check_reply_has_frontier(*cmd, result);
             co_return rpc::tuple(make_foreign(make_lw_shared<reconcilable_result>(std::move(result))), std::move(ht));
         });
     } else {
@@ -7566,7 +7137,9 @@ storage_proxy::query_nonsingular_mutations_locally(schema_ptr s,
                                                    storage_proxy::clock_type::time_point timeout) {
     // This is a coroutine so that `cmd` and `prs` survive the call to query_muatations_on_all_shards().
     auto prs = std::move(prs_in);
-    co_return co_await query_mutations_on_all_shards(_db, std::move(s), *cmd, prs, std::move(trace_state), timeout);
+    auto res = co_await query_mutations_on_all_shards(_db, std::move(s), *cmd, prs, std::move(trace_state), timeout);
+    check_reply_has_frontier(*cmd, *std::get<0>(res));
+    co_return res;
 }
 
 future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
@@ -7579,9 +7152,15 @@ storage_proxy::query_nonsingular_data_locally(schema_ptr s, lw_shared_ptr<query:
         ret = co_await coroutine::try_future(query_data_on_all_shards(_db, std::move(s), *local_cmd, ranges, opts, std::move(trace_state), timeout));
     } else {
         auto res = co_await coroutine::try_future(query_mutations_on_all_shards(_db, s, *local_cmd, ranges, std::move(trace_state), timeout));
-        ret = rpc::tuple(make_foreign(make_lw_shared<query::result>(co_await to_data_query_result(std::move(*std::get<0>(res)), std::move(s), local_cmd->slice,
-                local_cmd->get_row_limit(), local_cmd->partition_limit, opts))), std::get<1>(res));
+        auto data = co_await to_data_query_result(*std::get<0>(res), std::move(s), local_cmd->slice, local_cmd->get_row_limit(), local_cmd->partition_limit, opts);
+        // The reply's frontier tells how far the replica read, not how far the
+        // conversion read.
+        if (auto frontier = std::get<0>(res)->frontier()) {
+            data.set_frontier(std::move(frontier));
+        }
+        ret = rpc::tuple(make_foreign(make_lw_shared<query::result>(std::move(data))), std::get<1>(res));
     }
+    check_reply_has_frontier(*local_cmd, *std::get<0>(ret));
     co_return ret;
 }
 

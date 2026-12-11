@@ -458,14 +458,44 @@ clustering_key_prefix ck_prefix_from_json(const rjson::value& item, schema_ptr s
     return clustering_key_prefix::from_exploded(raw_ck);
 }
 
+// The position of an Alternator table which encode_paging_state() encodes
+// with a region and a weight: the start or the end of a partition. Such a
+// position has no clustering key. Any other key with a region or a weight
+// is invalid.
+static position_in_partition keyless_pos_from_json(const rjson::value& item, const schema& schema,
+        const rjson::value* region_item, const rjson::value* weight_item) {
+    if (!region_item || !weight_item) {
+        throw api_error::validation("Malformed value object: region and weight has to be either both missing or both present");
+    }
+    for (const column_definition& cdef : schema.clustering_key_columns()) {
+        if (rjson::find(item, cdef.name_as_text())) {
+            throw api_error::validation(fmt::format("Key column {} not allowed with {}", cdef.name_as_text(), scylla_paging_region));
+        }
+    }
+    const auto region_view = rjson::to_string_view(get_typed_value(*region_item, "S", scylla_paging_region, "key region"));
+    const auto weight_view = rjson::to_string_view(get_typed_value(*weight_item, "N", scylla_paging_weight, "key weight"));
+    if (weight_view != "0") {
+        throw api_error::validation(fmt::format("Invalid value for weight: {}", weight_view));
+    }
+    if (region_view == "partition_start") {
+        return position_in_partition::for_partition_start();
+    } else if (region_view == "partition_end") {
+        return position_in_partition::for_partition_end();
+    }
+    throw api_error::validation(fmt::format("Invalid value for region: {}", region_view));
+}
+
 position_in_partition pos_from_json(const rjson::value& item, schema_ptr schema) {
+    const auto region_item = rjson::find(item, scylla_paging_region);
+    const auto weight_item = rjson::find(item, scylla_paging_weight);
     const bool is_alternator_ks = is_alternator_keyspace(schema->ks_name());
     if (is_alternator_ks) {
+        if (region_item || weight_item) {
+            return keyless_pos_from_json(item, *schema, region_item, weight_item);
+        }
         return position_in_partition::for_key(ck_from_json(item, schema));
     }
 
-    const auto region_item = rjson::find(item, scylla_paging_region);
-    const auto weight_item = rjson::find(item, scylla_paging_weight);
     if (bool(region_item) != bool(weight_item)) {
         throw api_error::validation("Malformed value object: region and weight has to be either both missing or both present");
     }
@@ -490,6 +520,24 @@ position_in_partition pos_from_json(const rjson::value& item, schema_ptr schema)
         return position_in_partition::for_partition_start();
     }
     return position_in_partition::for_key(std::move(ck));
+}
+
+bool static_row_pending_from_json(const rjson::value& item, const schema& schema) {
+    if (is_alternator_keyspace(schema.ks_name())) {
+        return false;
+    }
+    const auto pending_item = rjson::find(item, scylla_paging_static_row_pending);
+    if (!pending_item) {
+        return false;
+    }
+    // An N, see encode_paging_state().
+    const auto value = rjson::to_string_view(get_typed_value(*pending_item, "N", scylla_paging_static_row_pending, "paging flag"));
+    if (value == "1") {
+        return true;
+    } else if (value == "0") {
+        return false;
+    }
+    throw api_error::validation(fmt::format("Invalid value for paging flag {}: {}", scylla_paging_static_row_pending, value));
 }
 
 big_decimal unwrap_number(const rjson::value& v, std::string_view diagnostic) {

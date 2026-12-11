@@ -2927,68 +2927,180 @@ def test_short_count(cql, test_keyspace):
         assert len(rs) == 1
         assert rs[0].count == 4
 
-# Reproducer for SCYLLADB-4057.
-# This reproducer covers two related paging bugs in indexed reads with a
-# clustering-key range tombstone. The first bug changes a reconstructed
-# "before" bound into an "after" bound. The second skips reconstruction when
-# the preceding base-table page contains no rows, so the view read resumes
-# from the wrong clustering position.
-@pytest.mark.xfail(reason="SCYLLADB-4057")
-def test_index_paging_ends_on_range_tombstone_bound(cql, test_keyspace, scylla_only):
-    schema = 'pk int, ck1 int, ck2 int, v int, PRIMARY KEY (pk, ck1, ck2)'
+# Reproducer for the first bug of SCYLLADB-4057: a base page which ends on a
+# range tombstone bound resumes after the bound's key, not before it.
+# The index on the first clustering column makes the base read cover a slice
+# of the partition. The first page returns (0,0,0) and stops on the range
+# tombstone which opens before (0,0,1). The paging state loses the bound
+# weight, so the next page would start after (0,0,1) and skip it.
+# Issue #25839 hides this bug: the next page skips the rest of partition 0,
+# because find_index_partition_ranges() skips every index entry of the
+# partition which the paging state names.
+@pytest.mark.xfail(reason="SCYLLADB-4057, issue #25839")
+def test_index_paging_resumes_before_range_tombstone_bound(cql, test_keyspace, scylla_only):
+    schema = 'pk int, ck1 int, ck2 int, PRIMARY KEY (pk, ck1, ck2)'
     with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
-        cql.execute(f'CREATE INDEX ON {table}(v)')
-        cql.execute(f'DELETE FROM {table} WHERE pk=0 AND ck1=0')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 0, 7)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 1, 7)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 2, 7)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 3, 7)')
-
-        # Induce a page break before the first row, after reading the range tombstone.
+        cql.execute(f'CREATE INDEX ON {table}(ck1)')
+        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2) VALUES (0, 0, 0)')
+        cql.execute(f'DELETE FROM {table} WHERE pk=0 AND ck1=0 AND ck2 >= 1 AND ck2 <= 2')
+        for ck2 in (1, 2, 3):
+            cql.execute(f'INSERT INTO {table} (pk, ck1, ck2) VALUES (0, 0, {ck2})')
         with config_value_context(cql, 'query_tombstone_page_limit', '1'):
-            stmt = SimpleStatement(f'SELECT pk, ck1, ck2 FROM {table} WHERE v = 7')
+            stmt = SimpleStatement(f'SELECT pk, ck1, ck2 FROM {table} WHERE ck1 = 0')
             assert list(cql.execute(stmt)) == [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3)]
 
-# Isolated reproducer for the first bug described in SCYLLADB-4057.
-# (The first row means that the first page is nonempty, so "empty page" problems
-# are not exercised.
+# The number of reads of `table` which the node served as a replica. Each
+# read of one partition of the table counts once.
+def table_reads(cql, table):
+    ks, cf = table.split('.')
+    metrics = ScyllaMetrics.query(cql)
+    return metrics.get('scylla_column_family_read_latency_count', {'ks': ks, 'cf': cf}) or 0
+
+# An indexed query must stop reading the base table when a base table read
+# ends the page short. Each base table read of an index page continues a
+# short result which may not end the page. It reads the rest of the cursor's
+# partition, and then the rest of the read's partitions. If the read of the
+# rest of the partition is short again and ends the page, the read of the
+# rest of the partitions is wasted work, since the page drops its result.
+# If it failed, the page would fail.
+# The partitions are, in token order: p1 = 9, 7, 4, and then six more. They
+# all have p2 = 1, and the query reads them through the index on p2 with a
+# tombstone limit of 3. A swallowed view update failure leaves an index entry
+# for the deleted row of partition 9, so its read returns no row. The next
+# read reads partitions 7 and 4. Partition 7 has the live row c=3 between
+# three row tombstones on each side. Its read stops on the first three
+# tombstones, before it returns a row, so the page goes on with the rest of
+# partition 7. That read returns c=3 and stops short on the last three
+# tombstones, which ends the page. So the first page reads at most four
+# partitions: 9, 7, 4 and the rest of 7. Without READ_FRONTIERS, the page
+# ends with the read of partitions 7 and 4, after three.
+def test_partition_key_index_stops_reading_after_short_page(cql, test_keyspace, scylla_only):
+    injection = 'view_update_generation_failure'
+    schema = 'p1 int, p2 int, c int, PRIMARY KEY ((p1, p2), c)'
+    with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
+        cql.execute(f'CREATE INDEX ON {table}(p2)')
+        others = [0, 5, 8, 6, 2, 1, 3]
+        cql.execute(f'INSERT INTO {table} (p1, p2, c) VALUES (9, 1, 0)')
+        try:
+            rest_api.post_request(cql, f'v2/error_injection/injection/{injection}?one_shot=True')
+            if injection not in rest_api.get_request(cql, 'v2/error_injection/injection'):
+                skip_env("error injection not enabled in this build")
+            cql.execute(f'DELETE FROM {table} WHERE p1 = 9 AND p2 = 1 AND c = 0')
+        finally:
+            rest_api.delete_request(cql, f'v2/error_injection/injection/{injection}')
+        for c in (0, 1, 2, 4, 5, 6):
+            cql.execute(f'DELETE FROM {table} WHERE p1 = 7 AND p2 = 1 AND c = {c}')
+        cql.execute(f'INSERT INTO {table} (p1, p2, c) VALUES (7, 1, 3)')
+        for p1 in [4] + others:
+            cql.execute(f'INSERT INTO {table} (p1, p2, c) VALUES ({p1}, 1, 0)')
+        # The index lists the partitions in token order, with the stale entry
+        # of partition 9 first.
+        assert [r.p1 for r in cql.execute(f'SELECT p1 FROM {table}_p2_idx_index WHERE p2 = 1')] == [9, 7, 4] + others
+        with config_value_context(cql, 'query_tombstone_page_limit', '3'):
+            stmt = SimpleStatement(f'SELECT p1, c FROM {table} WHERE p2 = 1', fetch_size=100)
+            reads_before = table_reads(cql, table)
+            cql.execute(stmt)
+            first_page_reads = table_reads(cql, table) - reads_before
+            assert first_page_reads <= 4
+
+# Reproducer for the second bug of SCYLLADB-4057: a base page without rows
+# makes the next page start after the end of the index page, so the keys
+# which the base page did not read are skipped.
+# A swallowed view update failure leaves an index entry for the deleted row
+# (0,0). The base read of (0,0) stops on the row tombstone before it returns
+# a row. The next page then starts after (0,2), the end of the index page,
+# and (0,1) and (0,2) are skipped.
 @pytest.mark.xfail(reason="SCYLLADB-4057")
-def test_index_paging_reconstructs_range_tombstone_bound(cql, test_keyspace, scylla_only):
-    schema = 'pk int, ck1 int, ck2 int, v int, PRIMARY KEY (pk, ck1, ck2)'
+def test_index_paging_resumes_after_empty_base_page(cql, test_keyspace, scylla_only):
+    injection = 'view_update_generation_failure'
+    schema = 'pk int, ck int, v int, PRIMARY KEY (pk, ck)'
     with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
         cql.execute(f'CREATE INDEX ON {table}(v)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, -1, 0, 7)')
-        cql.execute(f'DELETE FROM {table} WHERE pk=0 AND ck1=0')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 0, 7)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 1, 7)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 2, 7)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v) VALUES (0, 0, 3, 7)')
-
+        for ck in range(6):
+            cql.execute(f'INSERT INTO {table} (pk, ck, v) VALUES (0, {ck}, 7)')
+        try:
+            rest_api.post_request(cql, f'v2/error_injection/injection/{injection}?one_shot=True')
+            if injection not in rest_api.get_request(cql, 'v2/error_injection/injection'):
+                skip_env("error injection not enabled in this build")
+            cql.execute(f'DELETE FROM {table} WHERE pk=0 AND ck=0')
+        finally:
+            rest_api.delete_request(cql, f'v2/error_injection/injection/{injection}')
         with config_value_context(cql, 'query_tombstone_page_limit', '1'):
-            stmt = SimpleStatement(f'SELECT pk, ck1, ck2 FROM {table} WHERE v = 7')
-            first_page = cql.execute(stmt)
-            assert list(first_page.current_rows) == [(0, -1, 0)]
-            assert first_page.has_more_pages
-        with config_value_context(cql, 'query_tombstone_page_limit', '100'):
-            assert list(cql.execute(stmt, paging_state=first_page.paging_state)) == [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3)]
+            stmt = SimpleStatement(f'SELECT pk, ck FROM {table} WHERE v = 7', fetch_size=3)
+            assert list(cql.execute(stmt)) == [(0, ck) for ck in range(1, 6)]
 
-# Isolated reproducer for the second bug described in SCYLLADB-4057.
-# (The `WHERE w=1` part means that the results of the test don't depend on the
-# fact that the first row is skipped due to the first bug).
-@pytest.mark.xfail(reason="SCYLLADB-4057")
-def test_index_paging_reconstructs_after_empty_page(cql, test_keyspace, scylla_only):
-    schema = 'pk int, ck1 int, ck2 int, v int, w int, PRIMARY KEY (pk, ck1, ck2)'
+# A paged query on an index of a static column must return the static-only
+# row of a partition whose base table read stops inside the partition.
+# Partition `pending_pk` has a live static row and more row tombstones than
+# the tombstone limit, so the base table read stops inside it before it can
+# tell whether the partition has a live clustering row. The coordinator then
+# leaves out the partition's static-only row, and the base table read must
+# continue the partition to decide it. Otherwise the row is lost: the page
+# either returns the index view's paging state unchanged, when the base read
+# returned no row, which also loses the other partitions of the index view
+# page, or names the partition, so that the next page starts after it.
+# Partition 5 is the first one in token order, and partition 8 the
+# third one, so that a base table read of 2 partitions returns a row before
+# it stops inside partition 8.
+@pytest.mark.parametrize("pending_pk", [5, 8])
+@pytest.mark.parametrize("fetch_size", [1, 3, 100])
+def test_static_column_index_static_row_after_tombstones(cql, test_keyspace, pending_pk, fetch_size, scylla_only):
+    schema = 'pk int, ck int, s int static, v int, PRIMARY KEY (pk, ck)'
     with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
-        cql.execute(f'CREATE INDEX ON {table}(v)')
-        cql.execute(f'DELETE FROM {table} WHERE pk=0 AND ck1=0')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v, w) VALUES (0, 0, 0, 7, 0)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v, w) VALUES (0, 1, 0, 7, 1)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v, w) VALUES (0, 2, 0, 7, 1)')
-        cql.execute(f'INSERT INTO {table} (pk, ck1, ck2, v, w) VALUES (0, 3, 0, 7, 1)')
+        cql.execute(f'CREATE INDEX ON {table}(s)')
+        for pk in range(10):
+            if pk == pending_pk:
+                cql.execute(f'INSERT INTO {table} (pk, s) VALUES ({pk}, 1)')
+                for ck in range(10):
+                    cql.execute(f'DELETE FROM {table} WHERE pk = {pk} AND ck = {ck}')
+            else:
+                cql.execute(f'INSERT INTO {table} (pk, ck, s, v) VALUES ({pk}, 0, 1, {pk})')
+        expected = [(pk, None if pk == pending_pk else 0, 1) for pk in range(10)]
+        with config_value_context(cql, 'query_tombstone_page_limit', '3'):
+            stmt = SimpleStatement(f'SELECT pk, ck, s FROM {table} WHERE s = 1', fetch_size=fetch_size)
+            assert sorted(cql.execute(stmt)) == expected
 
-        with config_value_context(cql, 'query_tombstone_page_limit', '1'):
-            stmt = SimpleStatement(f'SELECT pk, ck1, ck2 FROM {table} WHERE v = 7 AND w = 1 ALLOW FILTERING')
-            assert list(cql.execute(stmt)) == [(0, 1, 0), (0, 2, 0), (0, 3, 0)]
+# A paged query on an index of a partition key column must not return a
+# static-only row for a partition whose rows an earlier page returned.
+# Partition (0, 1) has a live static row and the live rows c=0 and c=1, which
+# the first page returns. A swallowed view update failure leaves an index
+# entry for the deleted row c=5, so the second page reads the partition from
+# after c=1 up to c=5. The rows c=2..4 were deleted without ever being
+# written, so the base table has their tombstones and the index view has
+# nothing for them. The base table read stops on these tombstones, inside the
+# partition, before it returns a row. The read which continues it finds no
+# live row either.
+# A replica returns a static-only row only to a read which selects the whole
+# partition or asks for static content. The read of the second page starts
+# after c=1, so it can never yield a static-only row, and the read which
+# continues it must not ask for one. If the continuation asked for static
+# content, as for a partition whose static-only row is pending, the second
+# page would return the row (0, null, 1).
+# With tombstone_limit=1, several reads continue the page. With
+# tombstone_limit=3, one read stops after the three tombstones, and the next
+# one reaches the end of its range.
+@pytest.mark.parametrize("tombstone_limit", [1, 3])
+def test_partition_key_index_no_static_only_row_after_returned_rows(cql, test_keyspace, tombstone_limit, scylla_only):
+    injection = 'view_update_generation_failure'
+    schema = 'p1 int, p2 int, c int, s int static, v int, PRIMARY KEY ((p1, p2), c)'
+    with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
+        cql.execute(f'CREATE INDEX ON {table}(p2)')
+        for c in (0, 1, 5):
+            cql.execute(f'INSERT INTO {table} (p1, p2, c, s, v) VALUES (0, 1, {c}, 1, 1)')
+        for c in (2, 3, 4):
+            cql.execute(f'DELETE FROM {table} WHERE p1 = 0 AND p2 = 1 AND c = {c}')
+        try:
+            rest_api.post_request(cql, f'v2/error_injection/injection/{injection}?one_shot=True')
+            if injection not in rest_api.get_request(cql, 'v2/error_injection/injection'):
+                skip_env("error injection not enabled in this build")
+            cql.execute(f'DELETE FROM {table} WHERE p1 = 0 AND p2 = 1 AND c = 5')
+        finally:
+            rest_api.delete_request(cql, f'v2/error_injection/injection/{injection}')
+        # The index still lists the deleted row c=5.
+        assert 5 in [r.c for r in cql.execute(f'SELECT c FROM {table}_p2_idx_index WHERE p2 = 1')]
+        with config_value_context(cql, 'query_tombstone_page_limit', str(tombstone_limit)):
+            stmt = SimpleStatement(f'SELECT p1, c, s FROM {table} WHERE p2 = 1', fetch_size=2)
+            assert [tuple(row) for row in cql.execute(stmt)] == [(0, 0, 1), (0, 1, 1)]
 
 # Test that a LIMIT works correctly when the query is paged and the base table
 # reads are short.

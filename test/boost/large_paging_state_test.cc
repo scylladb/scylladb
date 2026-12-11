@@ -118,4 +118,41 @@ SEASTAR_TEST_CASE(test_use_high_bits_of_remaining_rows_in_paging_state_filtering
     });
 }
 
+// Reads the page of `query` after its first page, with no rows remaining in
+// the paging state. Only a crafted paging state has no rows remaining, since
+// the server ends the query instead. The pager then sends a read with a zero
+// row limit, and the page must be empty and the last one. A replica fails a
+// read which asks for a frontier and has a zero limit, so the coordinator
+// must not ask for one.
+static void check_page_with_zero_remaining_rows(cql_test_env& e, const sstring& query, db::consistency_level cl) {
+    auto qo = std::make_unique<cql3::query_options>(cl, std::vector<cql3::raw_value>{},
+            cql3::query_options::specific_options{5, nullptr, {}, api::new_timestamp()});
+    auto msg = e.execute_cql(query, std::move(qo)).get();
+    BOOST_REQUIRE_EQUAL(count_rows_fetched(msg), 5);
+    BOOST_REQUIRE(has_more_pages(msg));
+    auto paging_state = extract_paging_state(msg);
+    BOOST_REQUIRE(paging_state);
+    paging_state->set_remaining(0);
+
+    qo = std::make_unique<cql3::query_options>(cl, std::vector<cql3::raw_value>{},
+            cql3::query_options::specific_options{5, paging_state, {}, api::new_timestamp()});
+    msg = e.execute_cql(query, std::move(qo)).get();
+    BOOST_REQUIRE_EQUAL(count_rows_fetched(msg), 0);
+    BOOST_REQUIRE(!has_more_pages(msg));
+}
+
+SEASTAR_TEST_CASE(test_page_with_zero_remaining_rows) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE test (pk int, ck int, v int, PRIMARY KEY (pk, ck));").get();
+        e.execute_cql("CREATE INDEX ON test (v);").get();
+        auto id = e.prepare("INSERT INTO test (pk, ck, v) VALUES (0, ?, 1);").get();
+        for (int i = 0; i < 20; i++) {
+            e.execute_prepared(id, {cql3::raw_value::make_value(int32_type->decompose(data_value(i)))}).get();
+        }
+
+        check_page_with_zero_remaining_rows(e, "SELECT * FROM test;", db::consistency_level::LOCAL_ONE);
+        check_page_with_zero_remaining_rows(e, "SELECT * FROM test WHERE v = 1;", db::consistency_level::LOCAL_ONE);
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

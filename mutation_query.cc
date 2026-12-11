@@ -30,9 +30,24 @@ reconcilable_result::reconcilable_result(uint32_t row_count_low_bits, utils::chu
 { }
 
 reconcilable_result::reconcilable_result(uint64_t row_count, utils::chunked_vector<partition> p, query::short_read short_read,
-                                         query::result_memory_tracker memory_tracker)
+                                         query::result_memory_tracker memory_tracker, utils::chunked_vector<partition_skip> skips)
     : reconcilable_result(static_cast<uint32_t>(row_count), std::move(p), short_read, static_cast<uint32_t>(row_count >> 32), std::move(memory_tracker))
-{ }
+{
+    _skips = std::move(skips);
+}
+
+reconcilable_result::reconcilable_result(uint32_t row_count_low_bits, utils::chunked_vector<partition> p, query::short_read short_read,
+                                         uint32_t row_count_high_bits, std::optional<full_position> wire_position, utils::chunked_vector<partition_skip> skips)
+    : reconcilable_result(row_count_low_bits, std::move(p), short_read, row_count_high_bits)
+{
+    _stop = std::move(wire_position);
+    _skips = std::move(skips);
+}
+
+void reconcilable_result::set_frontier(query::read_frontier frontier) {
+    _stop = std::move(frontier.stop);
+    _has_frontier = true;
+}
 
 const utils::chunked_vector<partition>& reconcilable_result::partitions() const {
     return _partitions;
@@ -49,11 +64,22 @@ reconcilable_result::operator==(const reconcilable_result& other) const {
 
 void
 reconcilable_result::merge_disjoint(schema_ptr schema, const reconcilable_result& other) {
+    const auto offset = static_cast<uint32_t>(_partitions.size());
+    for (const auto& skip : other._skips) {
+        _skips.push_back(partition_skip{offset + skip.partition, skip.position});
+    }
     std::copy(other._partitions.begin(), other._partitions.end(), std::back_inserter(_partitions));
     _short_read = _short_read || other._short_read;
     uint64_t row_count = this->row_count() + other.row_count();
     _row_count_low_bits = static_cast<uint32_t>(row_count);
     _row_count_high_bits = static_cast<uint32_t>(row_count >> 32);
+    if (_has_frontier && other._has_frontier && !_stop) {
+        _stop = other._stop;
+    } else {
+        _stop.reset();
+        _has_frontier = false;
+        _skips.clear();
+    }
 }
 
 auto fmt::formatter<reconcilable_result::printer>::format(
@@ -64,6 +90,12 @@ auto fmt::formatter<reconcilable_result::printer>::format(
                          "{{rows={}, short_read={}, ",
                          pr.self.row_count(),
                          pr.self.is_short_read());
+    if (pr.self.frontier()) {
+        out = fmt::format_to(out, "frontier={{{}}}, ", query::read_frontier::printer{*pr.schema, *pr.self.frontier()});
+    }
+    for (const auto& skip : pr.self.skips()) {
+        out = fmt::format_to(out, "skip of partition {} at {}, ", skip.partition, skip.position);
+    }
     bool first = true;
     for (const partition& p : pr.self.partitions()) {
         if (!first) {

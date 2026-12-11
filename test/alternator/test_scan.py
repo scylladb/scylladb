@@ -8,7 +8,8 @@ import pytest
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
-from test.alternator.util import random_string, random_bytes, full_scan, full_scan_and_count, multiset, new_test_table, scylla_config_read
+from test.alternator.util import random_string, random_bytes, full_scan, full_scan_and_count, multiset, new_test_table, scylla_config_read, scylla_config_write
+from test.pylib.skip_types import skip_env
 
 
 # Test that scanning works fine with/without pagination
@@ -437,6 +438,50 @@ def test_scan_long_partition_tombstone_string(dynamodb, query_tombstone_page_lim
             response = table.scan(ExclusiveStartKey=response['LastEvaluatedKey'])
             found += len(response['Items'])
         assert found == 2
+
+# A Scan page can stop right after the end of a partition, for example on
+# the tombstone limit after a partition which holds only a partition
+# tombstone. LastEvaluatedKey then has no sort key. An Alternator item
+# delete never writes a partition tombstone in a table with a sort key, but
+# a CQL DELETE of a whole partition does. A Scan with that LastEvaluatedKey
+# as ExclusiveStartKey must continue after that partition, and not fail
+# because the sort key is missing.
+def test_scan_after_cql_partition_tombstones(dynamodb, cql, scylla_only):
+    with new_test_table(dynamodb,
+        KeySchema=[{ 'AttributeName': 'p', 'KeyType': 'HASH' },
+                   { 'AttributeName': 'c', 'KeyType': 'RANGE' }],
+        AttributeDefinitions=[ { 'AttributeName': 'p', 'AttributeType': 'S' },
+                               { 'AttributeName': 'c', 'AttributeType': 'S' }]
+        ) as table:
+        # In token order, the partitions with items and those with only a
+        # partition tombstone interleave.
+        items = [{'p': f'live{i}', 'c': c} for i in range(20) for c in ('a', 'b')]
+        with table.batch_writer() as batch:
+            for item in items:
+                batch.put_item(Item=item)
+        for i in range(20):
+            cql.execute(f'DELETE FROM "alternator_{table.name}"."{table.name}" WHERE p = \'dead{i}\'')
+        # Each page stops after the first partition tombstone it reads.
+        original_limit = scylla_config_read(dynamodb, 'query_tombstone_page_limit')
+        try:
+            scylla_config_write(dynamodb, 'query_tombstone_page_limit', '1')
+        except ClientError as e:
+            if 'alternator_allow_system_table_write' in str(e):
+                skip_env('need alternator_allow_system_table_write=true')
+            raise
+        try:
+            got_items = []
+            keys_without_sort_key = 0
+            response = table.scan(ConsistentRead=True)
+            got_items += response['Items']
+            while 'LastEvaluatedKey' in response:
+                keys_without_sort_key += 'c' not in response['LastEvaluatedKey']
+                response = table.scan(ConsistentRead=True, ExclusiveStartKey=response['LastEvaluatedKey'])
+                got_items += response['Items']
+        finally:
+            scylla_config_write(dynamodb, 'query_tombstone_page_limit', original_limit)
+        assert keys_without_sort_key > 0
+        assert multiset(got_items) == multiset(items)
 
 # Verify that even if no "Limit" is specified for a Scan, the size of a
 # single returned page is still limited. DynamoDB specifies it should be

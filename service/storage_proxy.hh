@@ -41,6 +41,8 @@
 #include "timeout_config.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "service/fencing_token.hh"
+#include "service/paxos/cas_request.hh"
+#include "service/read_page_resolution.hh"
 
 class reconcilable_result;
 class frozen_mutation_and_schema;
@@ -107,12 +109,12 @@ struct batchlog_replay_mutation;
 struct read_repair_mutation;
 
 using replicas_per_token_range = std::unordered_map<dht::token_range, std::vector<locator::host_id>>;
-using mutations_per_partition_key_map =
-        std::unordered_map<partition_key, std::unordered_map<locator::host_id, std::optional<mutation>>, partition_key::hashing, partition_key::equality>;
 
 struct query_partition_key_range_concurrent_result {
     std::vector<foreign_ptr<lw_shared_ptr<query::result>>> result;
     replicas_per_token_range replicas;
+    // See storage_proxy_coordinator_query_result.
+    suggested_reconciliation_limit_exponents reconciliation_exponents;
 };
 
 struct view_update_backlog_timestamped {
@@ -136,19 +138,30 @@ public:
     tracing::trace_state_ptr trace_state = nullptr;
     replicas_per_token_range preferred_replicas;
     node_local_only node_local_only;
+    // The exponents of the limits of the reconciliation rounds, see
+    // frontier_reconciliation and
+    // service::pager::paging_state::get_reconciliation_row_limit_exponent().
+    reconciliation_limit_exponents reconciliation_exponents;
+    // The largest row limit of a reconciliation round, usually the page
+    // size. query::max_rows if there is none, as in an unpaged read.
+    uint64_t reconciliation_row_limit_cap;
 
     storage_proxy_coordinator_query_options(storage_proxy_clock_type::time_point timeout,
             service_permit permit_,
             client_state& client_state_,
             tracing::trace_state_ptr trace_state = nullptr,
             replicas_per_token_range preferred_replicas = { },
-            service::node_local_only node_local_only_ = service::node_local_only::no)
+            service::node_local_only node_local_only_ = service::node_local_only::no,
+            reconciliation_limit_exponents reconciliation_exponents = {},
+            uint64_t reconciliation_row_limit_cap = query::max_rows)
         : _timeout(timeout)
         , permit(std::move(permit_))
         , cstate(client_state_)
         , trace_state(std::move(trace_state))
         , preferred_replicas(std::move(preferred_replicas))
-        , node_local_only(node_local_only_) {
+        , node_local_only(node_local_only_)
+        , reconciliation_exponents(reconciliation_exponents)
+        , reconciliation_row_limit_cap(reconciliation_row_limit_cap) {
     }
 
     storage_proxy_clock_type::time_point timeout(storage_proxy& sp) const {
@@ -159,12 +172,81 @@ public:
 struct storage_proxy_coordinator_query_result {
     foreign_ptr<lw_shared_ptr<query::result>> query_result;
     replicas_per_token_range last_replicas;
+    // Whether the page holds only rows which the data before its cursor
+    // decides. A coordinator with the READ_FRONTIERS cluster feature leaves
+    // out a static-only row of the cursor's partition, because a clustering
+    // row after the cursor may cancel it. See
+    // service::pager::paging_state::get_partition_row_pending().
+    bool rows_decided_before_cursor = false;
+    // The exponents of the limits which the reconciliations of the page
+    // suggest for the next page: the largest suggestions of the page's
+    // reads. The next page keeps the exponents of this page where no read
+    // suggested one. See frontier_reconciliation::suggested_limit_exponents().
+    suggested_reconciliation_limit_exponents reconciliation_exponents;
 
     storage_proxy_coordinator_query_result(foreign_ptr<lw_shared_ptr<query::result>> query_result,
             replicas_per_token_range last_replicas = {})
         : query_result(std::move(query_result))
         , last_replicas(std::move(last_replicas)) {
     }
+};
+
+// Prepares `cmd` for a read at a consistency level which is not SERIAL. See
+// storage_proxy::do_query(). With the READ_FRONTIERS cluster feature, the
+// command asks the replicas to report how far they read, and the executors
+// decide by that. See frontier_reconciliation and decide_digest_page().
+// A command with a zero limit does not ask. Changes `cmd` in place.
+void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers);
+
+// Prepares `cmd` for a SERIAL read. See storage_proxy::do_query_with_paxos().
+// With the READ_FRONTIERS cluster feature, the command asks the replicas to
+// report how far they read. The PREPARE phase of each paxos round reads
+// with it, and decides the values by that, see prepare_reply_collector.
+// A command with a zero limit does not ask. Changes `cmd` in place. A
+// conditional write does not call it, because its command does not allow
+// short reads.
+void prepare_serial_read(query::read_command& cmd, bool read_frontiers);
+
+// The result of a read which is not SERIAL, with the page `result` which the
+// read of `cmd` returns. See storage_proxy::query_singular() and
+// storage_proxy::query_partition_key_range(). `reconciliation_exponents`
+// are the largest exponents which the read's reconciliations suggest.
+storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
+        suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas = {});
+
+struct storage_proxy_cas_result;
+
+// The current values which a round of storage_proxy::cas() checks the
+// request against: `prefetched`, the values which the replicas returned in
+// the round's PREPARE phase, if they agree; or else the result of `read`, a
+// read at QUORUM or LOCAL_QUORUM. Sets the fields of `cas` which describe
+// that read.
+//
+// `cmd` is the command of the whole CAS. The PREPARE phases of all rounds
+// read with it. `read` gets a copy, which it may prepare for a non-serial
+// read, see prepare_non_serial_read(). So `cmd` does not change, and the
+// PREPARE phase of a conditional write never asks for frontiers. If `cmd`
+// asks for frontiers, see prepare_serial_read(), the PREPARE phase decided
+// the prefetched values by frontiers, so they decide the rows before their
+// cursor. Otherwise they decide no rows before their cursor.
+future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
+        const query::read_command& cmd,
+        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read,
+        storage_proxy_cas_result& cas);
+
+// The request of a SERIAL read. See storage_proxy::do_query_with_paxos().
+// cas() applies it to the current values of each round. It keeps the values
+// and changes nothing.
+class serial_read_request : public cas_request {
+    foreign_ptr<lw_shared_ptr<query::result>> _result;
+public:
+    std::optional<mutation> apply(foreign_ptr<lw_shared_ptr<query::result>> qr, const query::partition_slice& slice, api::timestamp_type ts,
+            cdc::per_request_options& cdc_opts) override;
+
+    // The result of the read: the values of the last round which applied
+    // the request, with the fields of `cas`, the result of cas(), which
+    // describe their read.
+    storage_proxy_coordinator_query_result take_result(const storage_proxy_cas_result& cas);
 };
 
 struct storage_proxy_coordinator_mutate_options {
@@ -181,9 +263,12 @@ struct storage_proxy_coordinator_mutate_options {
 struct storage_proxy_cas_result {
     bool is_applied = false;
     db::large_data_violation_type large_data_violations = {};
+    // The pager's view of the read of the values of the last round, which a
+    // SERIAL read returns. See read_cas_values() and
+    // storage_proxy_coordinator_query_result.
+    bool rows_decided_before_cursor = false;
+    suggested_reconciliation_limit_exponents reconciliation_exponents;
 };
-
-class cas_request;
 
 class storage_proxy : public seastar::async_sharded_service<storage_proxy>, public peering_sharded_service<storage_proxy>, public service::endpoint_lifecycle_subscriber  {
 public:
@@ -462,7 +547,9 @@ private:
             uint32_t remaining_partition_count,
             replicas_per_token_range preferred_replicas,
             service_permit permit,
-            node_local_only node_local_only);
+            node_local_only node_local_only,
+            reconciliation_limit_exponents reconciliation_exponents,
+            uint64_t reconciliation_row_limit_cap);
 
     future<result<coordinator_query_result>> do_query(schema_ptr,
         lw_shared_ptr<query::read_command> cmd,

@@ -1197,4 +1197,130 @@ SEASTAR_THREAD_TEST_CASE(fuzzy_test) {
     }, cql_cfg).get();
 }
 
+// A page which continues a partition and asks for static content must return
+// the partition's static row, also when the shard readers which the previous
+// page saved have read the partition to its end.
+//
+// The pager sends such a page for a partition whose static-only row the
+// previous page held back, see the flag partition_row_pending of the paging
+// state. A reader which has passed the partition cannot return the row, so
+// the page must not come from such a reader. The test compares the page with
+// the same page read by new readers.
+SEASTAR_THREAD_TEST_CASE(test_page_with_static_content_continues_a_finished_partition) {
+    do_with_cql_env_thread([] (cql_test_env& env) -> future<> {
+        auto& db = env.db();
+        const auto ks = create_vnodes_keyspace(env);
+        env.execute_cql(fmt::format("CREATE TABLE {}.tbl (pk int, ck int, s int static, v int, PRIMARY KEY (pk, ck))", ks)).get();
+        const auto s = env.local_db().find_schema(ks, "tbl");
+
+        // Each partition has a live static row and a deleted clustering row,
+        // so it yields a static-only row.
+        const int deleted_ck = 5;
+        std::vector<std::pair<dht::decorated_key, int>> partitions;
+        for (int pk = 0; pk < 10 * int(this_smp_shard_count()); ++pk) {
+            env.execute_cql(fmt::format("INSERT INTO {}.tbl (pk, s) VALUES ({}, 1)", ks, pk)).get();
+            env.execute_cql(fmt::format("DELETE FROM {}.tbl WHERE pk = {} AND ck = {}", ks, pk, deleted_ck)).get();
+            partitions.emplace_back(dht::decorate_key(*s, partition_key::from_single_value(*s, int32_type->decompose(pk))), pk);
+        }
+        std::ranges::sort(partitions, dht::decorated_key::less_comparator(s), &std::pair<dht::decorated_key, int>::first);
+        const auto& first_dk = partitions.front().first;
+        const int first_pk = partitions.front().second;
+        const dht::partition_range_vector ranges{dht::partition_range::make_starting_with(dht::partition_range::bound(first_dk, true))};
+
+        const auto read_page = [&] (const query::read_command& cmd) {
+            auto res = std::get<0>(query_data_on_all_shards(db, s, cmd, ranges, query::result_options::only_result(), nullptr, db::no_timeout).get());
+            return query::result_set::from_raw_result(s, cmd.slice, *res);
+        };
+        const auto saved_readers = [&] {
+            return aggregate_querier_cache_stat(db, &replica::querier_cache::stats::population);
+        };
+
+        // Without static content, the second page has nothing to return from
+        // the first partition, so a reader which has passed it is as good as
+        // a new one.
+        for (const bool static_content : {false, true}) {
+            testlog.info("static_content={}", static_content);
+
+            // The first page returns the static-only row of the first
+            // partition. A replica decides that row at the end of the
+            // partition, so the readers which the page saves have read the
+            // partition to its end. Their last position is the deleted row.
+            auto cmd = query::read_command(s->id(), s->version(), partition_slice_builder(*s).build(),
+                    query::max_result_size(std::numeric_limits<uint64_t>::max()), query::tombstone_limit::max, query::row_limit(1),
+                    query::partition_limit::max, gc_clock::now(), std::nullopt, query_id::create_random_id(), query::is_first_page::yes);
+            const auto saved_readers_before = saved_readers();
+            const auto page1 = read_page(cmd);
+            tests::require_equal(page1.rows().size(), size_t(1));
+            tests::require_equal(page1.rows().front().get_nonnull<int32_t>("pk"), first_pk);
+            tests::require_greater(saved_readers(), saved_readers_before);
+
+            // The second page continues the first partition after the deleted row.
+            cmd.is_first_page = query::is_first_page::no;
+            const auto ck = clustering_key::from_single_value(*s, int32_type->decompose(deleted_ck));
+            cmd.slice.set_range(*s, first_dk.key(), {query::clustering_range::make_starting_with(query::clustering_range::bound(ck, false))});
+            if (static_content) {
+                cmd.slice.options.set<query::partition_slice::option::always_return_static_content>();
+            }
+            const auto page2 = read_page(cmd);
+
+            auto cmd_for_new_readers = cmd;
+            cmd_for_new_readers.query_uuid = query_id::create_null_id();
+            cmd_for_new_readers.is_first_page = query::is_first_page::yes;
+            const auto page2_of_new_readers = read_page(cmd_for_new_readers);
+
+            // Only static content brings back the row of the first partition.
+            tests::require_equal(page2_of_new_readers.rows().size(), size_t(1));
+            tests::require_equal(page2_of_new_readers.rows().front().get_nonnull<int32_t>("pk") == first_pk, static_content);
+            tests::require_equal(page2, page2_of_new_readers);
+        }
+        return make_ready_future<>();
+    }).get();
+}
+
+// A digest-only read of a range which spans several tablets must stop where
+// a data read of the range stops, and return the same digest and frontier.
+//
+// The read of a tablet stops at the row limit. A digest-only result has no
+// row count, so only its frontier tells that the read stopped. A read which
+// went on to the next tablet would cover rows after the stop, and its merged
+// result would have no frontier.
+SEASTAR_THREAD_TEST_CASE(test_digest_read_of_several_tablets_stops_like_a_data_read) {
+    do_with_cql_env_thread([] (cql_test_env& env) -> future<> {
+        auto& db = env.db();
+        env.execute_cql("CREATE KEYSPACE ks_tablets"
+                " WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                " AND tablets = {'initial': 8};").get();
+        env.execute_cql("CREATE TABLE ks_tablets.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck))").get();
+        const auto s = env.local_db().find_schema("ks_tablets", "tbl");
+        for (int pk = 0; pk < 200; ++pk) {
+            env.execute_cql(fmt::format("INSERT INTO ks_tablets.tbl (pk, ck, v) VALUES ({}, 0, 0)", pk)).get();
+        }
+        const dht::partition_range_vector ranges{dht::partition_range::make_open_ended_both_sides()};
+
+        // The row limit is lower than the number of rows of any tablet, so
+        // the read stops in the first tablet.
+        auto slice = partition_slice_builder(*s).build();
+        slice.options.set<query::partition_slice::option::send_read_frontier>();
+        const auto cmd = query::read_command(s->id(), s->version(), std::move(slice),
+                query::max_result_size(std::numeric_limits<uint64_t>::max()), query::tombstone_limit::max, query::row_limit(3),
+                query::partition_limit::max, gc_clock::now(), std::nullopt, query_id::create_null_id(), query::is_first_page::yes);
+        const auto da = query::digest_algorithm::xxHash_v2;
+        const auto read = [&] (query::result_options opts) {
+            return std::get<0>(query_data_on_all_shards(db, s, cmd, ranges, opts, nullptr, db::no_timeout).get());
+        };
+
+        const auto data = read(query::result_options{query::result_request::result_and_digest, da});
+        const auto data_frontier = data->frontier();
+        BOOST_REQUIRE(data_frontier);
+        BOOST_REQUIRE(!data_frontier->reached_end());
+
+        const auto digest = read(query::result_options::only_digest(da));
+        const auto digest_frontier = digest->frontier();
+        BOOST_REQUIRE(digest_frontier);
+        BOOST_REQUIRE(digest_frontier->equal(*s, *data_frontier));
+        BOOST_REQUIRE(*digest->digest() == *data->digest());
+        return make_ready_future<>();
+    }).get();
+}
+
 BOOST_AUTO_TEST_SUITE_END()
