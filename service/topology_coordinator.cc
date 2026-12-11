@@ -2283,6 +2283,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         // Execute a barrier to make sure the nodes we are performing truncate on see the session
         // and are able to create a topology_guard using the frozen_guard we are sending over RPC
         // TODO: Exclude nodes which don't contain replicas of the table we are truncating
+        // or of its views
         guard = co_await global_tablet_token_metadata_barrier(std::move(guard));
 
         const utils::UUID& global_request_id = _topo_sm._topology.global_request_id.value();
@@ -2304,17 +2305,28 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
                 rtlogger.info("Performing TRUNCATE TABLE for {}.{}", ks_name, cf_name);
 
+                // A replica truncates the table's views along with the table, but a view which
+                // is not co-located with the table has a tablet map of its own, and its replicas
+                // can be on nodes without a replica of the table. Send the truncate to those too.
+                std::unordered_set<::table_id> tables({ table_id });
+                for (const view_ptr& view : table->views()) {
+                    tables.insert(view->id());
+                }
+
                 // Collect the IDs of the hosts with replicas, but ignore excluded nodes
                 std::unordered_set<locator::host_id> replica_hosts;
-                const locator::tablet_map& tmap = get_token_metadata_ptr()->tablets().get_tablet_map(table_id);
-                co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& tinfo) {
-                    for (const locator::tablet_replica& replica: tinfo.replicas) {
-                        if (!_topo_sm._topology.excluded_tablet_nodes.contains(raft::server_id(replica.host.uuid()))) {
-                            replica_hosts.insert(replica.host);
+                const auto tm = get_token_metadata_ptr();
+                for (const ::table_id& id : tables) {
+                    const locator::tablet_map& tmap = tm->tablets().get_tablet_map(id);
+                    co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& tinfo) {
+                        for (const locator::tablet_replica& replica: tinfo.replicas) {
+                            if (!_topo_sm._topology.excluded_tablet_nodes.contains(raft::server_id(replica.host.uuid()))) {
+                                replica_hosts.insert(replica.host);
+                            }
                         }
-                    }
-                    return make_ready_future<>();
-                });
+                        return make_ready_future<>();
+                    });
+                }
 
                 // Release the guard to avoid blocking group0 for long periods of time while invoking RPCs
                 release_guard(std::move(guard));
