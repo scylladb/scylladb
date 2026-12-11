@@ -236,6 +236,22 @@ private:
     }
     future<compaction_manager::compaction_stats_opt> perform_compaction(task_params params, throw_if_stopping do_throw_if_stopping, tasks::task_info parent_info, Args&&... args);
 
+    // A task linked into _tasks, which unlinks it when destroyed.
+    class registered_task;
+    // Creates a task and links it into _tasks, where stoppers see it, without starting it.
+    template<typename TaskExecutor, typename... Args>
+    requires std::is_base_of_v<compaction_task_executor, TaskExecutor> &&
+    requires (compaction_manager& cm, throw_if_stopping do_throw_if_stopping, Args&&... args) {
+        {TaskExecutor(cm, do_throw_if_stopping, std::forward<Args>(args)...)} -> std::same_as<TaskExecutor>;
+    }
+    registered_task register_task(throw_if_stopping do_throw_if_stopping, Args&&... args);
+    // Starts a registered task and waits for it.
+    future<compaction_manager::compaction_stats_opt> perform_compaction(registered_task task, task_params params, tasks::task_info parent_info);
+    static void unregister_task(compaction_task_executor& executor) noexcept;
+    // Whether a capture of the sstables of the view has to back off, see
+    // "Capturing sstables for a maintenance operation" in compaction_state.hh.
+    bool capture_fenced(compaction::compaction_group_view& t, std::string_view what, throw_if_stopping do_throw_if_stopping);
+
     void stop_tasks(const std::vector<shared_ptr<compaction::compaction_task_executor>>& tasks, sstring reason) noexcept;
     future<> await_tasks(std::vector<shared_ptr<compaction::compaction_task_executor>>, bool task_stopped) const noexcept;
 
@@ -480,7 +496,13 @@ public:
 
     // Disable compaction temporarily for a table t.
     // Caller should call the compaction_reenabler::reenable
-    future<compaction_reenabler> stop_and_disable_compaction(sstring reason, compaction::compaction_group_view& t);
+    future<compaction_reenabler> stop_and_disable_compaction(sstring reason, compaction::compaction_group_view& t,
+            fence_compaction fence = fence_compaction::no);
+
+    // Like stop_and_disable_compaction(), and also keeps maintenance operations (upgrade, scrub,
+    // cleanup, split, component rewrite) from capturing the sstables of t, until the returned
+    // reenabler is destroyed. For callers that remove the sstables of t, e.g. truncate.
+    future<compaction_reenabler> stop_and_fence_compaction(sstring reason, compaction::compaction_group_view& t);
 
     future<compaction_reenabler> await_and_disable_compaction(compaction::compaction_group_view& t);
 
@@ -618,6 +640,9 @@ protected:
 
 private:
     shared_future<compaction_manager::compaction_stats_opt> _compaction_done = make_ready_future<compaction_manager::compaction_stats_opt>();
+    // Lets a stopper wait for the release of a task that was stopped
+    // before its run started, see await_tasks().
+    shared_promise<> _released;
     exponential_backoff_retry _compaction_retry = exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(300));
     compaction_type _type;
     sstables::run_id _output_run_identifier;
@@ -648,9 +673,9 @@ protected:
 
     virtual future<compaction_manager::compaction_stats_opt> do_run() = 0;
 
-    // Called once the executor won't run any more, whether it ran or not,
-    // before its state is reset.
-    virtual void release() noexcept;
+    // Releases the resources of the executor, such as its sstables.
+    // Called once, by release().
+    virtual void do_release() noexcept;
 
     state switch_state(state new_state);
 
@@ -729,6 +754,15 @@ private:
         return _compaction_done.get_future();
     }
 
+    // Called when the run ends, and when the task is unregistered, so that a
+    // task that never ran is released too. Only the first call releases.
+    void release() noexcept;
+
+    // Resolves once the executor released its sstables.
+    future<> released() noexcept {
+        return _released.get_shared_future();
+    }
+
     future<sstables::sstable_set> sstable_set_for_tombstone_gc(::compaction::compaction_group_view& t, const schema_ptr& s);
 public:
     bool stopping() const noexcept {
@@ -746,6 +780,7 @@ public:
     }
     friend future<compaction_manager::compaction_stats_opt> compaction_manager::perform_compaction(compaction_manager::task_params params, throw_if_stopping do_throw_if_stopping, tasks::task_info parent_info, Args&&... args);
     friend future<compaction_manager::compaction_stats_opt> compaction_manager::perform_task(shared_ptr<compaction_task_executor> task, throw_if_stopping do_throw_if_stopping);
+    friend void compaction_manager::unregister_task(compaction_task_executor& executor) noexcept;
     friend future<tasks::task_manager::task_ptr> compaction_manager::start_compaction_task(shared_ptr<compaction_task_executor> executor, compaction_manager::task_params params, tasks::task_info parent_info);
     friend fmt::formatter<compaction_task_executor>;
     friend void compaction_manager::stop_tasks(const std::vector<shared_ptr<compaction_task_executor>>& tasks, sstring reason) noexcept;

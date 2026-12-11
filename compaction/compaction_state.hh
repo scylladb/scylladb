@@ -13,6 +13,7 @@
 #include <seastar/core/rwlock.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/condition-variable.hh>
+#include <seastar/core/sstring.hh>
 #include "seastarx.hh"
 
 #include <memory>
@@ -67,6 +68,31 @@ namespace compaction {
 // Lock ordering (when both are acquired):
 //    lock -> sstable_set_lock
 //
+// Capturing sstables for a maintenance operation
+// ==============================================
+//
+// Upgrade, scrub, cleanup, split and component rewrite capture the sstables of
+// the view in run_with_compaction_disabled(), under sstable_set_lock: they pick
+// the sstables, register them as compacting and register their task in the
+// manager, which starts it once the capture released compaction. Anything that
+// stops the tasks of the view first waits for sstable_set_lock, so an ongoing
+// capture is either finished, and its task is stopped, or starts after the stop.
+//
+// Captures are serialized by run_with_compaction_disabled_lock, which a capture
+// holds from before its stop until it registered its task. So the stop of a
+// capture always sees the tasks of the captures before it, and two of them
+// never hold the same sstables. sstable_set_lock can't be held over the stop
+// instead: a stopped task may need it to finish, e.g. in its replacer. Tasks
+// never take run_with_compaction_disabled_lock, so waiting for them while holding
+// it is safe.
+//
+// Removing the sstables of the view (truncate) fences compaction, see
+// compaction_fence_counter, and a capture under a fence captures nothing.
+// Otherwise the task would rewrite sstables that were removed meanwhile.
+//
+// Lock ordering (when both are acquired):
+//    run_with_compaction_disabled_lock -> sstable_set_lock
+//
 struct compaction_state {
 private:
     // Used both by compaction tasks that refer to the compaction_state
@@ -93,6 +119,10 @@ public:
     // (on_compaction_completion which moves sstables between groups/views).
     seastar::semaphore sstable_set_lock{1};
 
+    // Only taken by run_with_compaction_disabled(): serializes the functions running under it,
+    // together with its stop, see "Capturing sstables for a maintenance operation" above.
+    seastar::semaphore run_with_compaction_disabled_lock{1};
+
     // Compations like major need to work on all sstables in the unrepaired
     // set, no matter if the sstable is being repaired or not. The
     // incremental_repair_lock lock is introduced to serialize repair and such
@@ -103,6 +133,14 @@ public:
 
     // Raised by any function running under run_with_compaction_disabled();
     long compaction_disabled_counter = 0;
+
+    // Raised while the sstables of the view are being removed (truncate), see
+    // "Capturing sstables for a maintenance operation" above.
+    // Unlike compaction_disabled_counter, it also stops maintenance operations from capturing sstables.
+    long compaction_fence_counter = 0;
+    // The stop reason of the last fence, reported to maintenance operations that the fence
+    // keeps from capturing sstables, as if they were stopped by it.
+    sstring compaction_fence_reason;
 
     // Set by automatic scrub if compactions are disabled.
     // If set, the compaction reenabler will retrigger automatic scrub instead
@@ -197,6 +235,10 @@ public:
 
     bool compaction_disabled() const noexcept {
         return compaction_disabled_counter > 0;
+    }
+
+    bool compaction_fenced() const noexcept {
+        return compaction_fence_counter > 0;
     }
 };
 

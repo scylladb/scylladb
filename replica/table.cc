@@ -6553,7 +6553,7 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
     std::vector<compaction::compaction_reenabler> cres;
     cres.reserve(views.size());
     co_await coroutine::parallel_for_each(views, [&] (compaction::compaction_group_view* view) -> future<> {
-        cres.push_back(co_await _compaction_manager.stop_and_disable_compaction("truncate", *view));
+        cres.push_back(co_await _compaction_manager.stop_and_fence_compaction("truncate", *view));
     });
 
     // Told apart because only the main sstables are charged to the backlog tracker below.
