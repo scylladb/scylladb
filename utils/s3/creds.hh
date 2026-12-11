@@ -37,6 +37,16 @@ using group_connections = std::unordered_map<std::string, unsigned>;
 // the storage manager's built-in table sizes it, so both have to spell it the same.
 inline constexpr std::string_view general_pool_name = "general";
 
+// The entry which caps, for every scheduling group, a pool of the group's streaming
+// downloads (client::download_source), apart from the pool of its other requests.
+// A streaming download holds its connection while its reader doesn't read it, so
+// many more of them can be open than requests are in flight, and in a shared pool
+// they would starve the group's other requests. The cap, by default
+// utils::http::default_stream_connections, bounds only the number of sockets: past
+// it, a download takes the connection of the download idle longest, which then has
+// to request the rest of its range again (see utils::http::idle_streams).
+inline constexpr std::string_view stream_pool_name = "streams";
+
 struct endpoint_config {
     static constexpr unsigned default_max_connections = 128;
 

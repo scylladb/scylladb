@@ -1490,8 +1490,8 @@ SEASTAR_THREAD_TEST_CASE(test_downloads_share_one_connection_s3) {
 SEASTAR_THREAD_TEST_CASE(test_downloads_after_lowering_the_cap_s3) {
     s3_test_fixture guard([] { return make_s3_client(); });
     auto cln = guard.client();
-    // The pool of this test's downloads.
-    const auto pool = std::string(s3::general_pool_name);
+    // The entry which caps the pools of streaming downloads.
+    const auto pool = std::string(s3::stream_pool_name);
     cln->update_group_connections({{pool, 3}});
     const auto name = guard.object_path("testobject");
     auto content = tests::random::get_bytes(1_MiB);
@@ -1530,6 +1530,63 @@ SEASTAR_THREAD_TEST_CASE(test_downloads_after_lowering_the_cap_s3) {
         read_to_end(i);
         BOOST_REQUIRE(read[i] == content);
     }
+}
+
+static std::optional<double> sum_s3_metric(const sstring& metric_name);
+
+// Streaming downloads hold their connections while their readers don't read
+// them, so they use pools of their own: they leave the connections of their
+// scheduling group's other requests to these requests, and they don't end one
+// another's responses while the pool of streaming downloads has room.
+SEASTAR_THREAD_TEST_CASE(test_downloads_have_their_own_pool_s3) {
+    s3_test_fixture guard([] { return make_s3_client(); });
+    auto cln = guard.client();
+    // One connection for the requests other than streaming downloads, and the
+    // default for these.
+    cln->update_group_connections({{std::string(s3::general_pool_name), 1}});
+    const auto name = guard.object_path("testobject");
+    auto content = tests::random::get_bytes(1_MiB);
+    auto out = output_stream<char>(cln->make_upload_sink(name));
+    out.write(reinterpret_cast<const char*>(content.data()), content.size()).get();
+    out.flush().get();
+    out.close().get();
+
+    const auto gets_before = sum_s3_metric("s3_total_get_requests").value_or(0);
+    const auto evicted_before = sum_s3_metric("s3_evicted_downloads").value_or(0);
+    // Fails the downloads, rather than let them wait forever, if one of them
+    // waits for a connection which the other holds.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(30));
+    std::array<input_stream<char>, 2> ins = {
+        input_stream<char>(cln->make_download_source(name, s3::range{0, content.size()}, &deadline.abort_source())),
+        input_stream<char>(cln->make_download_source(name, s3::range{0, content.size()}, &deadline.abort_source())),
+    };
+    auto close0 = seastar::deferred_close(ins[0]);
+    auto close1 = seastar::deferred_close(ins[1]);
+    std::array<bytes, 2> read;
+    std::array<bool, 2> done = {false, false};
+    auto read_one = [&] (size_t i) {
+        auto buf = ins[i].read().get();
+        done[i] = buf.empty();
+        read[i].append(reinterpret_cast<const int8_t*>(buf.get()), buf.size());
+    };
+    read_one(0);
+    read_one(1);
+    // Check that another request gets a connection while both downloads hold
+    // theirs.
+    BOOST_REQUIRE_EQUAL(cln->get_object_size(name, &deadline.abort_source()).get(), content.size());
+    while (!done[0] || !done[1]) {
+        for (size_t i = 0; i < 2; i++) {
+            if (!done[i]) {
+                read_one(i);
+            }
+        }
+    }
+    // Check that both read all the data, each with a single request, which
+    // no other request ended.
+    BOOST_REQUIRE(read[0] == content);
+    BOOST_REQUIRE(read[1] == content);
+    BOOST_REQUIRE_EQUAL(sum_s3_metric("s3_total_get_requests").value_or(0) - gets_before, 2);
+    BOOST_REQUIRE_EQUAL(sum_s3_metric("s3_evicted_downloads").value_or(0) - evicted_before, 0);
 }
 
 void test_object_copy(const client_maker_function& client_maker, std::string_view object_name, size_t chunk_size, size_t chunks) {

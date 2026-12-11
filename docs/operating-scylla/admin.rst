@@ -280,7 +280,14 @@ Tuning options
        ``service_levels: 128``, ``memtable: 16``, ``memtable_to_cache: 8``,
        ``compaction: 16``, ``maintenance_compaction: 16``, ``streaming: 64``,
        ``backup: 32``, ``maintenance: 16``, ``general: 16``.
-       Live-updateable; removing an entry keeps the cap of a pool that already
+       Besides, each of these pools has a counterpart for the streaming
+       downloads of its scheduling groups, which keep their connection while
+       the reader is not reading.
+       The ``streams`` entry caps each of these pools, by default at 1024; the
+       cap only bounds the number of sockets, because past it a download ends
+       the download idle longest, which later requests the rest of its range
+       again. Live-updateable; removing an entry restores its built-in value,
+       if it has one, and otherwise keeps the cap of a pool that already
        exists. The GCS backend ignores this option.
    * - ``object_storage_connections_per_shard``
      - 128
