@@ -7,6 +7,7 @@
  */
 
 #include <exception>
+#include <fmt/chrono.h>
 #include <fmt/ranges.h>
 #include <seastar/util/defer.hh>
 #include "dht/auto_refreshing_sharder.hh"
@@ -94,6 +95,12 @@ static shard_id get_dst_shard_id(uint32_t src_cpu_id, const rpc::optional<shard_
         dst_cpu_id = src_cpu_id % this_smp_shard_count();
     }
     return dst_cpu_id;
+}
+
+// The shard for a verb a relay forwards: a tablet replica's shard, or the master's shard,
+// mapped as get_dst_shard_id() maps a direct call from it.
+static shard_id relayed_dst_shard_id(shard_id dst_cpu_id) {
+    return dst_cpu_id % this_smp_shard_count();
 }
 
 enum class repair_state : uint16_t {
@@ -249,10 +256,21 @@ static const std::vector<row_level_diff_detect_algorithm>& suportted_diff_detect
     return _algorithms;
 };
 
-static row_level_diff_detect_algorithm get_common_diff_detect_algorithm(netw::messaging_service& ms, const host_id_vector_replica_set& nodes) {
+// Also records the round-trip time of the RPC to each node in rtts. The first call
+// to a node from this shard may also open the connection, so it is sent again and
+// the second one is timed; warm_peers holds the nodes this shard already called.
+static row_level_diff_detect_algorithm get_common_diff_detect_algorithm(netw::messaging_service& ms, const host_id_vector_replica_set& nodes,
+        std::vector<std::chrono::microseconds>& rtts, std::unordered_set<locator::host_id>& warm_peers) {
     std::vector<std::vector<row_level_diff_detect_algorithm>> nodes_algorithms(nodes.size());
+    rtts.assign(nodes.size(), std::chrono::microseconds(0));
     parallel_for_each(std::views::iota(size_t(0), nodes.size()), coroutine::lambda([&] (size_t idx) -> future<> {
+        auto start = std::chrono::steady_clock::now();
         std::vector<row_level_diff_detect_algorithm> algorithms = co_await ser::repair_rpc_verbs::send_repair_get_diff_algorithms(&ms, nodes[idx]);
+        if (warm_peers.insert(nodes[idx]).second) {
+            start = std::chrono::steady_clock::now();
+            algorithms = co_await ser::repair_rpc_verbs::send_repair_get_diff_algorithms(&ms, nodes[idx]);
+        }
+        rtts[idx] = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
         std::sort(algorithms.begin(), algorithms.end());
         nodes_algorithms[idx] = std::move(algorithms);
         rlogger.trace("Got node_algorithms={}, from node={}", nodes_algorithms[idx], nodes[idx]);
@@ -917,7 +935,7 @@ static bool is_tablet_rebuild_repair(replica::table& t, const dht::token_range& 
     return trinfo && trinfo->transition == locator::tablet_transition_kind::rebuild_v2;
 }
 
-future<std::list<repair_row>> to_repair_rows_list(repair_rows_on_wire rows, schema_ptr s, uint64_t seed, repair_master is_master, reader_permit permit, repair_hasher hasher) {
+future<std::list<repair_row>> to_repair_rows_list(repair_rows_on_wire rows, schema_ptr s, uint64_t seed, repair_master is_master, reader_permit permit, repair_hasher hasher, bool count_rx_rows) {
     std::list<repair_row> row_list;
     std::exception_ptr ex;
     try {
@@ -948,8 +966,10 @@ future<std::list<repair_row>> to_repair_rows_list(repair_rows_on_wire rows, sche
                 for (auto fmfit = mutation_fragments.begin(); fmfit != mutation_fragments.end(); fmfit = mutation_fragments.erase(fmfit)) {
                     auto fmf = std::move(*fmfit);
 
-                    _metrics.rx_row_nr += 1;
-                    _metrics.rx_row_bytes += fmf.representation().size();
+                    if (count_rx_rows) {
+                        _metrics.rx_row_nr += 1;
+                        _metrics.rx_row_bytes += fmf.representation().size();
+                    }
                     // Keep the mutation_fragment in repair_row as an
                     // optimization to avoid unfreeze again when
                     // mutation_fragment is needed by _repair_writer.do_write()
@@ -964,8 +984,10 @@ future<std::list<repair_row>> to_repair_rows_list(repair_rows_on_wire rows, sche
                 for (auto fmfit = mutation_fragments.begin(); fmfit != mutation_fragments.end(); fmfit = mutation_fragments.erase(fmfit)) {
                     auto fmf = std::move(*fmfit);
 
-                    _metrics.rx_row_nr += 1;
-                    _metrics.rx_row_bytes += fmf.representation().size();
+                    if (count_rx_rows) {
+                        _metrics.rx_row_nr += 1;
+                        _metrics.rx_row_bytes += fmf.representation().size();
+                    }
                     auto mf = make_lw_shared<mutation_fragment>(fmf.unfreeze(*s, permit));
                     // If the mutation_fragment has the same position as
                     // the last mutation_fragment, it means they are the
@@ -1050,6 +1072,8 @@ private:
     std::list<repair_row> _working_row_buf;
     // Combines all the repair_hash in _working_row_buf
     repair_hash _working_row_buf_combined_hash;
+    // Serializes merges into _working_row_buf when rows are pulled from several peers concurrently
+    seastar::semaphore _working_row_buf_merge_sem{1};
     // Tracks the last sync boundary
     std::optional<repair_sync_boundary> _last_sync_boundary;
     // Tracks current sync boundary
@@ -1330,6 +1354,15 @@ private:
     }
 
 public:
+    bool uses_logstor() const {
+        return _uses_logstor;
+    }
+
+    // Whether rows received from a peer which doesn't own them are dropped.
+    bool ignores_rows_of_non_owners() const {
+        return bool(_source_ownership_erm);
+    }
+
     void reset_peer_row_hash_sets() {
         if (_peer_row_hash_sets.size() != _nr_peer_nodes) {
             _peer_row_hash_sets.resize(_nr_peer_nodes);
@@ -1343,6 +1376,10 @@ public:
 
     repair_hash_set& peer_row_hash_sets(unsigned node_idx) {
         return _peer_row_hash_sets[node_idx];
+    }
+
+    const std::vector<repair_hash_set>& peer_row_hash_sets() const {
+        return _peer_row_hash_sets;
     }
 
     // Get a list of row hashes in _working_row_buf
@@ -1944,23 +1981,26 @@ private:
         }
     }
 
-    // Give a list of rows, apply the rows to disk and update the _working_row_buf and _peer_row_hash_sets if requested
-    // Must run inside a seastar thread
-    void apply_rows_on_master_in_thread(repair_rows_on_wire rows, locator::host_id from, update_working_row_buf update_buf,
+    // Give a list of rows, apply the rows to disk and update the _working_row_buf and _peer_row_hash_sets if requested.
+    // Safe to call concurrently for different peers: the merge into _working_row_buf is serialized.
+    future<> apply_rows_on_master(repair_rows_on_wire rows, locator::host_id from, update_working_row_buf update_buf,
             update_peer_row_hash_sets update_hash_set, unsigned node_idx) {
         if (rows.empty()) {
-            return;
+            co_return;
         }
-        auto row_diff = to_repair_rows_list(std::move(rows), _schema, _seed, _repair_master, _permit, _repair_hasher).get();
-        auto sz = get_repair_rows_size(row_diff).get();
+        auto row_diff = co_await to_repair_rows_list(std::move(rows), _schema, _seed, _repair_master, _permit, _repair_hasher);
+        auto sz = co_await get_repair_rows_size(row_diff);
         stats().rx_row_bytes += sz;
         stats().rx_row_nr += row_diff.size();
         stats().rx_row_nr_peer[from] += row_diff.size();
         if (update_hash_set) {
             // The peer has all of these rows, including those ignored below.
-            _peer_row_hash_sets[node_idx] = row_diff
-                   | std::views::transform([] (repair_row& r) { thread::maybe_yield(); return r.hash(); })
-                   | std::ranges::to<repair_hash_set>();
+            repair_hash_set hashes;
+            for (auto& r : row_diff) {
+                co_await coroutine::maybe_yield();
+                hashes.insert(r.hash());
+            }
+            _peer_row_hash_sets[node_idx] = std::move(hashes);
         }
         if (_source_ownership_erm) {
             // Rows of a peer which doesn't own them are not added to
@@ -1972,7 +2012,7 @@ private:
             std::optional<dht::token> prev_token;
             bool owned = false;
             for (auto it = row_diff.begin(); it != row_diff.end();) {
-                thread::maybe_yield();
+                co_await coroutine::maybe_yield();
                 const auto& token = it->get_dk_with_hash()->dk.token();
                 if (prev_token != token) {
                     owned = is_owner(from, token);
@@ -1986,23 +2026,26 @@ private:
                 }
             }
         }
-        if (update_buf) {
-            // Both row_diff and _working_row_buf and are ordered, merging
-            // two sored list to make sure the combination of row_diff
-            // and _working_row_buf are ordered.
-            utils::merge_to_gently(_working_row_buf, row_diff, [this](const repair_row& x, const repair_row& y) {
-                return _cmp(x.get_dk_with_hash()->dk, x.position(), y.get_dk_with_hash()->dk, y.position()) < 0;
-            });
-            for (auto& r : row_diff) {
-                thread::maybe_yield();
-                _working_row_buf_combined_hash.add(r.hash());
+        {
+            auto units = co_await get_units(_working_row_buf_merge_sem, 1);
+            if (update_buf) {
+                // Both row_diff and _working_row_buf and are ordered, merging
+                // two sored list to make sure the combination of row_diff
+                // and _working_row_buf are ordered.
+                co_await utils::merge_to_gently_async(_working_row_buf, row_diff, [this] (const repair_row& x, const repair_row& y) {
+                    return _cmp(x.get_dk_with_hash()->dk, x.position(), y.get_dk_with_hash()->dk, y.position()) < 0;
+                });
+                for (auto& r : row_diff) {
+                    co_await coroutine::maybe_yield();
+                    _working_row_buf_combined_hash.add(r.hash());
+                }
             }
+            // Repair rows in row_diff will be flushed to disk by flush_rows_in_working_row_buf,
+            // so we skip calling do_apply_rows here.
+            _dirty_on_master = is_dirty_on_master::yes;
         }
-        // Repair rows in row_diff will be flushed to disk by flush_rows_in_working_row_buf,
-        // so we skip calling do_apply_rows here.
-        _dirty_on_master = is_dirty_on_master::yes;
         // Clear gently to avoid stalls
-        utils::clear_gently(row_diff).get();
+        co_await utils::clear_gently(row_diff);
     }
 
 private:
@@ -2593,7 +2636,7 @@ public:
             repair_rows_on_wire rows = ser::repair_rpc_verbs::send_repair_get_row_diff(&_messaging, remote_node,
                     _repair_meta_id, std::move(set_diff), bool(needs_all_rows), dst_cpu_id).get();
             if (!rows.empty()) {
-                apply_rows_on_master_in_thread(std::move(rows), remote_node, update_working_row_buf::yes, update_peer_row_hash_sets::no, node_idx);
+                apply_rows_on_master(std::move(rows), remote_node, update_working_row_buf::yes, update_peer_row_hash_sets::no, node_idx).get();
             }
         }
     }
@@ -2607,13 +2650,12 @@ public:
         repair_rows_on_wire rows = ser::repair_rpc_verbs::send_repair_get_row_diff(&_messaging, remote_node,
                 _repair_meta_id, {}, bool(needs_all_rows_t::yes), dst_cpu_id).get();
         if (!rows.empty()) {
-            apply_rows_on_master_in_thread(std::move(rows), remote_node, update_working_row_buf::yes, update_peer_row_hash_sets::yes, node_idx);
+            apply_rows_on_master(std::move(rows), remote_node, update_working_row_buf::yes, update_peer_row_hash_sets::yes, node_idx).get();
         }
     }
 
 private:
-    // Must run inside a seastar thread
-    void get_row_diff_source_op(
+    future<> get_row_diff_source_op(
             update_peer_row_hash_sets update_hash_set,
             locator::host_id remote_node,
             unsigned node_idx,
@@ -2621,7 +2663,7 @@ private:
             rpc::source<repair_row_on_wire_with_cmd>& source) {
         repair_rows_on_wire current_rows;
         for (;;) {
-            std::optional<std::tuple<repair_row_on_wire_with_cmd>> row_opt = source().get();
+            std::optional<std::tuple<repair_row_on_wire_with_cmd>> row_opt = co_await source();
             if (row_opt) {
                 if (inject_rpc_stream_error) {
                     throw std::runtime_error("get_row_diff: Inject sender error in source loop");
@@ -2632,7 +2674,7 @@ private:
                     current_rows.push_back(std::move(row.row));
                 } else if (row.cmd == repair_stream_cmd::end_of_current_rows) {
                     rlogger.trace("get_row_diff: Got repair_row_on_wire with nullopt");
-                    apply_rows_on_master_in_thread(std::move(current_rows), remote_node, update_working_row_buf::yes, update_hash_set, node_idx);
+                    co_await apply_rows_on_master(std::move(current_rows), remote_node, update_working_row_buf::yes, update_hash_set, node_idx);
                     break;
                 } else if (row.cmd == repair_stream_cmd::error) {
                     throw std::runtime_error("get_row_diff: Peer failed to process");
@@ -2677,8 +2719,7 @@ private:
     }
 
 public:
-    // Must run inside a seastar thread
-    void get_row_diff_with_rpc_stream(
+    future<> get_row_diff_with_rpc_stream(
             repair_hash_set set_diff,
             needs_all_rows_t needs_all_rows,
             update_peer_row_hash_sets update_hash_set,
@@ -2687,7 +2728,7 @@ public:
             shard_id dst_cpu_id) {
         if (needs_all_rows || !set_diff.empty()) {
             if (remote_node == myhostid()) {
-                return;
+                co_return;
             }
             if (needs_all_rows) {
                 set_diff.clear();
@@ -2696,16 +2737,63 @@ public:
                 _metrics.tx_hashes_nr += set_diff.size();
             }
             stats().rpc_call_nr++;
-            auto f = _sink_source_for_get_row_diff.get_sink_source(remote_node, node_idx, dst_cpu_id).get();
-            rpc::sink<repair_hash_with_cmd>& sink = std::get<0>(f);
-            rpc::source<repair_row_on_wire_with_cmd>& source = std::get<1>(f);
-            auto sink_op = get_row_diff_sink_op(std::move(set_diff), needs_all_rows, sink, remote_node);
-            get_row_diff_source_op(update_hash_set, remote_node, node_idx, sink, source);
-            sink_op.get();
+            auto [sink, source] = co_await _sink_source_for_get_row_diff.get_sink_source(remote_node, node_idx, dst_cpu_id);
+            co_await coroutine::all(
+                [&] { return get_row_diff_sink_op(std::move(set_diff), needs_all_rows, sink, remote_node); },
+                [&] { return get_row_diff_source_op(update_hash_set, remote_node, node_idx, sink, source); }
+            );
         }
     }
 
     // RPC handler
+    // Relay side: merge the rows from the master (targets[m] index the rows
+    // member m needs) and the rows fetched from DC members (fills[m] are the
+    // hashes member m needs) into one ordered list per member.
+    future<std::vector<repair_rows_on_wire>> relay_build_member_rows(repair_rows_on_wire master_rows, const std::vector<std::vector<uint32_t>>& targets,
+            std::vector<repair_rows_on_wire> local_rows, const std::vector<repair_hash_set>& fills) {
+        // As master, so the rows get their hashes and positions.
+        auto all = co_await to_repair_rows_list(std::move(master_rows), _schema, _seed, repair_master::yes, _permit, _repair_hasher, false);
+        std::vector<repair_hash_set> wanted(fills);
+        wanted.resize(targets.size());
+        std::vector<repair_hash> master_hashes;
+        for (const auto& r : all) {
+            master_hashes.push_back(r.hash());
+        }
+        for (size_t m = 0; m < targets.size(); m++) {
+            for (auto idx : targets[m]) {
+                wanted[m].insert(master_hashes.at(idx));
+            }
+        }
+        for (auto& part : local_rows) {
+            auto l = co_await to_repair_rows_list(std::move(part), _schema, _seed, repair_master::yes, _permit, _repair_hasher, false);
+            co_await utils::merge_to_gently_async(all, l, [this] (const repair_row& x, const repair_row& y) {
+                return _cmp(x.get_dk_with_hash()->dk, x.position(), y.get_dk_with_hash()->dk, y.position()) < 0;
+            });
+            co_await utils::clear_gently(l);
+        }
+        std::vector<repair_rows_on_wire> ret(targets.size());
+        std::vector<size_t> nr_rows(targets.size());
+        for (auto& r : all) {
+            co_await coroutine::maybe_yield();
+            for (size_t m = 0; m < targets.size(); m++) {
+                if (wanted[m].contains(r.hash())) {
+                    utils::chunked_vector<frozen_mutation_fragment> mfs;
+                    mfs.push_back(r.get_frozen_mutation());
+                    ret[m].push_back(partition_key_and_mutation_fragments(r.get_dk_with_hash()->dk.key(), std::move(mfs)));
+                    nr_rows[m]++;
+                }
+            }
+        }
+        co_await utils::clear_gently(all);
+        // A source member that no longer has a row it was asked for would leave its peer unrepaired.
+        for (size_t m = 0; m < targets.size(); m++) {
+            if (nr_rows[m] < wanted[m].size()) {
+                throw std::runtime_error(seastar::format("relay has {} of the {} rows member {} needs", nr_rows[m], wanted[m].size(), m));
+            }
+        }
+        co_return ret;
+    }
+
     future<repair_rows_on_wire> get_row_diff_handler(repair_hash_set set_diff, needs_all_rows_t needs_all_rows) {
         auto gate_held = _gate.hold();
         std::list<repair_row> row_diff = co_await get_row_diff(std::move(set_diff), needs_all_rows);
@@ -2786,6 +2874,118 @@ private:
     }
 
 public:
+    // Fetch the working row hashes of a remote DC through its relay: the union
+    // of the DC and, per member (relay first, then peers), what it lacks.
+    future<std::vector<repair_hash_set>> relay_get_full_row_hashes(locator::host_id relay, shard_id relay_shard,
+            std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards) {
+        stats().rpc_call_nr++;
+        auto ret = co_await ser::repair_rpc_verbs::send_repair_relay_get_full_row_hashes(&_messaging, relay, _repair_meta_id, relay_shard,
+                std::move(peers), std::move(peer_shards));
+        if (!ret.empty()) {
+            stats().rx_hashes_nr += ret[0].size();
+            _metrics.rx_hashes_nr += ret[0].size();
+        }
+        co_return ret;
+    }
+
+    // Sync a remote DC through its relay. member_sets[i] are the hashes member
+    // i (relay first) has. Rows no member has cross once, with the members
+    // they are for; rows some member has are filled by the relay from that
+    // member, so they do not cross DCs. The rows are sent in chunks cut from
+    // _working_row_buf in ring order, so each member gets them in order.
+    future<> relay_put_row_diff(locator::host_id relay, shard_id relay_shard, std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards,
+            const repair_hash_set& master_set, const std::vector<const repair_hash_set*>& member_sets) {
+        const size_t n = member_sets.size();
+        auto plan = co_await plan_relay_rows(master_set, member_sets);
+        if (plan.all_from_master.empty() && std::ranges::all_of(plan.fills, [] (const repair_hash_set& f) { return f.empty(); })) {
+            co_return;
+        }
+        rlogger.debug("relay_put_row_diff: relay={}, rows_from_master={}, fills={}", relay, plan.all_from_master.size(),
+                plan.fills | std::views::transform([] (const repair_hash_set& f) { return f.size(); }));
+        // A chunk's size counts each row twice (as received and merged) plus once per
+        // member it goes to, which is what the relay holds for it. The limit is the round
+        // buffer and the relay memory budget, so a relay takes units for the whole chunk.
+        // Chunks to a relay go one after another, one round trip each.
+        const size_t max_chunk_bytes = utils::get_local_injector().inject_parameter<uint64_t>("repair_relay_chunk_bytes")
+                .value_or(std::min(_max_row_buf_size, _rs.max_relay_memory()));
+        auto empty_chunk = [n] {
+            return relay_rows_plan{
+                .from_master = std::vector<repair_hash_set>(n),
+                .fills = std::vector<repair_hash_set>(n),
+                .sources = std::vector<repair_hash_set>(n),
+            };
+        };
+        auto chunk = empty_chunk();
+        size_t chunk_bytes = 0;
+        for (const auto& r : _working_row_buf) {
+            co_await coroutine::maybe_yield();
+            const auto h = r.hash();
+            size_t copies = 0;
+            for (size_t m = 0; m < n; m++) {
+                if (plan.from_master[m].contains(h)) {
+                    chunk.from_master[m].insert(h);
+                    copies++;
+                } else if (plan.fills[m].contains(h)) {
+                    chunk.fills[m].insert(h);
+                    copies++;
+                }
+            }
+            if (!copies) {
+                continue;
+            }
+            if (plan.all_from_master.contains(h)) {
+                chunk.all_from_master.insert(h);
+            }
+            for (size_t k = 0; k < n; k++) {
+                if (plan.sources[k].contains(h)) {
+                    chunk.sources[k].insert(h);
+                }
+            }
+            chunk_bytes += r.size() * (copies + 2);
+            if (chunk_bytes >= max_chunk_bytes) {
+                co_await send_relay_chunk(relay, relay_shard, peers, peer_shards, std::exchange(chunk, empty_chunk()), chunk_bytes);
+                chunk_bytes = 0;
+            }
+        }
+        if (chunk_bytes) {
+            co_await send_relay_chunk(relay, relay_shard, peers, peer_shards, std::move(chunk), chunk_bytes);
+        }
+    }
+
+    future<> send_relay_chunk(locator::host_id relay, shard_id relay_shard, const std::vector<locator::host_id>& peers, const std::vector<shard_id>& peer_shards,
+            relay_rows_plan chunk, size_t memory_estimate) {
+        const size_t n = chunk.from_master.size();
+        std::list<repair_row> row_diff = co_await get_row_diff(std::move(chunk.all_from_master), needs_all_rows_t::no);
+        size_t row_bytes = co_await get_repair_rows_size(row_diff);
+        std::vector<std::vector<uint32_t>> targets(n);
+        repair_rows_on_wire rows;
+        uint32_t idx = 0;
+        for (auto& r : row_diff) {
+            co_await coroutine::maybe_yield();
+            for (size_t m = 0; m < n; m++) {
+                if (chunk.from_master[m].contains(r.hash())) {
+                    targets[m].push_back(idx);
+                }
+            }
+            utils::chunked_vector<frozen_mutation_fragment> mfs;
+            mfs.push_back(std::move(r.get_frozen_mutation()));
+            rows.push_back(partition_key_and_mutation_fragments(r.get_dk_with_hash()->dk.key(), std::move(mfs)));
+            idx++;
+        }
+        stats().tx_row_nr += row_diff.size();
+        stats().tx_row_bytes += row_bytes;
+        stats().rpc_call_nr++;
+        // Per member, the rows it receives, from the master or from its DC.
+        for (size_t m = 0; m < n; m++) {
+            stats().tx_row_nr_peer[m == 0 ? relay : peers[m - 1]] += chunk.from_master[m].size() + chunk.fills[m].size();
+        }
+        _metrics.tx_row_nr += row_diff.size();
+        _metrics.tx_row_bytes += row_bytes;
+        co_await utils::clear_gently(row_diff);
+        co_await ser::repair_rpc_verbs::send_repair_relay_put_row_diff(&_messaging, relay, _repair_meta_id, relay_shard,
+                peers, peer_shards, std::move(rows), std::move(targets), std::move(chunk.sources), std::move(chunk.fills), memory_estimate);
+    }
+
     future<> put_row_diff_with_rpc_stream(
             repair_hash_set set_diff,
             needs_all_rows_t needs_all_rows,
@@ -3000,6 +3200,123 @@ void flush_rows(schema_ptr s, std::list<repair_row>& rows, lw_shared_ptr<repair_
     }
 }
 
+future<std::vector<repair_hash_set>>
+assign_missing_rows_to_peers(const repair_hash_set& master_hashes, const std::vector<repair_hash_set>& peer_hashes, const std::vector<unsigned>& peer_ranks) {
+    const size_t nr_peers = peer_hashes.size();
+    std::vector<repair_hash_set> pull_from(nr_peers);
+    std::vector<size_t> load(nr_peers);
+    repair_hash_set assigned;
+    for (size_t node_idx = 0; node_idx < nr_peers; node_idx++) {
+        for (const auto& hash : peer_hashes[node_idx]) {
+            co_await coroutine::maybe_yield();
+            if (master_hashes.contains(hash) || !assigned.insert(hash).second) {
+                continue;
+            }
+            // Peers before node_idx do not have the hash, or it would be assigned already.
+            size_t best = node_idx;
+            for (size_t i = node_idx + 1; i < nr_peers; i++) {
+                if (std::tie(peer_ranks[i], load[i]) < std::tie(peer_ranks[best], load[best]) && peer_hashes[i].contains(hash)) {
+                    best = i;
+                }
+            }
+            load[best]++;
+            pull_from[best].insert(hash);
+        }
+    }
+    co_await utils::clear_gently(assigned);
+    co_return pull_from;
+}
+
+future<std::vector<repair_hash_set>> summarize_dc_hash_sets(const std::vector<repair_hash_set>& sets) {
+    std::vector<repair_hash_set> ret(sets.size() + 1);
+    for (const auto& set : sets) {
+        for (const auto& h : set) {
+            co_await coroutine::maybe_yield();
+            ret[0].insert(h);
+        }
+    }
+    for (size_t i = 0; i < sets.size(); i++) {
+        for (const auto& h : ret[0]) {
+            co_await coroutine::maybe_yield();
+            if (!sets[i].contains(h)) {
+                ret[i + 1].insert(h);
+            }
+        }
+    }
+    co_return ret;
+}
+
+future<std::vector<repair_hash_set>> expand_dc_hash_sets(const std::vector<repair_hash_set>& summary) {
+    if (summary.empty()) {
+        throw std::invalid_argument("empty DC hash summary");
+    }
+    std::vector<repair_hash_set> ret(summary.size() - 1);
+    for (size_t i = 0; i < ret.size(); i++) {
+        for (const auto& h : summary[0]) {
+            co_await coroutine::maybe_yield();
+            if (!summary[i + 1].contains(h)) {
+                ret[i].insert(h);
+            }
+        }
+    }
+    co_return ret;
+}
+
+std::optional<size_t> choose_relay(const std::vector<std::chrono::microseconds>& rtts, const std::vector<bool>& avoided, uint64_t seed) {
+    std::optional<std::chrono::microseconds> closest;
+    for (size_t i = 0; i < rtts.size(); i++) {
+        if (!avoided[i] && (!closest || rtts[i] < *closest)) {
+            closest = rtts[i];
+        }
+    }
+    if (!closest) {
+        return std::nullopt;
+    }
+    const auto limit = *closest + *closest / 5 + std::chrono::milliseconds(1);
+    std::vector<size_t> candidates;
+    for (size_t i = 0; i < rtts.size(); i++) {
+        if (!avoided[i] && rtts[i] <= limit) {
+            candidates.push_back(i);
+        }
+    }
+    return candidates[seed % candidates.size()];
+}
+
+future<relay_rows_plan> plan_relay_rows(const repair_hash_set& master_set, const std::vector<const repair_hash_set*>& member_sets) {
+    const size_t n = member_sets.size();
+    relay_rows_plan plan{
+        .from_master = std::vector<repair_hash_set>(n),
+        .fills = std::vector<repair_hash_set>(n),
+        .sources = std::vector<repair_hash_set>(n),
+    };
+    for (const auto& h : master_set) {
+        co_await coroutine::maybe_yield();
+        std::optional<size_t> source;
+        bool lacking = false;
+        for (size_t m = 0; m < n; m++) {
+            if (member_sets[m]->contains(h)) {
+                source = source.value_or(m);
+            } else {
+                lacking = true;
+            }
+        }
+        if (!lacking) {
+            continue;
+        }
+        for (size_t m = 0; m < n; m++) {
+            if (!member_sets[m]->contains(h)) {
+                (source ? plan.fills : plan.from_master)[m].insert(h);
+            }
+        }
+        if (source) {
+            plan.sources[*source].insert(h);
+        } else {
+            plan.all_from_master.insert(h);
+        }
+    }
+    co_return plan;
+}
+
 // Must run inside a seastar thread
 static repair_hash_set
 get_set_diff(const repair_hash_set& x, const repair_hash_set& y) {
@@ -3099,6 +3416,17 @@ static future<repair_rows_on_wire> clone_gently(const repair_rows_on_wire& rows)
         co_await seastar::coroutine::maybe_yield();
     }
     co_return cloned;
+}
+
+// The rows an RPC handler received on another shard, moved when they are local
+// and otherwise cloned gently to avoid a stall.
+static future<repair_rows_on_wire> take_foreign_rows(foreign_ptr<std::unique_ptr<repair_rows_on_wire>> fp) {
+    if (fp.get_owner_shard() == this_shard_id()) {
+        co_return std::move(*fp);
+    }
+    auto rows = co_await clone_gently(*fp);
+    co_await utils::clear_gently(fp);
+    co_return rows;
 }
 
 static future<> repair_put_row_diff_with_rpc_stream_process_op(
@@ -3366,6 +3694,19 @@ bool repair_service::discard_unreplayed_hints_enabled() const {
     return _cluster_config.local().resolve_boolean_config(*option, {});
 }
 
+bool repair_service::relay_rows_across_dcs() const {
+    const auto name = db::cluster_config_registry::option_name::repair_relay_rows_across_dcs;
+    const auto* option = db::cluster_config_registry::find(name);
+    if (!option) {
+        on_internal_error(rlogger, format("{} is not a registered cluster config option", name));
+    }
+    // The option's feature also says every node serves the relay verbs.
+    if (!db::cluster_config_registry::is_supported(*option, _sp.local().features())) {
+        return false;
+    }
+    return _cluster_config.local().resolve_boolean_config(*option, {});
+}
+
 future<repair_flush_hints_batchlog_response> repair_service::repair_flush_hints_batchlog_handler(gms::inet_address from, repair_flush_hints_batchlog_request req) {
     if (this_shard_id() != 0) {
         co_return co_await container().invoke_on(0, [&] (auto& rs) {
@@ -3507,6 +3848,66 @@ future<repair_flush_hints_batchlog_response> repair_service::repair_flush_hints_
             prefix, from, updated, _flush_hints_batchlog_time, cache_time, duration);
     repair_flush_hints_batchlog_response resp{ .flush_time = _flush_hints_batchlog_time };
     co_return resp;
+}
+
+// Runs on a relay: gathers the working row hashes of the relay and of its DC
+// peers, returns their union followed by what each of them lacks from it
+// (relay first, then peers in order), so one compact answer crosses DCs.
+static future<std::vector<repair_hash_set>> relay_get_full_row_hashes(repair_service& rs, locator::host_id master, uint32_t repair_meta_id,
+        std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards) {
+    if (utils::get_local_injector().enter("repair_relay_get_full_row_hashes_fail")) {
+        throw std::runtime_error("repair_relay_get_full_row_hashes_fail injection");
+    }
+    auto rm = rs.get_repair_meta(master, repair_meta_id);
+    std::vector<repair_hash_set> sets(peers.size() + 1);
+    co_await coroutine::parallel_for_each(std::views::iota(size_t(0), sets.size()), [&] (size_t i) -> future<> {
+        if (i == 0) {
+            sets[0] = co_await rm->get_full_row_hashes_handler();
+        } else {
+            sets[i] = co_await ser::repair_rpc_verbs::send_repair_get_full_row_hashes_for(&rs.get_messaging(), peers[i - 1], master, repair_meta_id, peer_shards[i - 1]);
+        }
+    });
+    auto ret = co_await summarize_dc_hash_sets(sets);
+    _metrics.tx_hashes_nr += ret[0].size();
+    co_return ret;
+}
+
+// Runs on a relay: fetches from the DC members the rows other members lack
+// (sources[k] from member k, the relay first), merges them with the rows from
+// the master, and applies or forwards to each member its rows in order.
+static future<> relay_put_row_diff(repair_service& rs, locator::host_id master, uint32_t repair_meta_id,
+        std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards, repair_rows_on_wire rows, std::vector<std::vector<uint32_t>> targets,
+        std::vector<repair_hash_set> sources, std::vector<repair_hash_set> fills, uint64_t memory_estimate) {
+    if (utils::get_local_injector().enter("repair_relay_put_row_diff_fail")) {
+        throw std::runtime_error("repair_relay_put_row_diff_fail injection");
+    }
+    // Capped for a master with a larger budget, so that its chunk still runs, alone.
+    auto units = co_await get_units(rs.relay_memory_sem(), std::min<size_t>(memory_estimate, rs.max_relay_memory()));
+    auto rm = rs.get_repair_meta(master, repair_meta_id);
+    std::vector<repair_rows_on_wire> local_rows(sources.size());
+    co_await coroutine::parallel_for_each(std::views::iota(size_t(0), sources.size()), [&] (size_t k) -> future<> {
+        if (sources[k].empty()) {
+            co_return;
+        }
+        if (k == 0) {
+            local_rows[0] = co_await rm->get_row_diff_handler(std::move(sources[0]), repair_meta::needs_all_rows_t::no);
+        } else {
+            local_rows[k] = co_await ser::repair_rpc_verbs::send_repair_get_row_diff_for(&rs.get_messaging(), peers.at(k - 1), master, repair_meta_id,
+                    peer_shards.at(k - 1), std::move(sources[k]));
+        }
+    });
+    auto member_rows = co_await rm->relay_build_member_rows(std::move(rows), targets, std::move(local_rows), fills);
+    co_await coroutine::parallel_for_each(std::views::iota(size_t(0), member_rows.size()), [&] (size_t m) -> future<> {
+        if (member_rows[m].empty()) {
+            co_return;
+        }
+        if (m == 0) {
+            co_await rm->put_row_diff_handler(std::move(member_rows[0]));
+        } else {
+            co_await ser::repair_rpc_verbs::send_repair_put_row_diff_for(&rs.get_messaging(), peers.at(m - 1), master, repair_meta_id, peer_shards.at(m - 1),
+                    std::move(member_rows[m]));
+        }
+    });
 }
 
 future<> repair_service::init_ms_handlers() {
@@ -3732,6 +4133,58 @@ future<> repair_service::init_ms_handlers() {
         co_return co_await local_table_on_disk_size(get_db(), table);
     });
 
+    ser::repair_rpc_verbs::register_repair_relay_get_full_row_hashes(&ms, [this] (const rpc::client_info& cinfo, uint32_t repair_meta_id, shard_id dst_cpu_id,
+            std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id);
+        return container().invoke_on(shard, [from, repair_meta_id, peers = std::move(peers), peer_shards = std::move(peer_shards)] (repair_service& local_repair) mutable {
+            return relay_get_full_row_hashes(local_repair, from, repair_meta_id, std::move(peers), std::move(peer_shards));
+        });
+    });
+    ser::repair_rpc_verbs::register_repair_get_full_row_hashes_for(&ms, [this] (const rpc::client_info& cinfo, locator::host_id master, uint32_t repair_meta_id, shard_id dst_cpu_id) {
+        auto shard = relayed_dst_shard_id(dst_cpu_id);
+        return container().invoke_on(shard, [master, repair_meta_id] (repair_service& local_repair) {
+            auto rm = local_repair.get_repair_meta(master, repair_meta_id);
+            return rm->get_full_row_hashes_handler().then([rm] (repair_hash_set hashes) {
+                _metrics.tx_hashes_nr += hashes.size();
+                return hashes;
+            });
+        });
+    });
+    ser::repair_rpc_verbs::register_repair_relay_put_row_diff(&ms, [this] (const rpc::client_info& cinfo, uint32_t repair_meta_id, shard_id dst_cpu_id,
+            std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards, repair_rows_on_wire rows, std::vector<std::vector<uint32_t>> targets,
+            std::vector<repair_hash_set> sources, std::vector<repair_hash_set> fills, uint64_t memory_estimate) {
+        auto src_cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
+        auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+        auto shard = get_dst_shard_id(src_cpu_id, dst_cpu_id);
+        auto fp = make_foreign(std::make_unique<repair_rows_on_wire>(std::move(rows)));
+        return container().invoke_on(shard, [from, repair_meta_id, peers = std::move(peers), peer_shards = std::move(peer_shards),
+                fp = std::move(fp), targets = std::move(targets), sources = std::move(sources), fills = std::move(fills), memory_estimate] (repair_service& local_repair) mutable -> future<> {
+            auto local_rows = co_await take_foreign_rows(std::move(fp));
+            co_await relay_put_row_diff(local_repair, from, repair_meta_id, std::move(peers), std::move(peer_shards), std::move(local_rows),
+                    std::move(targets), std::move(sources), std::move(fills), memory_estimate);
+        });
+    });
+    ser::repair_rpc_verbs::register_repair_get_row_diff_for(&ms, [this] (const rpc::client_info& cinfo, locator::host_id master, uint32_t repair_meta_id,
+            shard_id dst_cpu_id, repair_hash_set set_diff) {
+        auto shard = relayed_dst_shard_id(dst_cpu_id);
+        return container().invoke_on(shard, [master, repair_meta_id, set_diff = std::move(set_diff)] (repair_service& local_repair) mutable {
+            auto rm = local_repair.get_repair_meta(master, repair_meta_id);
+            return rm->get_row_diff_handler(std::move(set_diff), repair_meta::needs_all_rows_t::no).finally([rm] {});
+        });
+    });
+    ser::repair_rpc_verbs::register_repair_put_row_diff_for(&ms, [this] (const rpc::client_info& cinfo, locator::host_id master, uint32_t repair_meta_id,
+            shard_id dst_cpu_id, repair_rows_on_wire rows) {
+        auto shard = relayed_dst_shard_id(dst_cpu_id);
+        auto fp = make_foreign(std::make_unique<repair_rows_on_wire>(std::move(rows)));
+        return container().invoke_on(shard, [master, repair_meta_id, fp = std::move(fp)] (repair_service& local_repair) mutable -> future<> {
+            auto rm = local_repair.get_repair_meta(master, repair_meta_id);
+            auto local_rows = co_await take_foreign_rows(std::move(fp));
+            co_await rm->put_row_diff_handler(std::move(local_rows));
+        });
+    });
+
 
     return make_ready_future<>();
 }
@@ -3825,6 +4278,8 @@ class row_level_repair {
     dht::token_range _range;
     host_id_vector_replica_set _all_live_peer_nodes;
     std::vector<std::optional<shard_id>> _all_live_peer_shards;
+    // Round-trip time to each peer, measured when the repair of the range starts
+    std::vector<std::chrono::microseconds> _all_live_peer_rtts;
     bool _small_table_optimization;
 
     // Repair master and followers will propose a sync boundary. Each of them
@@ -4001,6 +4456,252 @@ private:
         return op_status::next_step;
     }
 
+    // Remote DCs with at least two followers are synced through a relay, one of
+    // their closest members, so hashes and rows cross DCs once per DC.
+    // Each group lists peer indexes, the relay first. Empty when disabled.
+    std::vector<std::vector<size_t>> _relay_groups;
+
+    void compute_relay_groups(const repair_meta& master) {
+        _relay_groups.clear();
+        // A logstor follower needs whole converged partitions from the master,
+        // which a relay filling rows from other members does not give it.
+        if (!_rstate.rs.relay_rows_across_dcs() || _small_table_optimization || master.uses_logstor()) {
+            return;
+        }
+        auto& topology = get_erm()->get_topology();
+        const auto& local_dc = topology.get_datacenter();
+        std::map<sstring, std::vector<size_t>> by_dc;
+        for (size_t i = 0; i < _all_live_peer_nodes.size(); i++) {
+            if (const auto& dc = topology.get_datacenter(_all_live_peer_nodes[i]); dc != local_dc) {
+                by_dc[dc].push_back(i);
+            }
+        }
+        for (auto& [dc, members] : by_dc) {
+            if (members.size() < 2) {
+                continue;
+            }
+            std::vector<std::chrono::microseconds> rtts;
+            std::vector<bool> avoided;
+            for (auto i : members) {
+                rtts.push_back(_all_live_peer_rtts[i]);
+                avoided.push_back(_rstate.rs.relay_avoided(_all_live_peer_nodes[i]));
+            }
+            // The same range picks the same relay in every round; different ranges spread over the members.
+            const uint64_t seed = _range.end() ? uint64_t(dht::token::to_int64(_range.end()->value())) * 0x9e3779b97f4a7c15 >> 32 : 0;
+            auto relay = choose_relay(rtts, avoided, seed);
+            if (!relay) {
+                continue;
+            }
+            std::rotate(members.begin(), members.begin() + *relay, members.begin() + *relay + 1);
+            _relay_groups.push_back(std::move(members));
+        }
+    }
+
+    std::tuple<locator::host_id, shard_id, std::vector<locator::host_id>, std::vector<shard_id>>
+    relay_group_addresses(repair_meta& master, size_t g) {
+        const auto& members = _relay_groups[g];
+        std::vector<locator::host_id> peers;
+        std::vector<shard_id> peer_shards;
+        for (size_t k = 1; k < members.size(); k++) {
+            peers.push_back(_all_live_peer_nodes[members[k]]);
+            // The relay calls the peers from its own shard, so a peer cannot derive the
+            // shard from the caller; pass the master's, which the peer maps like a direct call.
+            auto shard = master.all_nodes()[members[k] + 1].shard;
+            peer_shards.push_back(shard == repair_unspecified_shard ? this_shard_id() : shard);
+        }
+        return {_all_live_peer_nodes[members[0]], master.all_nodes()[members[0] + 1].shard, std::move(peers), std::move(peer_shards)};
+    }
+
+    // The repair state the master reports for the members of a relay group.
+    static void set_members_state(repair_meta& master, const std::vector<size_t>& members, repair_state state) {
+        auto& nodes = master.all_nodes();
+        for (auto m : members) {
+            nodes[m + 1].state = state;
+        }
+    }
+
+    // Rank each peer for pulling rows, lower is preferred: 0 for peers in the
+    // local DC, then remote DCs ordered by their lowest measured RTT.
+    std::vector<unsigned> rank_peers_for_pulling_rows() {
+        auto& topology = get_erm()->get_topology();
+        const auto& local_dc = topology.get_datacenter();
+        std::map<sstring, std::chrono::microseconds> remote_dc_rtt;
+        for (size_t i = 0; i < _all_live_peer_nodes.size(); i++) {
+            const auto& dc = topology.get_datacenter(_all_live_peer_nodes[i]);
+            if (dc != local_dc) {
+                auto [it, inserted] = remote_dc_rtt.emplace(dc, _all_live_peer_rtts[i]);
+                it->second = std::min(it->second, _all_live_peer_rtts[i]);
+            }
+        }
+        auto remote_dcs = remote_dc_rtt | std::views::keys | std::ranges::to<std::vector<sstring>>();
+        std::ranges::stable_sort(remote_dcs, std::less<>(), [&] (const sstring& dc) { return remote_dc_rtt.at(dc); });
+        std::vector<unsigned> ranks;
+        ranks.reserve(_all_live_peer_nodes.size());
+        for (const auto& node : _all_live_peer_nodes) {
+            const auto& dc = topology.get_datacenter(node);
+            ranks.push_back(dc == local_dc ? 0 : 1 + (std::ranges::find(remote_dcs, dc) - remote_dcs.begin()));
+        }
+        return ranks;
+    }
+
+    // Pull the rows the master is missing from all peers concurrently, two
+    // round trips in total instead of two per peer. Each missing row is pulled
+    // from exactly one peer that has it. Must run inside a seastar thread.
+    void get_missing_rows_from_follower_nodes_in_parallel(repair_meta& master, const std::vector<repair_hash>& combined_hashes) {
+        const size_t nr_peers = _all_live_peer_nodes.size();
+        const auto ranks = rank_peers_for_pulling_rows();
+        compute_relay_groups(master);
+        // Peers with the same combined hash have the same rows. Only the best
+        // ranked peer of each group is asked for its hashes, and a group that
+        // contains the master copies the master's. Index 0 is the master,
+        // peer i is at index i + 1.
+        auto better_peer = [&] (size_t a, size_t b) {
+            return std::tie(ranks[a], _all_live_peer_rtts[a]) < std::tie(ranks[b], _all_live_peer_rtts[b]);
+        };
+        std::unordered_map<repair_hash, size_t> group_rep;
+        for (size_t idx = 0; idx < combined_hashes.size(); idx++) {
+            auto [it, inserted] = group_rep.emplace(combined_hashes[idx], idx);
+            if (!inserted && it->second != 0 && better_peer(idx - 1, it->second - 1)) {
+                it->second = idx;
+            }
+        }
+        std::vector<std::optional<size_t>> same_rows_as(nr_peers + 1);
+        for (size_t idx = 1; idx < combined_hashes.size(); idx++) {
+            if (auto rep = group_rep[combined_hashes[idx]]; rep != idx) {
+                same_rows_as[idx] = rep;
+            }
+        }
+        repair_hash_set master_hashes = master.working_row_hashes().get();
+        auto copy_hashes_within_groups = [&] {
+            for (size_t node_idx = 0; node_idx < nr_peers; node_idx++) {
+                if (auto src = same_rows_as[node_idx + 1]) {
+                    master.peer_row_hash_sets(node_idx) = *src == 0 ? master_hashes : master.peer_row_hash_sets(*src - 1);
+                }
+            }
+        };
+
+        // A follower asked for all its rows hands over its buffer, but the relay may
+        // still need a member's rows in step C to fill the member's DC peers.
+        std::vector<bool> in_relay_group(nr_peers);
+        for (const auto& members : _relay_groups) {
+            for (auto m : members) {
+                in_relay_group[m] = true;
+            }
+        }
+
+        // Fast path: the master has no rows and all peers that have rows have
+        // the same ones. Pull everything from one peer without fetching hashes.
+        size_t fast_path_rep = 0;
+        if (master_hashes.empty() && group_rep.size() == 2) {
+            fast_path_rep = std::ranges::find_if(group_rep, [] (const auto& x) { return x.second != 0; })->second;
+        }
+        if (fast_path_rep && !in_relay_group[fast_path_rep - 1]) {
+            size_t rep = fast_path_rep;
+            size_t node_idx = rep - 1;
+            auto& ns = master.all_nodes()[rep];
+            ns.state = repair_state::get_row_diff_with_rpc_stream_started;
+            master.get_row_diff_with_rpc_stream({}, repair_meta::needs_all_rows_t::yes, repair_meta::update_peer_row_hash_sets::yes,
+                    _all_live_peer_nodes[node_idx], node_idx, ns.shard).get();
+            ns.state = repair_state::get_row_diff_with_rpc_stream_finished;
+            copy_hashes_within_groups();
+            return;
+        }
+
+        // A relay group with any member that differs from the master gets the
+        // hashes of all its members through the relay.
+        std::vector<bool> via_relay(nr_peers);
+        std::vector<size_t> relay_fetches;
+        std::vector<bool> relay_failed(_relay_groups.size());
+        for (size_t g = 0; g < _relay_groups.size(); g++) {
+            if (std::ranges::any_of(_relay_groups[g], [&] (size_t m) { return combined_hashes[m + 1] != combined_hashes[0]; })) {
+                relay_fetches.push_back(g);
+                for (auto m : _relay_groups[g]) {
+                    via_relay[m] = true;
+                }
+            }
+        }
+        // One expression, so the coroutine::lambda temporaries outlive both loops.
+        when_all_succeed(parallel_for_each(std::views::iota(size_t(0), nr_peers), coroutine::lambda([&] (size_t node_idx) -> future<> {
+            if (same_rows_as[node_idx + 1] || via_relay[node_idx]) {
+                co_return;
+            }
+            auto& ns = master.all_nodes()[node_idx + 1];
+            auto& node = _all_live_peer_nodes[node_idx];
+            try {
+                ns.state = repair_state::get_full_row_hashes_with_rpc_stream_started;
+                master.peer_row_hash_sets(node_idx) = co_await master.get_full_row_hashes_with_rpc_stream(node, node_idx, ns.shard);
+                ns.state = repair_state::get_full_row_hashes_with_rpc_stream_finished;
+            } catch (...) {
+                rlogger.warn("repair[{}]: get_full_row_hashes: got error from node={}, keyspace={}, table={}, range={}, error={}",
+                        _rstate.global_repair_id.uuid(), node, _rstate.get_keyspace(), _cf_name, _range, std::current_exception());
+                throw;
+            }
+        })), parallel_for_each(relay_fetches, coroutine::lambda([&] (size_t g) -> future<> {
+            const auto& members = _relay_groups[g];
+            auto [relay, relay_shard, peers, peer_shards] = relay_group_addresses(master, g);
+            set_members_state(master, members, repair_state::get_full_row_hashes_started);
+            std::exception_ptr ep;
+            try {
+                auto sets = co_await master.relay_get_full_row_hashes(relay, relay_shard, std::move(peers), std::move(peer_shards));
+                if (sets.size() != members.size() + 1) {
+                    throw std::runtime_error(fmt::format("relay {} returned {} hash sets for {} members", relay, sets.size(), members.size()));
+                }
+                auto member_sets = co_await expand_dc_hash_sets(sets);
+                for (size_t k = 0; k < members.size(); k++) {
+                    master.peer_row_hash_sets(members[k]) = std::move(member_sets[k]);
+                }
+                set_members_state(master, members, repair_state::get_full_row_hashes_finished);
+                co_return;
+            } catch (...) {
+                ep = std::current_exception();
+            }
+            // Fetching hashes changes nothing on the followers, so fetch them directly.
+            rlogger.warn("repair[{}]: relay_get_full_row_hashes: got error from relay={}, keyspace={}, table={}, range={}, fetching directly: {}",
+                    _rstate.global_repair_id.uuid(), relay, _rstate.get_keyspace(), _cf_name, _range, ep);
+            co_await _rstate.rs.avoid_relay(relay);
+            relay_failed[g] = true;
+            co_await coroutine::parallel_for_each(members, [&] (size_t m) -> future<> {
+                auto& ns = master.all_nodes()[m + 1];
+                master.peer_row_hash_sets(m) = co_await master.get_full_row_hashes_with_rpc_stream(_all_live_peer_nodes[m], m, ns.shard);
+            });
+        }))).discard_result().get();
+        // A DC whose relay failed is synced directly for the rest of the round.
+        for (size_t g = _relay_groups.size(); g-- > 0;) {
+            if (relay_failed[g]) {
+                _relay_groups.erase(_relay_groups.begin() + g);
+            }
+        }
+        copy_hashes_within_groups();
+
+        auto pull_from = assign_missing_rows_to_peers(master_hashes, master.peer_row_hash_sets(), ranks).get();
+        rlogger.debug("repair[{}]: get rows from peers in parallel, peers={}, ranks={}, rtts={}, rows={}",
+                _rstate.global_repair_id.uuid(), _all_live_peer_nodes, ranks, _all_live_peer_rtts,
+                pull_from | std::views::transform([] (const repair_hash_set& x) { return x.size(); }));
+        utils::clear_gently(master_hashes).get();
+
+        parallel_for_each(std::views::iota(size_t(0), nr_peers), coroutine::lambda([&] (size_t node_idx) -> future<> {
+            auto& set_diff = pull_from[node_idx];
+            if (set_diff.empty()) {
+                co_return;
+            }
+            auto& ns = master.all_nodes()[node_idx + 1];
+            auto& node = _all_live_peer_nodes[node_idx];
+            // If we need to pull all rows from the peer, avoid sending the row hashes.
+            auto needs_all_rows = repair_meta::needs_all_rows_t(set_diff.size() == master.peer_row_hash_sets(node_idx).size()
+                    && !in_relay_group[node_idx]);
+            try {
+                ns.state = repair_state::get_row_diff_with_rpc_stream_started;
+                co_await master.get_row_diff_with_rpc_stream(std::move(set_diff), needs_all_rows,
+                        repair_meta::update_peer_row_hash_sets::no, node, node_idx, ns.shard);
+                ns.state = repair_state::get_row_diff_with_rpc_stream_finished;
+            } catch (...) {
+                rlogger.warn("repair[{}]: get_row_diff: got error from node={}, keyspace={}, table={}, range={}, error={}",
+                        _rstate.global_repair_id.uuid(), node, _rstate.get_keyspace(), _cf_name, _range, std::current_exception());
+                throw;
+            }
+        })).get();
+    }
+
     // Step B: Get missing rows from peer nodes so that local node contains all the rows
     op_status get_missing_rows_from_follower_nodes(repair_meta& master) {
         _rstate.check_in_abort_or_shutdown();
@@ -4053,10 +4754,18 @@ private:
         }
 
         master.reset_peer_row_hash_sets();
-        // Note: We can not work on _all_live_peer_nodes in parallel,
-        // because syncing with _all_live_peer_nodes in serial avoids
-        // getting the same rows from more than one peers.
-        for (unsigned node_idx = 0; node_idx < _all_live_peer_nodes.size(); node_idx++) {
+        _relay_groups.clear();
+        // Note: syncing with _all_live_peer_nodes in serial avoids getting
+        // the same rows from more than one peer.
+        // get_missing_rows_from_follower_nodes_in_parallel() avoids it by
+        // assigning each missing row to one peer up front. That needs every
+        // assigned row to be accepted, so the serial path is used when the
+        // master ignores rows of peers which don't own them.
+        const bool in_parallel = master.use_rpc_stream() && !master.ignores_rows_of_non_owners();
+        if (in_parallel) {
+            get_missing_rows_from_follower_nodes_in_parallel(master, combined_hashes);
+        }
+        for (unsigned node_idx = 0; !in_parallel && node_idx < _all_live_peer_nodes.size(); node_idx++) {
             auto& ns = master.all_nodes()[node_idx + 1];
             auto& node = _all_live_peer_nodes[node_idx];
             auto dst_cpu_id = ns.shard;
@@ -4085,7 +4794,7 @@ private:
                 if (master.use_rpc_stream()) {
                     rlogger.debug("FastPath: get_row_diff with needs_all_rows_t::yes rpc stream");
                     ns.state = repair_state::get_row_diff_with_rpc_stream_started;
-                    master.get_row_diff_with_rpc_stream({}, repair_meta::needs_all_rows_t::yes, repair_meta::update_peer_row_hash_sets::yes, node, node_idx, dst_cpu_id);
+                    master.get_row_diff_with_rpc_stream({}, repair_meta::needs_all_rows_t::yes, repair_meta::update_peer_row_hash_sets::yes, node, node_idx, dst_cpu_id).get();
                     ns.state = repair_state::get_row_diff_with_rpc_stream_finished;
                 } else {
                     rlogger.debug("FastPath: get_row_diff with needs_all_rows_t::yes rpc verb");
@@ -4132,7 +4841,7 @@ private:
             auto needs_all_rows = repair_meta::needs_all_rows_t(set_diff.size() == master.peer_row_hash_sets(node_idx).size());
             if (master.use_rpc_stream()) {
                 ns.state = repair_state::get_row_diff_with_rpc_stream_started;
-                master.get_row_diff_with_rpc_stream(std::move(set_diff), needs_all_rows, repair_meta::update_peer_row_hash_sets::no, node, node_idx, dst_cpu_id);
+                master.get_row_diff_with_rpc_stream(std::move(set_diff), needs_all_rows, repair_meta::update_peer_row_hash_sets::no, node, node_idx, dst_cpu_id).get();
                 ns.state = repair_state::get_row_diff_with_rpc_stream_finished;
             } else {
                 ns.state = repair_state::get_row_diff_started;
@@ -4165,7 +4874,39 @@ private:
         for (size_t idx : std::views::iota(size_t(0), sz)) {
             set_diffs[idx] = get_set_diff(local_row_hash_sets, master.peer_row_hash_sets(idx));
         }
-        parallel_for_each(std::views::iota(size_t(0), sz), coroutine::lambda([&] (size_t idx) -> future<> {
+        std::vector<bool> via_relay(sz);
+        for (const auto& members : _relay_groups) {
+            for (auto m : members) {
+                via_relay[m] = true;
+            }
+        }
+        // One expression, so the coroutine::lambda temporaries outlive both loops.
+        when_all_succeed(parallel_for_each(std::views::iota(size_t(0), _relay_groups.size()), coroutine::lambda([&] (size_t g) -> future<> {
+            std::vector<const repair_hash_set*> member_sets;
+            for (auto m : _relay_groups[g]) {
+                member_sets.push_back(&master.peer_row_hash_sets(m));
+            }
+            auto [relay, relay_shard, peers, peer_shards] = relay_group_addresses(master, g);
+            set_members_state(master, _relay_groups[g], repair_state::put_row_diff_started);
+            std::exception_ptr ep;
+            try {
+                co_await master.relay_put_row_diff(relay, relay_shard, std::move(peers), std::move(peer_shards), local_row_hash_sets, member_sets);
+                set_members_state(master, _relay_groups[g], repair_state::put_row_diff_finished);
+                co_return;
+            } catch (...) {
+                ep = std::current_exception();
+            }
+            // Some members may have applied part of their rows, and a follower
+            // takes rows only in increasing order, so the round fails instead
+            // of retrying directly; the next attempt avoids this relay.
+            rlogger.warn("repair[{}]: relay_put_row_diff: got error from relay={}, keyspace={}, table={}, range={}, error={}",
+                    _rstate.global_repair_id.uuid(), relay, _rstate.get_keyspace(), _cf_name, _range, ep);
+            co_await _rstate.rs.avoid_relay(relay);
+            std::rethrow_exception(ep);
+        })), parallel_for_each(std::views::iota(size_t(0), sz), coroutine::lambda([&] (size_t idx) -> future<> {
+            if (via_relay[idx]) {
+                co_return;
+            }
             auto& ns = master.all_nodes()[idx + 1];
             auto dst_cpu_id = ns.shard;
             auto needs_all_rows = repair_meta::needs_all_rows_t(master.peer_row_hash_sets(idx).empty());
@@ -4196,7 +4937,7 @@ private:
                     std::rethrow_exception(ep);
                 }
             }
-        })).get();
+        }))).discard_result().get();
         master.stats().round_nr_slow_path++;
     }
 
@@ -4296,7 +5037,7 @@ public:
         return seastar::async([this] {
             _rstate.check_in_abort_or_shutdown();
             auto repair_meta_id = _rstate.rs.get_next_repair_meta_id().get();
-            auto algorithm = get_common_diff_detect_algorithm(_rstate.messaging.local(), _all_live_peer_nodes);
+            auto algorithm = get_common_diff_detect_algorithm(_rstate.messaging.local(), _all_live_peer_nodes, _all_live_peer_rtts, _rstate.rs.rtt_warm_peers());
             auto max_row_buf_size = get_max_row_buf_size(algorithm);
             auto& cf = _rstate.db.local().find_column_family(_table_id);
             auto& sharder = cf.get_effective_replication_map()->get_sharder(*(cf.schema()));
@@ -4565,6 +5306,7 @@ repair_service::repair_service(sharded<service::topology_state_machine>& tsm,
     , _node_ops_metrics(_repair_module)
     , _max_repair_memory(max_repair_memory)
     , _memory_sem(max_repair_memory)
+    , _relay_memory_sem(max_repair_memory / 4)
     , _config(std::move(cfg))
 {
     tm.register_module("repair", _repair_module);
