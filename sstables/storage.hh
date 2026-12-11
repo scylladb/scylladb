@@ -233,12 +233,6 @@ sstring object_storage_snapshot_ref_name(std::string_view tag, generation_type g
 // claim on an sstable, independent of the snapshot references.
 sstring object_storage_backup_ref_name(std::string_view backup_id, generation_type gen);
 
-// Deletes one snapshot reference object by its full object name. A missing
-// reference is not an error. Only for references on sstables known to be
-// alive. A reference that may be the sstable's last claim must go
-// through release_object_storage_snapshot_ref() instead.
-future<> delete_object_storage_snapshot_ref(object_storage_client& client, object_name ref_name);
-
 // Releases a tag's snapshot references of one sstable by listing
 // {prefix}/{sid}/. This function is useful to cover an edge case
 // where toc_name got corrupted and we cannot name the
@@ -252,10 +246,16 @@ future<> release_object_storage_snapshot_refs_by_listing(object_storage_client& 
 // Releases one snapshot reference of an sstable that may no longer be alive.
 // Deletes the reference object (missing is not an error), and the component
 // objects when no references remain at all.
-// `desc` must carry sid, generation, version and format.
+// `desc` must carry sid, generation, version and format. An abort of `as` stops the release.
 future<> release_object_storage_snapshot_ref(object_storage_client& client,
         const data_dictionary::storage_options::object_storage& os,
-        std::string_view tag, const entry_descriptor& desc);
+        std::string_view tag, const entry_descriptor& desc, seastar::abort_source* as = nullptr);
+
+// Releases the backup reference of an sstable, as release_object_storage_snapshot_ref() releases a
+// snapshot reference.
+future<> release_object_storage_backup_ref(object_storage_client& client,
+        const data_dictionary::storage_options::object_storage& os,
+        std::string_view backup_id, const entry_descriptor& desc, seastar::abort_source* as = nullptr);
 
 // Deletes the component objects of one sstable, forgiving missing objects.
 // TOC goes last, so a crash mid-way leaves the sstable discoverable.
