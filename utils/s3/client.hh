@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <utility>
 #include <unordered_map>
+#include "utils/http_idle_streams.hh"
 #include "utils/lister.hh"
 #include "utils/object_storage_metrics.hh"
 #include "utils/s3/creds.hh"
@@ -211,6 +212,9 @@ class client : public enable_shared_from_this<client> {
         uint64_t write_bytes = 0;
         uint64_t prefetch_bytes = 0;
         uint64_t downloads_starving_on_max_concurrency = 0;
+        // The downloads of this pool (download_source) whose readers don't
+        // read them.
+        utils::http::idle_streams idle_downloads{http};
         seastar::metrics::metric_groups metrics;
         std::optional<utils::http_client_metrics> object_storage_metrics;
         group_client(std::unique_ptr<http::connection_factory> f, unsigned max_conn);

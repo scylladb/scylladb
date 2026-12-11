@@ -23,6 +23,7 @@
 #include <seastar/util/defer.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/core/units.hh>
+#include <seastar/core/abort_on_expiry.hh>
 #include <seastar/core/metrics_api.hh>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"
@@ -1429,6 +1430,106 @@ SEASTAR_THREAD_TEST_CASE(test_download_data_source_aborted) {
     auto close = seastar::deferred_close(in);
     // Check that the read failed with the abort's exception.
     BOOST_REQUIRE_THROW(in.read().get(), download_cancelled_marker);
+}
+
+// Two downloads which share a pool of a single connection, and which are read
+// alternately - as a read of several sstables reads their downloads - both
+// read all their data: a download which isn't being read is ended, to free
+// its connection for the other one, and continues with a new request when it
+// is read again. Otherwise, the second download would wait forever for the
+// connection, which the first one holds until it is read to its end.
+SEASTAR_THREAD_TEST_CASE(test_downloads_share_one_connection_s3) {
+    s3_test_fixture guard([] {
+        s3::endpoint_config cfg = {
+            .port = std::stoul(tests::getenv_safe("S3_SERVER_PORT_FOR_TEST")),
+            .use_https = ::getenv("AWS_DEFAULT_REGION") != nullptr,
+            .region = ::getenv("AWS_DEFAULT_REGION") ? : "local",
+            .max_connections = 1,
+        };
+        return s3::client::make(tests::getenv_safe("S3_SERVER_ADDRESS_FOR_TEST"), make_lw_shared<s3::endpoint_config>(std::move(cfg)), make_test_retry_strategy());
+    });
+    auto cln = guard.client();
+    const auto name = guard.object_path("testobject");
+    auto content = tests::random::get_bytes(1_MiB);
+    auto out = output_stream<char>(cln->make_upload_sink(name));
+    out.write(reinterpret_cast<const char*>(content.data()), content.size()).get();
+    out.flush().get();
+    out.close().get();
+
+    // Fails the downloads, rather than let them wait forever, if one of them
+    // waits for a connection which the other holds.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(30));
+    std::array<input_stream<char>, 2> ins = {
+        input_stream<char>(cln->make_download_source(name, s3::range{0, content.size()}, &deadline.abort_source())),
+        input_stream<char>(cln->make_download_source(name, s3::range{0, content.size()}, &deadline.abort_source())),
+    };
+    auto close0 = seastar::deferred_close(ins[0]);
+    auto close1 = seastar::deferred_close(ins[1]);
+    std::array<bytes, 2> read;
+    std::array<bool, 2> done = {false, false};
+    while (!done[0] || !done[1]) {
+        for (size_t i = 0; i < 2; i++) {
+            if (done[i]) {
+                continue;
+            }
+            auto buf = ins[i].read().get();
+            done[i] = buf.empty();
+            read[i].append(reinterpret_cast<const int8_t*>(buf.get()), buf.size());
+        }
+    }
+    // Check that both read all the data.
+    BOOST_REQUIRE(read[0] == content);
+    BOOST_REQUIRE(read[1] == content);
+}
+
+// When the cap of a pool is lowered below the number of its idle downloads, a
+// new request ends as many of them as it takes to get a connection. Otherwise,
+// a reader of several downloads, which waits for the new request, would wait
+// forever, since the idle downloads keep their connections until it reads
+// them.
+SEASTAR_THREAD_TEST_CASE(test_downloads_after_lowering_the_cap_s3) {
+    s3_test_fixture guard([] { return make_s3_client(); });
+    auto cln = guard.client();
+    // The pool of this test's downloads.
+    const auto pool = std::string(s3::general_pool_name);
+    cln->update_group_connections({{pool, 3}});
+    const auto name = guard.object_path("testobject");
+    auto content = tests::random::get_bytes(1_MiB);
+    auto out = output_stream<char>(cln->make_upload_sink(name));
+    out.write(reinterpret_cast<const char*>(content.data()), content.size()).get();
+    out.flush().get();
+    out.close().get();
+
+    // Fails the downloads, rather than let them wait forever, if one of them
+    // waits for a connection which the others hold.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(30));
+    auto download = [&] {
+        return input_stream<char>(cln->make_download_source(name, s3::range{0, content.size()}, &deadline.abort_source()));
+    };
+    std::array<input_stream<char>, 4> ins = {download(), download(), download(), download()};
+    auto close0 = seastar::deferred_close(ins[0]);
+    auto close1 = seastar::deferred_close(ins[1]);
+    auto close2 = seastar::deferred_close(ins[2]);
+    auto close3 = seastar::deferred_close(ins[3]);
+    std::array<bytes, 4> read;
+    auto read_to_end = [&] (size_t i) {
+        while (auto buf = ins[i].read().get()) {
+            read[i].append(reinterpret_cast<const int8_t*>(buf.get()), buf.size());
+        }
+    };
+    // Three downloads read a buffer each, and are left idle, holding all the
+    // pool's connections. Then the cap is lowered to one connection.
+    for (size_t i = 0; i < 3; i++) {
+        auto buf = ins[i].read().get();
+        read[i].append(reinterpret_cast<const int8_t*>(buf.get()), buf.size());
+    }
+    cln->update_group_connections({{pool, 1}});
+    // Check that a fourth download reads all the data, and then so do the
+    // others.
+    for (size_t i : {3, 0, 1, 2}) {
+        read_to_end(i);
+        BOOST_REQUIRE(read[i] == content);
+    }
 }
 
 void test_object_copy(const client_maker_function& client_maker, std::string_view object_name, size_t chunk_size, size_t chunks) {

@@ -7,6 +7,7 @@
  */
 
 #include "http.hh"
+#include "http_idle_streams.hh"
 #include "rest/client.hh"
 
 #include <boost/regex.hpp>
@@ -177,4 +178,33 @@ std::optional<utils::http::content_range> utils::http::parse_content_range(std::
         return std::nullopt;
     }
     return content_range{first, last, total};
+}
+
+void utils::http::idle_streams::start_idling(stream& s) noexcept {
+    _idle.push_back(s);
+    if (_http.integrated_requests_queued().value() > 0) {
+        evict_oldest();
+    }
+}
+
+void utils::http::idle_streams::make_room(unsigned max_connections) noexcept {
+    if (_http.idle_connections_nr() != 0) {
+        return;
+    }
+    // Usually the pool is at its cap, and ending one stream makes room. But
+    // after the cap was lowered, the pool may have more connections than its
+    // cap, and each stream which is ended frees one of them.
+    for (auto n = _http.connections_nr(); n >= max_connections && !_idle.empty(); n--) {
+        evict_oldest();
+    }
+}
+
+void utils::http::idle_streams::evict_oldest() noexcept {
+    if (_idle.empty()) {
+        return;
+    }
+    auto& s = _idle.front();
+    s.stop_idling();
+    _evicted++;
+    s.evict();
 }
