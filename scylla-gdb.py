@@ -5011,7 +5011,7 @@ class scylla_memtables(gdb.Command):
                     scylla_memtables.dump_compaction_group_memtables(seastar_lw_shared_ptr(sg["_main_cg"]).get())
                     for cg_ptr in std_vector(sg["_split_ready_groups"]):
                         scylla_memtables.dump_compaction_group_memtables(seastar_lw_shared_ptr(cg_ptr).get())
-                return
+                continue
             except gdb.error:
                 pass
 
@@ -5019,28 +5019,28 @@ class scylla_memtables(gdb.Command):
                 sg_manager = std_unique_ptr(table["_sg_manager"]).get().dereference()
                 for cg in intrusive_list(sg_manager["_compaction_groups"], link='_list_hook'):
                     scylla_memtables.dump_compaction_group_memtables(cg)
-                return
+                continue
             except gdb.error:
                 pass
 
             try:
                 for cg in intrusive_list(table["_compaction_groups"], link='_list_hook'):
                     scylla_memtables.dump_compaction_group_memtables(cg)
-                return
+                continue
             except gdb.error:
                 pass
 
             try:
                 for cg_ptr in chunked_vector(table["_compaction_groups"]):
                     scylla_memtables.dump_compaction_group_memtables(std_unique_ptr(cg_ptr).get())
-                return
+                continue
             except gdb.error:
                 pass
 
             try:
                 for cg_ptr in std_vector(table["_compaction_groups"]):
                     scylla_memtables.dump_compaction_group_memtables(std_unique_ptr(cg_ptr).get())
-                return
+                continue
             except gdb.error:
                 pass
 
