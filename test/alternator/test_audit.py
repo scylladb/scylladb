@@ -16,6 +16,7 @@ from cassandra.query import SimpleStatement
 
 from test.alternator.util import new_test_table, unique_table_name
 from test.alternator.test_import import delete_table_afterwards
+from test.alternator.test_export import unknown_export_id
 from test.alternator.test_vector import need_vector_search_in_botocore, need_tablets_for_vector_search
 
 
@@ -627,15 +628,18 @@ def test_audit_query_table_operations(dynamodb, cql, alternator_audit_enabled):
         # DescribeContinuousBackups
         client.describe_continuous_backups(TableName=table.name)
         expected.append(("QUERY", "", False, ks_name, table.name, ["DescribeContinuousBackups", table.name]))
-        # ExportTableToPointInTime
-        response = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket="my-bucket")
-        export_arn = response['ExportDescription']['ExportArn']
-        expected.append(("QUERY", "", False, ks_name, table.name, ["ExportTableToPointInTime", table_arn, "my-bucket"]))
-        # DescribeExport
-        # FIXME: ExportTableToPointInTime does not create the metadata entry yet, so there is nothing
-        # to look up and the call must fail. Once it actually starts creating the export
-        # (SCYLLADB-1893), this test will start failing loudly, which is good, because that is
-        # exactly when this place needs correcting.
+        # ExportTableToPointInTime. Without the configuration of the export to S3 (an S3 endpoint
+        # and the backup bucket), the request fails after its audit. With it, the bucket does not
+        # exist, and the export fails at once.
+        try:
+            client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket="my-bucket")
+            export_refused = False
+        except ClientError as e:
+            assert e.response['Error']['Code'] == 'ValidationException'
+            export_refused = True
+        expected.append(("QUERY", "", export_refused, ks_name, table.name, ["ExportTableToPointInTime", table_arn, "my-bucket"]))
+        # DescribeExport of an export that does not exist
+        export_arn = f'{table_arn}/export/{unknown_export_id()}'
         with pytest.raises(ClientError, match='ExportNotFoundException'):
             client.describe_export(ExportArn=export_arn)
         expected.append(("QUERY", "", True, ks_name, table.name, ["DescribeExport", export_arn]))

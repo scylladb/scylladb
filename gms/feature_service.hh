@@ -222,6 +222,9 @@ public:
     // (db::snapshot_options::check_disk_space) has a column in system.topology_requests and a
     // verb that older nodes do not know.
     gms::feature snapshot_disk_space_check { *this, "SNAPSHOT_DISK_SPACE_CHECK"sv };
+    // The export of an Alternator table to S3: its group0 tables and its verbs, which older nodes
+    // do not know.
+    gms::feature alternator_export { *this, "ALTERNATOR_EXPORT"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

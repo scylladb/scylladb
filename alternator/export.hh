@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -20,12 +21,9 @@
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/util/noncopyable_function.hh>
-#include "schema/schema_fwd.hh"
-#include "service_permit.hh"
 #include "utils/rjson.hh"
 
 namespace s3 { class client; }
-namespace service { class storage_proxy; }
 
 namespace alternator {
 
@@ -128,9 +126,9 @@ struct in_memory_target_config {
     std::shared_ptr<in_memory_test_storage> storage;
 };
 
-// Configuration for the S3 target of either pipeline. The sink writes the object with
-// `s3::client::make_upload_jumbo_sink`, the source reads it with
-// `s3::client::make_chunked_download_source`; see utils/s3/client.hh for the object size limits.
+// Configuration for the S3 target of either pipeline. The sink writes the object with one plain
+// multipart upload (`s3::client::make_upload_sink_and_get_etag`), so that no temporary object shows
+// in the bucket. The source reads it with `s3::client::make_chunked_download_source`.
 // `as`, if set, is handed to the S3 client by both pipelines:
 //  - source: an abort makes `read_all()` fail with an exception; the items of the data already
 //    read (one download buffer, or what it decompresses to) can still reach the callback before
@@ -142,6 +140,9 @@ struct s3_target_config {
     shared_ptr<s3::client> client;
     sstring object_name;
     abort_source *as = nullptr;
+    // The part size of the multipart upload of the sink. S3 accepts at most 10,000 parts, so the
+    // part size limits the size of the object. The default is s3::minimum_part_size.
+    std::optional<size_t> part_size = std::nullopt;
 };
 
 // Create sink pipeline for a single file. Depending on the configuration:
@@ -165,34 +166,5 @@ future<std::unique_ptr<export_pipeline_interface>> create_sink_pipeline(std::var
 // compression that is where the object's completeness is checked, see `import_pipeline_interface::close()`.
 future<std::unique_ptr<import_pipeline_interface>> create_source_pipeline(std::variant<in_memory_target_config, s3_target_config> target_config, std::function<future<>(rjson::value)> on_item, compression_type compression);
 
-
-/// Full table scan of an Alternator table, calling `cb` with every item (DynamoDB-style JSON).
-///
-/// Reads page by page at (LOCAL_)QUORUM. Concurrent writes never make it fail or restart:
-///  - every item present for the whole scan is visited exactly once; items added, deleted or
-///    expired during the scan may or may not be visited, but never twice,
-///  - it's not a snapshot - an updated item is visited with either its old or new value,
-///  - `cb` calls are sequential, in any order, in the export/import scheduling group.
-///
-/// Transient read errors are retried indefinitely with backoff and smaller pages, except a
-/// read failure persisting at a single-row page, which fails the scan. A NetworkTopologyStrategy
-/// keyspace with RF=0 in the local DC fails with `api_error::validation`.
-///
-/// An abort of `as` fails the scan with `as.abort_requested_exception_ptr()`, after at most one
-/// in-flight read (`alternator_timeout_in_ms`) or `cb` call.
-///
-/// Replica reads and read-repair writes started by the scan may hold a copy of `permit` after
-/// the future resolves, until their deadlines: at most the longer of `alternator_timeout_in_ms`
-/// and `write_request_timeout_in_ms`. Keep its semaphore alive that long.
-///
-/// IMPORTANT: this is an *internal* read - no authorization check (the caller must do it)
-/// and no user's service level applies.
-
-seastar::future<> export_scan_table(
-    service::storage_proxy& proxy,
-    schema_ptr schema,
-    seastar::abort_source& as,
-    service_permit permit,
-    seastar::noncopyable_function<seastar::future<>(rjson::value)> cb);
 
 } // namespace alternator

@@ -7464,6 +7464,10 @@ void storage_service::init_messaging_service() {
                 if (ss._feature_service.client_routes) {
                     additional_tables.push_back(db::system_keyspace::client_routes()->id());
                 }
+                if (ss._feature_service.alternator_export) {
+                    additional_tables.push_back(db::system_keyspace::alternator_exports()->id());
+                    additional_tables.push_back(db::system_keyspace::alternator_export_client_tokens()->id());
+                }
             }
 
             for (const auto& table : std::views::concat(params.tables, additional_tables)) {

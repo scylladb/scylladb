@@ -121,6 +121,7 @@
 #include "service/storage_proxy.hh"
 #include "service/mapreduce_service.hh"
 #include "alternator/controller.hh"
+#include "alternator/export_service.hh"
 #include "alternator/ttl.hh"
 #include "tools/entry_point.hh"
 #include "test/perf/entry_point.hh"
@@ -2652,6 +2653,16 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_sst_loader = defer_verbose_shutdown("sstables loader", [&sst_loader] {
                 sst_loader.stop().get();
             });
+            // Started on every node, whether or not it serves Alternator: all shards of the request
+            // datacenter of an export convert its tablets.
+            checkpoint(stop_signal, "starting alternator export service");
+            static sharded<alternator::export_service> alternator_export_service;
+            alternator_export_service.start(std::ref(proxy), std::ref(sys_ks), std::ref(snapshot_ctl), std::ref(cluster_config_manager),
+                    std::ref(messaging), std::ref(gossiper), std::ref(group0_client), std::ref(mm), std::ref(task_manager)).get();
+            alternator_export_service.invoke_on_all(&alternator::export_service::start).get();
+            auto stop_alternator_export_service = defer_verbose_shutdown("alternator export service", [] {
+                alternator_export_service.stop().get();
+            });
             api::set_server_sstables_loader(ctx, sst_loader).get();
             auto stop_sstl_api = defer_verbose_shutdown("sstables loader API", [&ctx] {
                 api::unset_server_sstables_loader(ctx).get();
@@ -3057,7 +3068,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             api::set_server_service_levels(ctx, cql_server_ctl, qp).get();
 
-            alternator::controller alternator_ctl(gossiper, proxy, sst_dicts, mm, sys_dist_ks, sys_ks, cdc_generation_service, service_memory_limiter, auth_service, sl_controller, vector_store_client, timeout_cfg, *cfg, dbcfg.statement_scheduling_group);
+            alternator::controller alternator_ctl(gossiper, proxy, sst_dicts, mm, sys_dist_ks, sys_ks, alternator_export_service, cdc_generation_service, service_memory_limiter, auth_service, sl_controller, vector_store_client, timeout_cfg, *cfg, dbcfg.statement_scheduling_group);
 
             // Register at_exit last, so that storage_service::drain_on_shutdown will be called first
             auto do_drain = defer_verbose_shutdown("local storage", [&ss] {

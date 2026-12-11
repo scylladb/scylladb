@@ -91,16 +91,16 @@ public:
      * considered garbage which will get cleaned up. */
     static constexpr auto SNAPSHOT_ATTEMPTS = "snapshot_attempts";
 
-    /* This table is used by the Alternator export to S3 code to store the metadata of each
-     * export, keyed by its ARN. The node driving an export writes its progress here, and
-     * DescribeExport/ListExports read from it. */
+    /* No longer used and no longer created: Alternator exports to S3 keep their state in group0
+     * (system.alternator_exports and system.alternator_export_client_tokens). 2026.4 created these
+     * tables, but never wrote them. */
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_EXPORTS = "alternator_export_to_s3_exports";
-
-    /* This table is used by the Alternator export to S3 code to make ExportTableToPointInTime
-     * idempotent: it maps the client token of a request to the export which that request
-     * created. The node accepting a request writes the token here and later looks it up to
-     * detect a repeated request. */
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_CLIENT_TOKENS = "alternator_export_to_s3_client_tokens";
+
+    /* The data files of the Alternator exports to S3 in progress: one row for each data file that
+     * a conversion of a tablet uploaded. The finalization of the export writes the manifests from
+     * these rows, and deletes them. */
+    static constexpr auto ALTERNATOR_EXPORT_FILES = "alternator_export_files";
 
     /* This table is used by the Alternator import from S3 code to store the metadata of each
      * import, keyed by its ARN. The node driving an import writes its progress here, and

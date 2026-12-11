@@ -145,6 +145,7 @@
 #include "gms/feature_service.hh"
 #include "utils/error_injection.hh"
 #include "idl/sstables_loader.dist.impl.hh"
+#include "idl/alternator_export.dist.impl.hh"
 
 namespace netw {
 
@@ -830,6 +831,9 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
     case messaging_verb::SYNC_RAFT_GROUP_CONFIG:
     case messaging_verb::TRUNCATE_STRONGLY_CONSISTENT_TABLET:
     case messaging_verb::CHECK_SNAPSHOT_DISK_SPACE:
+    case messaging_verb::ALTERNATOR_EXPORT_CONVERT_TABLET:
+    case messaging_verb::ALTERNATOR_EXPORT_STOP_CONVERSIONS:
+    case messaging_verb::ALTERNATOR_EXPORT_CLEAR_SNAPSHOT:
         return 1;
     case messaging_verb::CLIENT_ID:
     case messaging_verb::MUTATION:

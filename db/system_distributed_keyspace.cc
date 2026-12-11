@@ -342,6 +342,28 @@ schema_ptr alternator_export_to_s3_exports() {
     return schema;
 }
 
+schema_ptr alternator_export_files() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(system_distributed_keyspace::NAME, system_distributed_keyspace::ALTERNATOR_EXPORT_FILES);
+        return schema_builder(this_smp_shard_count(), system_distributed_keyspace::NAME, system_distributed_keyspace::ALTERNATOR_EXPORT_FILES, std::make_optional(id))
+                .with_column("export_id", timeuuid_type, column_kind::partition_key)
+                // The tablet of the snapshot, by its last token, as system.tablets keys a tablet
+                .with_column("last_token", long_type, column_kind::clustering_key)
+                // The S3 key of the data file, without the bucket
+                .with_column("data_file_key", utf8_type, column_kind::clustering_key)
+                // The ETag of the data file, without quotes
+                .with_column("etag", utf8_type)
+                .with_column("item_count", long_type)
+                // The MD5 of the data file, in base64
+                .with_column("md5", utf8_type)
+                .with_column("size_bytes", long_type)
+                .set_comment("Data files of the Alternator exports to S3 in progress")
+                .with_hash_version()
+                .build();
+    }();
+    return schema;
+}
+
 schema_ptr alternator_export_to_s3_client_tokens() {
     static thread_local auto schema = [] {
         auto id = generate_legacy_id(system_distributed_keyspace::NAME, system_distributed_keyspace::ALTERNATOR_EXPORT_TO_S3_CLIENT_TOKENS);
@@ -469,8 +491,7 @@ static std::vector<schema_ptr> ensured_tables() {
         snapshot_sstables(),
         snapshot_attempts(),
         snapshot_remote_locations(),
-        alternator_export_to_s3_exports(),
-        alternator_export_to_s3_client_tokens(),
+        alternator_export_files(),
         alternator_import_from_s3_imports(),
         alternator_import_from_s3_client_tokens(),
     };
@@ -486,8 +507,11 @@ std::vector<schema_ptr> system_distributed_keyspace::all_distributed_tables() {
         snapshot_nodes(),
         snapshot_sstables(),
         snapshot_attempts(),
+        // Created by 2026.4, which never wrote them. An upgraded cluster still has them, so their
+        // schemas stay known.
         alternator_export_to_s3_exports(),
         alternator_export_to_s3_client_tokens(),
+        alternator_export_files(),
         alternator_import_from_s3_imports(),
         alternator_import_from_s3_client_tokens(),
     };
