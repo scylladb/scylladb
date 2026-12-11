@@ -274,11 +274,6 @@ def tolerate_reboot(
     ==============================  =========  ============================
     NoHostAvailable                 fail       no live host to send it to:
                                                it never left the client
-    ServerError "unknown verb"      fail       forwarded to a node whose CQL
-                                               server, which registers the
-                                               forwarding verbs, is not up
-                                               yet (SCYLLADB-4722); refused
-                                               before anything ran
     ConnectionException (write)     unknown    the connection died with the
                                                request in flight
     ServerError "outcome unknown"   unknown    raft appended the entry and
@@ -288,8 +283,7 @@ def tolerate_reboot(
     anything else                   as tolerate_unavailability
     ==============================  =========  ============================
     """
-    if isinstance(exc, NoHostAvailable) or (
-            isinstance(exc, ServerError) and "unknown verb" in str(exc)):
+    if isinstance(exc, NoHostAvailable):
         return Outcome.FAIL
     if isinstance(exc, ConnectionException) or (
             isinstance(exc, ServerError) and OUTCOME_UNKNOWN in str(exc)):
