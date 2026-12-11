@@ -537,13 +537,6 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
                     any_failed = true;
                     co_return;
                 }
-                if (use_move) {
-                    try {
-                        co_await remove_file(component_name.native());
-                    } catch (...) {
-                        snap_log.warn("Failed to remove {}: {:t}", component_name, std::current_exception());
-                    }
-                }
                 co_await utils::get_local_injector().inject("backup_task_pause", utils::wait_for_message(std::chrono::minutes(2)));
             });
 
@@ -556,8 +549,14 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
                 co_return; // don't update status.
             }
 
+            // The mark records the upload in the snapshot catalog. Thus a failed mark fails the backup,
+            // and the files stay until the mark: a backup that runs again finds the files, skips their
+            // upload, and marks the SSTable.
             try {
                 snap_log.info("Marking {} as uploaded", id);
+                utils::get_local_injector().inject("cluster_backup_mark_failure", [] {
+                    throw std::runtime_error("cluster_backup_mark_failure: injected error");
+                });
                 db::snapshot_table_helper sth(snap.qp().local());
                 info.sstable.state = use_move ? db::snapshot_state::remote : db::snapshot_state::remote_and_local;
                 // Spell out the single-element array instead of passing a
@@ -567,6 +566,20 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
                 co_await sth.insert_snapshot_sstables(tag, ksname, cfname, local.dc, local.rack, sstables);
             } catch (...) {
                 snap_log.error("Error marking {} as uploaded: {:t}", id, std::current_exception());
+                if (!p) {
+                    p = std::current_exception();
+                }
+                co_return;
+            }
+            if (use_move) {
+                co_await manager.dir_semaphore().parallel_for_each(info.filenames, [&] (std::string_view name) -> future<> {
+                    auto path = (dir / name).native();
+                    try {
+                        co_await remove_file(path);
+                    } catch (...) {
+                        snap_log.warn("Failed to remove {}: {:t}", path, std::current_exception());
+                    }
+                });
             }
         });
 
