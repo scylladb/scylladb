@@ -32,28 +32,27 @@ record_stream_source::record_stream_source(table_id table, const primary_index& 
     : _table(table)
     , _index(index)
     , _mappings(mappings)
+    , _segments(std::move(segments))
     , _read_chunks(std::move(read_chunks))
     , _stats(stats)
     , _buffer(max_chunk_size, segment_kind::full)
 {
-    std::ranges::sort(segments, {}, [] (const listed_segment& segment) { return segment.use.id(); });
-    _listed_uses.reserve(segments.size());
-    _segment_refs.reserve(segments.size());
-    for (auto& segment : segments) {
+    _listed_uses.reserve(_segments.size());
+    for (const auto& segment : _segments) {
         _listed_uses.push_back(segment.use);
-        _segment_refs.push_back(std::move(segment.ref));
     }
+    std::ranges::sort(_listed_uses, {}, &segment_use::id);
 }
 
 future<temporary_buffer<char>> record_stream_source::get() {
     co_await utils::get_local_injector().inject("logstor_record_source_wait", utils::wait_for_message(std::chrono::minutes(5)));
-    while (_chunks.empty() && _next_segment < _listed_uses.size()) {
+    while (_chunks.empty() && _next_segment < _segments.size()) {
         const auto i = _next_segment++;
-        co_await collect_records(_listed_uses[i].id());
+        co_await collect_records(_segments[i].use.id());
         // The records to send are in the buffer or in sealed chunks, so the segment can be freed
         // and used again from now on. Its use stays in `_listed_uses`, so in_list() can see that
         // the segment was used again.
-        _segment_refs[i] = {};
+        _segments[i].ref = {};
     }
     if (_chunks.empty() && _buffer.has_data()) {
         seal_chunk();

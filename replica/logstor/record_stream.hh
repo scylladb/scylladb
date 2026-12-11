@@ -84,7 +84,7 @@ public:
     using chunk_reader = noncopyable_function<future<>(log_segment_id, noncopyable_function<future<>(const scanned_chunk&)>)>;
 
     // `segments` is the list: the reference of the source to each segment, and the use of the
-    // segment at the list.
+    // segment at the list, in the order in which the source reads the segments.
     // The stream protocol limits `max_chunk_size` to max_stream_chunk_size. A smaller limit lets a
     // test split a segment that the index can hold.
     record_stream_source(table_id table, const primary_index& index, const column_mapping_registry& mappings,
@@ -99,9 +99,9 @@ private:
     // Holds the use of each listed segment, in ascending order of the ids, so that in_list() can
     // search them.
     utils::chunked_vector<segment_use> _listed_uses;
-    // Holds the reference to each segment of `_listed_uses`, at the same position, until the
-    // source has read the segment.
-    utils::chunked_vector<segment_ref> _segment_refs;
+    // Holds the listed segments in the read order. The source drops the reference to each segment
+    // after it reads the segment.
+    utils::chunked_vector<listed_segment> _segments;
     size_t _next_segment = 0;
     chunk_reader _read_chunks;
     record_stream_stats& _stats;
