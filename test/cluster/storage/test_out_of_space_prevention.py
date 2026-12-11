@@ -550,7 +550,10 @@ async def test_node_restart_while_tablet_split(manager: ScyllaClusterManager, vo
 # Verify that new sstable produced by repair cannot be split, if disk utilization level is critical.
 @pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
 async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
+    # Hints would bring the missed writes back before repair does, and repair would wait
+    # for them to be flushed.
     cmd = [*global_cmdline,
+           "--hinted-handoff-enabled", "0",
            "--logger-log-level", "compaction=debug"]
     async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd) as servers:
         cql, _ = await manager.get_ready_cql(servers)
