@@ -618,6 +618,9 @@ protected:
 
 private:
     shared_future<compaction_manager::compaction_stats_opt> _compaction_done = make_ready_future<compaction_manager::compaction_stats_opt>();
+    // Lets a stopper wait for the release of a task that was stopped
+    // before its run started, see await_tasks().
+    shared_promise<> _released;
     exponential_backoff_retry _compaction_retry = exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(300));
     compaction_type _type;
     sstables::run_id _output_run_identifier;
@@ -648,9 +651,9 @@ protected:
 
     virtual future<compaction_manager::compaction_stats_opt> do_run() = 0;
 
-    // Called once the executor won't run any more, whether it ran or not,
-    // before its state is reset.
-    virtual void release() noexcept;
+    // Releases the resources of the executor, such as its sstables.
+    // Called once, by release().
+    virtual void do_release() noexcept;
 
     state switch_state(state new_state);
 
@@ -727,6 +730,15 @@ private:
     // Before _compaction_done is set in compaction_task_executor::run_compaction(), compaction_done() returns ready future.
     future<compaction_manager::compaction_stats_opt> compaction_done() noexcept {
         return _compaction_done.get_future();
+    }
+
+    // Called when the run ends, and when the task is unregistered, so that a
+    // task that never ran is released too. Only the first call releases.
+    void release() noexcept;
+
+    // Resolves once the executor released its sstables.
+    future<> released() noexcept {
+        return _released.get_shared_future();
     }
 
     future<sstables::sstable_set> sstable_set_for_tombstone_gc(::compaction::compaction_group_view& t, const schema_ptr& s);
