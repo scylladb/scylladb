@@ -3434,7 +3434,7 @@
                       },
                       {
                          "name":"backup_location",
-                         "description":"JSON array of backup location objects. Each object must contain: 'datacenter' (string), 'endpoint' (string), 'bucket' (string), and 'prefix' (string). 'manifests' must not be set. Alternatively, a JSON object that holds this array as 'locations' and, optionally, a 'tables' array that lists the tables to backup, of any keyspaces. 'tables' cannot be combined with the 'keyspace' and 'table' parameters.",
+                         "description":"JSON array of backup location objects. [ { 'datacenter': '<dc>', 'endpoint': '<endpoint>', 'bucket': '<bucket>', 'prefix' : '<opt prefix>' } Alternatively, a JSON object that holds this array as 'locations' and, optionally, a 'tables' array that lists the tables to backup, of any keyspaces. 'tables' cannot be combined with the 'keyspace' and 'table' parameters.",
                          "required":true,
                          "allowMultiple":false,
                          "type":"cluster_backup_request",
@@ -3444,7 +3444,57 @@
               }
           ]
       },
-
+      {
+          "path":"/storage_service/tablets/backup/list",
+          "operations":[
+              {
+                  "method":"POST",
+                  "summary":"List metadata on existing backup from an endpoint location. Note: endpoint must be configured in node the request execute on.",
+                  "type":"array",
+                  "items": {
+                     "$ref":"backup_list_result"
+                  },
+                  "nickname":"list_global_backup",
+                  "produces":[
+                      "application/json"
+                  ],
+                  "parameters":[
+                      {
+                          "name":"snapshot",
+                          "description":"Name of snapshot tag to include in listing. If omitted, all snapshot tags in the location(s) will be listed.",
+                          "required":false,
+                          "allowMultiple":false,
+                          "type":"string",
+                          "paramType":"query"
+                      },
+                      {
+                         "name":"keyspace",
+                         "description":"Keyspace(s) to include in listing. Multiple keyspaces can be provided using a comma-separated list. If omitted, include all keyspaces.",
+                         "required":false,
+                         "allowMultiple":false,
+                         "type":"string",
+                         "paramType":"query"
+                      },
+                      {
+                         "name":"table",
+                         "description":"Table(s) in snapshot include in listing. Multiple tables (in a single keyspace) can be provided using a comma-separated list. If omitted, include all tables in the given keyspace(s).",
+                         "required":false,
+                         "allowMultiple":false,
+                         "type":"string",
+                         "paramType":"query"
+                      },
+                      {
+                         "name":"backup_location",
+                         "description":"JSON array of backup location objects. [ { 'endpoint': '<endpoint>', 'bucket': '<bucket>', 'prefix' : '<opt prefix>' } ]. Alternatively, a JSON object that holds this array as 'locations' and, optionally, a 'tables' array that lists the tables to backup, of any keyspaces. 'tables' cannot be combined with the 'keyspace' and 'table' parameters.",
+                         "required":true,
+                         "allowMultiple":false,
+                         "type":"cluster_backup_request",
+                         "paramType":"body"
+                      }
+                  ]
+              }
+          ]
+      },
       {
          "path":"/storage_service/quiesce_topology",
          "operations":[
@@ -4184,7 +4234,7 @@
             },
             "endpoint":{
                "type":"string",
-               "description":"The object store endpoint URL"
+               "description":"The object store endpoint"
             },
             "bucket":{
                "type":"string",
@@ -4249,6 +4299,75 @@
                "description":"The tables to backup. Must not be empty."
             }
          }
+      },
+      "object_store_location":{
+         "id":"object_store_location",
+         "description":"An object store location",
+         "properties":{
+            "endpoint":{
+               "type":"string",
+               "description":"The object store endpoint"
+            },
+            "bucket":{
+               "type":"string",
+               "description":"The object store bucket name"
+            },
+            "prefix":{
+               "type":"string",
+               "description":"The object store bucket prefix"
+            }
+         }
+      },
+      "manifest_info":{
+         "id":"manifest_info",
+         "description":"Snapshot manifest info",
+         "properties":{
+            "table":{
+               "type":"cluster_snapshot_table",
+               "description":"Snapshot table"
+            },
+            "name":{
+               "type":"string",
+               "description":"The snapshot name"
+            },
+            "size":{
+               "type":"long",
+               "description":"The payload size in bytes of the snapshot for the table"
+            },
+            "num_sstables":{
+               "type":"long",
+               "description":"The number of sstables in the snapshot for the table"
+            },
+            "num_nodes":{
+               "type":"long",
+               "description":"The number of nodes in the snapshot for the table"
+            },
+            "datacenters": {
+                "type": "array",
+                "items":{
+                  "type":"string"
+                },
+                "description":"List of datacenters contributing to this snapshot backup"
+            }
+        }
+      },
+      "backup_list_result": {
+         "id":"backup_list_result",
+         "description":"Backup listing result",
+         "properties":{
+            "location":{
+               "type":"object_store_location",
+               "description":"The location of the snapshot"
+            },
+            "manifests": {
+               "type":"array",
+               "items":{
+                  "type":"manifest_info"
+               },
+               "description":"List of manifests in the snapshot"
+            }
+         }
       }
+
    }
 }

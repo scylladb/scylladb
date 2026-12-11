@@ -1688,39 +1688,30 @@ future<> get_snapshot_details(std::unordered_map<sstring, db::snapshot_ctl::db_s
     }
 }
 
-// The tables a cluster snapshot or backup request names, as (keyspace, table) pairs.
-// A keyspace given without tables is paired with an empty table name.
-// The 'tables' member of the body, if there is one, lists tables of any keyspaces:
-// [{"keyspace": ..., "table": ...}, ...]. Otherwise the query parameters name them.
-static std::unordered_multimap<sstring, sstring> parse_cluster_snapshot_tables(const http::request& req, const rjson::value* body) {
-    auto keyspaces = split(req.get_query_param("keyspace"), ",");
-    auto tables = split(req.get_query_param("table"), ",");
+static std::unordered_multimap<sstring, sstring> parse_cluster_snapshot_tables_array(const http::request& req, const rjson::value& body_tables) {
     std::unordered_multimap<sstring, sstring> ks_tables;
 
-    if (const auto* body_tables = body ? rjson::find(*body, "tables") : nullptr) {
-        if (!keyspaces.empty() || !tables.empty()) {
-            throw httpd::bad_param_exception("'tables' (in body) cannot be combined with the 'keyspace' and 'table' parameters");
+    for (const auto& entry : body_tables.GetArray()) {
+        if (!entry.IsObject()) {
+            throw httpd::bad_param_exception("a 'tables' entry (in body) must be a JSON object");
         }
-        // An empty list is refused: it would select all keyspaces.
-        if (!body_tables->IsArray() || body_tables->Empty()) {
-            throw httpd::bad_param_exception("'tables' (in body) must be a non-empty JSON array");
+        const auto* ks = rjson::find(entry, "keyspace");
+        if (!ks || !ks->IsString() || ks->GetStringLength() == 0) {
+            throw httpd::bad_param_exception("a 'tables' entry (in body) must have a non-empty 'keyspace' string member");
         }
-        for (const auto& entry : body_tables->GetArray()) {
-            if (!entry.IsObject()) {
-                throw httpd::bad_param_exception("a 'tables' entry (in body) must be a JSON object");
-            }
-            const auto* ks = rjson::find(entry, "keyspace");
-            if (!ks || !ks->IsString() || ks->GetStringLength() == 0) {
-                throw httpd::bad_param_exception("a 'tables' entry (in body) must have a non-empty 'keyspace' string member");
-            }
-            const auto* table = rjson::find(entry, "table");
-            if (table && (!table->IsString() || table->GetStringLength() == 0)) {
-                throw httpd::bad_param_exception("the 'table' member of a 'tables' entry (in body) must be a non-empty string");
-            }
-            ks_tables.emplace(rjson::to_string_view(*ks), table ? rjson::to_string_view(*table) : std::string_view{});
+        const auto* table = rjson::find(entry, "table");
+        if (table && (!table->IsString() || table->GetStringLength() == 0)) {
+            throw httpd::bad_param_exception("the 'table' member of a 'tables' entry (in body) must be a non-empty string");
         }
-        return ks_tables;
+        ks_tables.emplace(rjson::to_string_view(*ks), table ? rjson::to_string_view(*table) : std::string_view{});
     }
+    return ks_tables;
+}
+
+static std::unordered_multimap<sstring, sstring> parse_cluster_snapshot_tables_params(const http::request& req) {
+    std::unordered_multimap<sstring, sstring> ks_tables;
+    auto keyspaces = split(req.get_query_param("keyspace"), ",");
+    auto tables = split(req.get_query_param("table"), ",");
 
     if (keyspaces.size() != 1 && !tables.empty()) {
         throw httpd::bad_param_exception("Cannot name tables without naming exactly one keyspace");
@@ -1739,6 +1730,24 @@ static std::unordered_multimap<sstring, sstring> parse_cluster_snapshot_tables(c
         }
     }
     return ks_tables;
+}
+
+// The tables a cluster snapshot or backup request names, as (keyspace, table) pairs.
+// A keyspace given without tables is paired with an empty table name.
+// The 'tables' member of the body, if there is one, lists tables of any keyspaces:
+// [{"keyspace": ..., "table": ...}, ...]. Otherwise the query parameters name them.
+static std::unordered_multimap<sstring, sstring> parse_cluster_snapshot_tables(const http::request& req, const rjson::value* body) {
+    if (const auto* body_tables = body ? rjson::find(*body, "tables") : nullptr) {
+        if (req.has_query_param("keyspace") || req.has_query_param("table")) {
+            throw httpd::bad_param_exception("'tables' (in body) cannot be combined with the 'keyspace' and 'table' parameters");
+        }
+        // An empty list is refused: it would select all keyspaces.
+        if (!body_tables->IsArray() || body_tables->Empty()) {
+            throw httpd::bad_param_exception("'tables' (in body) must be a non-empty JSON array");
+        }
+        return parse_cluster_snapshot_tables_array(req, *body_tables);
+    }
+    return parse_cluster_snapshot_tables_params(req);
 }
 
 void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_ctl) {
@@ -1858,42 +1867,87 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         co_return json::json_return_type(fmt::to_string(task_id));
     });
 
-    ss::start_global_backup.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
-        auto snapshot_name = req->get_query_param("snapshot");
-        auto move_files = get_query_param<bool>(*req, "move_files");
+    using namespace std::string_literals;
 
-        rjson::chunked_content content = co_await util::read_entire_stream(*req->content_stream);
-        rjson::value parsed = rjson::parse(std::move(content));
-        // The body is the array of locations, or an object that holds it as 'locations'.
-        const rjson::value* locations_json = parsed.IsObject() ? rjson::find(parsed, "locations") : &parsed;
-        if (!locations_json || !locations_json->IsArray()) {
+    static auto parse_locations_array = [](const http::request& req, const rjson::value& locations, std::vector<std::string>* dcs) {
+        if (!locations.IsArray()) {
             throw httpd::bad_param_exception("backup locations (in body) must be a JSON array");
         }
-        auto ks_tables = parse_cluster_snapshot_tables(*req, parsed.IsObject() ? &parsed : nullptr);
-
-        std::unordered_map<sstring, db::snapshot_dc_location> dclocs;
-
-        const auto& locations = locations_json->GetArray();
-        for (auto& location : locations) {
+        std::vector<db::snapshot_dc_location> dclocs;
+        for (auto& location : locations.GetArray()) {
             if (!location.IsObject()) {
                 throw httpd::bad_param_exception("backup location (in body) must be a JSON object");
             }
             if (location.HasMember("manifests")) {
-                throw httpd::bad_param_exception("backup location 'manifests' must not be set for backup");
+                throw httpd::bad_param_exception("backup location 'manifests' must not be set for listing");
+            }
+            if (location.HasMember("datacenter") && !dcs) {
+                throw httpd::bad_param_exception("backup location 'datacenter' must not be set for listing");
             }
 
             auto endpoint = rjson::to_string(location["endpoint"]);
             auto bucket = rjson::to_string(location["bucket"]);
-            auto prefix = rjson::to_string(location["prefix"]);
-            auto dc = rjson::to_string(location["datacenter"]);
+            auto prefix = location.HasMember("prefix") ? rjson::to_string(location["prefix"]) : ""s;
 
-            dclocs[dc] = db::snapshot_dc_location {
+            dclocs.emplace_back(db::snapshot_dc_location {
                 .endpoint = endpoint,
                 .bucket = bucket,
                 .prefix = prefix,
-            };
+            });
+            if (dcs) {
+                auto dc = rjson::to_string(location["datacenter"]);
+                dcs->emplace_back(dc);
+            }
+        }
+        return dclocs;
+    };
+
+    static auto parse_locations = [](const http::request& req, const rjson::value& parsed, std::vector<std::string>* dcs = nullptr) {
+        if (parsed.IsArray()) {
+            return parse_locations_array(req, parsed, dcs);
+        }
+        if (auto locations = rjson::find(parsed, "locations"); locations) {
+            return parse_locations_array(req, *locations, dcs);
+        }
+        throw httpd::bad_param_exception("No backup locations found in body");
+    };
+
+    static auto parse_cluster_snapshot_tables_and_locations = [](const http::request& req, std::vector<std::string>* dcs = nullptr) -> future<std::tuple<std::unordered_multimap<sstring, sstring>, std::vector<db::snapshot_dc_location>>> {
+        std::unordered_multimap<sstring, sstring> ks_tables;
+        std::vector<db::snapshot_dc_location> locations;
+
+        rjson::chunked_content content = co_await util::read_entire_stream(*req.content_stream);
+        rjson::value parsed = rjson::parse(std::move(content));
+
+        if (parsed.IsArray()) {
+            try {
+                ks_tables = parse_cluster_snapshot_tables_array(req, parsed);
+            } catch (httpd::bad_param_exception&) {
+                ks_tables = parse_cluster_snapshot_tables_params(req);
+                locations = parse_locations_array(req, parsed, dcs);
+            }
+        } else {
+            ks_tables = parse_cluster_snapshot_tables(req, &parsed);
+            locations = parse_locations(req, parsed, dcs);
         }
 
+        co_return std::make_tuple(std::move(ks_tables), std::move(locations));
+    };
+
+    ss::start_global_backup.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+        auto snapshot_name = req->get_query_param("snapshot");
+        auto move_files = get_query_param<bool>(*req, "move_files");
+
+        std::vector<std::string> dcs;
+        auto [ks_tables, locations] = co_await parse_cluster_snapshot_tables_and_locations(*req, &dcs);
+
+        SCYLLA_ASSERT(dcs.size() == locations.size());
+        std::unordered_map<sstring, db::snapshot_dc_location> dclocs;
+
+        auto i = dcs.begin();
+        for (auto& loc : locations) {
+            dclocs.emplace(*i++, std::move(loc));
+        }
         auto& ctl = snap_ctl.local();
         try {
             auto task_id = co_await ctl.start_global_backup(std::move(dclocs), std::move(ks_tables), std::move(snapshot_name), move_files);
@@ -1901,6 +1955,65 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         } catch (const std::invalid_argument& e) {
             throw httpd::bad_param_exception(e.what());
         }
+    });
+
+    ss::list_global_backup.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+        auto snapshot_name = req->get_query_param("snapshot");
+        auto [ks_tables, dclocs] = co_await parse_cluster_snapshot_tables_and_locations(*req);
+        auto& ctl = snap_ctl.local();
+        auto infos = co_await ctl.list_global_backups(std::move(dclocs), std::move(ks_tables), std::move(snapshot_name));
+
+        using namespace seastar::httpd::storage_service_json;
+
+        json::json_chunked_list<backup_list_result> result;
+
+        for (auto& info : infos) {
+            backup_list_result br;
+            object_store_location loc;
+
+            loc.endpoint = info.location.endpoint;
+            loc.bucket = info.location.bucket;
+            loc.prefix = info.location.prefix;
+
+            br.location = std::move(loc);
+
+            for (auto& manifest : info.manifests) {
+                manifest_info minfo;
+                cluster_snapshot_table tinfo;
+
+                tinfo.table = manifest.table_info.table_name;
+                tinfo.keyspace = manifest.table_info.keyspace_name;
+
+                minfo.table = std::move(tinfo);
+                minfo.name = manifest.table_info.snapshot_name;
+                minfo.size = manifest.size;
+                minfo.num_sstables = manifest.num_sstables;
+                minfo.num_nodes = manifest.num_nodes;
+
+                for (auto& dc : manifest.datacenters) {
+                    minfo.datacenters.push(dc);
+                }
+
+                br.manifests.push(std::move(minfo));
+            }
+            result.push(std::move(br));
+        }
+
+        json::json_return_type::body_writer_type writer = [result = std::move(result)](output_stream<char>&& out_in) -> future<> {
+            auto out = std::move(out_in);
+            std::exception_ptr e;
+            try {
+                co_await result.write(out);
+            } catch (...) {
+                e = std::current_exception();
+            }
+            co_await out.flush();
+            co_await out.close();
+            if (e) {
+                std::rethrow_exception(e);
+            }
+        };
+        co_return json::json_return_type(std::move(writer));
     });
 
     cf::get_true_snapshots_size.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) {
@@ -1927,6 +2040,8 @@ void unset_snapshot(http_context& ctx, routes& r) {
     cf::get_true_snapshots_size.unset(r);
     cf::get_all_true_snapshots_size.unset(r);
     ss::decommission.unset(r);
+    ss::start_global_backup.unset(r);
+    ss::list_global_backup.unset(r);
 }
 
 }
