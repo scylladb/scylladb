@@ -774,7 +774,10 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
 
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
-        co_await replicate_to_all_cores(std::move(tmptr));
+        // A command which changed at most the versions in system.topology didn't change the
+        // vnode ring, so the current vnode maps are offered for reuse. The factory reuses
+        // them only after checking that the vnode ring is indeed the same.
+        co_await replicate_to_all_cores(std::move(tmptr), vnode_ring_unchanged(reload_kind != scope::full));
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
         co_await notify_nodes_after_sync(std::move(nodes_to_notify));
         rtlogger.debug("topology_state_load: token metadata replication to all cores finished");
@@ -2239,7 +2242,7 @@ future<> storage_service::join_cluster(sharded<service::storage_proxy>& proxy,
             std::move(loaded_endpoints), start_hm, new_generation);
 }
 
-future<token_metadata_change> storage_service::prepare_token_metadata_change(mutable_token_metadata_ptr tmptr, const schema_getter& schema_getter) {
+future<token_metadata_change> storage_service::prepare_token_metadata_change(mutable_token_metadata_ptr tmptr, const schema_getter& schema_getter, vnode_ring_unchanged ring_unchanged) {
     SCYLLA_ASSERT(this_shard_id() == 0);
     std::exception_ptr ex;
     token_metadata_change change;
@@ -2282,7 +2285,13 @@ future<token_metadata_change> storage_service::prepare_token_metadata_change(mut
             if (rs->is_per_table()) {
                 continue;
             }
-            auto erm = co_await get_erm_factory().create_static_effective_replication_map(rs, tmptr);
+            // The ring didn't change, so the replicas of the keyspace's current map are reused,
+            // once its token_metadata is checked to have the same vnode ring.
+            locator::static_effective_replication_map_ptr reuse_from;
+            if (ring_unchanged && _db.local().has_keyspace(ks_name)) {
+                reuse_from = _db.local().find_keyspace(ks_name).get_static_effective_replication_map();
+            }
+            auto erm = co_await get_erm_factory().create_static_effective_replication_map(rs, tmptr, std::move(reuse_from));
             change.pending_effective_replication_maps[base_shard].emplace(ks_name, std::move(erm));
         }
         co_await container().invoke_on_others([&] (storage_service& ss) -> future<> {
@@ -2430,7 +2439,7 @@ void storage_service::commit_token_metadata_change(token_metadata_change& change
     });
 }
 
-future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmptr) noexcept {
+future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmptr, vnode_ring_unchanged ring_unchanged) noexcept {
     SCYLLA_ASSERT(this_shard_id() == 0);
     slogger.debug("Replicating token_metadata to all cores");
 
@@ -2456,7 +2465,7 @@ future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmpt
     };
 
     db_schema_getter getter{_db};
-    auto change = co_await prepare_token_metadata_change(tmptr, getter);
+    auto change = co_await prepare_token_metadata_change(tmptr, getter, ring_unchanged);
     co_await container().invoke_on_all([&change] (storage_service& ss) {
         ss.commit_token_metadata_change(change);
     });
