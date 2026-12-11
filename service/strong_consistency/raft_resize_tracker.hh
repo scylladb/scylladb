@@ -34,10 +34,6 @@ struct raft_resize_state {
     // above every write in the parent's log. Set with end_resize.
     api::timestamp_type end_resize_timestamp = api::min_timestamp;
 
-    // The highest timestamp of a marker applied here. The markers' cells carry it, and a deletion
-    // of the parent's row has to be stamped above it.
-    api::timestamp_type max_marker_timestamp = api::min_timestamp;
-
     // The children which replace the parent.
     utils::small_vector<raft::group_id, 2> children;
 };
@@ -87,9 +83,9 @@ public:
     // its teardown, which needs them. A no-op if `child_gid` is not a child here.
     void finalize_resize(raft::group_id child_gid);
 
-    // Returns the highest timestamp of a marker `parent_gid` has applied here, or api::min_timestamp
-    // if it applied none or is not being resized.
-    api::timestamp_type max_marker_timestamp(raft::group_id parent_gid) const;
+    // Returns true from the moment this replica learns that `parent_gid` is being resized until
+    // the parent's teardown, so also after the resize was finalized.
+    bool is_resizing(raft::group_id parent_gid) const;
 
     // Returns the parent of `child_gid`, or nullopt if it is not a child of a resize.
     std::optional<raft::group_id> get_parent_group(raft::group_id child_gid) const;

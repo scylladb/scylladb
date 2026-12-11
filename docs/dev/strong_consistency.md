@@ -718,8 +718,9 @@ as a column of the group's own row in `system.raft_groups`, whose partition key 
 the shard hosting the group, and replicas may host the same group on different shards. A single
 mutation could therefore not serve all of them, so `raft_command` is a variant
 (`write_mutation`, `resize_marker`) and every replica builds its own mutation when it applies
-the entry. The marker carries the timestamp of its cell, taken by the leader which appended it,
-so every replica and every replay writes the same cell. The kind of resize in progress comes from
+the entry. The marker carries a timestamp taken by the leader which appended it, which its cell
+holds as its value, so every replica and every replay records the same one. The cell itself is
+written at the replica's clock, like the rest of the row. The kind of resize in progress comes from
 the tablet metadata, not from the markers.
 
 `service::strong_consistency::raft_resize_tracker` holds, per shard, which markers the parent of

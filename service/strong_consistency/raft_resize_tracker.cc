@@ -56,7 +56,6 @@ void raft_resize_tracker::mark_resize_phase(raft::group_id parent_gid, const res
     // The markers are monotonic: marking a phase which was already reached, which happens
     // whenever a state is reloaded, is a no-op.
     auto& state = it->second;
-    state.max_marker_timestamp = std::max(state.max_marker_timestamp, marker.timestamp);
     switch (marker.kind) {
     case resize_marker_kind::start_resize:
         if (!state.start_resize) {
@@ -117,9 +116,8 @@ void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
     _child_to_parent.erase(it);
 }
 
-api::timestamp_type raft_resize_tracker::max_marker_timestamp(raft::group_id parent_gid) const {
-    auto it = _resize_states.find(parent_gid);
-    return it != _resize_states.end() ? it->second.max_marker_timestamp : api::min_timestamp;
+bool raft_resize_tracker::is_resizing(raft::group_id parent_gid) const {
+    return _resize_states.contains(parent_gid);
 }
 
 std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_id child_gid) const {
