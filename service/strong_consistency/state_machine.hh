@@ -14,6 +14,8 @@
 #include <functional>
 #include <unordered_map>
 #include <variant>
+#include <seastar/core/abort_source.hh>
+#include <seastar/core/semaphore.hh>
 #include "locator/tablets.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "utils/loading_cache.hh"
@@ -35,6 +37,11 @@ class raft_resize_tracker;
 struct state_machine_stats {
     utils::time_estimated_histogram apply_latency;
     uint64_t schema_barrier_waits = 0;
+    uint64_t snapshot_transfer_copies = 0;
+    uint64_t snapshot_transfer_skipped_copies = 0;
+    uint64_t snapshot_transfer_failures = 0;
+    uint64_t snapshot_transfer_busy_refusals = 0;
+    uint64_t snapshot_transfer_schema_barrier_waits = 0;
 };
 
 // A write to the table of the tablet this Raft group serves.
@@ -82,6 +89,69 @@ struct raft_command {
 // hosted on `shard`.
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
 
+// Whether `tablet` exists in `tablet_map` and is served by the raft group `gid`.
+bool tablet_maps_to_group(const locator::tablet_map& tablet_map, locator::tablet_id tablet, raft::group_id gid);
+
+// How state_machine::transfer_snapshot() reaches the snapshot's sender, and how the prepare
+// handler sees this replica's tablet rewrites when the replica is the sender. One instance per
+// group, outliving the group's state machine. A wait that `as` aborts throws
+// abort_requested_exception.
+class snapshot_transfer_source {
+    size_t _tablet_rewrites_running = 0;
+    uint64_t _tablet_rewrites_started = 0;
+
+public:
+    // Held by the state machine while the local tablet's data may not match its applied
+    // index and stored truncate record: a drop or a copy runs, a drop failed, or an adopted
+    // truncate is not stored yet. The prepare handler refuses to serve as a snapshot sender then.
+    class tablet_rewrite {
+        snapshot_transfer_source* _source;
+
+        explicit tablet_rewrite(snapshot_transfer_source& source) noexcept : _source(&source) {
+            ++_source->_tablet_rewrites_running;
+            ++_source->_tablet_rewrites_started;
+        }
+        friend class snapshot_transfer_source;
+
+    public:
+        tablet_rewrite(tablet_rewrite&& other) noexcept : _source(std::exchange(other._source, nullptr)) {}
+        tablet_rewrite& operator=(tablet_rewrite&&) = delete;
+        ~tablet_rewrite() {
+            if (_source) {
+                --_source->_tablet_rewrites_running;
+            }
+        }
+    };
+
+    tablet_rewrite begin_tablet_rewrite() noexcept {
+        return tablet_rewrite(*this);
+    }
+    bool tablet_rewrite_running() const noexcept {
+        return _tablet_rewrites_running > 0;
+    }
+    // A receiver compares the counts of its two prepares to see a rewrite that started and
+    // ended between them.
+    uint64_t tablet_rewrites_started() const noexcept {
+        return _tablet_rewrites_started;
+    }
+
+    virtual ~snapshot_transfer_source() = default;
+    // Throws std::runtime_error when a transfer cannot run: file streaming is off,
+    // the group is being resized, or the table is on object storage.
+    virtual void check_can_transfer() = 0;
+    // Waits until `from` applied `snapshot_idx`, then returns its metadata. Fails while
+    // `from` runs a tablet_rewrite.
+    virtual future<snapshot_transfer_metadata> prepare(raft::server_id from, raft::index_t snapshot_idx, abort_source& as) = 0;
+    // Copies the whole tablet from `from` and merges it into the local tablet.
+    virtual future<> stream(raft::server_id from, abort_source& as) = 0;
+    // Takes one of the slots that cap the concurrent copies on this shard, or returns nothing
+    // when all of them are taken.
+    virtual std::optional<semaphore_units<>> try_acquire_transfer_slot() = 0;
+    // Called once per transfer_snapshot() that failed for a reason other than an abort or a
+    // busy refusal, so that a wait for the transfer can fail early.
+    virtual void transfer_failed(std::exception_ptr error) noexcept = 0;
+};
+
 std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
     raft::group_id gid,
     replica::database& db,
@@ -89,6 +159,7 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     db::system_keyspace& sys_ks,
     raft_groups_storage& storage,
     raft_resize_tracker& resize_tracker,
+    snapshot_transfer_source& transfer_source,
     lw_shared_ptr<state_machine_stats> stats);
 
 // Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid`, which

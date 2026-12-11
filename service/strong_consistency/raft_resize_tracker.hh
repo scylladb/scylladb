@@ -94,6 +94,9 @@ public:
     // Returns the parent of `child_gid`, or nullopt if it is not a child of a resize.
     std::optional<raft::group_id> get_parent_group(raft::group_id child_gid) const;
 
+    // Returns true if this replica knows that `gid` is the parent or a child of a resize.
+    bool is_resize_parent_or_child(raft::group_id gid) const;
+
     // Returns the children which replace `parent_gid`, or none if it is not being resized or its
     // resize was finalized.
     utils::small_vector<raft::group_id, 2> get_children(raft::group_id parent_gid) const;

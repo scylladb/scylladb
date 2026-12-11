@@ -16,11 +16,13 @@
 #include <vector>
 #include <deque>
 #include <functional>
+#include <unordered_map>
 
 #include <seastar/core/future.hh>
 
 #include "seastarx.hh"
 #include "raft_commitlog.hh"
+#include "service/strong_consistency/snapshot_transfer_metadata.hh"
 
 namespace cql3 {
 
@@ -38,24 +40,9 @@ namespace replica {
 class database;
 }
 
-namespace service::strong_consistency {
+class mutation;
 
-// The last truncate a group's state machine applied, as recorded in system.raft_groups.
-// A default-constructed record means the group has never been truncated.
-struct truncate_record {
-    // The write timestamp the leader assigned to the truncate. Every write ordered after the
-    // truncate in the group's log is stamped above it.
-    api::timestamp_type truncated_at = api::min_timestamp;
-    // The id of the topology request which issued the truncate, null if none did. A retried
-    // request can put a second truncate entry in the log; the id lets the state machine apply
-    // it as a no-op.
-    utils::UUID last_truncate_request_id;
-    // The log index of the truncate entry. The commitlog replay skips the entries below it.
-    raft::index_t truncate_index = raft::index_t(0);
-    // The write timestamp of the record's cells, from this node's clock like every other
-    // cell of the row; the next record is stamped above it.
-    api::timestamp_type written_at = api::min_timestamp;
-};
+namespace service::strong_consistency {
 
 // Ask table `id` to flush, in the background. `pos` only decides whether the
 // table skips the request.
@@ -97,6 +84,19 @@ class raft_groups_storage : public raft::persistence {
     // The truncation history as the row currently holds it, so a release can leave
     // that cell alone when nothing changed.
     std::vector<truncation_record> _persisted_truncations;
+    // The index of the descriptor loaded from the row or received from the leader. A
+    // release of a record at or below it must not write a lower snapshot_idx.
+    raft::index_t _descriptor_index{0};
+    // Set while a received snapshot's descriptor is written: a release in that window
+    // would write a lower snapshot_idx with a newer timestamp.
+    bool _storing_received_descriptor = false;
+    // Snapshots the state machine is receiving, with the sender's truncate record if the
+    // descriptor is to carry one. An entry is removed when raft stores its snapshot or
+    // drops it with drop_snapshot().
+    std::unordered_map<raft::snapshot_id, std::optional<truncate_record>> _transferred_snapshots;
+    // The truncate record written with the last received descriptor, until
+    // on_snapshot_loaded() hands it to the state machine.
+    std::optional<truncate_record> _stored_snapshot_truncate;
 
 public:
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
@@ -110,8 +110,9 @@ public:
     future<raft::log_entries> load_log() override;
     future<raft::snapshot_descriptor> load_snapshot_descriptor() override;
 
-    // A no-op: the record releases write the descriptor, from the indexes the
-    // group has made durable.
+    // A local snapshot is a no-op: the record releases write the descriptor. A snapshot
+    // received from the leader is above the commit index; its descriptor is synced here,
+    // because raft writes the entries above it next and replay needs the floor under them.
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
     future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override;
     future<> truncate_log(raft::index_t idx) override;
@@ -132,6 +133,13 @@ public:
     // May release records, so call it after the apply.
     void note_applied(raft::index_t idx);
 
+    // The highest index raft has reported committed, or a stored snapshot's index. Never
+    // above the fsm's commit index, so the fsm also rejects a received snapshot at or below
+    // commit_idx().
+    raft::index_t commit_idx() const noexcept {
+        return _commit_index;
+    }
+
     // Give up every segment reference this group holds, for a group being destroyed
     // deliberately; see raft_commitlog::release_all().
     void release_all();
@@ -141,6 +149,17 @@ public:
 
     // Release every record that is now committed, applied and closed.
     void maybe_release();
+
+    // Announce a snapshot being received from the leader, with the sender's truncate record
+    // to store with its descriptor. `truncate->written_at` must be this node's last written_at,
+    // as for store_truncate_record().
+    void note_transferred_snapshot(raft::snapshot_id id, std::optional<truncate_record> truncate);
+    // Raft dropped the snapshot without storing it.
+    void forget_transferred_snapshot(raft::snapshot_id id);
+    // The state machine loaded the last stored snapshot: everything at or below its index
+    // is applied, so the records it covers can go. Returns, once, the truncate record
+    // stored with a received descriptor, with written_at set to its new write time.
+    std::optional<truncate_record> on_snapshot_loaded();
 
     // Everything one group's row holds, as commitlog replay needs to read it.
     struct persisted_descriptor {
@@ -217,6 +236,11 @@ private:
     // Write the released record's descriptor and the group's truncation history into
     // the raft_groups memtable, pruning truncations whose segment is already gone.
     void write_descriptor_and_purge_stale_truncations(segment_record& record);
+    // The row's descriptor cells and marker at `timestamp`, and the truncation
+    // history if `rewrite_truncations`.
+    mutation make_descriptor_mutation(raft::index_t idx, raft::term_t term, const raft::configuration& config,
+            api::timestamp_type timestamp, bool rewrite_truncations) const;
+    future<> store_received_snapshot_descriptor(const raft::snapshot_descriptor& snap);
 };
 
 } // namespace service::strong_consistency

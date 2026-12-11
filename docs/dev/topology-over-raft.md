@@ -636,6 +636,12 @@ C is the current replica set and next the new one; L is the leaving replica and 
   migration. A replica whose tablet is at another stage, or in another migration, refuses it: driving the
   group towards the stage found there could run that stage's change before its barrier. A **barrier** is
   the global barrier_and_drain.
+- The **transfer** is the wait_for_snapshot_transfer RPC to the pending replica: a raft read barrier there,
+  which passes once the replica caught up with the leader. When the leader no longer has the entries the
+  replica needs, the replica gets a raft snapshot: it copies the whole tablet from the leader with tablet
+  file streaming (see [Snapshot transfer](strong_consistency.md#snapshot-transfer)). The RPC fails
+  as soon as a snapshot transfer to the replica fails. One attempt is capped at 1 hour. A failed
+  attempt fails the stage's streaming action, which is retried or rolled back like a failed stream.
 - With no leaving replica, use_new needs no barrier and no sync. With no pending replica, sc_become_voter
   needs no barrier. A failed sync of use_new, sc_rollback or sc_remove_pending is retried until it succeeds.
 

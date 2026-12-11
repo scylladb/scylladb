@@ -329,6 +329,35 @@ void raft_commitlog::pop_released() {
     _commitlog_segment_queue.pop_front();
 }
 
+size_t raft_commitlog::add_truncations_for_snapshot(raft::index_t covered_idx, raft::index_t snapshot_idx) {
+    // Appended after the older records of the same segments, which claim the
+    // superseded copies first: replay's cursors rely on that order.
+    // Reserved first, so a failed allocation adds no record.
+    _truncations.reserve(_truncations.size() + _commitlog_segment_queue.size());
+    size_t added = 0;
+    for (const auto& record : _commitlog_segment_queue) {
+        const auto first_truncated = std::max(record.first_index, covered_idx + raft::index_t{1});
+        const auto last_truncated = std::min(record.max_index, snapshot_idx);
+        if (first_truncated > last_truncated) {
+            continue;
+        }
+        _truncations.push_back(truncation_record{
+                .segment = record.segment(), .from = first_truncated, .to = last_truncated});
+        ++added;
+    }
+    logger.debug("add_truncations_for_snapshot: group_id={}, covered_idx={}, snapshot_idx={}, added={}",
+            _group_id, covered_idx, snapshot_idx, added);
+    return added;
+}
+
+void raft_commitlog::drop_newest_truncations(size_t count) {
+    if (count > _truncations.size()) {
+        on_internal_error(logger, fmt::format("group_id={}: dropping {} truncation records, only {} exist",
+                _group_id, count, _truncations.size()));
+    }
+    _truncations.resize(_truncations.size() - count);
+}
+
 void raft_commitlog::purge_stale_truncations() {
     const db::segment_id_type oldest_segment = _commit_log.min_position().id;
     // The list is not sorted by segment (see _truncations), so a stale record can

@@ -141,6 +141,7 @@
 #include "idl/join_node.dist.impl.hh"
 #include "idl/tasks.dist.impl.hh"
 #include "idl/forward_cql.dist.impl.hh"
+#include "service/strong_consistency/snapshot_transfer_metadata.hh"
 #include "idl/strong_consistency/groups_manager.dist.impl.hh"
 #include "gms/feature_service.hh"
 #include "utils/error_injection.hh"
@@ -829,6 +830,7 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
     case messaging_verb::WAIT_FOR_SNAPSHOT_TRANSFER:
     case messaging_verb::SYNC_RAFT_GROUP_CONFIG:
     case messaging_verb::TRUNCATE_STRONGLY_CONSISTENT_TABLET:
+    case messaging_verb::PREPARE_SNAPSHOT_TRANSFER:
         return 1;
     case messaging_verb::CLIENT_ID:
     case messaging_verb::MUTATION:

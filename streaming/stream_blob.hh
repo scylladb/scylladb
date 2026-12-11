@@ -16,6 +16,7 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future.hh>
 #include <seastar/rpc/rpc_types.hh>
+#include <seastar/util/bool_class.hh>
 #include "utils/UUID.hh"
 #include "dht/i_partitioner.hh"
 #include "bytes.hh"
@@ -206,8 +207,14 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
 // server-side S3/GCS CopyObject for a single SSTable and loads the clone.
 future<stream_files_response> clone_sstable_handler(replica::database& db, db::view::view_building_worker& vbw, const gms::feature_service& features, streaming::clone_sstable_request req);
 
+// Whether the end of a stream waits for the STREAM_BLOB handlers that are storing a file. A
+// caller without a topology guard to fence late handlers needs it: once the wait is over,
+// no handler of the stream adds data to the table.
+using drain_stream_handlers = bool_class<struct drain_stream_handlers_tag>;
+
 // Ask the src node to stream sstables to dst node for table in the given token range using TABLET_STREAM_FILES verb.
-future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id, replica::table& table, const dht::token_range& range, const locator::host_id& src, const locator::host_id& dst, seastar::shard_id dst_shard_id, netw::messaging_service& ms, abort_source& as, service::frozen_topology_guard topo_guard, stream_reason reason);
+future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id, replica::table& table, const dht::token_range& range, const locator::host_id& src, const locator::host_id& dst, seastar::shard_id dst_shard_id, netw::messaging_service& ms, abort_source& as, service::frozen_topology_guard topo_guard, stream_reason reason,
+        drain_stream_handlers drain = drain_stream_handlers::no);
 
 // Exposed for testability
 future<size_t> tablet_stream_files(netw::messaging_service& ms,
@@ -226,7 +233,7 @@ void register_tablet_streaming_metrics(seastar::metrics::metric_groups& metrics)
 
 
 future<> mark_tablet_stream_start(file_stream_id);
-future<> mark_tablet_stream_done(file_stream_id);
+future<> mark_tablet_stream_done(file_stream_id, drain_stream_handlers drain = drain_stream_handlers::no);
 
 }
 

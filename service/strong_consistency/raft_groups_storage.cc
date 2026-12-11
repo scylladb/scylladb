@@ -15,6 +15,7 @@
 #include "replica/database.hh"
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
+#include "utils/error_injection.hh"
 #include "utils/log.hh"
 
 #include "serializer.hh"
@@ -25,6 +26,7 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/coroutine.hh>
+#include <seastar/util/defer.hh>
 
 namespace service::strong_consistency {
 
@@ -90,6 +92,19 @@ std::vector<truncation_record> deserialize_truncations(const managed_bytes_view&
                 .to = raft::index_t(value_cast<int64_t>(fields[2]))});
     }
     return ret;
+}
+
+// Sets the truncate record's cells on `row_mutation` and moves `record.written_at` to their
+// timestamp. The timestamp is above the previous written_at and uses this node's clock, like
+// the rest of the row, so erase_persisted_state() overrides the cells.
+void set_truncate_cells(mutation& row_mutation, truncate_record& record) {
+    // No clustering key: the whole row is one clustered row at the empty key.
+    const auto ckey = clustering_key::make_empty();
+    const auto timestamp = std::max(api::new_timestamp(), record.written_at + 1);
+    record.written_at = timestamp;
+    row_mutation.set_clustered_cell(ckey, "truncated_at", data_value(int64_t(record.truncated_at)), timestamp);
+    row_mutation.set_clustered_cell(ckey, "last_truncate_request_id", data_value(record.last_truncate_request_id), timestamp);
+    row_mutation.set_clustered_cell(ckey, "truncate_index", data_value(int64_t(record.truncate_index.value())), timestamp);
 }
 
 } // namespace
@@ -211,14 +226,7 @@ future<> raft_groups_storage::store_truncate_record(replica::database& db, raft:
     auto& cf = db.find_column_family(db::system_keyspace::raft_groups()->id());
     auto s = cf.schema();
     mutation m(s, partition_key::from_exploded(*s, {short_type->decompose(int16_t(shard)), timeuuid_type->decompose(gid.id)}));
-    // No clustering key: the whole row is one clustered row at the empty key.
-    const auto ckey = clustering_key::make_empty();
-    // This node's clock, like the rest of the row, so that erase_persisted_state() beats it.
-    const auto ts = std::max(api::new_timestamp(), record.written_at + 1);
-    record.written_at = ts;
-    m.set_clustered_cell(ckey, "truncated_at", data_value(int64_t(record.truncated_at)), ts);
-    m.set_clustered_cell(ckey, "last_truncate_request_id", data_value(record.last_truncate_request_id), ts);
-    m.set_clustered_cell(ckey, "truncate_index", data_value(int64_t(record.truncate_index.value())), ts);
+    set_truncate_cells(m, record);
     co_await db.apply(s, freeze(m), tracing::trace_state_ptr(), db::commitlog_force_sync::yes, db::no_timeout);
 }
 
@@ -263,14 +271,117 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
     }
     _commit_index = std::max(_commit_index, snap.idx);
     _apply_index = std::max(_apply_index, snap.idx);
+    _descriptor_index = std::max(_descriptor_index, snap.idx);
     rgslog.debug("loaded descriptor for group_id={}: idx={}, term={}, truncations={}",
             _group_id, snap.idx, snap.term, _raft_commitlog.truncations().size());
     co_return snap;
 }
 
 future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) {
-    // Nothing to do: see the declaration.
-    return make_ready_future<>();
+    // Raft takes a local snapshot at its applied index, and reports the commit index here
+    // before it applies the entries. It accepts a received one only above its commit index.
+    if (snap.idx <= _commit_index) {
+        return make_ready_future<>();
+    }
+    return store_received_snapshot_descriptor(snap);
+}
+
+future<> raft_groups_storage::store_received_snapshot_descriptor(const raft::snapshot_descriptor& snap) {
+    std::optional<truncate_record> truncate;
+    if (auto announced = _transferred_snapshots.extract(snap.id)) {
+        truncate = std::move(announced.mapped());
+    } else {
+        rgslog.warn("group_id={}: snapshot {} at idx={} was received without an announcement, "
+                "storing it without a truncate record", _group_id, snap.id, snap.idx);
+    }
+    if (truncate && truncate->truncate_index > snap.idx) {
+        // The row's truncate_index must stay within the locally stored log, or the next
+        // replay refuses to boot. The state machine stores it when it applies that index.
+        rgslog.debug("group_id={}: the truncate record at idx={} is above snapshot idx={}, not stored with it",
+                _group_id, truncate->truncate_index, snap.idx);
+        truncate.reset();
+    }
+
+    // Releases covered by a received snapshot write nothing, so this write also prunes the
+    // records of removed segments, as write_descriptor_and_purge_stale_truncations() does.
+    _raft_commitlog.purge_stale_truncations();
+    // Copies at or below a previous received snapshot are already covered by its records.
+    const size_t added_truncations = _raft_commitlog.add_truncations_for_snapshot(
+            std::max(_apply_index, _descriptor_index), snap.idx);
+    // If the write fails, drop the added truncation records: the row does not hold them, and
+    // a later release would persist them under the old floor.
+    auto undo_on_failure = defer([this, added_truncations] () noexcept {
+        _storing_received_descriptor = false;
+        try {
+            _raft_commitlog.drop_newest_truncations(added_truncations);
+        } catch (...) {
+            // on_internal_error() logged the broken count. The caller gets the original error.
+        }
+    });
+    _storing_received_descriptor = true;
+    const auto& truncations = _raft_commitlog.truncations();
+    const bool rewrite_truncations = truncations != _persisted_truncations;
+    // Copied before the write: the list can change while the write is in flight, and
+    // _persisted_truncations must match what the row holds.
+    std::vector<truncation_record> written_truncations;
+    if (rewrite_truncations) {
+        written_truncations = truncations;
+    }
+    // Orders the descriptor above every earlier release. Later releases take higher
+    // timestamps still.
+    _last_row_timestamp = std::max(api::new_timestamp(), _last_row_timestamp + 1);
+    auto descriptor = make_descriptor_mutation(snap.idx, snap.term, snap.config, _last_row_timestamp, rewrite_truncations);
+    if (truncate) {
+        // Until on_snapshot_loaded() hands _stored_snapshot_truncate to the state machine, its
+        // written_at is the newest one in the row. The new cells must be stamped above it.
+        if (_stored_snapshot_truncate) {
+            truncate->written_at = std::max(truncate->written_at, _stored_snapshot_truncate->written_at);
+        }
+        set_truncate_cells(descriptor, *truncate);
+    }
+
+    // Synced before raft writes the entries above the snapshot, like store_truncate_record().
+    co_await _db.apply(descriptor.schema(), freeze(descriptor), tracing::trace_state_ptr(),
+            db::commitlog_force_sync::yes, db::no_timeout);
+    undo_on_failure.cancel();
+    _storing_received_descriptor = false;
+
+    _descriptor_index = snap.idx;
+    _snapshot_config = snap.config;
+    if (rewrite_truncations) {
+        _persisted_truncations = std::move(written_truncations);
+    }
+    // The snapshot's index is committed. _apply_index waits for on_snapshot_loaded(): until
+    // the applier loads it, apply() may still pin records below it.
+    _commit_index = std::max(_commit_index, snap.idx);
+    if (truncate) {
+        _stored_snapshot_truncate = std::move(truncate);
+    }
+    rgslog.info("group_id={}: stored snapshot {} received from the leader: idx={}, term={}, truncations={}{}",
+            _group_id, snap.id, snap.idx, snap.term, _raft_commitlog.truncations().size(),
+            _stored_snapshot_truncate ? fmt::format(", truncate_index={}", _stored_snapshot_truncate->truncate_index) : "");
+    // Retry the releases skipped while the write was in flight.
+    maybe_release();
+
+    co_await utils::get_local_injector().inject("sc_store_received_snapshot_after_descriptor",
+            utils::wait_for_message(std::chrono::minutes(5)));
+}
+
+void raft_groups_storage::note_transferred_snapshot(raft::snapshot_id id, std::optional<truncate_record> truncate) {
+    _transferred_snapshots.insert_or_assign(id, std::move(truncate));
+}
+
+void raft_groups_storage::forget_transferred_snapshot(raft::snapshot_id id) {
+    _transferred_snapshots.erase(id);
+}
+
+std::optional<truncate_record> raft_groups_storage::on_snapshot_loaded() {
+    // Called from the applier fiber, outside apply(), so no batch at or below the
+    // snapshot still needs a record to pin.
+    _commit_index = std::max(_commit_index, _descriptor_index);
+    _apply_index = std::max(_apply_index, _descriptor_index);
+    maybe_release();
+    return std::exchange(_stored_snapshot_truncate, std::nullopt);
 }
 
 future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries) {
@@ -329,6 +440,10 @@ void raft_groups_storage::mark_segment_closed(db::replay_position pos) {
 }
 
 void raft_groups_storage::maybe_release() {
+    if (_storing_received_descriptor) {
+        // store_received_snapshot_descriptor() calls maybe_release() again once the write landed.
+        return;
+    }
     while (auto* record = _raft_commitlog.front_releasable(_commit_index, _apply_index)) {
         // Read before the write and the pop, both of which invalidate `record`.
         // The commitlog asks a closed segment's dirty tables to flush once, in a round
@@ -339,15 +454,19 @@ void raft_groups_storage::maybe_release() {
         // the pop the tablet table holds nothing of this group's.
         const bool has_commands = record->last_cmd().has_value();
 
-        try {
-            write_descriptor_and_purge_stale_truncations(*record);
-        } catch (...) {
-            // The write logged the failure and left the record in place for a retry.
-            // Raft is not told: the entries are already in the commitlog, so a
-            // descriptor that did not land is not a failed log write, and raft treats
-            // a throw on the persistence path as fatal. Return: the front record has
-            // not moved, so the loop cannot advance.
-            return;
+        // A received snapshot's descriptor already covers the record, and writing the
+        // record's own would move snapshot_idx back.
+        if (record->max_index > _descriptor_index) {
+            try {
+                write_descriptor_and_purge_stale_truncations(*record);
+            } catch (...) {
+                // The write logged the failure and left the record in place for a retry.
+                // Raft is not told: the entries are already in the commitlog, so a
+                // descriptor that did not land is not a failed log write, and raft treats
+                // a throw on the persistence path as fatal. Return: the front record has
+                // not moved, so the loop cannot advance.
+                return;
+            }
         }
         _raft_commitlog.pop_released();
 
@@ -387,37 +506,23 @@ void raft_groups_storage::write_descriptor_and_purge_stale_truncations(segment_r
     _raft_commitlog.purge_stale_truncations();
     // A record carrying no configuration of its own re-persists the current one:
     // the descriptor is written whole, and a group's membership stays known even
-    // when the last segment held no configuration entry.
-    if (auto last_configuration = record.last_conf()) {
+    // when the last segment held no configuration entry. A configuration at or below a
+    // received snapshot's index is older than the snapshot's own.
+    if (auto last_configuration = record.last_conf(); last_configuration && last_configuration->first > _descriptor_index) {
         _snapshot_config = std::move(last_configuration->second);
     }
 
-    auto schema = db::system_keyspace::raft_groups();
-    auto pk = partition_key::from_exploded(*schema, {
-        short_type->decompose(int16_t(_shard)),
-        timeuuid_type->decompose(_group_id.id),
-    });
-    mutation m(schema, std::move(pk));
-    // No clustering key: the whole row is one clustered row at the empty key.
-    const auto ckey = clustering_key::make_empty();
     // Strictly increasing per group; see _last_row_timestamp. The CQL writers of this
     // row use a clock of their own, so under a backwards clock step a CQL write and a
     // release can order wrongly against each other, including an erase that loses to
     // surviving descriptor cells. Closing the race needs the tombstone to derive its
     // timestamp from the row itself (the fence design's rule 2).
     _last_row_timestamp = std::max(api::new_timestamp(), _last_row_timestamp + 1);
-    const api::timestamp_type ts = _last_row_timestamp;
-    m.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(record.max_index.value())), ts);
-    m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.max_term().value())), ts);
-    m.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(_snapshot_config)), ts);
     // Only when the history changed: see _persisted_truncations.
     const auto& truncations = _raft_commitlog.truncations();
     const bool rewrite_truncations = truncations != _persisted_truncations;
-    if (rewrite_truncations) {
-        m.set_clustered_cell(ckey, "truncations", serialize_truncations(truncations), ts);
-    }
-
-    m.partition().clustered_row(*schema, ckey).apply(row_marker(ts));
+    auto descriptor = make_descriptor_mutation(record.max_index, record.max_term(), _snapshot_config,
+            _last_row_timestamp, rewrite_truncations);
 
     auto& cf = _db.find_column_family(_raft_groups_table_id);
     // Cloned before the apply: apply() fails under memory pressure, and a clone in the
@@ -426,7 +531,7 @@ void raft_groups_storage::write_descriptor_and_purge_stale_truncations(segment_r
     auto spare_pin = record.pin_table.clone(_raft_groups_table_id);
     try {
         // Synchronous and IO-free, straight into the raft_groups memtable.
-        cf.apply(m, std::move(record.pin_raft_groups));
+        cf.apply(descriptor, std::move(record.pin_raft_groups));
     } catch (...) {
         // Put the spare back so the segment stays held, and leave the record for a
         // retry. cf.apply() takes the reference in memtable::update(), past the work
@@ -447,6 +552,26 @@ void raft_groups_storage::write_descriptor_and_purge_stale_truncations(segment_r
     rgslog.debug("released record for group_id={}: segment={}, snapshot=({}, {}), truncations={}{}",
             _group_id, record.segment(), record.max_index, record.max_term(), truncations.size(),
             rewrite_truncations ? "" : " (unchanged, not rewritten)");
+}
+
+mutation raft_groups_storage::make_descriptor_mutation(raft::index_t idx, raft::term_t term,
+        const raft::configuration& config, api::timestamp_type timestamp, bool rewrite_truncations) const {
+    auto schema = db::system_keyspace::raft_groups();
+    auto pk = partition_key::from_exploded(*schema, {
+        short_type->decompose(int16_t(_shard)),
+        timeuuid_type->decompose(_group_id.id),
+    });
+    mutation descriptor(schema, std::move(pk));
+    // No clustering key: the whole row is one clustered row at the empty key.
+    const auto ckey = clustering_key::make_empty();
+    descriptor.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(idx.value())), timestamp);
+    descriptor.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(term.value())), timestamp);
+    descriptor.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(config)), timestamp);
+    if (rewrite_truncations) {
+        descriptor.set_clustered_cell(ckey, "truncations", serialize_truncations(_raft_commitlog.truncations()), timestamp);
+    }
+    descriptor.partition().clustered_row(*schema, ckey).apply(row_marker(timestamp));
+    return descriptor;
 }
 
 future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_descriptor(
@@ -513,6 +638,7 @@ future<> raft_groups_storage::bootstrap(raft::configuration initial_configuation
     _snapshot_config = std::move(initial_configuation);
     _commit_index = std::max(_commit_index, init_index);
     _apply_index = std::max(_apply_index, init_index);
+    _descriptor_index = std::max(_descriptor_index, init_index);
     static const auto store_cql = format(
             "INSERT INTO system.{} (shard, group_id, snapshot_idx, snapshot_term, snapshot_config, truncations) "
             "VALUES (?, ?, ?, ?, ?, ?)",

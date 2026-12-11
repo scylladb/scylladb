@@ -123,7 +123,14 @@ static std::vector<raft::server_id> preferred_leaders(const std::map<sstring, ss
     return preferred;
 }
 
+// The wait after a failed snapshot transfer, before raft sees the failure and retries.
+static constexpr auto snapshot_transfer_min_backoff = std::chrono::seconds(1);
+static constexpr auto snapshot_transfer_max_backoff = std::chrono::seconds(60);
+
 class groups_manager::rpc_impl: public service::raft_rpc {
+    // Per destination, until a transfer to it gets a reply.
+    std::unordered_map<raft::server_id, exponential_backoff_retry> _snapshot_backoff;
+
 public:
     rpc_impl(raft_state_machine& sm, netw::messaging_service& ms,
              shared_ptr<raft::failure_detector> failure_detector,
@@ -144,6 +151,43 @@ public:
             return;
         }
         service::raft_rpc::send_append_entries_reply(id, reply);
+    }
+
+    // Raft retries a failed transfer on its next tick and logs every failure as an error. A
+    // copy that keeps failing would flood the log, so a failure is reported after a backoff.
+    future<raft::snapshot_reply> send_snapshot(raft::server_id id, const raft::install_snapshot& snap,
+            seastar::abort_source& as) override {
+        // send_snapshot() can throw before it returns a future, e.g. for an unknown address.
+        auto reply = co_await coroutine::as_future(futurize_invoke([&] {
+            return raft_rpc::send_snapshot(id, snap, as);
+        }));
+        if (!reply.failed()) {
+            _snapshot_backoff.erase(id);
+            auto result = reply.get();
+            if (!result.success && result.current_term == snap.current_term) {
+                // A failed reply sends the fsm back to probing, and while writes flow every new entry
+                // would bring another snapshot and refusal. One more tick in snapshot state caps the
+                // retries at one a tick. A newer-term reply passes at once: a stale leader must step down.
+                try {
+                    co_await sleep_abortable(get_tick_interval(), as);
+                } catch (const sleep_aborted&) {
+                    // Raft drops the result of an aborted transfer.
+                }
+            }
+            co_return result;
+        }
+        auto error = reply.get_exception();
+        // A destination that is down is retried as soon as it is back, and logged at debug level.
+        if (!as.abort_requested() && !try_catch<raft::destination_not_alive_error>(error)) {
+            auto& backoff = _snapshot_backoff.try_emplace(id, snapshot_transfer_min_backoff, snapshot_transfer_max_backoff)
+                    .first->second;
+            try {
+                co_await backoff.retry(as);
+            } catch (const sleep_aborted&) {
+                // Raft drops the result of an aborted transfer.
+            }
+        }
+        co_return coroutine::exception(std::move(error));
     }
 };
 
@@ -260,7 +304,8 @@ static std::chrono::milliseconds lease_duration(const db::config& db_config) {
 groups_manager::groups_manager(netw::messaging_service& ms, 
         raft_group_registry& raft_gr, cql3::query_processor& qp,
         replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
-        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker)
+        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker,
+        seastar::scheduling_group streaming_sg)
     : _ms(ms)
     , _raft_gr(raft_gr)
     , _qp(qp)
@@ -271,6 +316,13 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     , _gossiper(gossiper)
     , _raft_replay_buffer(raft_replay_buffer)
     , _resize_tracker(resize_tracker.local())
+    , _snapshot_transfer_ctx{
+        .ms = ms,
+        .db = db,
+        .features = features,
+        .resize_tracker = resize_tracker.local(),
+        .streaming_sg = streaming_sg,
+    }
 {
     // Construct the selected LeaseGuard clock backend eagerly, but only when
     // leader leases are enabled: the clockbound backend's constructor throws
@@ -326,7 +378,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members)
+        std::vector<raft::server_id> priority_members,
+        snapshot_transfer_source& transfer_source)
 {
     const auto my_id = to_server_id(tm->get_my_id());
     const auto this_replica = locator::tablet_replica{
@@ -353,7 +406,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         *commitlog, tablet.table, std::move(replayed_data),
         [this](db::cf_id_type id, db::replay_position pos) { request_flush(id, pos); });
 
-    auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
+    auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker,
+            transfer_source, std::move(apply_stats));
 
     auto& state_machine_ref = *state_machine;
     auto rpc = std::make_unique<rpc_impl>(state_machine_ref, _ms, _raft_gr.failure_detector(), group_id, my_id,
@@ -400,9 +454,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
 
     auto& persistence_ref = *storage;
     auto config = raft::server::configuration {
-        // Snapshotting is not implemented yet for strong consistency,
-        // so effectively disable periodic snapshotting.
-        // TODO: Revert after snapshots are implemented
+        // Snapshots are taken by the log size only. A follower below the leader's snapshot
+        // gets the whole tablet copied (state_machine::transfer_snapshot()).
         .snapshot_threshold = std::numeric_limits<size_t>::max(),
         .snapshot_threshold_log_size = 10 * 1024 * 1024, // 10MB
         .max_log_size = raft_max_log_size,
@@ -716,6 +769,19 @@ void groups_manager::init_messaging_service() {
                     std::move(stage), &groups_manager::sync_raft_group_config);
         }
     );
+    ser::groups_manager_rpc_verbs::register_prepare_snapshot_transfer(&_ms,
+        [this] (rpc::opt_time_point, raft::server_id dst_id, global_tablet_id tablet, raft::group_id group_id,
+                raft::index_t snapshot_idx) -> future<snapshot_transfer_metadata> {
+            if (_raft_gr.get_my_raft_id() != dst_id) {
+                throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+            }
+            // Throws raft_group_not_found unless a shard runs the group's raft server.
+            const auto shard = _raft_gr.shard_for_group(group_id);
+            co_return co_await container().invoke_on(shard, [tablet, group_id, snapshot_idx] (groups_manager& gm) {
+                return gm.prepare_snapshot_transfer(tablet, group_id, snapshot_idx);
+            });
+        }
+    );
     ser::groups_manager_rpc_verbs::register_truncate_strongly_consistent_tablet(&_ms,
         [this] (raft::server_id dst_id, global_tablet_id tablet, raft::group_id group_id,
                 utils::UUID request_id, service::frozen_topology_guard frozen_guard) -> future<bool> {
@@ -748,8 +814,7 @@ std::optional<shard_id> groups_manager::find_shard_for_tablet(global_tablet_id t
     const auto& tablet_map = tm.tablets().get_tablet_map(tablet.table);
     // The caller entered the topology session, so this map is the one the coordinator resolved
     // expected_gid from, not an older one; a tablet naming another group here is a bug.
-    if (!tablet_map.has_raft_info() || tablet.tablet.value() >= tablet_map.tablet_count()
-            || tablet_map.get_tablet_raft_info(tablet.tablet).group_id != expected_gid) {
+    if (!tablet_maps_to_group(tablet_map, tablet.tablet, expected_gid)) {
         on_internal_error(logger, format("truncate_strongly_consistent_tablet: tablet {} does not map to group {} on this host",
                 tablet, expected_gid));
     }
@@ -1292,8 +1357,91 @@ future<> groups_manager::sync_raft_group_config(global_tablet_id tablet, raft::g
 
 future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raft::group_id gid, const raft_server& server,
         locator::tablet_metadata_guard& guard, abort_source& as) {
+    // The leader drives the transfer, and retries a failed one. A failure ends this call, so
+    // that the coordinator decides about a retry or a rollback without waiting out its deadline.
+    abort_source barrier_as;
+    const auto sub = utils::chain_abort_source(barrier_as, as);
+    std::exception_ptr transfer_error;
+    const auto failure_observer = server._state.snapshot_transfer->observe_failures([&] (std::exception_ptr error) {
+        if (!transfer_error) {
+            transfer_error = std::move(error);
+            barrier_as.request_abort();
+        }
+    });
+
     co_await utils::get_local_injector().inject("sc_wait_for_snapshot_transfer", utils::wait_for_message(20min));
-    co_await server.server().read_barrier(&as);
+    auto barrier = co_await coroutine::as_future(server.server().read_barrier(&barrier_as));
+    // A completed barrier shows the replica caught up, whatever an earlier transfer did. A
+    // barrier that failed with no transfer failure keeps its own error.
+    if (!barrier.failed() || !transfer_error) {
+        co_return co_await std::move(barrier);
+    }
+    barrier.ignore_ready_future();
+    co_await coroutine::return_exception(std::runtime_error(format(
+            "wait_for_snapshot_transfer({}-{}): a snapshot transfer to this replica failed: {}", tablet, gid, transfer_error)));
+}
+
+future<snapshot_transfer_metadata> groups_manager::prepare_snapshot_transfer(global_tablet_id tablet, raft::group_id gid,
+        raft::index_t snapshot_idx) {
+    const auto it = _raft_groups.find(gid);
+    auto server = it != _raft_groups.end() && it->second.gate ? try_acquire_server(it->second) : std::nullopt;
+    if (!server) {
+        throw std::runtime_error(format("prepare_snapshot_transfer({}-{}): the group's raft server is not running here",
+                tablet, gid));
+    }
+    // Read before the first suspension. The held server keeps the group from restarting, so
+    // the incarnation and the transfer source belong to the server that answers.
+    const auto incarnation = it->second.incarnation;
+    const auto& transfer_source = *it->second.snapshot_transfer;
+    // The resize markers stored in system.raft_groups are not copied.
+    if (_resize_tracker.is_resize_parent_or_child(gid)) {
+        throw std::runtime_error(format("prepare_snapshot_transfer({}-{}): the group is in a resize", tablet, gid));
+    }
+    {
+        const auto& tablet_map = _db.find_column_family(tablet.table).get_effective_replication_map()
+                ->get_token_metadata().tablets().get_tablet_map(tablet.table);
+        if (!tablet_maps_to_group(tablet_map, tablet.tablet, gid)) {
+            throw std::runtime_error(format("prepare_snapshot_transfer({}-{}): the tablet does not map to the group here",
+                    tablet, gid));
+        }
+    }
+
+    // A leader that restarted replays its log and may be behind the snapshot it sent.
+    abort_on_expiry aoe(lowres_clock::now() + snapshot_sender_apply_timeout);
+    const auto stop_sub = utils::chain_abort_source(aoe.abort_source(), _as);
+    auto applied = co_await coroutine::as_future(server->server().wait_for_apply(snapshot_idx, &aoe.abort_source()));
+    if (applied.failed()) {
+        auto error = applied.get_exception();
+        if (!_as.abort_requested() && try_catch<raft::request_aborted>(error)) {
+            co_await coroutine::return_exception(std::runtime_error(format(
+                    "prepare_snapshot_transfer({}-{}): the snapshot index {} was not applied within {}s, applied {}",
+                    tablet, gid, snapshot_idx, snapshot_sender_apply_timeout.count(),
+                    server->server().get_status().applied_idx)));
+        }
+        co_await coroutine::return_exception_ptr(error);
+    }
+    const auto applied_idx = server->server().get_status().applied_idx;
+    if (transfer_source.tablet_rewrite_running()) {
+        throw std::runtime_error(format("prepare_snapshot_transfer({}-{}): the tablet is being dropped or copied here, "
+                "a drop of it failed, or an adopted truncate of it is not stored yet", tablet, gid));
+    }
+    // Read before the load suspends. A drop or a copy that starts later changes the count
+    // the receiver's second prepare reports.
+    const auto tablet_rewrites_started = transfer_source.tablet_rewrites_started();
+    // Loaded after applied_idx is read, so no truncate stored at or below applied_idx is
+    // missing from the record. A later truncate shows in the receiver's second prepare.
+    auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
+    const auto schema_version = _db.find_schema(tablet.table)->version();
+    logger.debug("prepare_snapshot_transfer({}-{}): snapshot index {}, incarnation {}, applied {}, truncate at {}, "
+            "tablet rewrites started {}", tablet, gid, snapshot_idx, incarnation, applied_idx, truncate.truncate_index,
+            tablet_rewrites_started);
+    co_return snapshot_transfer_metadata{
+        .incarnation = incarnation,
+        .applied_idx = applied_idx,
+        .truncate = std::move(truncate),
+        .schema_version = schema_version,
+        .tablet_rewrites_started = tablet_rewrites_started,
+    };
 }
 
 const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, raft::group_id id,
@@ -1317,8 +1465,12 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
+        // The previous incarnation's server, and the state machine that used the old
+        // source, were destroyed by the deletion this start is chained behind.
+        state.incarnation = raft_group_incarnation_id::create_random_id();
+        state.snapshot_transfer = std::make_unique<tablet_snapshot_transfer>(_snapshot_transfer_ctx, tablet, id);
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
-                std::move(apply_stats), state.effective_priority_members());
+                std::move(apply_stats), state.effective_priority_members(), *state.snapshot_transfer);
         state.server = &_raft_gr.get_server(id);
         state.metrics = std::move(m);
         if (state.metrics) {

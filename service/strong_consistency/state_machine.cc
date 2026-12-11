@@ -51,9 +51,31 @@ class state_machine : public raft_state_machine {
     db::system_keyspace& _sys_ks;
     raft_groups_storage& _persistence;
     raft_resize_tracker& _resize_tracker;
+    snapshot_transfer_source& _transfer_source;
     lw_shared_ptr<state_machine_stats> _stats;
 
     abort_source _as;
+
+    // Held by apply() per batch and by transfer_snapshot() for a whole transfer, so that
+    // a copy, an adoption drop and a truncate applied from the log never interleave.
+    semaphore _apply_mutex{1};
+    // The persisted truncate record, loaded on first use.
+    std::optional<truncate_record> _persisted_truncate;
+    // A snapshot sender's truncate whose drop ran here before this replica applied the
+    // entry. In memory only: persisted with the snapshot or when apply() reaches the entry.
+    struct adopted_truncate {
+        truncate_record record;
+        // Held as long as the record is not stored, so that this replica serves no copy then.
+        snapshot_transfer_source::tablet_rewrite rewrite;
+    };
+    std::optional<adopted_truncate> _adopted_truncate;
+    // Held from the start of a drop of the tablet's data until the drop completes and its
+    // truncate is stored or adopted. A failed drop keeps it: the tablet may be partly dropped
+    // then, and only the next drop that completes makes the data match a truncate record again.
+    std::optional<snapshot_transfer_source::tablet_rewrite> _unfinished_drop;
+    // The local tablet holds at least the state at this index, merged by a copy. A local
+    // drop resets it.
+    raft::index_t _transferred_up_to{0};
 
 public:
     state_machine(locator::global_tablet_id tablet,
@@ -63,6 +85,7 @@ public:
         db::system_keyspace& sys_ks,
         raft_groups_storage& persistence,
         raft_resize_tracker& resize_tracker,
+        snapshot_transfer_source& transfer_source,
         lw_shared_ptr<state_machine_stats> stats)
         : _tablet(tablet)
         , _group_id(gid)
@@ -71,8 +94,74 @@ public:
         , _sys_ks(sys_ks)
         , _persistence(persistence)
         , _resize_tracker(resize_tracker)
+        , _transfer_source(transfer_source)
         , _stats(std::move(stats))
     {
+    }
+
+    future<> load_truncate_record_once() {
+        if (_persisted_truncate) {
+            co_return;
+        }
+        auto record = co_await raft_groups_storage::load_truncate_record(_sys_ks.query_processor(), _group_id, this_shard_id());
+        // load_snapshot() runs without _apply_mutex and may have set a newer _persisted_truncate
+        // during the load. Keep that one.
+        if (!_persisted_truncate) {
+            _persisted_truncate = std::move(record);
+        }
+    }
+
+    // Log entries at or below this index must not change the tablet's data: the adopted
+    // truncate's index if any, else the persisted one's. Requires _persisted_truncate.
+    raft::index_t effective_truncate_index() const {
+        return _adopted_truncate ? _adopted_truncate->record.truncate_index : _persisted_truncate->truncate_index;
+    }
+
+    // The truncate record that a truncate entry from the log is compared with and replaces.
+    // written_at comes from _persisted_truncate: the cells are written with this node's clock.
+    truncate_record effective_truncate_record() const {
+        if (!_adopted_truncate) {
+            return *_persisted_truncate;
+        }
+        auto record = _adopted_truncate->record;
+        record.written_at = _persisted_truncate->written_at;
+        return record;
+    }
+
+    future<> apply_truncate_entry(raft::index_t idx, const truncate_command& truncate) {
+        if (_adopted_truncate && idx == _adopted_truncate->record.truncate_index) {
+            // The adoption already dropped the data below the entry, and the tablet now
+            // holds copied data above it, so only persist the record.
+            auto record = effective_truncate_record();
+            logger.info("group {}: storing the adopted truncate of tablet {} at {}, without a drop",
+                    _group_id, _tablet, idx);
+            co_await raft_groups_storage::store_truncate_record(_db, _group_id, this_shard_id(), record);
+            _persisted_truncate = std::move(record);
+            _adopted_truncate.reset();
+            co_return;
+        }
+        if (idx <= effective_truncate_index()) {
+            logger.debug("group {}: skipping the truncate of tablet {} at {}, at or below the truncate at {}",
+                    _group_id, _tablet, idx, effective_truncate_index());
+            co_return;
+        }
+        auto record = effective_truncate_record();
+        if (record.last_truncate_request_id != truncate.request_id) {
+            // From the drop until the record is stored, the tablet holds less than the applied
+            // index and the stored record say. A failure in between stops the applier and
+            // leaves _unfinished_drop set.
+            _unfinished_drop.emplace(_transfer_source.begin_tablet_rewrite());
+            // The drop also removes data a copy merged in.
+            _transferred_up_to = raft::index_t{0};
+        }
+        co_await apply_truncate_command(_db, _tablet, _group_id, idx, truncate, record);
+        // apply_truncate_command() replaces `record` only for a new request. A retried one
+        // leaves it unchanged.
+        if (record.truncate_index == idx) {
+            _persisted_truncate = std::move(record);
+            _adopted_truncate.reset();
+            _unfinished_drop.reset();
+        }
     }
 
     // Report a batch as applied when it never will be, because its table or
@@ -90,6 +179,11 @@ public:
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
         try {
             co_await utils::get_local_injector().inject("strong_consistency_state_machine_wait_before_apply", utils::wait_for_message(20min));
+            const auto apply_units = co_await get_units(_apply_mutex, 1, _as);
+            // Checked here too, so that a loaded record costs no coroutine frame per batch.
+            if (!_persisted_truncate) {
+                co_await load_truncate_record_once();
+            }
             logger.trace("Tablet {}, raft group {}, applies {} entries, indexes {} to {}.",
                 _tablet, _group_id, command.size(), command.front()->idx, command.back()->idx);
             // One store for the whole batch, so that commands written with the same
@@ -121,12 +215,16 @@ public:
                     continue;
                 }
                 if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
-                    auto record = co_await raft_groups_storage::load_truncate_record(
-                            _sys_ks.query_processor(), _group_id, this_shard_id());
                     // Nothing of this entry reaches a memtable, so no pin. The entry is
                     // reported applied only below, once the record is durable, so its
                     // segment outlives the record's sync and a crash replays the entry.
-                    co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record);
+                    co_await apply_truncate_entry(command[i]->idx, *tc);
+                    _persistence.note_applied(command[i]->idx);
+                    continue;
+                }
+                if (command[i]->idx <= effective_truncate_index()) {
+                    // A later truncate already dropped this write's effect; replay skips it
+                    // too. Without an adopted truncate, normal operation never gets here.
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
@@ -210,19 +308,25 @@ public:
     }
 
     future<raft::snapshot_id> take_snapshot() override {
-        // Until snapshot transfer is fully implemented, return a fake ID
-        // and don't actually do anything. As long as we don't do snapshot
-        // transfers (attempting to do that throws an exception), we should
-        // be safe.
+        // The tablet's data is the snapshot, so taking one does nothing and the id only
+        // names it for raft. The storage persists no descriptor for a local snapshot.
         return make_ready_future<raft::snapshot_id>(raft::snapshot_id(utils::make_random_uuid()));
     }
 
     void drop_snapshot(raft::snapshot_id id) override {
-        // Taking a snapshot is a no-op, so dropping a snapshot is also a no-op.
-        (void) id;
+        _persistence.forget_transferred_snapshot(id);
     }
 
+    // Runs on the applier fiber, so no apply() runs at the same time, but copy_snapshot() may.
+    // Takes no _apply_mutex. copy_snapshot() compares the truncate records only after prepare()
+    // has returned, and reads _adopted_truncate again after the copy.
     future<> load_snapshot(raft::snapshot_id id) override {
+        if (auto stored = _persistence.on_snapshot_loaded()) {
+            if (_adopted_truncate && _adopted_truncate->record.truncate_index <= stored->truncate_index) {
+                _adopted_truncate.reset();
+            }
+            _persisted_truncate = std::move(stored);
+        }
         return make_ready_future<>();
     }
 
@@ -232,9 +336,187 @@ public:
         return make_ready_future<>();
     }
 
-    // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
+    // FIXME: the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
     future<> transfer_snapshot(raft::server_id from_id, raft::snapshot_descriptor snp) override {
-        throw std::runtime_error("transfer_snapshot() not implemented");
+        try {
+            co_await copy_snapshot(from_id, snp);
+        } catch (const abort_requested_exception&) {
+            throw raft::request_aborted(fmt::format(
+                    "Abort requested while transferring snapshot from ID: {}, snapshot descriptor id: {}, snapshot index: {}",
+                    from_id, snp.id, snp.idx));
+        } catch (const service::snapshot_transfer_busy& busy) {
+            // Not a failure: the leader retries on a later heartbeat.
+            ++_stats->snapshot_transfer_busy_refusals;
+            logger.debug("group {}: snapshot transfer of {} at {} from {} refused: {}", _group_id, snp.id, snp.idx,
+                    from_id, busy.what());
+            throw;
+        } catch (...) {
+            ++_stats->snapshot_transfer_failures;
+            _transfer_source.transfer_failed(std::current_exception());
+            throw;
+        }
+    }
+
+private:
+    // The fsm rejects a snapshot at or below its commit index, which is at or above the
+    // storage's, so copying data for it would be wasted.
+    bool is_at_or_below_commit_idx(const raft::snapshot_descriptor& snp) const {
+        if (snp.idx <= _persistence.commit_idx()) {
+            logger.debug("group {}: snapshot {} at {} is at or below the commit index {}, not transferring it",
+                    _group_id, snp.id, snp.idx, _persistence.commit_idx());
+            return true;
+        }
+        return false;
+    }
+
+    static bool same_truncate(const truncate_record& left, const truncate_record& right) {
+        // written_at is the sender's clock, not part of the truncate.
+        return left.truncate_index == right.truncate_index
+                && left.last_truncate_request_id == right.last_truncate_request_id
+                && left.truncated_at == right.truncated_at;
+    }
+
+    // Merges the sender's whole tablet into the local one, and tells the storage which
+    // truncate record the snapshot's descriptor carries.
+    future<> copy_snapshot(raft::server_id from_id, const raft::snapshot_descriptor& snp) {
+        _transfer_source.check_can_transfer();
+        if (is_at_or_below_commit_idx(snp)) {
+            co_return;
+        }
+        const auto apply_units = co_await get_units(_apply_mutex, 1, _as);
+        // A request parked behind another transfer may be at or below the commit index by the
+        // time it gets the mutex.
+        if (is_at_or_below_commit_idx(snp)) {
+            co_return;
+        }
+        // A copy is certain unless an earlier copy already holds the snapshot's data. When a copy
+        // is certain, take the slot before the prepare, so a busy shard refuses before any
+        // remote work.
+        std::optional<semaphore_units<>> transfer_slot;
+        if (_transferred_up_to < snp.idx) {
+            transfer_slot = take_transfer_slot();
+        }
+        co_await load_truncate_record_once();
+        logger.info("group {}: transferring snapshot {} at {} of tablet {} from {}", _group_id, snp.id, snp.idx, _tablet, from_id);
+
+        const auto before_copy = co_await _transfer_source.prepare(from_id, snp.idx, _as);
+        // Read after prepare(): load_snapshot() can run during its wait and change both
+        // truncate records.
+        const auto own_truncate_index = effective_truncate_index();
+        if (before_copy.truncate.truncate_index < own_truncate_index) {
+            // Merging would bring back the rows the local truncate dropped. The sender is
+            // behind, and a later attempt succeeds once it caught up.
+            throw std::runtime_error(fmt::format("group {}: snapshot sender {} applied the truncate at {}, "
+                    "below the truncate at {} applied here", _group_id, from_id, before_copy.truncate.truncate_index,
+                    own_truncate_index));
+        }
+        const bool adopt = before_copy.truncate.truncate_index > own_truncate_index;
+        if (!adopt && _transferred_up_to >= snp.idx) {
+            logger.info("group {}: tablet {} already holds the data up to {}, not copying it again for snapshot {} at {}",
+                    _group_id, _tablet, _transferred_up_to, snp.id, snp.idx);
+            ++_stats->snapshot_transfer_skipped_copies;
+        } else {
+            co_await copy_tablet(from_id, snp, before_copy, adopt, std::move(transfer_slot));
+        }
+
+        // _adopted_truncate is read after the copy, because load_snapshot() may clear it during
+        // the copy. A record above snp.idx stays in memory until apply() reaches its entry.
+        std::optional<truncate_record> carried;
+        if (_adopted_truncate && _adopted_truncate->record.truncate_index <= snp.idx) {
+            carried = effective_truncate_record();
+        }
+        _persistence.note_transferred_snapshot(snp.id, std::move(carried));
+        logger.info("group {}: transferred snapshot {} at {} of tablet {} from {}", _group_id, snp.id, snp.idx, _tablet, from_id);
+    }
+
+    // The leader picked the snapshot when it sent it, and keeps taking new ones. A wait for a
+    // slot would use up the log entries the follower needs after the copy, so a busy shard refuses.
+    semaphore_units<> take_transfer_slot() {
+        auto slot = _transfer_source.try_acquire_transfer_slot();
+        if (!slot) {
+            throw service::snapshot_transfer_busy(fmt::format("every snapshot transfer slot of shard {} is taken",
+                    this_shard_id()));
+        }
+        return std::move(*slot);
+    }
+
+    // Runs a group0 read barrier when `sender_version` differs from the local schema version.
+    future<> learn_sender_schema(raft::server_id from_id, table_schema_version sender_version, std::string_view when) {
+        if (sender_version == _db.find_schema(_tablet.table)->version()) {
+            co_return;
+        }
+        logger.debug("group {}: snapshot sender {} has schema version {} {}, running a group0 read barrier",
+                _group_id, from_id, sender_version, when);
+        ++_stats->snapshot_transfer_schema_barrier_waits;
+        co_await _mm.get_group0_barrier().trigger(false, &_as);
+    }
+
+    // Copies the sender's tablet, after dropping the local data first if `adopt`. Called by
+    // copy_snapshot() with _apply_mutex held, and with `transfer_slot` if a copy was certain
+    // before the prepare.
+    future<> copy_tablet(raft::server_id from_id, const raft::snapshot_descriptor& snp,
+            const snapshot_transfer_metadata& before_copy, bool adopt, std::optional<semaphore_units<>> transfer_slot) {
+        if (!transfer_slot) {
+            // Only the prepare showed that an adoption needs this copy.
+            transfer_slot = take_transfer_slot();
+        }
+        // Taking a slot ignores _as, and a prepare whose reply raced an abort still returns the
+        // reply. Stop before the drop and the copy.
+        _as.check();
+        // Until the copy ends, the tablet may be dropped or hold only a part of the copied sstables.
+        const auto rewrite = _transfer_source.begin_tablet_rewrite();
+        if (adopt) {
+            // Everything the tablet holds is ordered before the sender's truncate. Reset
+            // _transferred_up_to before the drop: a failed drop may have removed some of the
+            // copied data.
+            logger.info("group {}: dropping the data of tablet {} for the truncate at {} applied by {}",
+                    _group_id, _tablet, before_copy.truncate.truncate_index, from_id);
+            _transferred_up_to = raft::index_t{0};
+            // If the drop fails, its rewrite stays in _unfinished_drop until the next drop
+            // completes: a copy from a sender whose truncate is above effective_truncate_index()
+            // drops again, or apply() reaches a truncate entry above that index.
+            _unfinished_drop.emplace(_transfer_source.begin_tablet_rewrite());
+            co_await _db.find_column_family(_tablet.table).truncate_tablet_locally(_db, _tablet.tablet);
+            utils::get_local_injector().inject("sc_snapshot_transfer_adoption_drop_fail", [] {
+                throw std::runtime_error("sc_snapshot_transfer_adoption_drop_fail");
+            });
+            _adopted_truncate.emplace(adopted_truncate{.record = before_copy.truncate, .rewrite = std::move(*_unfinished_drop)});
+            _unfinished_drop.reset();
+        }
+        // A reader maps an sstable's columns by name, so a column this node does not know
+        // yet would be read as dropped.
+        co_await learn_sender_schema(from_id, before_copy.schema_version, "before the copy");
+        co_await utils::get_local_injector().inject("sc_snapshot_transfer_before_stream",
+                utils::wait_for_message(5min, &_as));
+        co_await _transfer_source.stream(from_id, _as);
+        co_await utils::get_local_injector().inject("sc_snapshot_transfer_after_stream",
+                utils::wait_for_message(5min, &_as));
+        utils::get_local_injector().inject("sc_snapshot_transfer_after_stream_fail", [] {
+            throw std::runtime_error("sc_snapshot_transfer_after_stream_fail");
+        });
+
+        // The sender refuses a prepare while it drops or copies its tablet, after a failed drop,
+        // or while it holds an adopted truncate whose record is not stored. The checks below catch
+        // what changed on the sender after the first prepare: a restart, a newly stored truncate,
+        // or a drop or a copy that started.
+        const auto after_copy = co_await _transfer_source.prepare(from_id, snp.idx, _as);
+        if (after_copy.incarnation != before_copy.incarnation) {
+            throw std::runtime_error(fmt::format("group {}: snapshot sender {} restarted the group during the copy",
+                    _group_id, from_id));
+        }
+        if (!same_truncate(after_copy.truncate, before_copy.truncate)) {
+            throw std::runtime_error(fmt::format("group {}: snapshot sender {} applied the truncate at {} "
+                    "during the copy", _group_id, from_id, after_copy.truncate.truncate_index));
+        }
+        if (after_copy.tablet_rewrites_started != before_copy.tablet_rewrites_started) {
+            throw std::runtime_error(fmt::format("group {}: snapshot sender {} dropped or copied its tablet during the copy",
+                    _group_id, from_id));
+        }
+        // The sender may have applied an ALTER during the copy and streamed cells of the new
+        // column. A compaction before this node learns the column would drop those cells.
+        co_await learn_sender_schema(from_id, after_copy.schema_version, "after the copy");
+        _transferred_up_to = std::max(_transferred_up_to, before_copy.applied_idx);
+        ++_stats->snapshot_transfer_copies;
     }
 };
 
@@ -327,9 +609,15 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     db::system_keyspace& sys_ks,
     raft_groups_storage& persistence,
     raft_resize_tracker& resize_tracker,
+    snapshot_transfer_source& transfer_source,
     lw_shared_ptr<state_machine_stats> stats)
 {
-    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, transfer_source, std::move(stats));
+}
+
+bool tablet_maps_to_group(const locator::tablet_map& tablet_map, locator::tablet_id tablet, raft::group_id gid) {
+    return tablet_map.has_raft_info() && tablet.value() < tablet_map.tablet_count()
+            && tablet_map.get_tablet_raft_info(tablet).group_id == gid;
 }
 
 future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
@@ -342,6 +630,9 @@ future<> apply_truncate_command(replica::database& db, locator::global_tablet_id
     logger.info("group {}: truncating tablet {} at {} by request {}",
             gid, tablet, tc.truncated_at, tc.request_id);
     co_await db.find_column_family(tablet.table).truncate_tablet_locally(db, tablet.tablet);
+    utils::get_local_injector().inject("truncate_apply_fail_after_drop", [] {
+        throw std::runtime_error("truncate_apply_fail_after_drop");
+    });
     record = truncate_record{.truncated_at = tc.truncated_at, .last_truncate_request_id = tc.request_id, .truncate_index = idx,
             .written_at = record.written_at};
     // Durable before returning, so no entry after this one is applied until the record is.

@@ -450,9 +450,10 @@ SEASTAR_TEST_CASE(test_groups_store_load_term_and_vote) {
     return test_store_load_term_and_vote_impl(make_groups_storage);
 }
 
-// Record releases write a group's persisted descriptor. store_snapshot_descriptor()
-// is a no-op, so a load returns what bootstrap() or the last release put in the row.
-SEASTAR_TEST_CASE(test_groups_store_snapshot_descriptor_is_a_noop) {
+// Record releases write a group's persisted descriptor. store_snapshot_descriptor() of a
+// local snapshot is a no-op, so a load returns what bootstrap() or the last release put in
+// the row.
+SEASTAR_TEST_CASE(test_groups_store_local_snapshot_descriptor_is_a_noop) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         auto storage = make_groups_storage(env, gid);
 
@@ -471,6 +472,9 @@ SEASTAR_TEST_CASE(test_groups_store_snapshot_descriptor_is_a_noop) {
             .term = raft::term_t(7),
             .config = raft::configuration({srv}),
             .id = raft::snapshot_id::create_random_id()};
+        // Raft takes a local snapshot at an applied index, which it reported committed
+        // first. A snapshot above the commit index is one received from the leader.
+        co_await storage.store_commit_idx(snp.idx);
         co_await storage.store_snapshot_descriptor(snp, 10);
 
         const auto loaded = co_await storage.load_snapshot_descriptor();
@@ -1873,6 +1877,29 @@ SEASTAR_TEST_CASE(test_groups_discarded_batch_does_not_wedge_the_queue) {
     });
 }
 
+namespace {
+
+// The test only applies entries, so any transfer is an error.
+class no_transfer_source : public snapshot_transfer_source {
+public:
+    void check_can_transfer() override {
+        throw std::logic_error("unexpected snapshot transfer");
+    }
+    future<snapshot_transfer_metadata> prepare(raft::server_id, raft::index_t, abort_source&) override {
+        throw std::logic_error("unexpected snapshot transfer");
+    }
+    future<> stream(raft::server_id, abort_source&) override {
+        throw std::logic_error("unexpected snapshot transfer");
+    }
+    std::optional<semaphore_units<>> try_acquire_transfer_slot() override {
+        throw std::logic_error("unexpected snapshot transfer");
+    }
+    void transfer_failed(std::exception_ptr) noexcept override {
+    }
+};
+
+} // anonymous namespace
+
 // apply() reaches note_batch_discarded() through its no_such_column_family
 // handler when a DROP races the applier. The record's gate is its last command,
 // and a dropped table applies no commands, so the handler must report the batch
@@ -1892,10 +1919,11 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
         co_await storage.bootstrap(raft::configuration({srv}), false);
 
         service::strong_consistency::raft_resize_tracker resize_tracker;
+        no_transfer_source transfer_source;
         auto state_machine = service::strong_consistency::make_state_machine(
                 locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
                 gid, env.local_db(), env.migration_manager().local(),
-                env.get_system_keyspace().local(), storage, resize_tracker,
+                env.get_system_keyspace().local(), storage, resize_tracker, transfer_source,
                 make_lw_shared<service::strong_consistency::state_machine_stats>());
 
         std::vector<raft::log_entry_ptr> batch = {

@@ -247,6 +247,14 @@ public:
         _truncations = std::move(truncations);
     }
 
+    // For a snapshot received from the leader, record the queued copies in (covered_idx,
+    // snapshot_idx] as truncated: raft dropped them without truncate_log(). Copies at or
+    // below covered_idx are applied, or covered by an earlier received snapshot's records.
+    // Returns how many were appended.
+    size_t add_truncations_for_snapshot(raft::index_t covered_idx, raft::index_t snapshot_idx);
+    // Undo the last add_truncations_for_snapshot(), whose descriptor write failed.
+    void drop_newest_truncations(size_t count);
+
     // Drop the truncation records whose segment the commitlog no longer lists. The
     // segment file is removed a moment later, in the background, so a crash in
     // between leaves copies on disk with no record covering them (SCYLLADB-4094).

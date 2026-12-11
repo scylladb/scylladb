@@ -130,6 +130,10 @@ std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_
     return std::nullopt;
 }
 
+bool raft_resize_tracker::is_resize_parent_or_child(raft::group_id gid) const {
+    return _resize_states.contains(gid) || _child_to_parent.contains(gid);
+}
+
 utils::small_vector<raft::group_id, 2> raft_resize_tracker::get_children(raft::group_id parent_gid) const {
     auto it = _resize_states.find(parent_gid);
     if (it != _resize_states.end()) {

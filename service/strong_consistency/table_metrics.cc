@@ -171,6 +171,21 @@ void table_metrics::register_apply_metrics(const raft_metrics_options& options) 
         sm::make_counter("schema_barrier_waits", s.schema_barrier_waits,
             sm::description("Number of times applying the raft log entries of the table on this node waited for a group 0 read barrier, because they were written with a schema this node did not know yet"), labels)
             .aggregate(options.aggregate_labels).set_skip_when_empty(),
+        sm::make_counter("snapshot_transfer_copies", s.snapshot_transfer_copies,
+            sm::description("Number of snapshot transfers to this node that copied a whole tablet of the table from the snapshot's sender"), labels)
+            .aggregate(options.aggregate_labels).set_skip_when_empty(),
+        sm::make_counter("snapshot_transfer_skipped_copies", s.snapshot_transfer_skipped_copies,
+            sm::description("Number of snapshot transfers to this node that skipped the copy of a tablet of the table, because an earlier copy already holds the snapshot's data"), labels)
+            .aggregate(options.aggregate_labels).set_skip_when_empty(),
+        sm::make_counter("snapshot_transfer_failures", s.snapshot_transfer_failures,
+            sm::description("Number of snapshot transfers to this node for a tablet of the table that failed, not counting the ones aborted because the raft group stopped"), labels)
+            .aggregate(options.aggregate_labels).set_skip_when_empty(),
+        sm::make_counter("snapshot_transfer_busy_refusals", s.snapshot_transfer_busy_refusals,
+            sm::description("Number of snapshot transfers to this node for a tablet of the table that were refused because every transfer slot of the shard was taken. The leader sends its latest snapshot on a later heartbeat"), labels)
+            .aggregate(options.aggregate_labels).set_skip_when_empty(),
+        sm::make_counter("snapshot_transfer_schema_barrier_waits", s.snapshot_transfer_schema_barrier_waits,
+            sm::description("Number of group 0 read barriers this node waited for in a snapshot transfer of a tablet of the table, because the snapshot's sender had a different schema version than this node"), labels)
+            .aggregate(options.aggregate_labels).set_skip_when_empty(),
     });
 }
 
