@@ -323,6 +323,9 @@ void client::group_client::register_metrics(std::string class_name, std::string 
             sm::description("Total number of connections with running requests"), {ep_label, sg_label}));
     defs.emplace_back(sm::make_counter("total_new_connections", [this] { return http.total_new_connections_nr(); },
             sm::description("Total number of new connections created so far"), {ep_label, sg_label}));
+    defs.emplace_back(sm::make_counter("evicted_downloads", [this] { return idle_downloads.evicted(); },
+            sm::description("Total number of downloads whose responses were ended while their readers didn't read them, to free their connections for other requests"), {ep_label, sg_label})
+            (sm::skip_when_empty::yes));
     defs.emplace_back(sm::make_counter("total_read_requests", [this] { return http.get_stats()[httpd::GET].ops; },
             sm::description("Total number of object read requests"), {ep_label, sg_label}));
     defs.emplace_back(sm::make_counter("total_write_requests",
@@ -610,6 +613,15 @@ future<> client::make_request(http::request req,
     // dispatch fresh; a stale one there is caught by the REQUEST_TIME_TOO_SKEWED path.
     co_await authorize(request);
 
+    // A connection may be held by a download whose reader doesn't read it
+    // (see download_source). If no connection is free, end such a download,
+    // rather than wait for its reader, which may itself wait for a connection.
+    // After authorize(), which may wait for new credentials: a download which
+    // became idle meanwhile ends only if a request is queued for a connection
+    // then, and this one isn't until it is made - and nothing waits between
+    // here and then.
+    gc.idle_downloads.make_room(gc.max_connections);
+
     co_await gc.http.make_request(request, handler, rs, std::nullopt, as).handle_exception([err_handler = std::move(err_handler)](auto ex) {
         err_handler(std::move(ex));
     });
@@ -821,6 +833,23 @@ static void verify_reply_range(std::string_view object_name, const range& asked,
         throw storage_io_error(EIO, format("Read of object {} for {} was answered with {} and Content-Range \"{}\"",
                 object_name, asked.to_header_string(), int(rep._status), header));
     }
+}
+
+// Where the reply of a download ends: before the end of the range which it
+// asked for, if the object ends before it - as it always does for an
+// open-ended range. Unknown if the reply doesn't say.
+static std::optional<uint64_t> reply_end(const range& asked, const http::reply& rep) {
+    if (rep._status == http::reply::status_type::partial_content) {
+        if (auto answered = utils::http::parse_content_range(rep.get_header("Content-Range"))) {
+            return answered->last + 1;
+        }
+        return std::nullopt;
+    }
+    // A reply of the whole object, for a request without a range.
+    if (rep.get_header("Content-Length").empty()) {
+        return std::nullopt;
+    }
+    return asked.offset() + rep.content_length;
 }
 
 future<temporary_buffer<char>> client::get_object_contiguous(sstring object_name, range download_range, seastar::abort_source* as) {
@@ -2158,7 +2187,10 @@ data_source client::make_chunked_download_source(sstring object_name, range rang
     return data_source(std::make_unique<chunked_download_source>(shared_from_this(), std::move(object_name), range, as));
 }
 
-class client::download_source final : public seastar::data_source_impl {
+// A download whose response is read only as its caller reads it. While the
+// caller doesn't read it, it is idle, and may be ended to free its connection
+// for other requests (see utils::http::idle_streams).
+class client::download_source final : public seastar::data_source_impl, public utils::http::idle_streams::stream {
     shared_ptr<client> _client;
     sstring _object_name;
     seastar::abort_source* _as;
@@ -2175,8 +2207,17 @@ class client::download_source final : public seastar::data_source_impl {
 
     std::optional<external_body> _body;
     named_gate _bg;
+    // The pool of the connection of the response in _body.
+    group_client* _gc = nullptr;
 
     future<external_body> request_body();
+
+    void end_body() noexcept {
+        if (_body.has_value()) {
+            _body->done.set_value();
+            _body.reset();
+        }
+    }
 
 public:
     download_source(shared_ptr<client> cln, sstring object_name, range download_range, seastar::abort_source* as)
@@ -2187,14 +2228,17 @@ public:
         , _bg("s3::client::download_source")
     {
     }
-
     virtual future<temporary_buffer<char>> get() override;
     virtual future<> close() override {
-        if (_body.has_value()) {
-            _body->done.set_value();
-            _body.reset();
-        }
+        stop_idling();
+        end_body();
         return _bg.close();
+    }
+    // Ends the response, which frees its connection: get() requests the rest
+    // of the range again.
+    void evict() noexcept override {
+        s3l.debug("GET {} ended while idle, to free its connection", _object_name);
+        end_body();
     }
 };
 
@@ -2224,8 +2268,18 @@ auto client::download_source::request_body() -> future<external_body> {
     // The failure reaches get() as it is, for its retry strategy to classify.
     (void)_client->make_request(std::move(req), [this, &p, asked = _range] (group_client& gc, const http::reply& rep, input_stream<char>&& in_) mutable -> future<> {
         s3l.trace("GET {} got the body ({} {} bytes)", _object_name, rep._status, rep.content_length);
+        _gc = &gc;
         if (asked != s3::full_range) {
             verify_reply_range(_object_name, asked, rep);
+        }
+        // The range is cut at the end of the reply, so that get() ends the
+        // response, freeing its connection, as soon as it read its last
+        // byte. Otherwise, the response would hold the connection until its
+        // reader reads its end - and if the response were ended meanwhile, to
+        // free the connection (see evict()), get() would ask for the bytes
+        // after the end of the object, which S3 answers with an error.
+        if (auto end = reply_end(asked, rep); end && *end - asked.offset() < asked.length()) {
+            _range = range(asked.offset(), *end - asked.offset());
         }
         auto in = std::move(in_);
         external_body xb(in);
@@ -2247,6 +2301,7 @@ future<temporary_buffer<char>> client::download_source::get() {
     // bodies which failed to read - after which the next request asks for the
     // rest of the range.
     unsigned retries = 0;
+    stop_idling();
     while (true) {
         std::exception_ptr failure;
         if (_body.has_value()) {
@@ -2263,9 +2318,12 @@ future<temporary_buffer<char>> client::download_source::get() {
                 temporary_buffer<char> buf = co_await _body->b.read_up_to(_range.length());
                 _range += buf.size();
                 s3l.trace("GET {} got the {}-bytes buffer", _object_name, buf.size());
-                if (buf.empty()) {
-                    _body->done.set_value();
-                    _body.reset();
+                if (buf.empty() || _range.length() == 0) {
+                    // The whole range was read: end the response, to free
+                    // its connection.
+                    end_body();
+                } else {
+                    _gc->idle_downloads.start_idling(*this);
                 }
                 co_return std::move(buf);
             } catch (...) {
@@ -2274,6 +2332,10 @@ future<temporary_buffer<char>> client::download_source::get() {
                 _body->done.set_exception(failure);
                 _body.reset();
             }
+        } else if (_range.length() == 0) {
+            // The whole range was read - say, before the response was ended
+            // to free its connection (see evict()).
+            co_return temporary_buffer<char>();
         } else {
             try {
                 auto xb = co_await request_body();
