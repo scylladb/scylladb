@@ -142,7 +142,10 @@ private:
     future<> mutate(noncopyable_function<future<>(mutator&)> func);
 
     const tablet_metadata& tablets() const { return _tablets; }
-    tablet_metadata& tablets() { return _tablets; }
+
+    future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func) {
+        return func(_tablets);
+    }
 
     void set_tablets(tablet_metadata&& tablets) {
         _tablets = std::move(tablets);
@@ -446,8 +449,8 @@ const tablet_metadata& token_metadata::tablets() const {
     return _impl->tablets();
 }
 
-tablet_metadata& token_metadata::tablets() {
-    return _impl->tablets();
+future<> token_metadata::mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func) {
+    return _impl->mutate_tablets(std::move(func));
 }
 
 void token_metadata::set_tablets(tablet_metadata tm) {

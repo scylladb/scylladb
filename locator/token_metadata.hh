@@ -197,7 +197,8 @@ public:
     ~token_metadata();
     const utils::chunked_vector<token>& sorted_tokens() const;
     const tablet_metadata& tablets() const;
-    tablet_metadata& tablets();
+    // Modifies tablets() with func. Use only before this token_metadata is published.
+    future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func);
     void set_tablets(tablet_metadata);
     // Update token->endpoint mappings for a given \c endpoint.
     // \c tokens are all the tokens that are now owned by \c endpoint.
