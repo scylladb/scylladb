@@ -62,6 +62,9 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Defined below, with the other parsers and validators.
 // Declared here so that the options below may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
+config_value parse_tablet_load_balancer_algorithm(std::string_view value);
+config_value parse_safety_threshold(std::string_view value);
+config_value parse_utilization_tolerance(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -142,6 +145,35 @@ constexpr std::array registry_options = {
         .scopes = node_oriented_scopes,
         .default_value = int64_t(logalloc::default_background_reclaim_goal >> 20),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    // The tablet load balancer reads these on the group0 leader and applies them to the whole
+    // cluster, so only the CLUSTER scope makes sense.
+    option{
+        .name = "tablet_load_balancer_algorithm",
+        .description = "Tablet load balancing algorithm for the inter-node and intra-node balancing phases: size-based or pressure. The pressure balancer is used only with enforce_rack_list",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("size-based"),
+        .custom_parser = parse_tablet_load_balancer_algorithm,
+        .custom_expected_description = "size-based or pressure",
+        .kind = option_kind::db_config,
+    },
+    option{
+        .name = "tablet_load_balancer_safety_threshold",
+        .description = "Safety threshold of the pressure tablet balancer: a node above this utilization is relieved",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 0.90,
+        .custom_parser = parse_safety_threshold,
+        .custom_expected_description = "a number greater than 0 and at most 1",
+        .kind = option_kind::db_config,
+    },
+    option{
+        .name = "tablet_load_balancer_utilization_tolerance",
+        .description = "Utilization tolerance of the pressure tablet balancer: how far from the mean a node's utilization may be before bytes are balanced",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 0.05,
+        .custom_parser = parse_utilization_tolerance,
+        .custom_expected_description = "a number greater than 0 and less than 1",
+        .kind = option_kind::db_config,
     },
 };
 
@@ -273,6 +305,31 @@ config_value parse_auto_scrub_period_seconds(std::string_view value) {
     auto parsed = parse_integer(value);
     if (parsed != 0 && (parsed < min_auto_scrub_period_seconds || parsed > max_auto_scrub_period_seconds)) {
         throw marshal_exception("expected 0 or an integer between 3600 and 4294967295");
+    }
+    return parsed;
+}
+
+config_value parse_tablet_load_balancer_algorithm(std::string_view value) {
+    for (std::string_view name : {"size-based", "pressure"}) {
+        if (value == name) {
+            return name;
+        }
+    }
+    throw marshal_exception("expected size-based or pressure");
+}
+
+config_value parse_safety_threshold(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(parsed > 0 && parsed <= 1)) {
+        throw marshal_exception("expected a number greater than 0 and at most 1");
+    }
+    return parsed;
+}
+
+config_value parse_utilization_tolerance(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(parsed > 0 && parsed < 1)) {
+        throw marshal_exception("expected a number greater than 0 and less than 1");
     }
     return parsed;
 }

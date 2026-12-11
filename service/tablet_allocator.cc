@@ -21,6 +21,7 @@
 #include "service/migration_listener.hh"
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
+#include "service/tablet_load_balancer_engine.hh"
 #include "utils/UUID.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
@@ -979,6 +980,10 @@ class load_balancer {
         size_t total_capacity_nodes = 0; // Total number of non-drained nodes in the balanced node set.
         uint64_t total_capacity_storage = 0; // Total storage of non-drained nodes in the balanced node set.
         size_t migrating_candidates = 0; // Number of candidate replicas skipped because tablet is migrating.
+        uint64_t minimal_tablet_size = 0; // The floor of the tablet sizes in the node loads, set by make_plan().
+        // Engine scopes: per node, the bytes of transitions on its disk which the node loads and
+        // the other files miss, see add_leaving().
+        std::unordered_map<host_id, uint64_t> leaving;
     };
     struct streaming_shard_load {
         size_t read_load = 0;
@@ -1008,6 +1013,11 @@ class load_balancer {
     // The minimal tablet size the balancer will compute load with. For any tablet smaller than this,
     // the balancer will use this size instead of the actual tablet size.
     uint64_t _minimal_tablet_size = service::default_target_tablet_size / 100;
+
+    // Set when the pressure engine is selected. make_plan() decides per scope whether it plans.
+    std::optional<sblb::engine_config> _engine_cfg;
+    // Owned by tablet_allocator_impl, keyed by dc_rack_plan_state::location.
+    std::unordered_map<sstring, lw_shared_ptr<sblb::persistent_state>>* _engine_state = nullptr;
 
 private:
     tablet_replica_set get_replicas_for_tablet_load(const tablet_info& ti, const tablet_transition_info* trinfo) const {
@@ -1271,6 +1281,11 @@ public:
 
     void set_initial_scale(double initial_scale) {
         _initial_scale = initial_scale;
+    }
+
+    void set_engine(std::optional<sblb::engine_config> cfg, std::unordered_map<sstring, lw_shared_ptr<sblb::persistent_state>>& state) {
+        _engine_cfg = std::move(cfg);
+        _engine_state = &state;
     }
 
     const locator::table_load_stats* load_stats_for_table(table_id id) const {
@@ -1590,7 +1605,8 @@ public:
         co_return ret;
     }
 
-    uint64_t get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host) const {
+    // Each tablet counts for at least minimal_size bytes, a missing size for the target size.
+    uint64_t get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host, uint64_t minimal_size) const {
         if (_force_capacity_based_balancing) {
             return _target_tablet_size;
         }
@@ -1605,7 +1621,7 @@ public:
             auto& ti = member_tmap.get_tablet_info(tid);
             auto trinfo = member_tmap.get_tablet_transition_info(tid);
             auto tablet_size_opt = get_tablet_size(host, rb_tid, ti, trinfo);
-            tablet_group_size += std::max(tablet_size_opt.value_or(_target_tablet_size), _minimal_tablet_size);
+            tablet_group_size += std::max(tablet_size_opt.value_or(_target_tablet_size), minimal_size);
         }
         return tablet_group_size;
     }
@@ -1678,7 +1694,7 @@ public:
 
                 tablet_transition_kind kind = tablet_transition_kind::migration;
                 auto& src_tmap = tmeta.get_tablet_map(source.gid.table);
-                auto src_tablet_size = get_tablet_group_size(src_tmap, source.gid.table, source.gid.tablet, source.replica.host);
+                auto src_tablet_size = get_tablet_group_size(src_tmap, source.gid.table, source.gid.tablet, source.replica.host, _minimal_tablet_size);
                 migration_tablet_set source_tablets {
                     .tablet_s = source.gid,     // Ignore the merge co-location.
                     .tablet_set_disk_size = src_tablet_size,
@@ -2035,7 +2051,9 @@ public:
                     }
 
                     auto host = replica ? replica->host : ti.replicas.front().host;
-                    auto rf_tablet_size = get_tablet_group_size(tmap, table_or_mv->id(), tid, host);
+                    // With the floor also in an engine scope, the loads which choose the node and
+                    // shard of a new replica grow with each replica, so small tablets are spread.
+                    auto rf_tablet_size = get_tablet_group_size(tmap, table_or_mv->id(), tid, host, _minimal_tablet_size);
                     migration_tablet_set source_tablets {
                         .tablet_s = gid,     // Ignore the merge co-location.
                         .tablet_set_disk_size = rf_tablet_size,
@@ -2102,7 +2120,11 @@ public:
                             mark_as_scheduled(mig);
                         }
                         if (nodes.contains(replica->host)) {
-                            decrease_node_load(nodes, *replica, source_tablets);
+                            // The node load counts the replica at the scope's floor, which may be
+                            // below the one of source_tablets.
+                            auto node_tablets = source_tablets;
+                            node_tablets.tablet_set_disk_size = get_tablet_group_size(tmap, table_or_mv->id(), tid, host, state.minimal_tablet_size);
+                            decrease_node_load(nodes, *replica, node_tablets);
                         }
                         if (accepted) {
                             plan.add(std::move(mig));
@@ -2389,6 +2411,61 @@ public:
     const tablet_aware_replication_strategy* get_rs(table_id id) {
         auto [s, rs] = get_schema_and_rs(id);
         return rs;
+    }
+
+    // The bytes of a tablet group which the load stats report on the host. A member without
+    // a reported size counts nothing.
+    uint64_t get_reported_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host) const {
+        if (!_table_load_stats) {
+            return 0;
+        }
+        uint64_t size = 0;
+        auto token_range = tmap.get_token_range(tid);
+        auto it = _tm->tablets().all_table_groups().find(table);
+        const auto& colocated_tables = it != _tm->tablets().all_table_groups().end() ? it->second : table_group_set{};
+        for (auto group_member : colocated_tables) {
+            if (auto s = _table_load_stats->get_tablet_size(host, range_based_tablet_id{group_member, token_range})) {
+                size += *s;
+            }
+        }
+        return size;
+    }
+
+    // Adds to state.leaving the bytes on a node's disk which the critical utilization check
+    // would miss. The node loads count a transition as done, while its leaving replica keeps
+    // its data until cleanup.
+    //
+    // A replica leaving the node is added while the load stats still report its size, at that
+    // size. Once it stops reporting, from the cleanup stage on, the effective capacity misses
+    // its data and the node's other files count it instead. The stats are refreshed
+    // independently of the stages, so this keys on the stats, not on the stage. When the
+    // effective capacity is forced to the raw one, the other files are not seen, and neither
+    // is a replica in cleanup.
+    //
+    // A move between the shards of a node hard-links the sstables. From write_both_read_new on
+    // both shards may report the tablet, so the effective capacity counts it twice and the
+    // other files once less. The stats do not tell whether both did, so such a move is added
+    // at its reported size from write_both_read_new to its end, which errs on the safe side.
+    // Stats taken while both shards reported still count the tablet twice after the move
+    // ends, until the next refresh. Nothing adds it then.
+    void add_leaving(dc_rack_plan_state& state, const tablet_map& tmap, table_id table, const tablet_desc& t) {
+        const auto stage = t.transition->stage;
+        const bool both_may_report = stage == tablet_transition_stage::write_both_read_new
+                || stage == tablet_transition_stage::use_new
+                || stage == tablet_transition_stage::cleanup
+                || stage == tablet_transition_stage::end_migration;
+        const auto& next = t.transition->next;
+        for (const auto& r : t.info->replicas) {
+            if (std::ranges::contains(next, r)) {
+                continue;
+            }
+            const bool stays_on_node = std::ranges::any_of(next, [&] (const tablet_replica& n) { return n.host == r.host; });
+            if (!stays_on_node) {
+                state.leaving[r.host] += get_reported_group_size(tmap, table, t.tid, r.host);
+            } else if (both_may_report) {
+                state.leaving[r.host] += get_reported_group_size(tmap, table, t.tid, r.host);
+            }
+        }
     }
 
     // Returns true if the table is under vnodes-to-tablets migration.
@@ -3699,31 +3776,10 @@ public:
                 continue;
             }
 
-            // Emit migration.
-
-            auto mig = get_migration_info(tablets, tablet_transition_kind::intranode_migration,
-                                          tablet_replica{host, src}, tablet_replica{host, dst});
-            auto mig_streaming_info = get_migration_streaming_infos(_tm->get_topology(), tmap, mig);
-
-            if (!can_accept_load(mig_streaming_info)) {
-                state.stats->migrations_skipped++;
+            if (!emit_migration(state, plan, nodes, tablets, tablet_replica{host, src}, tablet_replica{host, dst})) {
                 lblogger.debug("Unable to balance {}: load limit reached", host);
                 break;
             }
-
-            apply_load(mig_streaming_info);
-            lblogger.debug("Adding migration: {} size: {}", mig, tablets.tablet_set_disk_size);
-            state.stats->migrations_produced++;
-            state.stats->intranode_migrations_produced++;
-            mark_as_scheduled(mig);
-
-            erase_candidates(nodes, tmap, tablets);
-
-            update_node_load_on_migration(node_load, host, src, dst, tablets);
-            pick(sketch, host, dst, tablets);
-            unload(sketch, host, src, tablets);
-
-            plan.add(std::move(mig));
             co_yield stop_iteration::no;
         }
     }
@@ -4616,6 +4672,182 @@ public:
         }
     }
 
+    // check_constraints() for a rack scope, without its stats and logs: the engine calls it
+    // for every candidate it grades. In a rack, only a replica on dst excludes dst.
+    bool satisfies_constraints(const tablet_map& tmap, host_id dst, global_tablet_id tablet) {
+        if (get_rs(tablet.table) == nullptr) {
+            return false;
+        }
+        const auto& replicas = tmap.get_tablet_info(tablet.tablet).replicas;
+        return std::ranges::none_of(replicas, [&] (const tablet_replica& r) { return r.host == dst; });
+    }
+
+    // Adds the migration of `tablets` from src to dst to the plan, if the streaming limits
+    // allow it, and updates the loads.
+    static migration_vector migration_of(const migration_tablet_set& tablets, tablet_replica src, tablet_replica dst) {
+        auto kind = src.host == dst.host ? tablet_transition_kind::intranode_migration : tablet_transition_kind::migration;
+        return get_migration_info(tablets, kind, src, dst);
+    }
+
+    bool emit_migration(dc_rack_plan_state& state, migration_plan& plan, node_load_map& nodes,
+                        const migration_tablet_set& tablets, tablet_replica src, tablet_replica dst) {
+        const bool intranode = src.host == dst.host;
+        auto mig = migration_of(tablets, src, dst);
+        const auto& tmap = _tm->tablets().get_tablet_map(tablets.table());
+        auto mig_streaming_info = get_migration_streaming_infos(_tm->get_topology(), tmap, mig);
+        if (!can_accept_load(mig_streaming_info)) {
+            state.stats->migrations_skipped++;
+            return false;
+        }
+        apply_load(mig_streaming_info);
+        lblogger.debug("Adding migration: {} size: {}", mig, tablets.tablet_set_disk_size);
+        state.stats->migrations_produced++;
+        if (intranode) {
+            state.stats->intranode_migrations_produced++;
+        }
+        mark_as_scheduled(mig);
+        erase_candidates(nodes, tmap, tablets);
+        if (intranode) {
+            update_node_load_on_migration(nodes[src.host], src.host, src.shard, dst.shard, tablets);
+        } else {
+            update_node_load_on_migration(nodes, src, dst, tablets);
+        }
+        // The load sketch floors tablet sizes at _minimal_tablet_size, also in an engine scope.
+        auto sketch_tablets = tablets;
+        if (state.minimal_tablet_size != _minimal_tablet_size) {
+            sketch_tablets.tablet_set_disk_size = 0;
+            for (auto tablet : tablets.tablets()) {
+                sketch_tablets.tablet_set_disk_size += get_tablet_group_size(tmap, tablet.table, tablet.tablet, src.host, _minimal_tablet_size);
+            }
+        }
+        pick(*state.load_sketch, dst.host, dst.shard, sketch_tablets);
+        unload(*state.load_sketch, src.host, src.shard, sketch_tablets);
+        plan.add(std::move(mig));
+        return true;
+    }
+
+    // Plans the inter-node and intra-node migrations of one rack with the pressure engine.
+    plan_generator make_engine_plan(dc_rack_plan_state& state, migration_plan& plan, node_load_map& nodes) {
+        if (!state.rack) {
+            on_internal_error(lblogger, format("The pressure engine planning {}, which is not a rack scope", state.location));
+        }
+        const tablet_metadata& tmeta = _tm->tablets();
+
+        utils::chunked_vector<migration_tablet_set> handles;
+        std::vector<sblb::node_input> input;
+        input.reserve(nodes.size());
+        for (auto& [host, node] : nodes) {
+            if (node.drained || !node.dusage) {
+                continue;
+            }
+            sblb::node_input ni{.id = host, .capacity = node.dusage->capacity, .used = node.dusage->used};
+            // The effective capacity leaves out the disk space of other files, such as the
+            // commitlog, which the critical utilization counts. When it is forced to the raw
+            // capacity, for example by data_file_capacity, it hides them, and only the node's
+            // own report tells that its disk is above the critical utilization.
+            if (_table_load_stats) {
+                if (auto it = _table_load_stats->capacity.find(host); it != _table_load_stats->capacity.end()) {
+                    ni.other_used = it->second > ni.capacity ? it->second - ni.capacity : 0;
+                }
+                if (auto it = _table_load_stats->critical_disk_utilization.find(host); it != _table_load_stats->critical_disk_utilization.end()) {
+                    ni.critical = it->second;
+                }
+            }
+            // Migrations in flight whose bytes the node loads and the other files miss, see
+            // add_leaving().
+            if (auto it = state.leaving.find(host); it != state.leaving.end()) {
+                ni.sending = it->second;
+            }
+            ni.shards.reserve(node.shards.size());
+            for (shard_id shard = 0; shard < node.shards.size(); shard++) {
+                const auto& sl = node.shards[shard];
+                const auto streaming = streaming_load(tablet_replica{host, shard});
+                sblb::shard_input si{
+                    .used = sl.dusage ? sl.dusage->used : 0,
+                    .tablet_count = sl.tablet_count,
+                    .streaming_read_load = streaming.read_load,
+                    .streaming_write_load = streaming.write_load,
+                };
+                for (const auto& [table, count] : sl.tablet_count_per_table) {
+                    if (count) {
+                        si.tablet_count_per_table.emplace_back(table, count);
+                    }
+                }
+                for (const auto& [table, sets] : sl.candidates) {
+                    // Strongly consistent tablets may not change shard, as in make_intranode_plan().
+                    sblb::table_candidates tc{.table = table, .no_intranode_moves = is_strongly_consistent(table)};
+                    tc.candidates.reserve(sets.size());
+                    for (const auto& ts : sets) {
+                        co_await coroutine::maybe_yield();
+                        // Already scheduled through another replica. It still counts in the shard's load.
+                        if (already_scheduled(ts)) {
+                            continue;
+                        }
+                        auto tablets = ts.tablets();
+                        tc.candidates.push_back(sblb::candidate{
+                            .handle = uint32_t(handles.size()),
+                            .size = ts.tablet_set_disk_size,
+                            .count = uint32_t(tablets.size()),
+                            .tablets = std::move(tablets),
+                        });
+                        handles.push_back(ts);
+                    }
+                    si.candidates.push_back(std::move(tc));
+                }
+                ni.shards.push_back(std::move(si));
+            }
+            input.push_back(std::move(ni));
+            co_await coroutine::maybe_yield();
+        }
+
+        auto cfg = *_engine_cfg;
+        cfg.max_read_streaming_load = max_read_streaming_load;
+        cfg.max_write_streaming_load = max_write_streaming_load;
+
+        auto constraints = [&] (uint32_t handle, tablet_replica src, tablet_replica dst) {
+            const auto& ts = handles[handle];
+            const auto& tmap = tmeta.get_tablet_map(ts.table());
+            return std::ranges::all_of(ts.tablets(), [&] (global_tablet_id tablet) {
+                return satisfies_constraints(tmap, dst.host, tablet);
+            });
+        };
+
+        // The state is kept alive here, because the map may be cleared while the engine runs.
+        auto& state_ptr = (*_engine_state)[state.location];
+        if (!state_ptr) {
+            state_ptr = make_lw_shared<sblb::persistent_state>();
+        }
+        auto engine_state = state_ptr;
+        auto moves = co_await sblb::make_plan(cfg, *engine_state, std::move(input), constraints);
+        state.stats->engine_plans++;
+
+        // The engine accepted the moves together, and half of a swap alone may be
+        // unacceptable, so add all of them in one turn, or none if the streaming limits,
+        // which the engine also applies, do not take them all.
+        auto saved_load = _streaming_load;
+        const bool fit = std::ranges::all_of(moves, [&] (const sblb::planned_move& m) {
+            const auto& ts = handles[m.handle];
+            auto infos = get_migration_streaming_infos(_tm->get_topology(), tmeta.get_tablet_map(ts.table()), migration_of(ts, m.src, m.dst));
+            if (!can_accept_load(infos)) {
+                return false;
+            }
+            apply_load(infos);
+            return true;
+        });
+        _streaming_load = std::move(saved_load);
+        if (!fit) {
+            lblogger.warn("Engine plan of {} migrations in {} rejected by the streaming limits", moves.size(), state.location);
+        }
+        if (!fit || moves.empty()) {
+            state.stats->stop_balance++;
+            co_return;
+        }
+        for (const auto& m : moves) {
+            emit_migration(state, plan, nodes, handles[m.handle], m.src, m.dst);
+        }
+        co_yield stop_iteration::no;
+    }
+
     // Makes the plan for one DC or DC/rack and writes it into plan.
     plan_generator make_plan(migration_plan& plan, dc_name dc, std::optional<sstring> rack, std::vector<rf_change_action> rf_change_actions) {
         if (utils::get_local_injector().enter("tablet_migration_bypass")) {
@@ -4816,6 +5048,14 @@ public:
         // will suffer because more loaded shards will not participate, which will under-utilize the node.
         // FIXME: To handle the above, we should rebalance the target node before migrating tablets from other nodes.
 
+        // The engine plans rack scopes without drains or shuffle mode, with table-aware,
+        // byte-based balancing and reported tablet sizes. Other cases use the size-based planner.
+        const bool use_engine = _engine_cfg && _engine_state && state.rack && nodes_to_drain.empty() && !shuffle
+                && _use_table_aware_balancing && !_force_capacity_based_balancing && _db.features().tablet_load_stats_v2;
+        // The engine balances tablet counts directly, so it takes the reported sizes. The floor
+        // of the size-based planner would make empty tablets look like data.
+        state.minimal_tablet_size = use_engine ? 0 : _minimal_tablet_size;
+
         // Compute per-shard load and candidate tablets.
 
         for (auto&& [table, tables] : _tm->tablets().all_table_groups()) {
@@ -4838,6 +5078,13 @@ public:
             // sibling if either haven't finished migration yet. That's to prevent load balancer from incorrectly considering that
             // they're not co-located if only one of them completed migration.
             co_await tmap.for_each_sibling_tablets([&, table = table] (tablet_desc t1, std::optional<tablet_desc> t2) -> future<> {
+                if (use_engine) {
+                    for (const auto& t : {std::optional<tablet_desc>(t1), t2}) {
+                        if (t && t->transition) {
+                            add_leaving(state, tmap, table, *t);
+                        }
+                    }
+                }
                 auto t1_replicas = get_replicas(t1);
                 // If t2 is disengaged, when tablet_count == 1, t2_replicas is empty and so will have no effect
                 // when adding t1 replicas as candidates.
@@ -4857,7 +5104,7 @@ public:
                     utils::small_vector<uint64_t, 2> tablet_sizes;
                     uint64_t tablet_sizes_sum = 0;
                     for (auto tid : tids) {
-                        auto tablet_group_size = get_tablet_group_size(tmap, table, tid, replica.host);
+                        auto tablet_group_size = get_tablet_group_size(tmap, table, tid, replica.host, state.minimal_tablet_size);
                         tablet_sizes_sum += tablet_group_size;
                         tablet_sizes.push_back(tablet_group_size);
                     }
@@ -4936,21 +5183,32 @@ public:
 
         print_node_stats(nodes, only_active::yes);
 
-        if (has_dest_nodes && (!nodes_to_drain.empty() || (_tm->tablets().balancing_enabled() && (shuffle || !is_balanced(min_load, max_load)))) && !nodes.empty()) {
-            host_id target = *min_load_node;
-            lblogger.info("target node: {}, avg_load: {}, max: {}", target, min_load, max_load);
-            auto stage = make_internode_plan(state, plan, nodes, nodes_to_drain, target);
-            while (co_await stage()) {
-                co_yield stop_iteration::no;
+        if (use_engine) {
+            if (has_dest_nodes && _tm->tablets().balancing_enabled() && !nodes.empty()) {
+                auto stage = make_engine_plan(state, plan, nodes);
+                while (co_await stage()) {
+                    co_yield stop_iteration::no;
+                }
+            } else {
+                state.stats->stop_balance++;
             }
         } else {
-            state.stats->stop_balance++;
-        }
+            if (has_dest_nodes && (!nodes_to_drain.empty() || (_tm->tablets().balancing_enabled() && (shuffle || !is_balanced(min_load, max_load)))) && !nodes.empty()) {
+                host_id target = *min_load_node;
+                lblogger.info("target node: {}, avg_load: {}, max: {}", target, min_load, max_load);
+                auto stage = make_internode_plan(state, plan, nodes, nodes_to_drain, target);
+                while (co_await stage()) {
+                    co_yield stop_iteration::no;
+                }
+            } else {
+                state.stats->stop_balance++;
+            }
 
-        if (_tm->tablets().balancing_enabled()) {
-            auto stage = make_intranode_plan(state, plan, nodes, nodes_to_drain);
-            while (co_await stage()) {
-                co_yield stop_iteration::no;
+            if (_tm->tablets().balancing_enabled()) {
+                auto stage = make_intranode_plan(state, plan, nodes, nodes_to_drain);
+                while (co_await stage()) {
+                    co_yield stop_iteration::no;
+                }
             }
         }
 
@@ -4985,7 +5243,40 @@ class tablet_allocator_impl : public tablet_allocator::impl
     bool _stopped = false;
     bool _use_tablet_aware_balancing = true;
     locator::load_stats_ptr _load_stats;
+    // Persistent state of the pressure engine, per plan-making scope. Reset on
+    // leadership loss and when the engine is deselected.
+    std::unordered_map<sstring, lw_shared_ptr<sblb::persistent_state>> _engine_state;
+    bool _warned_engine_needs_rack_list = false;
 private:
+    std::optional<sblb::engine_config> engine_config_from_db_config() {
+        const auto& cfg = _db.get_config();
+        if (cfg.tablet_load_balancer_algorithm() != "pressure") {
+            _warned_engine_needs_rack_list = false;
+            _engine_state.clear();
+            return std::nullopt;
+        }
+        // The engine needs every scope to be a rack, which enforce_rack_list guarantees.
+        // It needs a restart, so warn once.
+        if (!cfg.enforce_rack_list()) {
+            if (!_warned_engine_needs_rack_list) {
+                lblogger.warn("tablet_load_balancer_algorithm 'pressure' needs enforce_rack_list, using 'size-based'");
+                _warned_engine_needs_rack_list = true;
+            }
+            _engine_state.clear();
+            return std::nullopt;
+        }
+        // scylla.yaml values are not validated, so keep the defaults for those out of range.
+        sblb::engine_config ec;
+        if (const auto u_high = cfg.tablet_load_balancer_safety_threshold(); u_high > 0 && u_high <= 1) {
+            ec.u_high = u_high;
+        }
+        ec.critical = cfg.critical_disk_utilization_level();
+        if (const auto disk_high = cfg.tablet_load_balancer_utilization_tolerance(); disk_high > 0 && disk_high < 1) {
+            ec.disk_high = disk_high;
+        }
+        return ec;
+    }
+
     load_balancer make_load_balancer(token_metadata_ptr tm,
             service::topology* topology,
             db::system_keyspace* sys_ks,
@@ -4997,6 +5288,7 @@ private:
             std::move(skiplist));
         lb.set_use_table_aware_balancing(_use_tablet_aware_balancing);
         lb.set_initial_scale(_db.get_config().tablets_initial_scale_factor());
+        lb.set_engine(engine_config_from_db_config(), _engine_state);
         return lb;
     }
 public:
@@ -5187,6 +5479,7 @@ public:
     void on_leadership_lost() {
         _load_balancer_stats.unregister();
         _load_stats = {};
+        _engine_state.clear();
     }
 
     load_balancer_stats_manager& stats() {

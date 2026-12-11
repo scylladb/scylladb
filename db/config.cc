@@ -1966,13 +1966,23 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , size_based_balance_threshold_percentage(this, "size_based_balance_threshold_percentage", liveness::LiveUpdate, value_status::Used, 1.0,
         "Sets the maximum difference in percentages between the most loaded and least loaded nodes, below which the load balancer considers nodes balanced.")
     , minimal_tablet_size_for_balancing(this, "minimal_tablet_size_for_balancing", liveness::LiveUpdate, value_status::Used, service::default_target_tablet_size / 100,
-        "Sets the minimal tablet size for the load balancer. For any tablet smaller than this, the balancer will use this size instead of the actual tablet size.")
+        "Sets the minimal tablet size for the load balancer. For any tablet smaller than this, the balancer will use this size instead of the actual tablet size. "
+        "The pressure balancer (tablet_load_balancer_algorithm) uses the actual sizes.")
     , tablet_transition_abort_grace_period_in_seconds(this, "tablet_transition_abort_grace_period_in_seconds", liveness::LiveUpdate, value_status::Used, 0,
         "Default grace period given to in-flight tablet transitions when disabling tablet balancing. Transitions which can "
         "still be cancelled after it, tablet repairs included, are cancelled; the others are waited for. A cancelled repair "
         "drops its tablets from the repair request without reporting them as failed. Cancelling a transition which was "
         "adding a replica leaves that tablet below its replication factor until balancing is enabled again. Callers of the "
         "API can pass their own grace period, which overrides this. 0, the default, cancels nothing.")
+    , tablet_load_balancer_algorithm(this, "tablet_load_balancer_algorithm", liveness::LiveUpdate, value_status::Used, "size-based",
+        "Tablet load balancing algorithm for the inter-node and intra-node balancing phases. Can be set to the following values:\n"
+        "\tsize-based: the existing balancer, which balances the disk usage of nodes and shards (default).\n"
+        "\tpressure: candidates graded by the change they cause in three imbalance measures: disk safety, tablet counts and node utilization. "
+        "Used only with enforce_rack_list; without it, size-based is used.", {"size-based", "pressure"})
+    , tablet_load_balancer_safety_threshold(this, "tablet_load_balancer_safety_threshold", liveness::LiveUpdate, value_status::Used, 0.90,
+        "pressure balancer: safety threshold. A node above it is relieved, and a migration may bring a node above it, or further above it, only if it relieves a fuller node. Values above 0.99 count as 0.99. Values outside (0, 1] are ignored.")
+    , tablet_load_balancer_utilization_tolerance(this, "tablet_load_balancer_utilization_tolerance", liveness::LiveUpdate, value_status::Used, 0.05,
+        "pressure balancer: tolerance of a node's utilization around the mean, beyond which node-disk balancing starts (scaled down as the cluster fills). Values outside (0, 1) are ignored.")
     /**
     * @Group Ungrouped properties
     */
