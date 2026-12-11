@@ -302,6 +302,92 @@ struct schema_with_source {
     sstring obtained_from;
 };
 
+// Thrown when the schema cannot be loaded from any of the sstables named on the
+// command line, because all of them are skipped, some of them as unsealed:
+// there is nothing to process.
+class no_sstables_left : public std::runtime_error {
+public:
+    size_t named;
+    size_t skipped_unsealed;
+    size_t skipped_incomplete;
+    no_sstables_left(size_t named, size_t skipped_unsealed, size_t skipped_incomplete)
+        : std::runtime_error("no sstables left to process")
+        , named(named)
+        , skipped_unsealed(skipped_unsealed)
+        , skipped_incomplete(skipped_incomplete)
+    {}
+};
+
+void report_no_sstables_left(size_t named, size_t skipped_unsealed, size_t skipped_incomplete) {
+    fmt::print(std::cerr, "no sstables left to process: {} of the {} sstable(s) are not sealed"
+            " and {} are incomplete, they were skipped\n", skipped_unsealed, named, skipped_incomplete);
+}
+
+// Whether the sstable the path names a component of has its temporary TOC. A
+// symlink is followed, like load_sstables() does.
+bool sstable_path_is_unsealed(const fs::path& sst_path) {
+    auto ed = sstables::parse_path(sst_path, "", "");
+    if (!ed) {
+        return false;
+    }
+    std::error_code ec;
+    auto resolved_path = fs::canonical(sst_path, ec);
+    if (ec) {
+        resolved_path = sst_path;
+    }
+    return file_exists(sstables::sstable::filename(resolved_path.parent_path().native(), "", "", ed->version, ed->generation,
+            ed->format, sstables::component_type::TemporaryTOC)).get();
+}
+
+// The schema stored in the sstables named on the command line, along with the
+// sstable it was loaded from. The sstables are tried in order: one which has
+// components missing -- unsealed, or deleted by a running node -- may be
+// skipped when loading the sstables, so it doesn't stop the schema from being
+// loaded from the rest.
+std::pair<schema_ptr, fs::path> load_schema_from_named_sstables(const bpo::variables_map& app_config, db::config& cfg,
+        std::string_view keyspace_name, std::string_view table_name) {
+    if (!app_config.count("sstables")) {
+        throw std::runtime_error("no sstables provided on the command-line");
+    }
+    const auto sstable_names = app_config["sstables"].as<std::vector<sstring>>();
+    std::exception_ptr first_error;
+    size_t unsealed = 0;
+    size_t incomplete = 0;
+    const auto ignore_unsealed_sstables = app_config.contains("ignore-unsealed-sstables");
+    const auto ignore_incomplete_sstables = app_config.contains("ignore-incomplete-sstables");
+    for (const auto& sst_name : sstable_names) {
+        const auto sst_path = fs::path(sst_name);
+        // the schema of an sstable which is skipped is not the one to use
+        if (ignore_unsealed_sstables && sstable_path_is_unsealed(sst_path)) {
+            ++unsealed;
+            continue;
+        }
+        try {
+            return {tools::load_schema_from_sstable(cfg, sst_path, keyspace_name, table_name).get(), sst_path};
+        } catch (...) {
+            auto ex = std::current_exception();
+            if (!components_are_missing(ex)) {
+                throw;
+            }
+            sst_log.debug("failed to load the schema from {}, its components are missing: {:t}", sst_name, ex);
+            if (!first_error) {
+                first_error = ex;
+            }
+            // the node can start deleting the sstable while it is being loaded
+            if (ignore_unsealed_sstables && sstable_path_is_unsealed(sst_path)) {
+                ++unsealed;
+            } else if (ignore_incomplete_sstables) {
+                ++incomplete;
+            }
+        }
+    }
+    // the same outcome as load_sstables() has, for the same sstables
+    if (unsealed && unsealed + incomplete == sstable_names.size()) {
+        throw no_sstables_left(sstable_names.size(), unsealed, incomplete);
+    }
+    std::rethrow_exception(first_error);
+}
+
 std::optional<schema_with_source> try_load_schema_from_user_provided_source(const bpo::variables_map& app_config, db::config& cfg) {
     sstring schema_source_opt;
     try {
@@ -330,12 +416,14 @@ std::optional<schema_with_source> try_load_schema_from_user_provided_source(cons
                 .obtained_from = format("--schema-tables parameter (data-dir path obtained via {})", path_with_source.source)};
         }
         if (app_config.contains("sstable-schema")) {
-            const auto sst_path = fs::path(app_config["sstables"].as<std::vector<sstring>>().front());
-            return schema_with_source{.schema = tools::load_schema_from_sstable(cfg, sst_path, keyspace_name, table_name).get(),
+            auto [schema, sst_path] = load_schema_from_named_sstables(app_config, cfg, keyspace_name, table_name);
+            return schema_with_source{.schema = std::move(schema),
                 .source= schema_source_opt,
-                .path = sst_path,
+                .path = std::move(sst_path),
                 .obtained_from = "--sstable-schema parameter"};
         }
+    } catch (const no_sstables_left&) {
+        throw;
     } catch (...) {
         fmt::print(std::cerr, "error processing arguments: could not load schema via {}: {:t}\n", schema_source_opt, std::current_exception());
         return {};
@@ -389,14 +477,12 @@ std::optional<schema_with_source> try_load_schema_autodetect(const bpo::variable
             keyspace_name = "my_keyspace";
             table_name = "my_table";
         }
-        if (!app_config.count("sstables")) {
-            throw std::runtime_error("no sstables provided on the command-line");
-        }
-        const auto sst_path = app_config["sstables"].as<std::vector<sstring>>().front();
-        return schema_with_source{.schema = tools::load_schema_from_sstable(cfg, fs::path(sst_path),
-                keyspace_name, table_name).get(),
+        auto [schema, sst_path] = load_schema_from_named_sstables(app_config, cfg, keyspace_name, table_name);
+        return schema_with_source{.schema = std::move(schema),
             .source = "sstable's serialization header",
-            .obtained_from = sst_path};
+            .obtained_from = sst_path.native()};
+    } catch (const no_sstables_left&) {
+        throw;
     } catch (...) {
         sst_log.debug("Trying to load schema from the sstable itself failed: {:t}", std::current_exception());
     }
@@ -557,12 +643,31 @@ locator::host_id resolve_local_host_id(const bpo::variables_map& app_config, con
     return locator::host_id::create_random_id();
 }
 
-const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sstables::sstables_manager& sst_man, sstables::storage_manager& sstm,
-        const std::vector<sstring>& sstable_names, bool ignore_incomplete_sstables) {
+// Whether the sstable is not sealed: its temporary TOC is there. Such an sstable
+// is either still being written, or being deleted (the TOC is renamed back to
+// the temporary TOC first), so the node owning it will delete it, should it
+// restart. A directory scan leaves such sstables out, whether or not the TOC is
+// there too. Only local sstables can be unsealed: object storage has no
+// temporary TOC.
+future<bool> is_unsealed(const sstables::shared_sstable& sst) {
+    return file_exists(fmt::to_string(sst->get_filename(sstables::component_type::TemporaryTOC)));
+}
+
+struct loaded_sstables {
     std::vector<sstables::shared_sstable> sstables;
+    // the sstables left out on request, see --ignore-unsealed-sstables and --ignore-incomplete-sstables
+    size_t skipped_unsealed = 0;
+    size_t skipped_incomplete = 0;
+};
+
+loaded_sstables load_sstables(schema_ptr schema, sstables::sstables_manager& sst_man, sstables::storage_manager& sstm,
+        const std::vector<sstring>& sstable_names, bool ignore_incomplete_sstables, bool ignore_unsealed_sstables) {
+    loaded_sstables res;
+    auto& sstables = res.sstables;
     sstables.resize(sstable_names.size());
 
-    parallel_for_each(sstable_names, [schema, &sst_man, &sstm, &sstable_names, &sstables, ignore_incomplete_sstables] (const sstring& sst_name) -> future<> {
+    parallel_for_each(sstable_names, [schema, &sst_man, &sstm, &sstable_names, &sstables, &res, ignore_incomplete_sstables,
+            ignore_unsealed_sstables] (const sstring& sst_name) -> future<> {
         const auto i = std::distance(sstable_names.begin(), std::find(sstable_names.begin(), sstable_names.end(), sst_name));
         auto sst_path = std::filesystem::path(sst_name);
 
@@ -664,6 +769,7 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
                 // the sstable can be deleted from under us, just like its components can
                 if (ignore_incomplete_sstables && e.code() == std::errc::no_such_file_or_directory) {
                     sst_log.warn("Skipping SSTable {}, it doesn't exist: {}", sst_name, e.what());
+                    ++res.skipped_incomplete;
                     co_return;
                 }
                 throw;
@@ -671,8 +777,18 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
             const auto dir_path = sst_path.parent_path();
             options = data_dictionary::make_local_options(dir_path);
         }
+        const bool is_local = options.is_local_type();
         auto sst = sst_man.make_sstable(schema, options, ed->generation, ed->sid, sstables::sstable_state::normal, ed->version, ed->format);
 
+        // An unsealed sstable can have its TOC too, in which case it would load
+        // fine, so look for the temporary TOC before loading.
+        if (ignore_unsealed_sstables && is_local && co_await is_unsealed(sst)) {
+            sst_log.warn("Skipping SSTable {}, it is not sealed", sst->get_filename());
+            ++res.skipped_unsealed;
+            co_return;
+        }
+
+        std::exception_ptr ex;
         try {
             auto open_cfg = sstables::sstable_open_config{
                 .load_first_and_last_position_metadata = false,
@@ -680,31 +796,48 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
             };
             co_await sst->load(schema->get_sharder(), open_cfg);
         } catch (...) {
-            auto ex = std::current_exception();
+            ex = std::current_exception();
+        }
+        if (ex) {
             const auto incomplete = components_are_missing(ex);
+            // An sstable without its TOC, but with its temporary TOC, is not
+            // sealed, rather than incomplete. It also becomes unsealed while
+            // being loaded, if the node starts deleting it meanwhile.
+            const auto unsealed = incomplete && is_local && co_await is_unsealed(sst);
+            if (unsealed && ignore_unsealed_sstables) {
+                sst_log.warn("Skipping SSTable {}, it is not sealed", sst->get_filename());
+                ++res.skipped_unsealed;
+                co_return;
+            }
             if (incomplete && ignore_incomplete_sstables) {
                 sst_log.warn("Skipping SSTable {}, its components are missing: {:t}", sst->get_filename(), ex);
+                ++res.skipped_incomplete;
                 co_return;
             }
             // Print each individual error here since parallel_for_each
             // will propagate only one of them up the stack.
-            auto msg = fmt::format("Could not load SSTable: {}{}", sst->get_filename(), incomplete
-                    ? ", its components are missing, pass --ignore-incomplete-sstables to skip it" : "");
+            auto msg = fmt::format("Could not load SSTable: {}{}", sst->get_filename(),
+                    unsealed ? ", it is not sealed, pass --ignore-unsealed-sstables to skip it"
+                    : incomplete ? ", its components are missing, pass --ignore-incomplete-sstables to skip it" : "");
             fmt::print(std::cerr, "{}: {:t}\n", msg, ex);
-            throw_with_nested(std::runtime_error(msg));
+            try {
+                std::rethrow_exception(ex);
+            } catch (...) {
+                throw_with_nested(std::runtime_error(msg));
+            }
         }
 
         sstables[i] = std::move(sst);
     }).get();
 
-    // the skipped incomplete sstables left a hole behind
+    // the skipped sstables left a hole behind
     std::erase(sstables, nullptr);
-    if (sstables.empty()) {
+    if (sstables.empty() && !res.skipped_unsealed) {
         // say so, instead of the operation reporting that no sstables were specified
         throw std::runtime_error("all the sstables are incomplete, there is nothing to process");
     }
 
-    return sstables;
+    return res;
 }
 
 class consumer_wrapper {
@@ -2896,6 +3029,10 @@ const std::vector<operation_option> global_options {
     typed_option<sstring>("scylla-data-dir", "path to the scylla data dir (usually /var/lib/scylla/data), to read the schema tables from"),
     typed_option<>("ignore-incomplete-sstables", "skip sstables which have components missing, instead of failing;"
             " useful with the sstables of a running node, which can be deleted while being loaded"),
+    typed_option<>("ignore-unsealed-sstables", "skip the sstables named on the command line which are not sealed (have a TOC.txt.tmp)"
+            ", instead of failing; useful with the sstables of a running node, which can be in the middle of being"
+            " written or deleted; if no sstables are left to process, the operation is not run: the output is empty"
+            " and the exit code is 0, the reason is printed to stderr"),
 };
 
 const std::vector<operation_option> global_positional_options{
@@ -3599,13 +3736,20 @@ $ scylla sstable validate /path/to/md-123456-big-Data.db /path/to/md-123457-big-
             schema_sources += app_config.contains("schema-tables");
             schema_sources += app_config.contains("sstable-schema");
 
-            if (!schema_sources) {
-                sst_log.debug("No user-provided schema source, attempting to auto-detect it");
-                schema_with_source = try_load_schema_autodetect(app_config, dbcfg);
-            } else if (schema_sources == 1) {
-                sst_log.debug("Single schema source provided");
-                schema_with_source = try_load_schema_from_user_provided_source(app_config, dbcfg);
-            } else {
+            try {
+                if (!schema_sources) {
+                    sst_log.debug("No user-provided schema source, attempting to auto-detect it");
+                    schema_with_source = try_load_schema_autodetect(app_config, dbcfg);
+                } else if (schema_sources == 1) {
+                    sst_log.debug("Single schema source provided");
+                    schema_with_source = try_load_schema_from_user_provided_source(app_config, dbcfg);
+                }
+            } catch (const no_sstables_left& e) {
+                // the schema was to come from the sstables, but all of them are skipped
+                report_no_sstables_left(e.named, e.skipped_unsealed, e.skipped_incomplete);
+                return 0;
+            }
+            if (schema_sources > 1) {
                 fmt::print(std::cerr, "Multiple schema sources provided, please provide exactly one of: --schema-file, --system-schema, --schema-tables or --sstable-schema (with the accompanying --keyspace and --table if necessary)\n");
             }
         }
@@ -3690,13 +3834,21 @@ $ scylla sstable validate /path/to/md-123456-big-Data.db /path/to/md-123457-big-
                 fmt::print(std::cerr, "error processing arguments: duplicate sstable arguments found\n");
                 return 1;
             }
+            loaded_sstables loaded;
             try {
-                sstables = load_sstables(schema, sst_man, sstm.local(), sstable_names,
-                        app_config.contains("ignore-incomplete-sstables"));
+                loaded = load_sstables(schema, sst_man, sstm.local(), sstable_names,
+                        app_config.contains("ignore-incomplete-sstables"), app_config.contains("ignore-unsealed-sstables"));
             } catch (...) {
                 fmt::print(std::cerr, "error loading sstables: {:t}\n", std::current_exception());
                 return 1;
             }
+            if (loaded.sstables.empty()) {
+                // Unsealed sstables are expected in the data dir of a running
+                // node, having nothing left after skipping them is not an error.
+                report_no_sstables_left(sstable_names.size(), loaded.skipped_unsealed, loaded.skipped_incomplete);
+                return 0;
+            }
+            sstables = std::move(loaded.sstables);
         }
 
         try {

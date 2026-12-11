@@ -33,6 +33,16 @@ running node is a moving target: the node can delete an SSTable while the tool
 is loading it. Pass ``--ignore-incomplete-sstables`` to have such SSTables
 reported and skipped instead.
 
+An SSTable named on the command line can also be one which is not sealed yet --
+it has a ``TOC.txt.tmp`` component. Such an SSTable is either being written or
+being deleted by the node, which deletes it on restart anyway. It usually lacks
+its ``TOC.txt`` and fails the operation; if it has both TOCs, it is processed.
+Pass ``--ignore-unsealed-sstables`` to have such SSTables reported and skipped instead.
+If no SSTables are left to process after skipping the unsealed ones, the tool
+says so on the standard error and exits successfully, without any output on the
+standard output. Unsealed SSTables found in a directory are always left out, and
+SSTables on object storage are never unsealed, so this option has no effect on them.
+
 Additionally, the path to SSTable can point to an object storage fully qualified
 path in the form of ``s3://bucket-name/prefix/of/your/sstable/sstable-TOC.txt``
 or ``gs://bucket-name/prefix/of/your/sstable/sstable-TOC.txt``. This also
@@ -88,6 +98,7 @@ Although the tool tries to auto-detect the schema of the SStable by default, it 
 * ``--system-schema --keyspace=KEYSPACE --table=TABLE`` - Use the known definition of built-in tables (only works for system tables).
 * ``--schema-tables [--keyspace KEYSPACE_NAME --table TABLE_NAME] [--scylla-yaml-file SCYLLA_YAML_FILE_PATH] [--scylla-data-dir SCYLLA_DATA_DIR_PATH]`` - Read the schema tables from the data directory.
 * ``--sstable-schema --keyspace=KEYSPACE --table=TABLE`` - Read the schema from the SSTable's own serialization headers (statistics component).
+  The SSTables are tried in the order they are named, until one which has none of its components missing is found.
 
 By default (no schema-related options are provided), the tool will try the following sequence:
 
