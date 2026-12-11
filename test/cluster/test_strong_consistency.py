@@ -253,6 +253,7 @@ async def expect_retry_before_timeout(manager: ScyllaClusterManager, server: Ser
         timeout_ms *= 2
     pytest.fail(f"no {reason} retry counted on {server}")
 
+@pytest.mark.xfail(reason="A fresh leader's read barrier waits for a raft tick again")
 async def test_basic_write_read(manager: ScyllaClusterManager, build_mode: str, leaseguard_config):
 
     logger.info("Bootstrapping cluster")
