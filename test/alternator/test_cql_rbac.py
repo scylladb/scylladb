@@ -27,6 +27,7 @@ from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from .test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
 from .test_export import unknown_export_id
+from .test_streams import create_stream_test_table, wait_for_active_stream, disable_stream, _wait_for_stream_records, _count_stream_records
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):
@@ -1154,6 +1155,37 @@ def test_rbac_streams_autorevoke(dynamodb, cql):
                         shard_id = desc['StreamDescription']['Shards'][0]['ShardId']
                         iter = ds1.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
                         unauthorized(lambda: ds1.get_records(ShardIterator=iter))
+
+# Re-enabling a disabled stream with UpdateTable requires the ALTER
+# permission on the table, like any other UpdateTable. A request without
+# that permission is refused, and it must not change anything: the disabled
+# stream and its records must stay readable through the old StreamArn.
+# Reproduces SCYLLADB-7173: the old CDC log was dropped before the
+# permission check, so the refused request deleted the disabled stream.
+def test_rbac_updatetable_reenable_stream_unauthorized(dynamodb, dynamodbstreams, cql):
+    # Work around issue #16137 that Alternator Streams doesn't work with
+    # tablets. When that issue is solved, the following Tags should be
+    # removed.
+    tags = [{'Key': 'system:initial_tablets', 'Value': 'none'}]
+    with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY', Tags=tags) as table:
+        (arn, _) = wait_for_active_stream(dynamodbstreams, table)
+        table.put_item(Item={'p': random_string(), 'c': random_string()})
+        _wait_for_stream_records(dynamodbstreams, arn)
+        disable_stream(dynamodbstreams, table)
+        assert _count_stream_records(dynamodbstreams, arn) > 0
+
+        with new_role(cql) as (role, key):
+            with new_dynamodb(dynamodb, role, key) as d:
+                with pytest.raises(ClientError, match='AccessDeniedException'):
+                    d.meta.client.update_table(TableName=table.name,
+                        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+
+        # The refused request left the stream disabled...
+        desc = dynamodb.meta.client.describe_table(TableName=table.name)['Table']
+        assert not desc.get('StreamSpecification', {}).get('StreamEnabled', False)
+        # ...and the disabled stream and its records are still readable.
+        assert dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']['StreamStatus'] == 'DISABLED'
+        assert _count_stream_records(dynamodbstreams, arn) > 0
 
 # Test that the ability to read from *any* system table through Alternator
 # requires permissions for this specific table. This is different from the

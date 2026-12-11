@@ -2997,6 +2997,10 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                         if (tab->indices().empty()
                                 && local_db.has_schema(tab->ks_name(), logname)
                                 && cdc::is_log_schema(*local_db.find_schema(tab->ks_name(), logname))) {
+                            // The usual ALTER check is further down, after this
+                            // drop. Check it now, so that a refused request does
+                            // not delete the disabled stream (SCYLLADB-7173).
+                            co_await verify_permission(enforce_authorization, warn_authorization, local_client_state, tab, auth::permission::ALTER, e.local()._stats);
                             auto drop_m = co_await service::prepare_column_family_drop_announcement(
                                 p.local(), tab->ks_name(), logname,
                                 group0_guard.write_timestamp());
