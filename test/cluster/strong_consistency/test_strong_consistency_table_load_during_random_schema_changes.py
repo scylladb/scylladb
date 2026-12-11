@@ -14,8 +14,8 @@ and the register workload itself (writers, readers, history recording, the
 Porcupine run) come from ``test.cluster.strong_consistency``; this module
 only defines the schema changer and the assertions specific to it.
 
-The only failures tolerated here are the ones a DROP+RECREATE can cause, which
-is the default exception policy.  A test that also kills nodes or moves tablets
+The only failures tolerated here are the ones a DROP+RECREATE can cause
+(``outcomes.tolerate_resets``).  A test that also kills nodes or moves tablets
 must widen that explicitly (see ``outcomes.tolerate_unavailability``).
 
   - DROP+RECREATE is modeled as a synthetic write(0) per key in the
@@ -45,7 +45,9 @@ from typing import Any, Awaitable, Optional, Callable
 
 import pytest
 from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
+from test.cluster.strong_consistency.outcomes import tolerate_resets
 from test.cluster.strong_consistency.register_workload import (
+    RESET,
     RegisterWorkload,
     check_linearizable,
     run_workload,
@@ -214,7 +216,7 @@ async def op_drop_recreate(
         state.current_c_type = "int"
 
     logger.info("DDL: DROP+RECREATE done (reset #%d), reset ops %s",
-                state.workload.reset_count, reset)
+                len(state.workload.windows(RESET)), reset)
     return "drop_recreate"
 
 
@@ -241,7 +243,7 @@ async def op_drop_recreate_keyspace(
 
     logger.info(
         "DDL: DROP+RECREATE KEYSPACE done (reset #%d), reset ops %s",
-        state.workload.reset_count, reset)
+        len(state.workload.windows(RESET)), reset)
     return "drop_recreate_ks"
 
 
@@ -314,7 +316,7 @@ async def test_sc_linearizability_with_schema_changes(
     _servers, cql = await boot_sc_cluster(manager)
 
     async with new_test_keyspace(manager, sc_keyspace_opts()) as ks:
-        workload = RegisterWorkload(ks=ks)
+        workload = RegisterWorkload(ks=ks, exception_policy=tolerate_resets)
         state = SchemaChangerState(workload=workload)
         await workload.create_table(cql)
 

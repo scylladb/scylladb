@@ -139,7 +139,20 @@ async def test_a_reset_is_a_window_too(clock):
 
     assert [w.span_ns for w in workload.windows(RESET)] == [(10, 20)]
     assert workload.overlaps_reset(15, 16) and not workload.overlaps_reset(21, 22)
-    assert workload.reset_count == 1
+
+
+async def test_the_default_policy_excuses_nothing_even_in_a_reset(clock):
+    """A reset does not excuse its own errors by itself: a test that runs one
+    says so with tolerate_resets, as for any other disruption."""
+    workload = _workload()
+    clock.now = 10
+    async with workload.reset_window():
+        clock.now = 20
+    op_id, _ = workload.history.record_call(0, "write", 0, 1, time_ns=12)
+
+    with pytest.raises(AssertionError, match=r"overlapped windows: \['reset'\]"):
+        workload.record_failure(_invalid_request("unconfigured table t"), op_id=op_id,
+                                client_id=0, op="write", key=0, value=1, t_call_ns=12)
 
 
 def _invalid_request(message: str) -> InvalidRequest:

@@ -21,10 +21,10 @@ unexpected exception is a finding, not noise.
 
 Tests take the default, compose the built-ins, or write their own::
 
-    RegisterWorkload(ks=ks)                                  # DDL only
+    RegisterWorkload(ks=ks)                                  # nothing may fail
+    RegisterWorkload(ks=ks, exception_policy=tolerate_resets)  # DROP+CREATE
     RegisterWorkload(ks=ks, exception_policy=first_match(    # also kills nodes
         tolerate_resets, tolerate_unavailability))
-    RegisterWorkload(ks=ks, exception_policy=strict)         # nothing may fail
     RegisterWorkload(ks=ks, exception_policy=first_match(    # also restarts nodes
         tolerate_resets, only_during("restart", tolerate_reboot)))
 
@@ -149,7 +149,7 @@ READ_SAFE_TO_DROP = (ReadTimeout, ReadFailure, OperationTimedOut)
 
 
 def strict(exc: BaseException, ctx: FailureContext) -> Optional[Outcome]:
-    """Tolerate nothing: any exception fails the test."""
+    """Tolerate nothing: any exception fails the test.  The workload's default."""
     return None
 
 
