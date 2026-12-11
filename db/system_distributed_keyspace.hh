@@ -161,12 +161,19 @@ private:
     future<> create_tables(std::vector<schema_ptr> tables);
 };
 
+// The system_distributed keyspace has RF=3, so a cluster of one node cannot reach QUORUM there. In a
+// cluster with one token owner, QUORUM and LOCAL_QUORUM become ONE. Other levels stay as they are.
+db::consistency_level effective_cl(cql3::query_processor& qp, db::consistency_level cl);
+
 // Restore uses a TTL to expire rows, cluster snapshots/backups don't anymore, they rely on specific
 // cleanup mechanisms and/or the operator issued cluster clearsnapshot operation, they pass a TTL of 0.
 inline constexpr int32_t snapshot_table_ttl_seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(3)).count();
 
 class snapshot_table_helper {
     cql3::query_processor& _qp;
+    db::consistency_level effective_cl(db::consistency_level cl) const {
+        return db::effective_cl(_qp, cl);
+    }
 public:
     snapshot_table_helper(cql3::query_processor&);
 
