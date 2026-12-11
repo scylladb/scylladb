@@ -1350,11 +1350,19 @@ class partition_entry_printer(gdb.printing.PrettyPrinter):
 
     def to_string(self):
         versions = list()
-        v = self.val['_version']['_version']
+        version_ptr_type = gdb.lookup_type('partition_version').pointer()
+        version_ref = self.val['_version']
+        try:
+            v = version_ref['_version']
+        except gdb.error:
+            # A partition_version_ref without _version holds a tagged pointer,
+            # with the unique-owner flag in bit 0.
+            v = gdb.Value(int(version_ref['_tagged']) & ~1).cast(version_ptr_type)
+        head = v
         while v:
             versions.append('@%s: %s' % (v, v.dereference()))
             v = v['_next']
-        return '{_snapshot=%s, _version=%s, versions=[\n%s\n]}' % (self.val['_snapshot'], self.val['_version'], ',\n'.join(versions))
+        return '{_snapshot=%s, _version=%s, versions=[\n%s\n]}' % (self.val['_snapshot'], head, ',\n'.join(versions))
 
     def display_hint(self):
         return 'partition_entry'
