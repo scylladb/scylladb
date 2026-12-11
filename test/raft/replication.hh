@@ -344,6 +344,15 @@ extern std::optional<raft::server_id> track_stored_commit_idx;
 extern raft::index_t stored_commit_idx;
 extern seastar::condition_variable stored_commit_idx_changed;
 
+// Which requests throw raft::transport_error, like the real rpc does, when
+// they can't reach a node. The others throw std::runtime_error.
+struct rpc_transport_errors {
+    bool send_snapshot = false;
+    bool add_entry = false;
+    bool modify_config = false;
+    bool read_barrier = false;
+};
+
 // How many requests of each kind a server tried to send to other servers.
 struct rpc_requests_sent {
     uint64_t send_snapshot = 0;
@@ -363,6 +372,7 @@ struct rpc_config {
     size_t local_nodes = 32;
     // Delay 0...extra_delay_max us to mimic busy server
     size_t extra_delay_max = 500;
+    rpc_transport_errors transport_errors;
 };
 
 template <typename Clock>
@@ -754,7 +764,8 @@ public:
             throw std::runtime_error("trying to send a message to an unknown node");
         }
         if (!(*_connected)(id, _id)) {
-            throw std::runtime_error("cannot send snapshot since nodes are disconnected");
+            co_await coroutine::return_exception_ptr(disconnected_error(_rpc_config.transport_errors.send_snapshot,
+                    "cannot send snapshot since nodes are disconnected"));
         }
         auto s = snap; // snap is not always held alive by a caller
         (*_snapshots)[id][s.snp.id] = (*_snapshots)[_id][s.snp.id];
@@ -894,28 +905,35 @@ public:
             return make_exception_future<raft::read_barrier_reply>(std::runtime_error("trying to send a message to an unknown node"));
         }
         if (!(*_connected)(id, _id)) {
-            return make_exception_future<raft::read_barrier_reply>(std::runtime_error("cannot send append since nodes are disconnected"));
+            return make_exception_future<raft::read_barrier_reply>(disconnected_error(_rpc_config.transport_errors.read_barrier,
+                    "cannot send append since nodes are disconnected"));
         }
         return _net[id]->_client->execute_read_barrier(_id, nullptr);
     }
-    void check_known_and_connected(raft::server_id id) {
+    void check_known_and_connected(raft::server_id id, bool transport_error) {
         if (!_net.count(id)) {
             throw std::runtime_error("trying to send a message to an unknown node");
         }
         if (!(*_connected)(id, _id)) {
-            throw std::runtime_error("cannot send since nodes are disconnected");
+            std::rethrow_exception(disconnected_error(transport_error, "cannot send since nodes are disconnected"));
         }
+    }
+    static std::exception_ptr disconnected_error(bool transport_error, const char* msg) {
+        if (transport_error) {
+            return std::make_exception_ptr(raft::transport_error(msg));
+        }
+        return std::make_exception_ptr(std::runtime_error(msg));
     }
     future<raft::add_entry_reply> send_add_entry(raft::server_id id, const raft::command& cmd) override {
         ++_requests_sent.add_entry;
-        check_known_and_connected(id);
+        check_known_and_connected(id, _rpc_config.transport_errors.add_entry);
         return _net[id]->_client->execute_add_entry(_id, cmd, nullptr);
     }
     future<raft::add_entry_reply> send_modify_config(raft::server_id id,
         const std::vector<raft::config_member>& add,
         const std::vector<raft::server_id>& del) override {
         ++_requests_sent.modify_config;
-        check_known_and_connected(id);
+        check_known_and_connected(id, _rpc_config.transport_errors.modify_config);
         return _net[id]->_client->execute_modify_config(_id, add, del, nullptr);
     }
 
