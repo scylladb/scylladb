@@ -148,6 +148,9 @@ async def test_backup_with_non_existing_parameters(manager: ScyllaClusterManager
         assert status['state'] == 'failed'
         if ne_parameter == 'endpoint':
             assert status['error'] == 'std::invalid_argument: endpoint no-such-endpoint not found'
+        elif ne_parameter == 'bucket':
+            # Tools that read the error of the task match its type name.
+            assert status['error'].startswith('storage_io_error: '), status['error']
 
 
 async def test_backup_endpoint_config_is_live_updateable(manager: ScyllaClusterManager, object_storage):
