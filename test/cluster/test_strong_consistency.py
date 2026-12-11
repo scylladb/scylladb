@@ -5273,3 +5273,48 @@ async def test_leader_leases_write_read_and_leader_change(
 
     await gather_safely(*[manager.server_stop_gracefully(s.server_id)
                           for i, s in enumerate(servers) if i != leader_idx])
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_restarted_follower_boots_once_caught_up(manager: ScyllaClusterManager):
+    """
+    A replica which restarted may lack entries that the others committed while it was
+    down. Until it has them, it can't help the leader commit new ones, so with one more
+    replica down the group may take no writes. A rolling restart moves on to the next node
+    once this one has booted, so the node must catch up with the leaders of its groups
+    before it finishes booting.
+
+    Refs: SCYLLADB-6788.
+    """
+
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc="my_dc")
+    cql, hosts = await manager.get_ready_cql(servers)
+    host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
+                                             "AND tablets = {'initial': 1} "
+                                             "AND consistency = 'global'")
+    await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY, c int)")
+    group_id = await get_table_raft_group_id(manager, ks, "tbl")
+
+    leader_host_id = await wait_for_leader(manager, servers[0], group_id)
+    leader_idx = next(i for i, host_id in enumerate(host_ids) if str(host_id) == str(leader_host_id))
+    follower = next(s for i, s in enumerate(servers) if i != leader_idx)
+
+    await manager.server_stop_gracefully(follower.server_id)
+    await cql.run_async(f"INSERT INTO {ks}.tbl (pk, c) VALUES (1, 1)", host=hosts[leader_idx])
+
+    # The follower applies nothing until the injection is disabled, so it can't catch up.
+    stall_apply = "strong_consistency_state_machine_wait_before_apply"
+    await manager.server_update_config(follower.server_id, "error_injections_at_startup", [stall_apply])
+    log = await manager.server_open_log(follower.server_id)
+    mark = await log.mark()
+    start = asyncio.create_task(manager.server_start(follower.server_id))
+
+    await log.wait_for(f"group id {group_id} catches up with its leader", from_mark=mark, timeout=30)
+    caught_up = f"group id {group_id} caught up with its leader"
+    assert not await log.grep(caught_up, from_mark=mark)
+    assert not start.done()
+
+    await manager.api.disable_injection(follower.ip_addr, stall_apply)
+    await start
+    assert await log.grep(caught_up, from_mark=mark)
