@@ -502,13 +502,18 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
     auto ksname = cf.schema()->ks_name();
     auto cfname = cf.schema()->cf_name();
     db::snapshot_table_helper sth(snap.qp().local());
+    // The rows are written at QUORUM, so a read at ONE can miss a row, and then its SSTable.
     auto sstables = co_await sth.get_snapshot_sstables(tag, ksname, cfname 
         , local.dc
         , local.rack
-        , db::consistency_level::ONE // we are querying our own data
+        , db::consistency_level::QUORUM
         , first_token
         , last_token
     );
+    // Tests make the read miss the SSTables of the request.
+    utils::get_local_injector().inject("cluster_backup_sstables_not_found", [&] {
+        sstables.clear();
+    });
     std::sort(sstable_ids.begin(), sstable_ids.end());
     std::ranges::sort(sstables, {}, &db::snapshot_sstable_entry::sstable_id);
     auto i = sstable_ids.begin(); 
@@ -525,6 +530,12 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
         return false;
     });
     sstables.erase(j, sstables.end());
+    // The upload marks the SSTables that it finds. An SSTable of the request that the read does
+    // not find would stay unmarked, and the backup would complete without it.
+    if (sstables.size() < sstable_ids.size()) {
+        throw std::runtime_error(fmt::format("Backup of snapshot {}: the snapshot catalog has {} of the {} requested SSTables",
+                tag, sstables.size(), sstable_ids.size()));
+    }
 
     snap_log.debug("Found {} sstables not yet backed up", sstables.size());
 
@@ -605,9 +616,12 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
         co_await snapshot_dir_lister.close();
     }
 
-    std::erase_if(base_names, [](auto& p) {
-        return p.second.filenames.empty();
-    });
+    // A requested SSTable without files in the snapshot, for example after a concurrent clear of the
+    // snapshot, would stay unmarked, and the backup would complete without it.
+    if (auto i = std::ranges::find_if(base_names, [] (const auto& p) { return p.second.filenames.empty(); }); i != base_names.end()) {
+        throw std::runtime_error(fmt::format("Backup of snapshot {}: SSTable {} has no files in {}",
+                tag, i->second.sstable.sstable_id, dir.native()));
+    }
 
     snap_log.debug("backup_sstables: found {} SSTables consisting of {} component files", base_names.size(), num_components);
 
