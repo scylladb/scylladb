@@ -2142,7 +2142,7 @@ future<read_barrier_reply> server_impl::get_read_idx(server_id leader, seastar::
     if (_id == leader) {
         return execute_read_barrier(_id, as);
     } else {
-        return _rpc->execute_read_barrier_on_leader(leader);
+        return _rpc->execute_read_barrier_on_leader(leader, as);
     }
 }
 

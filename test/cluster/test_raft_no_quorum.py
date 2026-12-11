@@ -49,12 +49,9 @@ async def test_cannot_add_new_node(manager: ScyllaClusterManager, raft_op_timeou
     # This means the new node's request could be handled by either of the
     # first two nodes, depending on which one responds first to the discovery request
     # in persistent_discovery::run.
-    # In the second case we rely on a leader in Raft to steps down
-    # if an election timeout elapses without a successful round of heartbeats to a majority
-    # of its cluster (fsm::tick_leader).
-    # This is important since execute_read_barrier_on_leader doesn't take the abort_source,
-    # it just returns 'not_a_leader' and read_barrier rechecks the abort_source in the
-    # loop inside do_on_leader_with_retries.
+    # In the second case the non-leader's read barrier waits for the leader's reply.
+    # Without a majority the leader doesn't reply, so the read barrier's timeout
+    # ends that wait.
 
     config = {
         'direct_failure_detector_ping_timeout_in_ms': 300,
@@ -301,3 +298,37 @@ async def test_can_restart(manager: ScyllaClusterManager, raft_op_timeout: int) 
     for srv in servers[2:]:
         await manager.server_start(srv.server_id)
         await read_barrier(manager.api, srv.ip_addr)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_read_barrier_on_follower_times_out_waiting_for_leader(manager: ScyllaClusterManager) -> None:
+    """
+    A follower's read barrier asks the leader for a read index. The leader
+    replies once a quorum confirms its leadership. Here both followers drop
+    the leader's read_quorum requests, so the leader keeps leading but never
+    replies. The read barrier's timeout must still end the follower's wait
+    for the reply.
+
+    Reproduces: SCYLLADB-6920.
+    """
+
+    follower_config = {"error_injections_at_startup": ["avoid_being_raft_leader"]}
+    leader = await manager.server_add()
+    followers = await manager.servers_add(2, config=follower_config)
+    group0_id = (await manager.get_cql().run_async(
+        "SELECT value FROM system.scylla_local WHERE key = 'raft_group0_id'"))[0].value
+
+    leader_host_id = await manager.get_host_id(leader.server_id)
+    assert await manager.api.get_raft_leader(followers[0].ip_addr) == leader_host_id
+
+    injection = "raft_drop_incoming_read_quorum_for_specified_group"
+    for srv in followers:
+        await manager.api.enable_injection(srv.ip_addr, injection, one_shot=False,
+                                           parameters={"value": str(group0_id)})
+
+    logger.info(f"Running a read barrier on follower {followers[0]}")
+    # Without the fix the read barrier waits for the leader's reply
+    # long after its timeout.
+    with pytest.raises(Exception, match=r"raft operation \[read_barrier\] timed out"):
+        await asyncio.wait_for(read_barrier(manager.api, followers[0].ip_addr, timeout=1),
+                               timeout=60)
