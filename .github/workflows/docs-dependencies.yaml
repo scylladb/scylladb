@@ -7,12 +7,6 @@ on:
   schedule:
     - cron: "00 8 * * 1" # Every Monday at 08:00 UTC.
   workflow_dispatch:
-    inputs:
-      allow_recent_releases:
-        description: "Allow dependency releases uploaded less than seven days ago"
-        type: boolean
-        required: false
-        default: false
 
 concurrency:
   group: docs-update-dependencies
@@ -47,10 +41,6 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-
-      - name: Allow recent dependency releases
-        if: inputs.allow_recent_releases
-        run: echo "UV_EXCLUDE_NEWER=false" >> "$GITHUB_ENV"
 
       - name: Update docs dependencies to latest compatible versions
         run: make -C docs FLAG="${{ env.FLAG }}" update
@@ -171,8 +161,8 @@ jobs:
             Updates the Python dependencies used to build the docs to the latest
             versions allowed by the project's `pyproject.toml`.
 
-            By default, PyPI files uploaded less than seven days ago are skipped.
-            Seven-day minimum age waived for this run: **${{ inputs.allow_recent_releases || false }}**.
+            PyPI files uploaded less than seven days ago are skipped, except for packages
+            exempted with `exclude-newer-package` in `pyproject.toml`.
             The lockfile passed a vulnerability audit and the docs build.
 
             Review the updated dependencies in the lockfile before merging, including
