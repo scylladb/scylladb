@@ -26,21 +26,38 @@ constants::setter::setter(const column_definition& column, expr::expression e)
 
 void
 constants::setter::execute(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params) {
+    deletable_row* row = nullptr;
+    execute(m, prefix, row, params);
+}
+
+void
+constants::setter::execute(mutation& m, const clustering_key_prefix& prefix, deletable_row*& row, const update_parameters& params) {
+    // A constant evaluates to a copy of its value; view the stored value directly.
+    if (auto* c = expr::as_if<expr::constant>(&*_e)) {
+        execute(m, prefix, row, params, column, c->view());
+        return;
+    }
     auto value = _requires_read
         ? params.evaluate_on_prefetched_row(
             *_e,
             m.key(),
             column.is_static() ? clustering_key_prefix::make_empty() : prefix)
         : expr::evaluate(*_e, params._options);
-    execute(m, prefix, params, column, value.view());
+    execute(m, prefix, row, params, column, value.view());
 }
 
 void
 constants::setter::execute(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params, const column_definition& column, cql3::raw_value_view value) {
+    deletable_row* row = nullptr;
+    execute(m, prefix, row, params, column, value);
+}
+
+void
+constants::setter::execute(mutation& m, const clustering_key_prefix& prefix, deletable_row*& row, const update_parameters& params, const column_definition& column, cql3::raw_value_view value) {
     if (value.is_null()) {
-        m.set_cell(prefix, column, params.make_dead_cell());
+        m.set_cell(prefix, row, column, params.make_dead_cell());
     } else if (value.is_value()) {
-        m.set_cell(prefix, column, params.make_cell(*column.type, value));
+        m.set_cell(prefix, row, column, params.make_cell(*column.type, value));
     }
 }
 

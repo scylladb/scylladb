@@ -502,6 +502,9 @@ public:
     virtual future<> close() noexcept override {
         auto close_reader = _reader ? _reader->close() : make_ready_future<>();
         auto close_read_context = _read_context->close();
+        if (close_reader.available() && !close_reader.failed() && close_read_context.available() && !close_read_context.failed()) {
+            return make_ready_future<>();
+        }
         return when_all_succeed(std::move(close_reader), std::move(close_read_context)).discard_result();
     }
 };
@@ -812,7 +815,9 @@ row_cache::make_reader_opt(schema_ptr s,
                 cache_entry& e = *i;
                 upgrade_entry(e);
                 on_partition_hit();
-                return e.read(*this, make_context());
+                auto src_and_phase = snapshot_of(e.key());
+                return e.do_read(*this, std::make_unique<read_context>(*this, s, permit, range, slice, gc_state,
+                        get_max_purgeable, trace_state, src_and_phase.snapshot, src_and_phase.phase));
             } else if (i->continuous()) {
                 return {};
             } else {

@@ -501,11 +501,7 @@ public:
 
     [[gnu::always_inline]]
     operator managed_bytes() && {
-        managed_bytes mb(managed_bytes::initialized_later(), _stream.size());
-        for (bytes_mutable_view frag : fragment_range(managed_bytes_mutable_view(mb))) {
-            _stream.read(reinterpret_cast<char*>(frag.data()), frag.size());
-        }
-        return mb;
+        return managed_bytes(view());
     }
 
     [[gnu::always_inline]]
@@ -842,14 +838,18 @@ void serialize(Output& out, const unknown_variant_type& v) {
     out.write(v.data.begin(), v.data.size());
 }
 template<typename Input>
+unknown_variant_type read_unknown_variant(Input& in, size_type size, size_type index) {
+    auto sz = size - sizeof(size_type) * 2;
+    sstring v = uninitialized_string(sz);
+    in.read(v.data(), sz);
+    return unknown_variant_type{ index, std::move(v) };
+}
+template<typename Input>
 unknown_variant_type deserialize(Input& in, std::type_identity<unknown_variant_type>) {
     return seastar::with_serialized_stream(in, [] (auto& in) {
         auto size = deserialize(in, std::type_identity<size_type>());
         auto index = deserialize(in, std::type_identity<size_type>());
-        auto sz = size - sizeof(size_type) * 2;
-        sstring v = uninitialized_string(sz);
-        in.read(v.data(), sz);
-        return unknown_variant_type{ index, std::move(v) };
+        return read_unknown_variant(in, size, index);
     });
 }
 

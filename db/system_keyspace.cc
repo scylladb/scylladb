@@ -2836,7 +2836,7 @@ future<std::pair<db::view::building_tasks, std::optional<utils::UUID>>> system_k
         auto cmd = query::read_command(schema->id(), schema->version(), slice,
                 _db.get_query_max_result_size(), query::tombstone_limit::max);
         auto [qr, _cache_temp] = co_await _db.query(schema, cmd, query::result_options::only_result(),
-                {dht::partition_range::make_singular(dk)}, nullptr, db::no_timeout);
+                dht::partition_range_vector{dht::partition_range::make_singular(dk)}, nullptr, db::no_timeout);
         auto rs = query::result_set::from_raw_result(schema, slice, *qr);
         if (!rs.empty()) {
             min_task_id = rs.row(0).get<utils::UUID>("min_task_id");

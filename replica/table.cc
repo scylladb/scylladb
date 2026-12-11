@@ -196,8 +196,9 @@ table::find_row(schema_ptr s, reader_permit permit, const dht::decorated_key& pa
     });
 }
 
+template <typename Readers>
 void
-table::add_memtables_to_reader_list(std::vector<mutation_reader>& readers,
+table::add_memtables_to_reader_list(Readers& readers,
         const schema_ptr& s,
         const reader_permit& permit,
         const dht::partition_range& range,
@@ -289,7 +290,9 @@ table::make_mutation_reader(schema_ptr s,
         return _logstor->make_reader(s, logstor_index(), std::move(permit), range, slice, std::move(trace_state), fwd, fwd_mr);
     }
 
-    std::vector<mutation_reader> readers;
+    // The cache or sstable reader, and a reader for each memtable which may
+    // hold data in range: usually one or two.
+    utils::small_vector<mutation_reader, 2> readers;
 
     // We're assuming that cache and memtables are both read atomically
     // for single-key queries, so we don't need to special case memtable
@@ -325,7 +328,9 @@ table::make_mutation_reader(schema_ptr s,
         readers.emplace_back(make_sstable_reader(s, permit, _sstables, range, slice, std::move(trace_state), fwd, fwd_mr));
     }
 
-    auto rd = make_combined_reader(s, permit, std::move(readers), fwd, fwd_mr);
+    auto rd = readers.size() == 1
+            ? std::move(readers.front())
+            : make_combined_reader(s, permit, std::vector<mutation_reader>(std::make_move_iterator(readers.begin()), std::make_move_iterator(readers.end())), fwd, fwd_mr);
 
     if (_config.data_listeners && !_config.data_listeners->empty()) {
         rd = _config.data_listeners->on_read(s, range, slice, std::move(rd));
@@ -847,7 +852,7 @@ public:
         ret.push_back(_single_sg);
         return ret;
     }
-    compaction_group& compaction_group_for_key(partition_key_view key, const schema_ptr& s) const override {
+    compaction_group& compaction_group_for_key(const partition_key_view& key, const schema_ptr& s) const override {
         return get_compaction_group();
     }
     compaction_group& compaction_group_for_sstable(const sstables::shared_sstable& sst) const override {
@@ -1050,7 +1055,7 @@ public:
     compaction_group& compaction_group_for_token(dht::token token) const override;
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_range(dht::token_range tr) const override;
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_ranges(noncopyable_function<std::optional<dht::token_range>()> next_token_range) const override;
-    compaction_group& compaction_group_for_key(partition_key_view key, const schema_ptr& s) const override;
+    compaction_group& compaction_group_for_key(const partition_key_view& key, const schema_ptr& s) const override;
     compaction_group& compaction_group_for_token_range(sstring desc, dht::token first_token, dht::token last_token) const;
     compaction_group& compaction_group_for_sstable(const sstables::shared_sstable& sst) const override;
     compaction_group& compaction_group_for_logstor_segment(logstor::log_segment_id seg_id, dht::token first_token, dht::token last_token) const override;
@@ -1675,11 +1680,11 @@ table::storage_groups_for_token_ranges(noncopyable_function<std::optional<dht::t
     return _sg_manager->storage_groups_for_token_ranges(std::move(next_token_range));
 }
 
-compaction_group& tablet_storage_group_manager::compaction_group_for_key(partition_key_view key, const schema_ptr& s) const {
+compaction_group& tablet_storage_group_manager::compaction_group_for_key(const partition_key_view& key, const schema_ptr& s) const {
     return compaction_group_for_token(dht::get_token(*s, key));
 }
 
-compaction_group& table::compaction_group_for_key(partition_key_view key, const schema_ptr& s) const {
+compaction_group& table::compaction_group_for_key(const partition_key_view& key, const schema_ptr& s) const {
     return _sg_manager->compaction_group_for_key(key, s);
 }
 
@@ -3906,6 +3911,15 @@ table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_optio
     , _sstables(make_compound_sstable_set())
     , _sstable_deletion_gate(format("[table {}.{}] sstable_deletion_gate", _schema->ks_name(), _schema->cf_name()))
     , _cache(_schema, sstables_as_snapshot_source(), row_cache_tracker, is_continuous::yes)
+    , _mutation_source([this] (schema_ptr s,
+                               reader_permit permit,
+                               const dht::partition_range& range,
+                               const query::partition_slice& slice,
+                               tracing::trace_state_ptr trace_state,
+                               streamed_mutation::forwarding fwd,
+                               mutation_reader::forwarding fwd_mr) {
+        return this->make_mutation_reader(std::move(s), std::move(permit), range, slice, std::move(trace_state), fwd, fwd_mr);
+    })
     , _commitlog(nullptr)
     , _readonly(true)
     , _durable_writes(true)
@@ -5626,7 +5640,7 @@ std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht:
 // and tablet split must not be acked on the strength of an empty main group, which
 // the parked write then lands in (SCYLLADB-4775).
 template <typename Func>
-static future<> run_write_when_memory_available(const schema& s, dirty_memory_manager_logalloc::region_group& rg, Func&& func,
+static futurize_t<std::invoke_result_t<Func>> run_write_when_memory_available(const schema& s, dirty_memory_manager_logalloc::region_group& rg, Func&& func,
         db::timeout_clock::time_point timeout) {
     // Simulates a write waiting for memory, for writes to the table named by the injection's "table" parameter.
     if (utils::get_local_injector().inject_parameter<std::string_view>("table_apply_wait_for_memory", "table") == std::string_view(s.cf_name())) [[unlikely]] {
@@ -5658,10 +5672,23 @@ future<> table::apply(const mutation& m, db::rp_handle&& h, db::timeout_clock::t
 
 template void table::do_apply(compaction_group& cg, db::rp_handle&&, const mutation&, db::large_data_cache_tracker*&&);
 
-future<> table::apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
-                      db::timeout_clock::time_point timeout, shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* violations_out) {
+// Converts the future of a write that checks no guardrails.
+static future<db::large_data_violation_type> without_violations(future<> f) noexcept {
+    if (f.available()) {
+        if (f.failed()) {
+            return make_exception_future<db::large_data_violation_type>(f.get_exception());
+        }
+        return make_ready_future<db::large_data_violation_type>(db::large_data_violation_type::none);
+    }
+    return f.then([] {
+        return db::large_data_violation_type::none;
+    });
+}
+
+future<db::large_data_violation_type> table::apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+                      db::timeout_clock::time_point timeout, shared_ptr<db::large_data_guardrail_base> guardrails) {
     if (_virtual_writer) [[unlikely]] {
-        return (*_virtual_writer)(m);
+        return without_violations((*_virtual_writer)(m));
     }
 
     const auto& s = *m_schema;
@@ -5670,11 +5697,13 @@ future<> table::apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_hand
     auto ss_holder = cg.sstable_add_gate().hold();
 
     if (_logstor) [[unlikely]] {
-        return _logstor->write(m, *m_schema, logstor::write_target(&cg.as_logstor_group(), std::move(ss_holder), std::move(holder)), timeout);
+        return without_violations(_logstor->write(m, *m_schema, logstor::write_target(&cg.as_logstor_group(), std::move(ss_holder), std::move(holder)), timeout));
     }
 
-    return run_write_when_memory_available(s, dirty_memory_region_group(), [this, &m, m_schema = std::move(m_schema), h = std::move(h), &cg, holder = std::move(holder), ss_holder = std::move(ss_holder), guardrails = std::move(guardrails), violations_out]() mutable {
-        return do_apply(cg, std::move(h), m, m_schema, *guardrails, _large_data_guardrail->get_memtable_cache_tracker(*m_schema, m.key()), std::move(violations_out));
+    return run_write_when_memory_available(s, dirty_memory_region_group(), [this, &m, m_schema = std::move(m_schema), h = std::move(h), &cg, holder = std::move(holder), ss_holder = std::move(ss_holder), guardrails = std::move(guardrails)]() mutable {
+        auto violations = db::large_data_violation_type::none;
+        do_apply(cg, std::move(h), m, m_schema, *guardrails, _large_data_guardrail->get_memtable_cache_tracker(*m_schema, m.key()), &violations);
+        return violations;
     }, timeout);
 }
 
@@ -5719,80 +5748,231 @@ table::query(schema_ptr query_schema,
         reader_permit permit,
         const query::read_command& cmd,
         query::result_options opts,
-        const dht::partition_range_vector& partition_ranges,
+        std::span<const dht::partition_range> partition_ranges,
         tracing::trace_state_ptr trace_state,
         query::result_memory_limiter& memory_limiter,
         db::timeout_clock::time_point timeout,
+        std::optional<query_frame>& frame,
         std::optional<querier>* saved_querier) {
-    if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
-        co_return make_lw_shared<query::result>();
+    // Each step runs inline while the future it waits for is ready. The first
+    // step that has to wait goes on in a continuation, which resumes the
+    // remaining steps. The state lives in frame, so the continuations capture
+    // only references.
+    try {
+        if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
+            return make_ready_future<lw_shared_ptr<query::result>>(make_lw_shared<query::result>());
+        }
+        frame.emplace(std::move(query_schema), std::move(permit), std::move(trace_state), saved_querier, _async_gate.hold());
+    } catch (...) {
+        return current_exception_as_future<lw_shared_ptr<query::result>>();
     }
+    try {
+        _stats.reads.set_latency(frame->lc);
 
-    const auto table_async_gate_holder = _async_gate.hold();
-    utils::latency_counter lc;
-    _stats.reads.set_latency(lc);
-
-    auto finally = defer([&] () noexcept {
-        _stats.reads.mark(lc);
-    });
-
-    const auto short_read_allowed = query::short_read(cmd.slice.options.contains<query::partition_slice::option::allow_short_read>());
-    auto accounter = co_await (opts.request == query::result_request::only_digest
-             ? memory_limiter.new_digest_read(permit.max_result_size(), short_read_allowed)
-             : memory_limiter.new_data_read(permit.max_result_size(), short_read_allowed));
-
-    query_state qs(query_schema, cmd, opts, partition_ranges, std::move(accounter));
-
-    std::optional<querier> querier_opt;
-    if (saved_querier) {
-        querier_opt = std::move(*saved_querier);
+        const auto short_read_allowed = query::short_read(cmd.slice.options.contains<query::partition_slice::option::allow_short_read>());
+        auto accounter = opts.request == query::result_request::only_digest
+                ? memory_limiter.new_digest_read(frame->permit.max_result_size(), short_read_allowed)
+                : memory_limiter.new_data_read(frame->permit.max_result_size(), short_read_allowed);
+        if (!accounter.available()) {
+            return std::move(accounter).then_wrapped([this, &frame, &cmd, opts, partition_ranges] (future<query::result_memory_accounter> f) noexcept {
+                if (f.failed()) {
+                    return query_failed(frame, f.get_exception());
+                }
+                return query_start(frame, f.get(), cmd, opts, partition_ranges);
+            });
+        }
+        if (accounter.failed()) {
+            return query_failed(frame, accounter.get_exception());
+        }
+        return query_start(frame, accounter.get(), cmd, opts, partition_ranges);
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
     }
+}
 
-    co_await utils::get_local_injector().inject("replica_query_wait", [&] (auto& handler) -> future<> {
-        auto table_name = handler.template get<std::string_view>("table");
-        if (table_name && *table_name == _schema->cf_name()) {
-            tlogger.info("replica_query_wait: waiting");
-            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5));
+future<lw_shared_ptr<query::result>>
+table::query_start(std::optional<query_frame>& frame, query::result_memory_accounter accounter,
+        const query::read_command& cmd, query::result_options opts, std::span<const dht::partition_range> ranges) noexcept {
+    try {
+        auto& fr = *frame;
+        fr.qs.emplace(fr.schema, cmd, opts, ranges, std::move(accounter));
+        if (fr.saved_querier) {
+            fr.querier_opt = std::move(*fr.saved_querier);
         }
-    });
 
-    while (!qs.done()) {
-        auto&& range = *qs.current_partition_range++;
-
-        if (!querier_opt) {
-            co_await wait_for_tablet_truncate(range);
-            querier_base::querier_config conf(_config.tombstone_warn_threshold);
-            querier_opt = querier(as_mutation_source(), query_schema, permit, range, qs.cmd.slice, trace_state,
-                    get_tombstone_gc_state().with_commitlog_check_disabled(), conf);
+        auto f = utils::get_local_injector().inject("replica_query_wait", [&] (auto& handler) -> future<> {
+            auto table_name = handler.template get<std::string_view>("table");
+            if (table_name && *table_name == _schema->cf_name()) {
+                tlogger.info("replica_query_wait: waiting");
+                co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5));
+            }
+        });
+        if (!f.available()) {
+            return std::move(f).then_wrapped([this, &frame] (future<> f) noexcept {
+                if (f.failed()) {
+                    return query_failed(frame, f.get_exception());
+                }
+                return query_pages(frame, nullptr);
+            });
         }
-        auto& q = *querier_opt;
-
-        future<> fut = co_await coroutine::as_future(q.consume_page(query_result_builder(*query_schema, qs.builder), qs.remaining_rows(), qs.remaining_partitions(), qs.cmd.timestamp, trace_state));
-
-        if (fut.failed() || !qs.done()) {
-            co_await q.close();
-            querier_opt = {};
+        if (f.failed()) {
+            return query_failed(frame, f.get_exception());
         }
-        if (fut.failed()) {
-            co_return coroutine::exception(fut.get_exception());
-        }
+        return query_pages(frame, nullptr);
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
     }
+}
 
-    std::optional<full_position> last_pos;
-    if (querier_opt) {
-        if (querier_opt->current_position()) {
-            last_pos.emplace(*querier_opt->current_position());
-        }
-        if (!saved_querier || (!querier_opt->are_limits_reached() && !qs.builder.is_short_read())) {
-            co_await querier_opt->close();
-            querier_opt = {};
-        }
-    }
-    if (saved_querier) {
-        *saved_querier = std::move(querier_opt);
-    }
+// Consumes pages until the query is done. A non-null new_querier_range is the
+// range whose tablet truncate the previous step waited for; the querier for it
+// is still to be created.
+future<lw_shared_ptr<query::result>>
+table::query_pages(std::optional<query_frame>& frame, const dht::partition_range* new_querier_range) noexcept {
+    try {
+        auto& fr = *frame;
+        auto& qs = *fr.qs;
+        while (new_querier_range || !qs.done()) {
+            if (!new_querier_range) {
+                auto&& range = *qs.current_partition_range++;
+                if (!fr.querier_opt) {
+                    auto f = wait_for_tablet_truncate(range);
+                    if (!f.available()) {
+                        return std::move(f).then_wrapped([this, &frame, &range] (future<> f) noexcept {
+                            if (f.failed()) {
+                                return query_failed(frame, f.get_exception());
+                            }
+                            return query_pages(frame, &range);
+                        });
+                    }
+                    if (f.failed()) {
+                        return query_failed(frame, f.get_exception());
+                    }
+                    new_querier_range = &range;
+                }
+            }
+            if (new_querier_range) {
+                querier_base::querier_config conf(_config.tombstone_warn_threshold);
+                // database::query() caches the querier only for paged queries.
+                // Otherwise the querier dies before cmd and the ranges, so it
+                // can refer to them.
+                fr.querier_opt.emplace(as_mutation_source(), fr.schema, fr.permit, *new_querier_range, qs.cmd.slice, fr.trace_state,
+                        get_tombstone_gc_state().with_commitlog_check_disabled(), conf, querier_base::cacheable(bool(qs.cmd.query_uuid)));
+                new_querier_range = nullptr;
+            }
 
-    co_return make_lw_shared<query::result>(qs.builder.build(std::move(last_pos)));
+            auto fut = fr.querier_opt->consume_page(query_result_builder(*fr.schema, qs.builder), qs.remaining_rows(), qs.remaining_partitions(), qs.cmd.timestamp, fr.trace_state);
+            if (!fut.available()) {
+                return std::move(fut).then_wrapped([this, &frame] (future<> fut) noexcept {
+                    if (auto ret = query_page_consumed(frame, std::move(fut))) {
+                        return std::move(*ret);
+                    }
+                    return query_pages(frame, nullptr);
+                });
+            }
+            if (auto ret = query_page_consumed(frame, std::move(fut))) {
+                return std::move(*ret);
+            }
+            if (!qs.done() && need_preempt()) {
+                return seastar::yield().then_wrapped([this, &frame] (future<>) noexcept {
+                    return query_pages(frame, nullptr);
+                });
+            }
+        }
+        return query_finish(frame);
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
+    }
+}
+
+// Ends the page that fut consumed. Returns the future of the query when the
+// query ends or waits here, and nothing when it goes on with the next range.
+std::optional<future<lw_shared_ptr<query::result>>>
+table::query_page_consumed(std::optional<query_frame>& frame, future<> fut) noexcept {
+    auto& fr = *frame;
+    if (fut.failed() || !fr.qs->done()) {
+        auto f = fr.querier_opt->close();
+        if (!f.available()) {
+            return std::move(f).then_wrapped([this, &frame, fut = std::move(fut)] (future<> f) mutable noexcept {
+                if (f.failed()) {
+                    fut.ignore_ready_future();
+                    return query_failed(frame, f.get_exception());
+                }
+                frame->querier_opt = {};
+                if (fut.failed()) {
+                    return query_failed(frame, fut.get_exception());
+                }
+                return query_pages(frame, nullptr);
+            });
+        }
+        if (f.failed()) {
+            fut.ignore_ready_future();
+            return query_failed(frame, f.get_exception());
+        }
+        fr.querier_opt = {};
+    }
+    if (fut.failed()) {
+        return query_failed(frame, fut.get_exception());
+    }
+    return std::nullopt;
+}
+
+future<lw_shared_ptr<query::result>>
+table::query_finish(std::optional<query_frame>& frame) noexcept {
+    try {
+        auto& fr = *frame;
+        std::optional<full_position> last_pos;
+        if (fr.querier_opt) {
+            if (fr.querier_opt->current_position()) {
+                last_pos.emplace(*fr.querier_opt->current_position());
+            }
+            if (!fr.saved_querier || (!fr.querier_opt->are_limits_reached() && !fr.qs->builder.is_short_read())) {
+                auto f = fr.querier_opt->close();
+                if (!f.available()) {
+                    return std::move(f).then_wrapped([this, &frame, last_pos = std::move(last_pos)] (future<> f) mutable noexcept {
+                        if (f.failed()) {
+                            return query_failed(frame, f.get_exception());
+                        }
+                        frame->querier_opt = {};
+                        return query_build(frame, std::move(last_pos));
+                    });
+                }
+                if (f.failed()) {
+                    return query_failed(frame, f.get_exception());
+                }
+                fr.querier_opt = {};
+            }
+        }
+        return query_build(frame, std::move(last_pos));
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
+    }
+}
+
+future<lw_shared_ptr<query::result>>
+table::query_build(std::optional<query_frame>& frame, std::optional<full_position> last_pos) noexcept {
+    try {
+        auto& fr = *frame;
+        if (fr.saved_querier) {
+            *fr.saved_querier = std::move(fr.querier_opt);
+        }
+        auto res = fr.qs->builder.build_with([] (auto&&... args) {
+            return make_lw_shared<query::result>(std::forward<decltype(args)>(args)...);
+        }, std::move(last_pos));
+        _stats.reads.mark(fr.lc);
+        frame.reset();
+        return make_ready_future<lw_shared_ptr<query::result>>(std::move(res));
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
+    }
+}
+
+// Ends a failed query: accounts the read and destroys the query's state.
+future<lw_shared_ptr<query::result>>
+table::query_failed(std::optional<query_frame>& frame, std::exception_ptr ex) noexcept {
+    _stats.reads.mark(frame->lc);
+    frame.reset();
+    return make_exception_future<lw_shared_ptr<query::result>>(std::move(ex));
 }
 
 future<reconcilable_result>
@@ -5819,7 +5999,7 @@ table::mutation_query(schema_ptr query_schema,
         co_await wait_for_tablet_truncate(range);
         auto tombstone_gc_state = tombstone_gc_enabled ? get_tombstone_gc_state().with_commitlog_check_disabled() : tombstone_gc_state::no_gc();
         querier_base::querier_config conf(_config.tombstone_warn_threshold);
-        querier_opt = querier(as_mutation_source(), query_schema, permit, range, cmd.slice, trace_state, tombstone_gc_state, conf);
+        querier_opt.emplace(as_mutation_source(), query_schema, permit, range, cmd.slice, trace_state, tombstone_gc_state, conf);
     }
     auto& q = *querier_opt;
 
@@ -5846,15 +6026,7 @@ table::mutation_query(schema_ptr query_schema,
 
 mutation_source
 table::as_mutation_source() const {
-    return mutation_source([this] (schema_ptr s,
-                                   reader_permit permit,
-                                   const dht::partition_range& range,
-                                   const query::partition_slice& slice,
-                                   tracing::trace_state_ptr trace_state,
-                                   streamed_mutation::forwarding fwd,
-                                   mutation_reader::forwarding fwd_mr) {
-        return this->make_mutation_reader(std::move(s), std::move(permit), range, slice, std::move(trace_state), fwd, fwd_mr);
-    });
+    return _mutation_source;
 }
 
 void table::add_coordinator_read_latency(utils::estimated_histogram::duration latency) {

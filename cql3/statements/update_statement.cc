@@ -87,11 +87,13 @@ void open_row(const schema& s, statement_type type, bool has_column_operations,
 
 void apply_column_operations(const std::vector<std::unique_ptr<operation>>& ops,
         mutation& m, const clustering_key_prefix& prefix, const update_parameters& params) {
+    // The operations share the row, so that it is looked up once.
+    deletable_row* row = nullptr;
     for (auto&& update : ops) {
         if (update->should_skip_operation(params._options)) {
             continue;
         }
-        update->execute(m, prefix, params);
+        update->execute(m, prefix, row, params);
     }
 }
 

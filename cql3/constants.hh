@@ -43,8 +43,10 @@ public:
             return _requires_read;
         }
         virtual void execute(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params) override;
+        virtual void execute(mutation& m, const clustering_key_prefix& prefix, deletable_row*& row, const update_parameters& params) override;
 
         static void execute(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params, const column_definition& column, cql3::raw_value_view value);
+        static void execute(mutation& m, const clustering_key_prefix& prefix, deletable_row*& row, const update_parameters& params, const column_definition& column, cql3::raw_value_view value);
 
     };
 

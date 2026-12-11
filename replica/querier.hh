@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <seastar/util/bool_class.hh>
 #include <seastar/util/closeable.hh>
 
 #include "mutation/mutation_compactor.hh"
@@ -61,11 +62,19 @@ public:
             : tombstone_warn_threshold(warn) {}
     };
 
+    // A cacheable querier owns copies of its range and slice, so it can
+    // outlive the query that created it. A non-cacheable querier refers to
+    // the caller's range and slice, which must outlive it, and must not be
+    // inserted into the querier_cache.
+    using cacheable = bool_class<struct cacheable_tag>;
+
 protected:
     schema_ptr _schema;
     reader_permit _permit;
-    lw_shared_ptr<const dht::partition_range> _range;
-    std::unique_ptr<const query::partition_slice> _slice;
+    lw_shared_ptr<const dht::partition_range> _range_holder;
+    std::unique_ptr<const query::partition_slice> _slice_holder;
+    const dht::partition_range* _range;
+    const query::partition_slice* _slice;
     std::variant<mutation_reader, reader_concurrency_semaphore::inactive_read_handle> _reader;
     dht::partition_ranges_view _query_ranges;
     querier_config _qr_config;
@@ -75,19 +84,23 @@ public:
             std::unique_ptr<const query::partition_slice> slice, mutation_reader reader, dht::partition_ranges_view query_ranges)
         : _schema(reader.schema())
         , _permit(std::move(permit))
-        , _range(std::move(range))
-        , _slice(std::move(slice))
+        , _range_holder(std::move(range))
+        , _slice_holder(std::move(slice))
+        , _range(_range_holder.get())
+        , _slice(_slice_holder.get())
         , _reader(std::move(reader))
         , _query_ranges(query_ranges)
     { }
 
-    querier_base(schema_ptr schema, reader_permit permit, dht::partition_range range,
-            query::partition_slice slice, const mutation_source& ms, tracing::trace_state_ptr trace_ptr,
-            querier_config config)
+    querier_base(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
+            const query::partition_slice& slice, const mutation_source& ms, tracing::trace_state_ptr trace_ptr,
+            querier_config config, cacheable is_cacheable = cacheable::yes)
         : _schema(std::move(schema))
         , _permit(std::move(permit))
-        , _range(make_lw_shared<const dht::partition_range>(std::move(range)))
-        , _slice(std::make_unique<const query::partition_slice>(std::move(slice)))
+        , _range_holder(is_cacheable ? make_lw_shared<const dht::partition_range>(range) : lw_shared_ptr<const dht::partition_range>())
+        , _slice_holder(is_cacheable ? std::make_unique<const query::partition_slice>(slice) : std::unique_ptr<const query::partition_slice>())
+        , _range(is_cacheable ? _range_holder.get() : &range)
+        , _slice(is_cacheable ? _slice_holder.get() : &slice)
         , _reader(ms.make_mutation_reader(_schema, _permit, *_range, *_slice, std::move(trace_ptr), streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
         , _query_ranges(*_range)
         , _qr_config(std::move(config))
@@ -108,6 +121,10 @@ public:
 
     bool is_reversed() const {
         return _slice->is_reversed();
+    }
+
+    bool is_cacheable() const {
+        return bool(_slice_holder);
     }
 
     virtual std::optional<full_position_view> current_position() const = 0;
@@ -157,12 +174,13 @@ public:
     querier(const mutation_source& ms,
             schema_ptr schema,
             reader_permit permit,
-            dht::partition_range range,
-            query::partition_slice slice,
+            const dht::partition_range& range,
+            const query::partition_slice& slice,
             tracing::trace_state_ptr trace_ptr,
             const tombstone_gc_state& gc_state,
-            querier_config config = {})
-        : querier_base(schema, permit, std::move(range), std::move(slice), ms, std::move(trace_ptr), std::move(config))
+            querier_config config = {},
+            cacheable is_cacheable = cacheable::yes)
+        : querier_base(schema, permit, range, slice, ms, std::move(trace_ptr), std::move(config), is_cacheable)
         , _compaction_state(make_lw_shared<compact_for_query_state>(*schema, gc_clock::time_point{}, *_slice, 0, 0, gc_state)) {
     }
 
@@ -257,11 +275,11 @@ public:
     }
 
     lw_shared_ptr<const dht::partition_range> reader_range() && {
-        return std::move(_range);
+        return std::move(_range_holder);
     }
 
     std::unique_ptr<const query::partition_slice> reader_slice() && {
-        return std::move(_slice);
+        return std::move(_slice_holder);
     }
 
     mutation_reader reader() && {

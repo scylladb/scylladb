@@ -57,9 +57,14 @@ void set_value(atomic_cell_value_mutable_view b, unsigned value_offset, const Bu
 
 template <typename T, FragmentedView Input>
 requires std::is_trivial_v<T>
-T get_field(Input in, unsigned offset = 0) {
-    in.remove_prefix(offset);
-    return read_simple<T>(in);
+T get_field(const Input& in, unsigned offset = 0) {
+    auto frag = in.current_fragment();
+    if (frag.size() >= offset + sizeof(T)) [[likely]] {
+        return net::ntoh(read_unaligned<T>(frag.data() + offset));
+    }
+    auto v = in;
+    v.remove_prefix(offset);
+    return read_simple<T>(v);
 }
 
 /*
@@ -86,20 +91,20 @@ private:
     static constexpr unsigned ttl_size = 4;
     friend class counter_cell_builder;
 private:
-    static bool is_counter_update(atomic_cell_value_view cell) {
+    static bool is_counter_update(const atomic_cell_value_view& cell) {
         return cell.front() & COUNTER_UPDATE_FLAG;
     }
-    static bool is_live(atomic_cell_value_view cell) {
+    static bool is_live(const atomic_cell_value_view& cell) {
         return cell.front() & LIVE_FLAG;
     }
-    static bool is_live_and_has_ttl(atomic_cell_value_view cell) {
+    static bool is_live_and_has_ttl(const atomic_cell_value_view& cell) {
         return cell.front() & EXPIRY_FLAG;
     }
-    static bool is_dead(atomic_cell_value_view cell) {
+    static bool is_dead(const atomic_cell_value_view& cell) {
         return !is_live(cell);
     }
     // Can be called on live and dead cells
-    static api::timestamp_type timestamp(atomic_cell_value_view cell) {
+    static api::timestamp_type timestamp(const atomic_cell_value_view& cell) {
         return get_field<api::timestamp_type>(cell, timestamp_offset);
     }
     static void set_timestamp(atomic_cell_value_mutable_view& cell, api::timestamp_type ts) {
@@ -122,22 +127,22 @@ public:
         return do_get_value(cell);
     }
     // Can be called on live counter update cells only
-    static int64_t counter_update_value(atomic_cell_value_view cell) {
+    static int64_t counter_update_value(const atomic_cell_value_view& cell) {
         return get_field<int64_t>(cell, flags_size + timestamp_size);
     }
     // Can be called only when is_dead() is true.
-    static gc_clock::time_point deletion_time(atomic_cell_value_view cell) {
+    static gc_clock::time_point deletion_time(const atomic_cell_value_view& cell) {
         SCYLLA_ASSERT(is_dead(cell));
         return gc_clock::time_point(gc_clock::duration(get_field<int64_t>(cell, deletion_time_offset)));
     }
     // Can be called only when is_live_and_has_ttl() is true.
-    static gc_clock::time_point expiry(atomic_cell_value_view cell) {
+    static gc_clock::time_point expiry(const atomic_cell_value_view& cell) {
         SCYLLA_ASSERT(is_live_and_has_ttl(cell));
         auto expiry = get_field<int64_t>(cell, expiry_offset);
         return gc_clock::time_point(gc_clock::duration(expiry));
     }
     // Can be called only when is_live_and_has_ttl() is true.
-    static gc_clock::duration ttl(atomic_cell_value_view cell) {
+    static gc_clock::duration ttl(const atomic_cell_value_view& cell) {
         SCYLLA_ASSERT(is_live_and_has_ttl(cell));
         return gc_clock::duration(get_field<int32_t>(cell, ttl_offset));
     }
@@ -160,18 +165,25 @@ public:
         write_dead(b, timestamp, deletion_time);
         return b;
     }
+    // Writes a live cell to out, a writer which managed_bytes::build() passes
+    // to its callback.
+    template <typename Out, FragmentRange Buffer>
+    static void write_live_to(Out& out, api::timestamp_type timestamp, const Buffer& value) {
+        write<int8_t>(out, LIVE_FLAG);
+        write<api::timestamp_type>(out, timestamp);
+        for (auto frag : value) {
+            write_fragmented(out, single_fragmented_view(frag));
+        }
+    }
     template <FragmentRange Buffer>
     static void write_live(atomic_cell_value_mutable_view b, api::timestamp_type timestamp, const Buffer& value) {
-        auto value_offset = flags_size + timestamp_size;
-        b[0] = LIVE_FLAG;
-        set_field(b, timestamp_offset, timestamp);
-        set_value(b, value_offset, value);
+        write_live_to(b, timestamp, value);
     }
     template <FragmentRange Buffer>
     static managed_bytes make_live(api::timestamp_type timestamp, const Buffer& value) {
-        managed_bytes b(managed_bytes::initialized_later(), live_serialized_size(value.size_bytes()));
-        write_live(b, timestamp, value);
-        return b;
+        return managed_bytes::build(live_serialized_size(value.size_bytes()), [&] (auto& out) {
+            write_live_to(out, timestamp, value);
+        });
     }
     static managed_bytes make_live_counter_update(api::timestamp_type timestamp, int64_t value) {
         auto value_offset = flags_size + timestamp_size;
@@ -358,7 +370,7 @@ public:
     static atomic_cell make_dead(api::timestamp_type timestamp, gc_clock::time_point deletion_time);
     static atomic_cell make_live(const abstract_type& type, api::timestamp_type timestamp, bytes_view value,
                                  collection_member = collection_member::no);
-    static atomic_cell make_live(const abstract_type& type, api::timestamp_type timestamp, managed_bytes_view value,
+    static atomic_cell make_live(const abstract_type& type, api::timestamp_type timestamp, const managed_bytes_view& value,
                                  collection_member = collection_member::no);
     static atomic_cell make_live(const abstract_type& type, api::timestamp_type timestamp, ser::buffer_view<bytes_ostream::fragment_iterator> value,
                                  collection_member = collection_member::no);
@@ -371,7 +383,7 @@ public:
     static atomic_cell make_live_counter_update(api::timestamp_type timestamp, int64_t value);
     static atomic_cell make_live(const abstract_type&, api::timestamp_type timestamp, bytes_view value,
         gc_clock::time_point expiry, gc_clock::duration ttl, collection_member = collection_member::no);
-    static atomic_cell make_live(const abstract_type&, api::timestamp_type timestamp, managed_bytes_view value,
+    static atomic_cell make_live(const abstract_type&, api::timestamp_type timestamp, const managed_bytes_view& value,
         gc_clock::time_point expiry, gc_clock::duration ttl, collection_member = collection_member::no);
     static atomic_cell make_live(const abstract_type&, api::timestamp_type timestamp, ser::buffer_view<bytes_ostream::fragment_iterator> value,
         gc_clock::time_point expiry, gc_clock::duration ttl, collection_member = collection_member::no);
@@ -417,7 +429,7 @@ struct fmt::formatter<atomic_cell::printer> {
 
 class column_definition;
 
-std::strong_ordering compare_atomic_cell_for_merge(atomic_cell_view left, atomic_cell_view right);
+std::strong_ordering compare_atomic_cell_for_merge(const atomic_cell_view& left, const atomic_cell_view& right);
 void merge_column(const abstract_type& def,
         atomic_cell_or_collection& old,
         const atomic_cell_or_collection& neww);

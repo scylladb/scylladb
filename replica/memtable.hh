@@ -56,6 +56,12 @@ public:
         , _pe(*s, std::move(p))
     { }
 
+    // Constructs an entry holding an empty partition.
+    memtable_entry(const schema& s, const dht::decorated_key& key)
+        : _key(key)
+        , _pe(s)
+    { }
+
     memtable_entry(memtable_entry&& o) noexcept;
     // Frees elements of the entry in batches.
     // Returns stop_iteration::yes iff there are no more elements to free.
@@ -183,7 +189,7 @@ private:
 
     public:
         memtable_encoding_stats_collector() noexcept;
-        void update(atomic_cell_view cell) noexcept;
+        void update(const atomic_cell_view& cell) noexcept;
 
         void update(tombstone tomb) noexcept;
 

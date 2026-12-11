@@ -58,6 +58,7 @@
 #include "reader_concurrency_semaphore_group.hh"
 #include "db/timeout_clock.hh"
 #include "replica/querier.hh"
+#include "replica/query_state.hh"
 #include "cache_temperature.hh"
 #include <unordered_set>
 #include "utils/error_injection.hh"
@@ -557,6 +558,8 @@ private:
     // TODO: find a better name for this semaphore.
     seastar::named_semaphore _sstable_set_mutation_sem = {1, named_semaphore_exception_factory{"sstable set mutation"}};
     mutable row_cache _cache; // Cache covers only sstables.
+    // Returned by as_mutation_source(); reads through make_mutation_reader().
+    mutation_source _mutation_source;
     sstables::sstable_generation_generator _sstable_generation_generator;
 
     db::replay_position _highest_rp;
@@ -787,7 +790,7 @@ private:
     // Select a compaction group from a given token.
     compaction_group& compaction_group_for_token(dht::token token) const;
     // Select a compaction group from a given key.
-    compaction_group& compaction_group_for_key(partition_key_view key, const schema_ptr& s) const;
+    compaction_group& compaction_group_for_key(const partition_key_view& key, const schema_ptr& s) const;
     // Select a compaction group from a given sstable based on its token range.
     compaction_group& compaction_group_for_sstable(const sstables::shared_sstable& sst) const;
     // Select a compaction group from a given logstor segment based on its token range.
@@ -904,7 +907,8 @@ private:
     }
 
     // reserve_fn will be called before any element is added to readers
-    void add_memtables_to_reader_list(std::vector<mutation_reader>& readers,
+    template <typename Readers>
+    void add_memtables_to_reader_list(Readers& readers,
              const schema_ptr& s,
              const reader_permit& permit,
              const dht::partition_range& range,
@@ -1167,25 +1171,60 @@ public:
         do_apply(compaction_group_for_token(m.token()), std::move(h), m, _large_data_guardrail->get_memtable_cache_tracker(*m.schema(), m.key()));
     }
 
-    future<> apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
-                   db::timeout_clock::time_point tmo, shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* violations_out = nullptr);
+    // Resolves to the large data violations the guardrails found in the mutation.
+    future<db::large_data_violation_type> apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+                   db::timeout_clock::time_point tmo, shared_ptr<db::large_data_guardrail_base> guardrails);
     future<> apply(const mutation& m, db::rp_handle&& h, db::timeout_clock::time_point tmo);
+
+    // State of a query() call. It must stay at one address until query()
+    // completes: the page consumer refers to qs.builder and to the querier.
+    struct query_frame {
+        schema_ptr schema;
+        reader_permit permit;
+        tracing::trace_state_ptr trace_state;
+        std::optional<querier>* saved_querier;
+        seastar::gate::holder gate_holder;
+        utils::latency_counter lc;
+        std::optional<query_state> qs;
+        std::optional<querier> querier_opt;
+
+        query_frame(schema_ptr schema, reader_permit permit, tracing::trace_state_ptr trace_state,
+                std::optional<querier>* saved_querier, seastar::gate::holder gate_holder) noexcept
+            : schema(std::move(schema))
+            , permit(std::move(permit))
+            , trace_state(std::move(trace_state))
+            , saved_querier(saved_querier)
+            , gate_holder(std::move(gate_holder))
+        { }
+    };
 
     // Returns at most "cmd.limit" rows
     // The saved_querier parameter is an input-output parameter which contains
     // the saved querier from the previous page (if there was one) and after
     // completion it contains the to-be saved querier for the next page (if
     // there is one). Pass nullptr when queriers are not saved.
+    // The query keeps its state in frame, which the caller must keep alive
+    // until the returned future resolves. The query disengages it on completion.
     future<lw_shared_ptr<query::result>>
     query(schema_ptr,
         reader_permit permit,
         const query::read_command& cmd,
         query::result_options opts,
-        const dht::partition_range_vector& ranges,
+        std::span<const dht::partition_range> ranges,
         tracing::trace_state_ptr trace_state,
         query::result_memory_limiter& memory_limiter,
         db::timeout_clock::time_point timeout,
+        std::optional<query_frame>& frame,
         std::optional<querier>* saved_querier = { });
+private:
+    future<lw_shared_ptr<query::result>> query_start(std::optional<query_frame>& frame, query::result_memory_accounter accounter,
+        const query::read_command& cmd, query::result_options opts, std::span<const dht::partition_range> ranges) noexcept;
+    future<lw_shared_ptr<query::result>> query_pages(std::optional<query_frame>& frame, const dht::partition_range* new_querier_range) noexcept;
+    std::optional<future<lw_shared_ptr<query::result>>> query_page_consumed(std::optional<query_frame>& frame, future<> fut) noexcept;
+    future<lw_shared_ptr<query::result>> query_finish(std::optional<query_frame>& frame) noexcept;
+    future<lw_shared_ptr<query::result>> query_build(std::optional<query_frame>& frame, std::optional<full_position> last_pos) noexcept;
+    future<lw_shared_ptr<query::result>> query_failed(std::optional<query_frame>& frame, std::exception_ptr ex) noexcept;
+public:
 
     // Performs a query on given data source returning data in reconcilable form.
     //
@@ -1955,9 +1994,15 @@ public:
     future<> init_logstor();
     future<> recover_logstor();
     const gms::feature_service& features() const { return _feat; }
-    future<> apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&&,
+    // Resolves to the large data violations the guardrails found in the mutation.
+    future<db::large_data_violation_type> apply_in_memory(const frozen_mutation& m, column_family& cf, schema_ptr m_schema, db::rp_handle&&,
                                db::timeout_clock::time_point timeout,
-                                shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* large_data_violation_out = nullptr);
+                                shared_ptr<db::large_data_guardrail_base> guardrails);
+    future<db::large_data_violation_type> apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+                               db::timeout_clock::time_point timeout,
+                                shared_ptr<db::large_data_guardrail_base> guardrails) {
+        return apply_in_memory(m, find_column_family(m.column_family_id()), std::move(m_schema), std::move(h), timeout, std::move(guardrails));
+    }
     future<> apply_in_memory(const mutation& m, column_family& cf, db::rp_handle&&, db::timeout_clock::time_point timeout);
 
     drain_progress get_drain_progress() const noexcept {
@@ -1991,6 +2036,12 @@ private:
     auto sum_read_concurrency_sem_stat(std::invocable<reader_concurrency_semaphore::stats&> auto stats_member);
 
     future<db::large_data_violation_type> do_apply(schema_ptr, const frozen_mutation&, tracing::trace_state_ptr tr_state, db::timeout_clock::time_point timeout, db::commitlog_force_sync sync, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails);
+    future<db::large_data_violation_type> do_apply_slow(future<> injected, schema_ptr, const frozen_mutation&, tracing::trace_state_ptr tr_state, db::timeout_clock::time_point timeout, db::commitlog_force_sync sync, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails);
+    future<db::large_data_violation_type> do_apply_wait_for_commitlog(future<db::rp_handle> f_h, schema_ptr, const frozen_mutation&, db::timeout_clock::time_point timeout,
+            shared_ptr<db::large_data_guardrail_base> guardrails, utils::phased_barrier::operation op);
+    future<db::large_data_violation_type> do_apply_wait_for_memtable(future<db::large_data_violation_type> f, utils::phased_barrier::operation op);
+    std::exception_ptr commitlog_add_failed(const schema_ptr& s, const frozen_mutation& m, std::exception_ptr ex);
+    std::exception_ptr apply_in_memory_failed(std::exception_ptr ex);
     // Takes no table write phaser, unlike do_apply(): its callers write only
     // system tables, which drain() does not close.
     future<> do_apply_many(const utils::chunked_vector<frozen_mutation>&, db::timeout_clock::time_point timeout);
@@ -2149,6 +2200,14 @@ public:
     const column_family& find_column_family(const table_id&) const;
     column_family& find_column_family(const schema_ptr&);
     const column_family& find_column_family(const schema_ptr&) const;
+    // Returns the table s's registry entry points to, or looks the table up by
+    // id when there is none. s must belong to this shard. Unlike the lookup by
+    // id, it finds a dropped table until the table object is destroyed.
+    // Throws no_such_column_family when there is no table.
+    column_family& find_column_family_of(const schema& s) {
+        auto* t = s.maybe_table();
+        return t ? *t : find_column_family(s.id());
+    }
     bool column_family_exists(const table_id& uuid) const;
     schema_ptr find_schema(const sstring& ks_name, const sstring& cf_name) const;
     schema_ptr find_schema(const table_id&) const;
@@ -2182,8 +2241,9 @@ public:
             db::per_partition_rate_limit::account_and_enforce account_and_enforce_info,
             db::operation_type op_type);
 
+    // ranges must outlive the returned future.
     future<std::tuple<lw_shared_ptr<query::result>, cache_temperature>> query(schema_ptr query_schema, const query::read_command& cmd, query::result_options opts,
-                                                                  const dht::partition_range_vector& ranges, tracing::trace_state_ptr trace_state,
+                                                                  std::span<const dht::partition_range> ranges, tracing::trace_state_ptr trace_state,
                                                                   db::timeout_clock::time_point timeout, db::per_partition_rate_limit::info rate_limit_info = std::monostate{});
     future<std::tuple<reconcilable_result, cache_temperature>> query_mutations(schema_ptr query_schema, const query::read_command& cmd, const dht::partition_range& range,
                                                 tracing::trace_state_ptr trace_state, db::timeout_clock::time_point timeout, bool tombstone_gc_enabled = true);

@@ -382,7 +382,7 @@ future<> db::commitlog_replayer::impl::process(
                             return db.apply_in_memory(m, cf, db::rp_handle(), db::no_timeout);
                         });
                     } else {
-                        return db.apply_in_memory(fm, cf.schema(), db::rp_handle(), db::no_timeout, db::noop_large_data_guardrail::instance());
+                        return db.apply_in_memory(fm, cf.schema(), db::rp_handle(), db::no_timeout, db::noop_large_data_guardrail::instance()).discard_result();
                     }
                 }).then_wrapped([s] (future<> f) {
                     try {

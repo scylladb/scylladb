@@ -6,10 +6,5 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-class clustering_key_prefix {
-    std::vector<bytes> explode();
-};
+#include "keys/compound_key_serializer.hh"
 
-class partition_key {
-    std::vector<bytes> explode();
-};

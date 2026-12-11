@@ -587,6 +587,8 @@ public:
     struct evictable_tag {};
     // Constructs a non-evictable entry holding empty partition
     partition_entry() = default;
+    // Constructs a non-evictable entry with one version, holding an empty partition
+    explicit partition_entry(const schema&);
     // Constructs a non-evictable entry
     partition_entry(const schema&, mutation_partition_v2);
     partition_entry(const schema&, mutation_partition);

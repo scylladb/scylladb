@@ -242,6 +242,8 @@ public:
                 _dk,
                 _read_context.is_reversed(),
                 fmt::ptr(&*_snp));
+        // Fit partition_start, a row and partition_end in one allocation.
+        reserve_additional(3);
         push_mutation_fragment(*_schema, _permit, partition_start(_dk, _snp->partition_tombstone()));
     }
     cache_mutation_reader(schema_ptr s,
@@ -277,6 +279,9 @@ public:
     virtual future<> close() noexcept override {
         auto close_read_context = _read_context_holder ?  _read_context_holder->close() : make_ready_future<>();
         auto close_underlying = _underlying_holder ? _underlying_holder->close() : make_ready_future<>();
+        if (close_read_context.available() && !close_read_context.failed() && close_underlying.available() && !close_underlying.failed()) {
+            return make_ready_future<>();
+        }
         return when_all_succeed(std::move(close_read_context), std::move(close_underlying)).discard_result();
     }
 };

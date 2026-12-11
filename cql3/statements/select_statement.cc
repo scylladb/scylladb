@@ -315,26 +315,30 @@ const sstring& select_statement::column_family() const {
 query::partition_slice
 select_statement::make_partition_slice(const query_options& options) const
 {
-    query::column_id_vector static_columns;
-    query::column_id_vector regular_columns;
-
-    if (_selection->contains_static_columns()) {
-        static_columns.reserve(_selection->get_column_count());
-    }
-
-    regular_columns.reserve(_selection->get_column_count());
-
-    for (auto&& col : _selection->get_columns()) {
-        if (col->is_static()) {
-            static_columns.push_back(col->id);
-        } else if (col->is_regular()) {
-            regular_columns.push_back(col->id);
+    // Fills the column vectors of the constructed slice. Moving a column_id_vector
+    // copies its inline storage with wide loads, which store forwarding can't serve
+    // right after the narrow push_back() stores.
+    auto add_columns = [this] (query::partition_slice& slice, bool with_regular) {
+        if (_selection->contains_static_columns()) {
+            slice.static_columns.reserve(_selection->get_column_count());
         }
-    }
+        if (with_regular) {
+            slice.regular_columns.reserve(_selection->get_column_count());
+        }
+        for (auto&& col : _selection->get_columns()) {
+            if (col->is_static()) {
+                slice.static_columns.push_back(col->id);
+            } else if (with_regular && col->is_regular()) {
+                slice.regular_columns.push_back(col->id);
+            }
+        }
+    };
 
     if (_parameters->is_distinct()) {
-        return query::partition_slice({ query::clustering_range::make_open_ended_both_sides() },
-            std::move(static_columns), {}, _opts, nullptr);
+        auto slice = query::partition_slice({ query::clustering_range::make_open_ended_both_sides() },
+            {}, {}, _opts, nullptr);
+        add_columns(slice, false);
+        return slice;
     }
 
     auto bounds =_restrictions->get_clustering_bounds(options);
@@ -355,8 +359,9 @@ select_statement::make_partition_slice(const query_options& options) const
 
     const uint64_t per_partition_limit = get_inner_loop_limit(get_limit(options, _per_partition_limit, true),
         _selection->is_aggregate());
-    return query::partition_slice(std::move(bounds),
-        std::move(static_columns), std::move(regular_columns), _opts, nullptr, per_partition_limit);
+    auto slice = query::partition_slice(std::move(bounds), {}, {}, _opts, nullptr, per_partition_limit);
+    add_columns(slice, true);
+    return slice;
 }
 
 uint64_t select_statement::get_limit(const query_options& options, const std::optional<expr::expression>& limit, bool is_per_partition_limit) const
@@ -430,7 +435,7 @@ select_statement::do_execute(query_processor& qp,
                           service::query_state& state,
                           const query_options& options) const
 {
-    if (!qp.db().try_find_table(_schema->id())) {
+    if (!_schema->maybe_table() && !qp.db().try_find_table(_schema->id())) {
         return make_exception_future<shared_ptr<cql_transport::messages::result_message>>(
                 exceptions::table_not_defined_exception(keyspace(), column_family()));
     }
@@ -1022,9 +1027,14 @@ select_statement::execute_without_checking_exception_message_non_aggregate_unpag
         }));
     } else {
         return qp.proxy().query_result(_query_schema, cmd, std::move(partition_ranges), options.get_consistency(), {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state(), {}, options.get_specific_options().node_local_only}, std::move(cas_shard))
-            .then(wrap_result_to_error_message([this, &options, now, cmd] (service::storage_proxy::coordinator_query_result qr) {
-                return this->process_results(std::move(qr.query_result), cmd, options, now);
-            }));
+            .then([this, &options, now, cmd] (coordinator_result<service::storage_proxy::coordinator_query_result> qr) {
+                // Wrapping this lambda with wrap_result_to_error_message() would move it right
+                // after it is built, with loads which store forwarding can't serve.
+                if (!qr) {
+                    return make_ready_future<shared_ptr<cql_transport::messages::result_message>>(failed_result_to_result_message(std::move(qr)));
+                }
+                return this->process_results(std::move(qr).value().query_result, cmd, options, now);
+            });
     }
 }
 

@@ -36,6 +36,10 @@ public:
     explicit operator bool() const {
         return !_data.empty();
     }
+    // Prefetches the external storage of the cell, if any.
+    void prefetch() const noexcept {
+        _data.prefetch();
+    }
     static constexpr bool can_use_mutable_view() {
         return true;
     }

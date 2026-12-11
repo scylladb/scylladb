@@ -136,19 +136,23 @@ public:
     tracing::trace_state_ptr trace_state = nullptr;
     replicas_per_token_range preferred_replicas;
     node_local_only node_local_only;
+    // When false, singular queries leave coordinator_query_result::last_replicas empty.
+    bool need_last_replicas;
 
     storage_proxy_coordinator_query_options(storage_proxy_clock_type::time_point timeout,
             service_permit permit_,
             client_state& client_state_,
             tracing::trace_state_ptr trace_state = nullptr,
             replicas_per_token_range preferred_replicas = { },
-            service::node_local_only node_local_only_ = service::node_local_only::no)
+            service::node_local_only node_local_only_ = service::node_local_only::no,
+            bool need_last_replicas_ = false)
         : _timeout(timeout)
         , permit(std::move(permit_))
         , cstate(client_state_)
         , trace_state(std::move(trace_state))
         , preferred_replicas(std::move(preferred_replicas))
-        , node_local_only(node_local_only_) {
+        , node_local_only(node_local_only_)
+        , need_last_replicas(need_last_replicas_) {
     }
 
     storage_proxy_clock_type::time_point timeout(storage_proxy& sp) const {
@@ -360,17 +364,27 @@ private:
     std::map<locator::token_metadata::version_t, lw_shared_ptr<gate>> _pending_fenceable_writes;
     shared_future<> _stale_pending_writes{make_ready_future<>()};
 private:
-    future<result<coordinator_query_result>> query_singular(lw_shared_ptr<query::read_command> cmd,
+    using singular_read_executors = utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1>;
+    future<result<coordinator_query_result>> query_singular(schema_ptr schema,
+            lw_shared_ptr<query::read_command> cmd,
             dht::partition_range_vector&& partition_ranges,
             db::consistency_level cl,
             coordinator_query_options optional_params);
+    // Appends to exec a read executor for each range in partition_ranges, which must all be singular.
+    // schema is the schema of cmd.
+    result<> make_singular_read_executors(singular_read_executors& exec,
+            const schema_ptr& schema,
+            const lw_shared_ptr<query::read_command>& cmd,
+            dht::partition_range_vector& partition_ranges,
+            db::consistency_level cl,
+            const coordinator_query_options& query_options);
     response_id_type register_response_handler(shared_ptr<abstract_write_response_handler>&& h);
     void remove_response_handler(response_id_type id);
     void remove_response_handler_entry(response_handlers_map::iterator entry);
     void got_response(response_id_type id, locator::host_id from, std::optional<db::view::update_backlog> backlog, db::large_data_violation_type violations = {});
     void got_failure_response(response_id_type id, locator::host_id from, size_t count, std::optional<db::view::update_backlog> backlog, error err,
             exceptions::request_failure_reason reason, std::optional<sstring> msg);
-    future<result<>> response_wait(response_id_type id, clock_type::time_point timeout);
+    future<result<>> response_wait(abstract_write_response_handler& handler, clock_type::time_point timeout);
     ::shared_ptr<abstract_write_response_handler>& get_write_response_handler(storage_proxy::response_id_type id);
 
     // The `make_write_response_handler` function instantiates a concrete response handler
@@ -405,11 +419,11 @@ private:
     void register_cdc_operation_result_tracker(const storage_proxy::unique_response_handler_vector& ids, lw_shared_ptr<cdc::operation_result_tracker> tracker);
     template<typename Range>
     bool should_reject_due_to_view_backlog(const Range& targets, const schema_ptr& s) const;
-    void send_to_live_endpoints(response_id_type response_id, clock_type::time_point timeout);
+    void send_to_live_endpoints(::shared_ptr<abstract_write_response_handler> handler_ptr, clock_type::time_point timeout);
     template<typename Range>
     size_t hint_to_dead_endpoints(std::unique_ptr<mutation_holder>& mh, const Range& targets,
             locator::effective_replication_map_ptr ermptr, db::write_type type, tracing::trace_state_ptr tr_state) noexcept;
-    void hint_to_dead_endpoints(response_id_type, db::consistency_level);
+    void hint_to_dead_endpoints(abstract_write_response_handler& h, db::consistency_level);
     template<typename Range>
     bool cannot_hint(const Range& targets, db::write_type type) const;
     bool hints_enabled(db::write_type type) const noexcept;
@@ -422,6 +436,7 @@ private:
     result<::shared_ptr<abstract_read_executor>> get_read_executor(lw_shared_ptr<query::read_command> cmd,
             locator::effective_replication_map_ptr ermp,
             schema_ptr schema,
+            replica::table& table,
             dht::partition_range pr,
             db::consistency_level cl,
             tracing::trace_state_ptr trace_state,
@@ -429,6 +444,7 @@ private:
             bool& is_bounced_read,
             service_permit permit,
             node_local_only node_local_only);
+    // pr must outlive the returned future.
     future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> query_result_local(
             locator::effective_replication_map_ptr,
             schema_ptr,
@@ -437,6 +453,15 @@ private:
             tracing::trace_state_ptr trace_state,
             clock_type::time_point timeout,
             db::per_partition_rate_limit::info rate_limit_info);
+    // Queries a singular range owned by this shard. pr must outlive the returned future.
+    future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> query_result_on_this_shard(
+            schema_ptr,
+            lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr,
+            query::result_options opts,
+            tracing::trace_state_ptr trace_state,
+            clock_type::time_point timeout,
+            db::per_partition_rate_limit::info rate_limit_info);
+    // pr must outlive the returned future.
     future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>> query_result_local_digest(
             locator::effective_replication_map_ptr,
             schema_ptr,

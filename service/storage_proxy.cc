@@ -2983,10 +2983,9 @@ db::view::update_backlog storage_proxy::get_backlog_of(locator::host_id ep) cons
     return it->second.backlog;
 }
 
-future<result<>> storage_proxy::response_wait(storage_proxy::response_id_type id, clock_type::time_point timeout) {
-    auto& handler = _response_handlers.find(id)->second;
-    handler->expire_at(timeout);
-    return handler->wait();
+future<result<>> storage_proxy::response_wait(abstract_write_response_handler& handler, clock_type::time_point timeout) {
+    handler.expire_at(timeout);
+    return handler.wait();
 }
 
 ::shared_ptr<abstract_write_response_handler>& storage_proxy::get_write_response_handler(storage_proxy::response_id_type id) {
@@ -3604,15 +3603,30 @@ storage_proxy::mutate_locally(const mutation& m, tracing::trace_state_ptr tr_sta
 future<db::large_data_violation_type>
 storage_proxy::mutate_locally(const schema_ptr& s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout,
         smp_service_group smp_grp, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails) {
-    auto erm = _db.local().find_column_family(s).get_effective_replication_map();
+    auto erm = _db.local().find_column_family_of(*s).get_effective_replication_map();
     auto apply = [this, erm, s, &m, tr_state, sync, timeout, smp_grp, rate_limit_info, skip_large_data_guardrails] (shard_id shard) {
         get_stats().replica_cross_shard_ops += shard != this_shard_id();
         auto shard_rate_limit = rate_limit_info;
         if (shard == this_shard_id()) {
             shard_rate_limit = adjust_rate_limit_for_local_operation(shard_rate_limit);
+            // Same as invoke_on() on this shard, without moving the lambda to the heap.
+            auto f = futurize_invoke([&] {
+                // On its origin shard, global_schema_ptr::get() returns a ready future
+                // with s, or with the registry's copy of s if s has no registry entry.
+                auto schema = s->registry_entry() ? s : global_schema_ptr(s).get(timeout).get();
+                return _db.local().apply(std::move(schema), m, tr_state, sync, timeout, shard_rate_limit, skip_large_data_guardrails);
+            });
+            if (f.available()) {
+                return f;
+            }
+            // Tablet barriers wait for the erm, so hold it until the write completes.
+            return f.finally([erm] {});
         }
+        // Scalar captures sit between captures with non-trivial move constructors, so
+        // moving the lambda copies each with a load of its own size, which store
+        // forwarding can serve.
         return _db.invoke_on(shard, {smp_grp, timeout},
-                [&m, erm, gs = global_schema_ptr(s), gtr = tracing::global_trace_state_ptr(std::move(tr_state)), timeout, sync, shard_rate_limit, skip_large_data_guardrails] (replica::database& db) mutable -> future<db::large_data_violation_type> {
+                [&m, erm, timeout, gs = global_schema_ptr(s), shard_rate_limit, gtr = tracing::global_trace_state_ptr(std::move(tr_state)), sync, skip_large_data_guardrails] (replica::database& db) mutable -> future<db::large_data_violation_type> {
             return gs.get(timeout).then([&db, &m, &gtr, timeout, sync, shard_rate_limit, skip_large_data_guardrails] (schema_ptr schema) {
                 return db.apply(std::move(schema), m, gtr.get(), sync, timeout, shard_rate_limit, skip_large_data_guardrails);
             });
@@ -3674,13 +3688,20 @@ future<T> storage_proxy::apply_fence_on_ready(future<T> future, fencing_token fe
     if (!fence) {
         return std::move(future);
     }
-    return future.then_wrapped([this, fence, caller_address](seastar::future<T>&& f) {
-        if (f.failed()) {
-            return std::move(f);
-        }
-        auto stale = check_fence(fence, caller_address);
-        return stale ? make_exception_future<T>(std::move(*stale)) : std::move(f);
-    });
+    if (!future.available()) {
+        // Waits in a coroutine, whose frame receives the arguments with stores of their
+        // own size. A then_wrapped() lambda would be moved into the continuation right
+        // after it is built, with loads which store forwarding can't serve.
+        return [] (storage_proxy& sp, seastar::future<T> f, fencing_token fence, locator::host_id caller_address) -> seastar::future<T> {
+            auto ready = co_await coroutine::as_future(std::move(f));
+            co_return co_await coroutine::try_future(sp.apply_fence_on_ready(std::move(ready), fence, caller_address));
+        }(*this, std::move(future), fence, caller_address);
+    }
+    if (future.failed()) {
+        return std::move(future);
+    }
+    auto stale = check_fence(fence, caller_address);
+    return stale ? make_exception_future<T>(std::move(*stale)) : std::move(future);
 }
 
 future<> storage_proxy::apply_fence(std::optional<fencing_token> fence, locator::host_id caller_address) {
@@ -3886,7 +3907,7 @@ storage_proxy::mutate_counter_on_leader_and_replicate(schema_ptr s, const frozen
 result<storage_proxy::response_id_type>
 storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::token& token, std::unique_ptr<mutation_holder> mh,
         db::consistency_level cl, db::write_type type, tracing::trace_state_ptr tr_state, service_permit permit, db::allow_per_partition_rate_limit allow_limit, is_cancellable cancellable, coordinator_mutate_options options) {
-    replica::table& table = _db.local().find_column_family(s->id());
+    replica::table& table = _db.local().find_column_family_of(*s);
     auto erm = table.get_effective_replication_map();
 
     host_id_vector_replica_set natural_endpoints;
@@ -4075,8 +4096,7 @@ void storage_proxy::register_cdc_operation_result_tracker(const storage_proxy::u
 }
 
 void
-storage_proxy::hint_to_dead_endpoints(response_id_type id, db::consistency_level cl) {
-    auto& h = *get_write_response_handler(id);
+storage_proxy::hint_to_dead_endpoints(abstract_write_response_handler& h, db::consistency_level cl) {
     size_t hints = hint_to_dead_endpoints(h._mutation_holder, h.get_dead_endpoints(), h._effective_replication_map_ptr,
             h._type, h.get_trace_state());
 
@@ -4125,7 +4145,8 @@ future<result<>> storage_proxy::mutate_begin(unique_response_handler_vector ids,
         // keeps the batch and hint replay keeps the hint. A CL=ANY write may
         // have achieved CL with hints, but its outcome went away with the
         // handler, and a timeout is the safe report.
-        if (!_response_handlers.contains(response_id)) {
+        auto handler_it = _response_handlers.find(response_id);
+        if (handler_it == _response_handlers.end()) {
             protected_response.release(); // Don't try to remove this id again
             slogger.debug("write {} cancelled before it was sent", response_id);
             return make_ready_future<result<>>(mutation_write_timeout_exception(
@@ -4135,12 +4156,14 @@ future<result<>> storage_proxy::mutate_begin(unique_response_handler_vector ids,
         // but request may complete before hint_to_dead_endpoints() is called and
         // response_id handler will be removed, so we will have to do hint with separate
         // frozen_mutation copy, or manage handler live time differently.
-        hint_to_dead_endpoints(response_id, cl);
+        auto& handler = handler_it->second;
+        hint_to_dead_endpoints(*handler, cl);
 
         auto timeout = timeout_opt.value_or(clock_type::now() + std::chrono::milliseconds(_timeout_config.write_timeout_in_ms()));
         // call before send_to_live_endpoints() for the same reason as above
-        auto f = response_wait(response_id, timeout);
-        send_to_live_endpoints(protected_response.release(), timeout); // response is now running and it will either complete or timeout
+        auto f = response_wait(*handler, timeout);
+        protected_response.release();
+        send_to_live_endpoints(handler, timeout); // response is now running and it will either complete or timeout
         return f;
     });
 }
@@ -4394,6 +4417,9 @@ future<result<>> storage_proxy::do_mutate(utils::chunked_vector<mutation> mutati
     auto mid = raw_counters ? mutations.begin() : std::ranges::partition(mutations, [] (auto&& m) {
         return m.schema()->is_counter();
     }).begin();
+    if (mid == mutations.begin()) {
+        return mutate_internal(std::ranges::subrange(mid, mutations.end()), cl, std::move(tr_state), std::move(permit), timeout, {}, std::move(cdc_tracker), allow_limit, std::move(options));
+    }
     return seastar::when_all_succeed(
         mutate_counters(std::ranges::subrange(mutations.begin(), mid), cl, tr_state, permit, timeout),
         mutate_internal(std::ranges::subrange(mid, mutations.end()), cl, tr_state, permit, timeout, {}, std::move(cdc_tracker), allow_limit, std::move(options))
@@ -4827,13 +4853,13 @@ future<> storage_proxy::send_batchlog_replay_to_all_replicas(utils::chunked_vect
  * @throws OverloadedException if the hints cannot be written/enqueued
  */
  // returned future is ready when sent is complete, not when mutation is executed on all (or any) targets!
-void storage_proxy::send_to_live_endpoints(storage_proxy::response_id_type response_id, clock_type::time_point timeout)
+void storage_proxy::send_to_live_endpoints(::shared_ptr<abstract_write_response_handler> handler_ptr, clock_type::time_point timeout)
 {
     // extra-datacenter replicas, grouped by dc
     std::unordered_map<sstring, host_id_vector_replica_set> dc_groups;
     utils::small_vector<host_id_vector_replica_set, 3> local;
 
-    auto handler_ptr = get_write_response_handler(response_id);
+    auto response_id = handler_ptr->id();
     auto& stats = handler_ptr->stats();
     auto& handler = *handler_ptr;
     auto& global_stats = handler._proxy->_global_stats;
@@ -4884,13 +4910,25 @@ void storage_proxy::send_to_live_endpoints(storage_proxy::response_id_type respo
     auto my_address = my_host_id(*handler._effective_replication_map_ptr);
 
     // lambda for applying mutation locally
-    auto lmutate = [handler_ptr, response_id, this, my_address, timeout] () mutable {
-        return handler_ptr->apply_locally(timeout, handler_ptr->get_trace_state())
-                .then([response_id, this, my_address, h = std::move(handler_ptr), p = shared_from_this()] (db::large_data_violation_type violations) {
+    auto lmutate = [handler_ptr, response_id, this, my_address, timeout] () mutable -> future<> {
+        auto f = handler_ptr->apply_locally(timeout, handler_ptr->get_trace_state());
+        if (f.available()) {
+            if (f.failed()) {
+                return make_exception_future<>(f.get_exception());
+            }
+            got_response(response_id, my_address, get_view_update_backlog(), f.get());
+            return make_ready_future<>();
+        }
+        // Waits in a coroutine, whose frame receives the arguments with stores of their
+        // own size. A then() lambda would be moved into the continuation right after it
+        // is built, with loads which store forwarding can't serve.
+        return [] (storage_proxy& sp, future<db::large_data_violation_type> f, response_id_type response_id, locator::host_id my_address,
+                decltype(handler_ptr) h, shared_ptr<storage_proxy> p) -> future<> {
             // make mutation alive until it is processed locally, otherwise it
             // may disappear if write timeouts before this future is ready
-            got_response(response_id, my_address, get_view_update_backlog(), violations);
-        });
+            auto violations = co_await coroutine::try_future(std::move(f));
+            sp.got_response(response_id, my_address, sp.get_view_update_backlog(), violations);
+        }(*this, std::move(f), response_id, my_address, std::move(handler_ptr), shared_from_this());
     };
 
     // lambda for applying mutation remotely
@@ -5805,11 +5843,18 @@ private:
         return _effective_replication_map_ptr->get_topology();
     }
 
+    void set_hit_rate(locator::host_id ep, cache_temperature rate) {
+        // table::get_hit_rate() never reads the entry for this node.
+        if (!get_topology().is_me(ep)) {
+            _cf->set_hit_rate(ep, rate);
+        }
+    }
+
 public:
     abstract_read_executor(schema_ptr s, lw_shared_ptr<replica::column_family> cf, shared_ptr<storage_proxy> proxy,
             locator::effective_replication_map_ptr ermp,
             lw_shared_ptr<query::read_command> cmd, dht::partition_range pr, db::consistency_level cl, size_t block_for,
-            host_id_vector_replica_set targets, tracing::trace_state_ptr trace_state, service_permit permit, db::per_partition_rate_limit::info rate_limit_info) :
+            host_id_vector_replica_set&& targets, tracing::trace_state_ptr trace_state, service_permit permit, db::per_partition_rate_limit::info rate_limit_info) :
                            _schema(std::move(s)), _proxy(std::move(proxy))
                          , _effective_replication_map_ptr(std::move(ermp))
                          , _cmd(std::move(cmd)), _partition_range(std::move(pr)), _block_for(block_for), _targets(std::move(targets)), _trace_state(std::move(trace_state)),
@@ -5895,7 +5940,7 @@ protected:
                   if (!f.failed()) {
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_mutation_data: got response from /{}", ep);
-                    _cf->set_hit_rate(ep, std::get<1>(v));
+                    set_hit_rate(ep, std::get<1>(v));
                     resolver->add_mutate_data(ep, std::get<0>(std::move(v)));
                     ++_proxy->get_stats().mutation_data_read_completed.get_ep_stat(get_topology(), ep);
                     register_request_latency(latency_clock::now() - start);
@@ -5922,7 +5967,7 @@ protected:
                   if (!f.failed()) {
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_data: got response from /{}", ep);
-                    _cf->set_hit_rate(ep, std::get<1>(v));
+                    set_hit_rate(ep, std::get<1>(v));
                     resolver->add_data(std::get<0>(std::move(v)));
                     ++_proxy->get_stats().data_read_completed.get_ep_stat(get_topology(), ep);
                     _used_targets.push_back(ep);
@@ -5947,6 +5992,9 @@ protected:
         }
     }
     void make_digest_requests(digest_resolver_ptr resolver, targets_iterator begin, targets_iterator end, clock_type::time_point timeout) {
+        if (begin == end) {
+            return;
+        }
         auto start = latency_clock::now();
         for (const locator::host_id& ep : std::ranges::subrange(begin, end)) {
             // Waited on indirectly, shared_from_this keeps `this` alive
@@ -5956,7 +6004,7 @@ protected:
                   if (!f.failed()) {
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_digest: got response from /{}", ep);
-                    _cf->set_hit_rate(ep, std::get<2>(v));
+                    set_hit_rate(ep, std::get<2>(v));
                     resolver->add_digest(std::get<0>(v), std::get<1>(v), std::get<3>(std::move(v)));
                     ++_proxy->get_stats().digest_read_completed.get_ep_stat(get_topology(), ep);
                     _used_targets.push_back(ep);
@@ -6253,7 +6301,7 @@ class never_speculating_read_executor : public abstract_read_executor {
 public:
     never_speculating_read_executor(schema_ptr s, lw_shared_ptr<replica::column_family> cf, shared_ptr<storage_proxy> proxy,
             locator::effective_replication_map_ptr ermp,
-            lw_shared_ptr<query::read_command> cmd, dht::partition_range pr, db::consistency_level cl, host_id_vector_replica_set targets, tracing::trace_state_ptr trace_state, service_permit permit,
+            lw_shared_ptr<query::read_command> cmd, dht::partition_range pr, db::consistency_level cl, host_id_vector_replica_set&& targets, tracing::trace_state_ptr trace_state, service_permit permit,
             db::per_partition_rate_limit::info rate_limit_info) :
                                         abstract_read_executor(std::move(s), std::move(cf), std::move(proxy), std::move(ermp), std::move(cmd), std::move(pr), cl, 0, std::move(targets), std::move(trace_state), std::move(permit), rate_limit_info) {
         _block_for = _targets.size();
@@ -6340,6 +6388,7 @@ public:
 result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd,
         locator::effective_replication_map_ptr erm,
         schema_ptr schema,
+        replica::table& table,
         dht::partition_range partition_range,
         db::consistency_level cl,
         tracing::trace_state_ptr trace_state,
@@ -6358,7 +6407,7 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
     // orders the list by proximity to the local endpoint.
     is_read_non_local |= !all_replicas.empty() && all_replicas.front() != erm->get_topology().my_host_id();
 
-    auto cf = _db.local().find_column_family(schema).shared_from_this();
+    auto cf = table.shared_from_this();
     host_id_vector_replica_set target_replicas = filter_replicas_for_read(cl, *erm, all_replicas, preferred_endpoints,
             retry_type == speculative_retry::type::NONE ? nullptr : &extra_replica,
             _db.local().get_config().cache_hit_rate_read_balancing() ? &*cf : nullptr);
@@ -6428,8 +6477,14 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
     cmd->slice.options.set_if<query::partition_slice::option::with_digest>(opts.request != query::result_request::only_result);
     if (auto shard_opt = dht::is_single_shard(erm->get_sharder(*query_schema), *query_schema, pr)) {
         auto shard = *shard_opt;
-        get_stats().replica_cross_shard_ops += shard != this_shard_id();
-        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
+        if (shard == this_shard_id()) {
+            return query_result_on_this_shard(std::move(query_schema), std::move(cmd), pr, opts, std::move(trace_state), timeout, rate_limit_info);
+        }
+        get_stats().replica_cross_shard_ops++;
+        // Scalar captures sit between captures with non-trivial move constructors, so
+        // moving the lambda copies each with a load of its own size, which store
+        // forwarding can serve.
+        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), opts, prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, timeout, cmd, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
                 -> future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> {
             auto trace_state = gt.get();
             tracing::trace(trace_state, "Start querying singular range {}", prv.front());
@@ -6448,6 +6503,17 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
             return make_ready_future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>(rpc::tuple(std::move(r), ht));
         });
     }
+}
+
+future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
+storage_proxy::query_result_on_this_shard(schema_ptr s, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, query::result_options opts,
+                                          tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
+    // Calls the database directly: invoke_on() of this shard would allocate a
+    // copy of its lambda and a continuation which keeps the copy alive.
+    tracing::trace(trace_state, "Start querying singular range {}", pr);
+    auto [f, ht] = co_await coroutine::try_future(_db.local().query(std::move(s), *cmd, opts, std::span(&pr, 1), trace_state, timeout, rate_limit_info));
+    tracing::trace(trace_state, "Querying is done");
+    co_return rpc::tuple(make_foreign(std::move(f)), ht);
 }
 
 void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_exception_container, std::exception_ptr> failure, bool range) {
@@ -6480,17 +6546,18 @@ void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_excep
     }));
 }
 
-future<result<storage_proxy::coordinator_query_result>>
-storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
-        dht::partition_range_vector&& partition_ranges,
+[[gnu::noinline]]
+result<> storage_proxy::make_singular_read_executors(singular_read_executors& exec,
+        const schema_ptr& schema,
+        const lw_shared_ptr<query::read_command>& cmd,
+        dht::partition_range_vector& partition_ranges,
         db::consistency_level cl,
-        storage_proxy::coordinator_query_options query_options) {
-    utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1> exec;
+        const coordinator_query_options& query_options) {
+    // Out of line, so that the temporaries of get_read_executor() live on the
+    // stack and not in the coroutine frame of query_singular().
     exec.reserve(partition_ranges.size());
 
-    schema_ptr schema = local_schema_registry().get(cmd->schema_version);
-
-    replica::table& table = _db.local().find_column_family(schema->id());
+    replica::table& table = _db.local().find_column_family_of(*schema);
     auto erm = table.get_effective_replication_map();
 
     // Update reads_coordinator_outside_replica_set once per request,
@@ -6499,7 +6566,7 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
 
     for (auto&& pr: partition_ranges) {
         if (!pr.is_singular()) {
-            co_await coroutine::return_exception(std::runtime_error("mixed singular and non singular range are not supported"));
+            throw std::runtime_error("mixed singular and non singular range are not supported");
         }
 
         auto token_range = dht::token_range::make_singular(pr.start()->value().token());
@@ -6507,18 +6574,65 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         const auto replicas = it == query_options.preferred_replicas.end()
             ? host_id_vector_replica_set{} : (it->second | std::ranges::to<host_id_vector_replica_set>());
 
-        auto r_read_executor = get_read_executor(cmd, erm, schema, std::move(pr), cl,
+        auto r_read_executor = get_read_executor(cmd, erm, schema, table, std::move(pr), cl,
                                                  query_options.trace_state, replicas, is_read_non_local,
                                                  query_options.permit,
                                                  query_options.node_local_only);
         if (!r_read_executor) {
-            co_return std::move(r_read_executor).as_failure();
+            return std::move(r_read_executor).as_failure();
         }
 
         exec.emplace_back(r_read_executor.value(), std::move(token_range));
     }
     if (is_read_non_local) {
         get_stats().reads_coordinator_outside_replica_set++;
+    }
+    return bo::success();
+}
+
+using singular_read = std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>;
+
+// Records a successful singular read: its latency, and its replicas in
+// used_replicas, if not null.
+[[gnu::noinline]]
+static void on_singular_read_success(singular_read& read, replicas_per_token_range* used_replicas) {
+    auto& [rex, token_range] = read;
+    if (used_replicas) {
+        used_replicas->emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+    }
+    auto latency = rex->max_request_latency();
+    if (latency) {
+        rex->get_cf()->add_coordinator_read_latency(*latency);
+    }
+}
+
+// Executes several singular reads and merges their results.
+[[gnu::noinline]]
+static future<::result<foreign_ptr<lw_shared_ptr<query::result>>>>
+execute_singular_reads(std::span<singular_read> reads, const query::read_command& cmd,
+        storage_proxy::clock_type::time_point timeout, replicas_per_token_range* used_replicas) {
+    auto mapper = [&] (singular_read& read) -> future<::result<foreign_ptr<lw_shared_ptr<query::result>>>> {
+        auto result = co_await read.first->execute(timeout);
+        // Handle success here. Failure is handled (only once) by the caller.
+        if (result) {
+            on_singular_read_success(read, used_replicas);
+        }
+        co_return std::move(result);
+    };
+    query::result_merger merger(cmd.get_row_limit(), cmd.partition_limit);
+    merger.reserve(reads.size());
+    co_return co_await utils::result_map_reduce(reads.begin(), reads.end(), std::move(mapper), std::move(merger));
+}
+
+future<result<storage_proxy::coordinator_query_result>>
+storage_proxy::query_singular(schema_ptr schema,
+        lw_shared_ptr<query::read_command> cmd,
+        dht::partition_range_vector&& partition_ranges,
+        db::consistency_level cl,
+        storage_proxy::coordinator_query_options query_options) {
+    singular_read_executors exec;
+    if (auto r = make_singular_read_executors(exec, schema, cmd, partition_ranges, cl, query_options); !r) {
+        co_return std::move(r).as_failure();
     }
 
     replicas_per_token_range used_replicas;
@@ -6535,34 +6649,16 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
 
     try {
         auto timeout = query_options.timeout(*this);
-        auto handle_completion = [&] (std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) {
-                auto& [rex, token_range] = executor_and_token_range;
-                used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
-                auto latency = rex->max_request_latency();
-                if (latency) {
-                    rex->get_cf()->add_coordinator_read_latency(*latency);
-                }
-        };
+        auto* used_replicas_ptr = query_options.need_last_replicas ? &used_replicas : nullptr;
 
         if (exec.size() == 1) [[likely]] {
             result = co_await exec[0].first->execute(timeout);
             // Handle success here. Failure is handled just outside the try..catch.
             if (result) {
-                handle_completion(exec[0]);
+                on_singular_read_success(exec[0], used_replicas_ptr);
             }
         } else {
-            auto mapper = [&] (
-                    std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) -> future<::result<foreign_ptr<lw_shared_ptr<query::result>>>> {
-                auto result = co_await executor_and_token_range.first->execute(timeout);
-                // Handle success here. Failure is handled (only once) just outside the try..catch.
-                if (result) {
-                    handle_completion(executor_and_token_range);
-                }
-                co_return std::move(result);
-            };
-            query::result_merger merger(cmd->get_row_limit(), cmd->partition_limit);
-            merger.reserve(exec.size());
-            result = co_await utils::result_map_reduce(exec.begin(), exec.end(), std::move(mapper), std::move(merger));
+            result = co_await execute_singular_reads(exec, *cmd, timeout, used_replicas_ptr);
         }
     } catch(...) {
         handle_read_error(std::current_exception(), false);
@@ -7006,7 +7102,8 @@ storage_proxy::do_query(schema_ptr s,
 
         if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
             try {
-                return query_singular(cmd,
+                return query_singular(std::move(s),
+                        cmd,
                         std::move(partition_ranges),
                         cl,
                         std::move(query_options)).finally([lc, p] () mutable {

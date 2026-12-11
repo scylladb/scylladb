@@ -310,6 +310,21 @@ public:
                 cql3::prepared_cache_key_type cache_key,
                 bool needs_authorization);
 
+    // Checks access to a prepared statement and caches the outcome for the user.
+    future<> authorize_prepared(
+                service::query_state& query_state,
+                const cql_statement& statement,
+                statements::prepared_statement::checked_weak_ptr prepared,
+                cql3::prepared_cache_key_type cache_key);
+
+    // Audits an authorized statement and executes it.
+    future<::shared_ptr<cql_transport::messages::result_message>>
+    audit_and_process_authorized_statement(
+                ::shared_ptr<cql_statement> statement,
+                service::query_state& query_state,
+                const query_options& options,
+                std::optional<service::group0_guard> guard);
+
     /// Execute a client statement that was not prepared.
     inline
     future<::shared_ptr<cql_transport::messages::result_message>>

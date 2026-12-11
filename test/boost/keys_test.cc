@@ -13,6 +13,7 @@
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "types/types.hh"
+#include "validation.hh"
 
 #include "idl/keys.dist.hh"
 #include "serializer_impl.hh"
@@ -159,6 +160,36 @@ BOOST_AUTO_TEST_CASE(test_serialization) {
 }
 
 
+BOOST_AUTO_TEST_CASE(test_serialize_value_sizes) {
+    // Covers keys which fit inline and keys which do not.
+    using compound = compound_type<allow_prefixes::no>;
+    bytes data(bytes::initialized_later(), 64);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = int8_t(i * 37 + 1);
+    }
+    for (size_t count = 1; count <= 3; ++count) {
+        for (size_t size = 0; size <= 13; ++size) {
+            std::vector<bytes> components;
+            std::vector<managed_bytes> managed_components;
+            std::vector<int8_t> expected;
+            for (size_t i = 0; i < count; ++i) {
+                auto c = bytes(bytes_view(data).substr(i * 16, size));
+                expected.push_back(int8_t(size >> 8));
+                expected.push_back(int8_t(size));
+                expected.insert(expected.end(), c.begin(), c.end());
+                components.push_back(c);
+                managed_components.emplace_back(c);
+            }
+            auto expected_bytes = bytes(expected.data(), expected.size());
+            auto b = compound::serialize_value(components);
+            BOOST_CHECK_EQUAL(to_bytes(b), expected_bytes);
+            auto moved = std::move(b);
+            BOOST_CHECK_EQUAL(to_bytes(moved), expected_bytes);
+            BOOST_CHECK_EQUAL(to_bytes(compound::serialize_value(managed_components)), expected_bytes);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_from_nodetool_style_string_single_partition_key) {
     auto s1 = schema_builder(1, "", "")
             .with_column("c1", utf8_type, column_kind::partition_key)
@@ -193,4 +224,88 @@ BOOST_AUTO_TEST_CASE(test_from_nodetool_style_string_composite_partition_key) {
 
     BOOST_REQUIRE_THROW(partition_key::from_nodetool_style_string(s2, "value1:value2:extra"), std::invalid_argument);
     BOOST_REQUIRE_THROW(partition_key::from_nodetool_style_string(s2, "value1"), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(test_partition_key_serialization_format) {
+    auto s1 = schema_builder(1, "ks", "cf1")
+            .with_column("pk", bytes_type, column_kind::partition_key)
+            .with_column("v", bytes_type)
+            .build();
+    auto s3 = schema_builder(1, "ks", "cf3")
+            .with_column("pk1", bytes_type, column_kind::partition_key)
+            .with_column("pk2", bytes_type, column_kind::partition_key)
+            .with_column("pk3", bytes_type, column_kind::partition_key)
+            .with_column("v", bytes_type)
+            .build();
+    std::vector<partition_key> keys = {
+        partition_key::from_single_value(*s1, bytes()),
+        partition_key::from_single_value(*s1, bytes("a")),
+        partition_key::from_single_value(*s1, bytes(bytes::initialized_later(), 1000)),
+        partition_key::from_exploded(*s3, {bytes("x"), bytes(), bytes("yz")}),
+    };
+    for (const auto& key : keys) {
+        // The layout of a type with a single std::vector<bytes> member: its serialized
+        // size including the 4-byte size field, then the vector.
+        bytes_ostream components;
+        ser::serialize(components, key.explode());
+        bytes_ostream expected;
+        ser::serialize(expected, uint32_t(sizeof(uint32_t) + components.size()));
+        expected.append(components);
+
+        bytes_ostream actual;
+        ser::serialize(actual, key);
+        BOOST_REQUIRE(actual.linearize() == expected.linearize());
+
+        auto in = ser::as_input_stream(actual);
+        auto read_back = ser::deserialize(in, std::type_identity<partition_key>());
+        BOOST_REQUIRE_EQUAL(to_bytes(read_back.representation()), to_bytes(key.representation()));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_cql_key_validation_rejects_empty_single_component) {
+    auto s = schema_builder(1, "ks", "cf")
+            .with_column("pk", bytes_type, column_kind::partition_key)
+            .with_column("v", bytes_type)
+            .build();
+    auto empty = partition_key::from_single_value(*s, bytes());
+    auto err = validation::is_cql_key_invalid(*s, empty);
+    BOOST_REQUIRE(err);
+    BOOST_REQUIRE_EQUAL(*err, "Key may not be empty");
+    for (size_t size : {1, 2, 15, 300}) {
+        auto key = partition_key::from_single_value(*s, bytes(bytes::initialized_later(), size));
+        BOOST_REQUIRE(!validation::is_cql_key_invalid(*s, key));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_clustering_key_prefix_serialization_format) {
+    auto s = schema_builder(1, "ks", "cf")
+            .with_column("pk", bytes_type, column_kind::partition_key)
+            .with_column("ck1", bytes_type, column_kind::clustering_key)
+            .with_column("ck2", bytes_type, column_kind::clustering_key)
+            .with_column("ck3", bytes_type, column_kind::clustering_key)
+            .with_column("v", bytes_type)
+            .build();
+    std::vector<clustering_key_prefix> keys = {
+        clustering_key_prefix::make_empty(),
+        clustering_key_prefix::from_exploded(*s, {bytes()}),
+        clustering_key_prefix::from_exploded(*s, {bytes("a"), bytes(bytes::initialized_later(), 1000)}),
+        clustering_key_prefix::from_exploded(*s, {bytes("x"), bytes(), bytes("yz")}),
+    };
+    for (const auto& key : keys) {
+        // The layout of a type with a single std::vector<bytes> member: its serialized
+        // size including the 4-byte size field, then the vector.
+        bytes_ostream components;
+        ser::serialize(components, key.explode());
+        bytes_ostream expected;
+        ser::serialize(expected, uint32_t(sizeof(uint32_t) + components.size()));
+        expected.append(components);
+
+        bytes_ostream actual;
+        ser::serialize(actual, key);
+        BOOST_REQUIRE(actual.linearize() == expected.linearize());
+
+        auto in = ser::as_input_stream(actual);
+        auto read_back = ser::deserialize(in, std::type_identity<clustering_key_prefix>());
+        BOOST_REQUIRE_EQUAL(to_bytes(read_back.representation()), to_bytes(key.representation()));
+    }
 }

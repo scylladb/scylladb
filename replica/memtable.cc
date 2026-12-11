@@ -40,7 +40,7 @@ memtable::memtable_encoding_stats_collector::memtable_encoding_stats_collector()
     , min_live_row_marker_timestamp(api::max_timestamp)
 {}
 
-void memtable::memtable_encoding_stats_collector::update(atomic_cell_view cell) noexcept {
+void memtable::memtable_encoding_stats_collector::update(const atomic_cell_view& cell) noexcept {
     is_live is_live = ::is_live(cell.is_live());
     update_timestamp(cell.timestamp(), is_live);
     if (cell.is_live_and_has_ttl()) {
@@ -59,7 +59,7 @@ void memtable::memtable_encoding_stats_collector::update(tombstone tomb) noexcep
 }
 
 void memtable::memtable_encoding_stats_collector::update(const ::schema& s, const row& r, column_kind kind) {
-    r.for_each_cell([this, &s, kind](column_id id, const atomic_cell_or_collection& item) {
+    r.for_each_cell_unordered([this, &s, kind](column_id id, const atomic_cell_or_collection& item) {
         auto& col = s.column_at(kind, id);
         if (col.is_atomic()) {
             update(item.as_atomic_cell(col));
@@ -237,7 +237,7 @@ memtable::find_or_create_partition(const dht::decorated_key& key) {
     if (i == partitions.end() || !hint.match) {
         partitions_type::iterator entry = partitions.emplace_before(i,
                 key.token().raw(), hint,
-                _schema, dht::decorated_key(key), mutation_partition(*_schema));
+                *_schema, key);
         ++nr_partitions;
         ++_table_stats.memtable_partition_insertions;
         if (!hint.emplace_keeps_iterators()) {

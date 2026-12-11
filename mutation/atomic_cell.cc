@@ -19,7 +19,10 @@ atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_typ
     return atomic_cell_type::make_live(timestamp, single_fragment_range(value));
 }
 
-atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, managed_bytes_view value, atomic_cell::collection_member cm) {
+atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, const managed_bytes_view& value, atomic_cell::collection_member cm) {
+    if (value.current_fragment().size() == value.size_bytes()) [[likely]] {
+        return atomic_cell_type::make_live(timestamp, single_fragment_range(bytes_view(value.current_fragment())));
+    }
     return atomic_cell_type::make_live(timestamp, fragment_range(value));
 }
 
@@ -37,8 +40,11 @@ atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_typ
     return atomic_cell_type::make_live(timestamp, single_fragment_range(value), expiry, ttl);
 }
 
-atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, managed_bytes_view value,
+atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, const managed_bytes_view& value,
                              gc_clock::time_point expiry, gc_clock::duration ttl, atomic_cell::collection_member cm) {
+    if (value.current_fragment().size() == value.size_bytes()) [[likely]] {
+        return atomic_cell_type::make_live(timestamp, single_fragment_range(bytes_view(value.current_fragment())), expiry, ttl);
+    }
     return atomic_cell_type::make_live(timestamp, fragment_range(value), expiry, ttl);
 }
 
@@ -73,7 +79,7 @@ atomic_cell::atomic_cell(const abstract_type& type, atomic_cell_view other)
 // except that the cell value is used to break a tie in case all other attributes are equal.
 // See compare_row_marker_for_merge.
 std::strong_ordering
-compare_atomic_cell_for_merge(atomic_cell_view left, atomic_cell_view right) {
+compare_atomic_cell_for_merge(const atomic_cell_view& left, const atomic_cell_view& right) {
     // Largest write timestamp wins.
     if (left.timestamp() != right.timestamp()) {
         return left.timestamp() <=> right.timestamp();

@@ -96,12 +96,14 @@ std::strong_ordering lexicographical_tri_compare(TypesIterator types_first, Type
 // 'comp' is an abstract_type-aware trichotomic comparator, which takes the
 // type as first argument.
 //
+// Advances first1 and first2 in place.
+//
 template <typename TypesIterator, typename InputIt1, typename InputIt2, typename Compare>
 requires requires (TypesIterator ti, InputIt1 i1, InputIt2 i2, Compare c) {
     { c(*ti, *i1, *i2) } -> std::same_as<std::strong_ordering>;
 }
-std::strong_ordering prefix_equality_tri_compare(TypesIterator types, InputIt1 first1, InputIt1 last1,
-        InputIt2 first2, InputIt2 last2, Compare comp) {
+std::strong_ordering prefix_equality_tri_compare(TypesIterator types, InputIt1&& first1, InputIt1 last1,
+        InputIt2&& first2, InputIt2 last2, Compare comp) {
     while (first1 != last1 && first2 != last2) {
         auto c = comp(*types, *first1, *first2);
         if (c != 0) {

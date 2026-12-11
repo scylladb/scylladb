@@ -250,6 +250,9 @@ void querier_cache::insert_querier(
         Querier&& q,
         std::chrono::seconds ttl,
         tracing::trace_state_ptr trace_state) {
+    if (!q.is_cacheable()) {
+        on_internal_error(qlogger, "querier_cache: attempted to insert a non-cacheable querier");
+    }
     // FIXME: see #3159
     // In reverse mode mutation_reader drops any remaining rows of the
     // current partition when the page ends so it cannot be reused across

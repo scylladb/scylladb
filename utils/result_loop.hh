@@ -9,6 +9,7 @@
 #pragma once
 
 #include <iterator>
+#include <optional>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/map_reduce.hh>
@@ -42,6 +43,8 @@ requires
     && std::is_void_v<typename R::value_type>
     && requires (Func f, Iterator i) { { f(*i++) } -> std::same_as<seastar::future<R>>; }
 inline seastar::future<R> result_parallel_for_each(Iterator begin, Iterator end, Func&& func) noexcept {
+    // Holds the first pending future; futs gets it once a second one is pending.
+    std::optional<seastar::future<R>> first;
     std::vector<seastar::future<R>> futs;
     while (begin != end) {
         auto f = seastar::futurize_invoke(std::forward<Func>(func), *begin++);
@@ -53,15 +56,24 @@ inline seastar::future<R> result_parallel_for_each(Iterator begin, Iterator end,
             }
             f = seastar::make_ready_future<R>(std::move(res));
         }
+        if (!first) {
+            first.emplace(std::move(f));
+            continue;
+        }
         if (futs.empty()) {
             using itraits = std::iterator_traits<Iterator>;
-            auto n = (internal::iterator_range_estimate_vector_capacity(begin, end, typename itraits::iterator_category()) + 1);
+            auto n = (internal::iterator_range_estimate_vector_capacity(begin, end, typename itraits::iterator_category()) + 2);
             futs.reserve(n);
+            futs.push_back(std::move(*first));
         }
         futs.push_back(std::move(f));
     }
 
     if (futs.empty()) {
+        if (first) {
+            // A single pending future resolves to the same result the loop below would produce.
+            return std::move(*first);
+        }
         return seastar::make_ready_future<R>(bo::success());
     }
 

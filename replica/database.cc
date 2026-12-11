@@ -1957,7 +1957,7 @@ std::optional<db::rate_limiter::can_proceed> database::account_coordinator_opera
 
 static db::rate_limiter::can_proceed account_singular_ranges_to_rate_limit(
         db::rate_limiter& limiter, column_family& cf,
-        const dht::partition_range_vector& ranges,
+        std::span<const dht::partition_range> ranges,
         const database_config& dbcfg,
         db::per_partition_rate_limit::info rate_limit_info) {
     using can_proceed = db::rate_limiter::can_proceed;
@@ -1986,9 +1986,9 @@ static db::rate_limiter::can_proceed account_singular_ranges_to_rate_limit(
 }
 
 future<std::tuple<lw_shared_ptr<query::result>, cache_temperature>>
-database::query(schema_ptr query_schema, const query::read_command& cmd, query::result_options opts, const dht::partition_range_vector& ranges,
+database::query(schema_ptr query_schema, const query::read_command& cmd, query::result_options opts, std::span<const dht::partition_range> ranges,
                 tracing::trace_state_ptr trace_state, db::timeout_clock::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
-    column_family& cf = find_column_family(cmd.cf_id);
+    column_family& cf = find_column_family_of(*query_schema);
 
     if (account_singular_ranges_to_rate_limit(_rate_limiter, cf, ranges, _dbcfg, rate_limit_info) == db::rate_limiter::can_proceed::no) {
         ++_stats->total_reads_rate_limited;
@@ -1999,6 +1999,7 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
     auto max_result_size = cmd.max_result_size ? *cmd.max_result_size : get_query_max_result_size();
 
     std::optional<querier> querier_opt;
+    std::optional<table::query_frame> query_frame;
     lw_shared_ptr<query::result> result;
     std::exception_ptr ex;
 
@@ -2006,11 +2007,13 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
         querier_opt = _querier_cache.lookup_data_querier(cmd.query_uuid, *query_schema, ranges.front(), cmd.slice, semaphore, trace_state, timeout);
     }
 
+    // Passed to the semaphore by reference: its captures overflow
+    // noncopyable_function's inline storage.
     auto read_func = [&, this] (reader_permit permit) {
         reader_permit::need_cpu_guard ncpu_guard{permit};
         permit.set_max_result_size(max_result_size);
         return cf.query(std::move(query_schema), std::move(permit), cmd, opts, ranges, trace_state, get_result_memory_limiter(),
-                timeout, &querier_opt).then([&result, ncpu_guard = std::move(ncpu_guard)] (lw_shared_ptr<query::result> res) {
+                timeout, query_frame, &querier_opt).then([&result, ncpu_guard = std::move(ncpu_guard)] (lw_shared_ptr<query::result> res) {
             result = std::move(res);
         });
     };
@@ -2021,11 +2024,11 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
         future<> f = make_ready_future<>();
         if (querier_opt) {
             querier_opt->permit().set_trace_state(trace_state);
-            f = co_await coroutine::as_future(semaphore.with_ready_permit(querier_opt->permit(), read_func));
+            f = co_await coroutine::as_future(semaphore.with_ready_permit(querier_opt->permit(), std::ref(read_func)));
         } else {
             reader_permit_opt permit_holder;
             f = co_await coroutine::as_future(semaphore.with_permit(query_schema, "data-query", cf.estimate_read_memory_cost(), timeout,
-                        trace_state, permit_holder, read_func));
+                        trace_state, permit_holder, std::ref(read_func)));
         }
 
         if (!f.failed()) {
@@ -2070,6 +2073,8 @@ database::query_mutations(schema_ptr query_schema, const query::read_command& cm
         querier_opt = _querier_cache.lookup_mutation_querier(cmd.query_uuid, *query_schema, range, cmd.slice, semaphore, trace_state, timeout);
     }
 
+    // Passed to the semaphore by reference: its captures overflow
+    // noncopyable_function's inline storage.
     auto read_func = [&] (reader_permit permit) {
         reader_permit::need_cpu_guard ncpu_guard{permit};
         permit.set_max_result_size(max_result_size);
@@ -2086,11 +2091,11 @@ database::query_mutations(schema_ptr query_schema, const query::read_command& cm
         future<> f = make_ready_future<>();
         if (querier_opt) {
             querier_opt->permit().set_trace_state(trace_state);
-            f = co_await coroutine::as_future(semaphore.with_ready_permit(querier_opt->permit(), read_func));
+            f = co_await coroutine::as_future(semaphore.with_ready_permit(querier_opt->permit(), std::ref(read_func)));
         } else {
             reader_permit_opt permit_holder;
             f = co_await coroutine::as_future(semaphore.with_permit(query_schema, "mutation-query", cf.estimate_read_memory_cost(), timeout,
-                        trace_state, permit_holder, read_func));
+                        trace_state, permit_holder, std::ref(read_func)));
         }
 
         if (!f.failed()) {
@@ -2329,11 +2334,9 @@ std::vector<replica::shared_memtable> memtable_list::clear_and_add() {
     return clear_and_add(make_replacement());
 }
 
-future<> database::apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+future<db::large_data_violation_type> database::apply_in_memory(const frozen_mutation& m, column_family& cf, schema_ptr m_schema, db::rp_handle&& h,
                                      db::timeout_clock::time_point timeout,
-                                     shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* violations_out) {
-    auto& cf = find_column_family(m.column_family_id());
-
+                                     shared_ptr<db::large_data_guardrail_base> guardrails) {
     data_listeners().on_write(m_schema, m);
 
     if (m.representation().size() > 128*1024) {
@@ -2341,17 +2344,20 @@ future<> database::apply_in_memory(const frozen_mutation& m, schema_ptr m_schema
         // the already-deserialized mutation before applying.
         auto pk = m.key();
         return unfreeze_gently(m, std::move(m_schema)).then(
-                [&cf, h = std::move(h), timeout, guardrails, pk, violations_out] (auto m) mutable {
-            guardrails->check(*m.schema(), m.partition(), pk, violations_out);
+                [&cf, h = std::move(h), timeout, guardrails, pk] (auto m) mutable {
+            auto violations = db::large_data_violation_type::none;
+            guardrails->check(*m.schema(), m.partition(), pk, &violations);
             return do_with(std::move(m), [&cf, h = std::move(h), timeout] (auto& m) mutable {
                 return cf.apply(m, std::move(h), timeout);
+            }).then([violations] {
+                return violations;
             });
         });
     }
 
     // Small mutation: forward guardrails to memtable::apply which will check
     // after partition_builder deserializes — no redundant unfreeze.
-    return cf.apply(m, std::move(m_schema), std::move(h), timeout, std::move(guardrails), violations_out);
+    return cf.apply(m, std::move(m_schema), std::move(h), timeout, std::move(guardrails));
 }
 
 future<> database::apply_in_memory(const mutation& m, column_family& cf, db::rp_handle&& h, db::timeout_clock::time_point timeout) {
@@ -2551,24 +2557,107 @@ future<> database::do_apply_many(const utils::chunked_vector<frozen_mutation>& m
 }
 
 future<db::large_data_violation_type> database::do_apply(schema_ptr s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::timeout_clock::time_point timeout, db::commitlog::force_sync sync, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails) {
+    // Runs inline while every step completes at once, and continues in a
+    // coroutine from the first step that waits. Writes to tables with views
+    // run in the coroutine from the start.
     ++_stats->total_writes;
+    // assume failure until proven otherwise
+    auto update_writes_failed = defer([this] noexcept { ++_stats->total_writes_failed; });
+    try {
+        auto injected = utils::get_local_injector().inject("database_apply", [&s] (auto& handler) -> future<> {
+            if (s->ks_name() != handler.get("ks_name") || s->cf_name() != handler.get("cf_name")) {
+                co_return;
+            }
+            if (handler.get("what") == "throw") {
+                throw std::runtime_error(format("injected error for {}.{}", s->ks_name(), s->cf_name()));
+            } else if (handler.get("what") == "timeout") {
+                throw seastar::timed_out_error();
+            } else if (handler.get("what") == "wait") {
+                dblog.info("database_apply: wait");
+                co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5});
+                dblog.info("database_apply: done");
+            }
+        });
+        if (!injected.available()) {
+            update_writes_failed.cancel();
+            return do_apply_slow(std::move(injected), std::move(s), m, std::move(tr_state), timeout, sync, rate_limit_info, skip_large_data_guardrails);
+        }
+        injected.get();
+
+        auto uuid = m.column_family_id();
+        auto& cf = find_column_family_of(*s);
+        if (!cf.views().empty()) {
+            update_writes_failed.cancel();
+            return do_apply_slow(make_ready_future<>(), std::move(s), m, std::move(tr_state), timeout, sync, rate_limit_info, skip_large_data_guardrails);
+        }
+
+        if (is_in_critical_disk_utilization_mode() && cf.is_eligible_to_write_rejection_on_critical_disk_utilization()) {
+            ++_stats->total_writes_rejected_due_to_out_of_space_prevention;
+            return make_exception_future<db::large_data_violation_type>(replica::critical_disk_utilization_exception{"rejected write mutation"});
+        }
+
+        auto guardrails = skip_large_data_guardrails
+            ? db::noop_large_data_guardrail::instance()
+            : cf.get_large_data_guardrail();
+
+        if (!std::holds_alternative<std::monostate>(rate_limit_info) && can_apply_per_partition_rate_limit(*s, db::operation_type::write)) {
+            auto table_limit = *s->per_partition_rate_limit_options().get_max_writes_per_second();
+            auto& write_label = cf.get_rate_limiter_label_for_writes();
+            auto token = dht::token::to_int64(dht::get_token(*s, m.key()));
+            if (_rate_limiter.account_operation(write_label, token, table_limit, rate_limit_info) == db::rate_limiter::can_proceed::no) {
+                ++_stats->total_writes_rate_limited;
+                return make_exception_future<db::large_data_violation_type>(replica::rate_limit_exception());
+            }
+        }
+
+        sync = sync || db::commitlog::force_sync(s->wait_for_sync_to_commitlog());
+
+        // Signal to view building code that a write is in progress,
+        // so it knows when new writes start being sent to a new view.
+        auto op = cf.write_in_progress();
+
+        db::rp_handle h;
+        auto cl = cf.commitlog();
+        if (cl != nullptr && cf.durable_writes() && !cf.uses_logstor()) {
+            // The commitlog copies the entry writer before it waits.
+            auto f_h = futurize_invoke([&] {
+                commitlog_mutation_entry_writer cew(s, m, sync);
+                return cl->add_entry(uuid, cew, timeout);
+            });
+            if (!f_h.available()) {
+                update_writes_failed.cancel();
+                return do_apply_wait_for_commitlog(std::move(f_h), std::move(s), m, timeout, std::move(guardrails), std::move(op));
+            }
+            if (f_h.failed()) {
+                return make_exception_future<db::large_data_violation_type>(commitlog_add_failed(s, m, f_h.get_exception()));
+            }
+            h = f_h.get();
+        }
+        auto f = apply_in_memory(m, cf, std::move(s), std::move(h), timeout, std::move(guardrails));
+        if (!f.available()) {
+            update_writes_failed.cancel();
+            return do_apply_wait_for_memtable(std::move(f), std::move(op));
+        }
+        if (f.failed()) {
+            if (auto ex = apply_in_memory_failed(f.get_exception())) {
+                return make_exception_future<db::large_data_violation_type>(std::move(ex));
+            }
+            return make_ready_future<db::large_data_violation_type>(db::large_data_violation_type::none);
+        }
+        // Success, prevent incrementing failure counter
+        update_writes_failed.cancel();
+        return f;
+    } catch (...) {
+        return current_exception_as_future<db::large_data_violation_type>();
+    }
+}
+
+// Continues do_apply() from the start, after the injection completes.
+future<db::large_data_violation_type> database::do_apply_slow(future<> injected, schema_ptr s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::timeout_clock::time_point timeout, db::commitlog::force_sync sync, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails) {
     // assume failure until proven otherwise
     auto update_writes_failed = defer([&] noexcept { ++_stats->total_writes_failed; });
 
-    co_await utils::get_local_injector().inject("database_apply", [&s] (auto& handler) -> future<> {
-        if (s->ks_name() != handler.get("ks_name") || s->cf_name() != handler.get("cf_name")) {
-            co_return;
-        }
-        if (handler.get("what") == "throw") {
-            throw std::runtime_error(format("injected error for {}.{}", s->ks_name(), s->cf_name()));
-        } else if (handler.get("what") == "timeout") {
-            throw seastar::timed_out_error();
-        } else if (handler.get("what") == "wait") {
-            dblog.info("database_apply: wait");
-            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5});
-            dblog.info("database_apply: done");
-        }
-    });
+    co_await std::move(injected);
 
     // I'm doing a nullcheck here since the init code path for db etc
     // is a little in flux and commitlog is created only when db is
@@ -2641,29 +2730,84 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
             ex = std::current_exception();
         }
         if (ex) {
-            if (is_timeout_exception(ex)) {
-                ++_stats->total_writes_timedout;
-            }
-            ex = wrap_commitlog_add_error(s, m, std::move(ex));
-            co_await coroutine::exception(std::move(ex));
+            co_await coroutine::exception(commitlog_add_failed(s, m, std::move(ex)));
         }
     }
     auto f = co_await coroutine::as_future(
-        this->apply_in_memory(m, s, std::move(h), timeout, std::move(guardrails), &violations));
+        this->apply_in_memory(m, s, std::move(h), timeout, std::move(guardrails)));
     if (f.failed()) {
-      auto ex = f.get_exception();
-      if (try_catch<mutation_reordered_with_truncate_exception>(ex)) {
-        // This mutation raced with a truncate, so we can just drop it.
-        dblog.debug("replay_position reordering detected");
+        if (auto ex = apply_in_memory_failed(f.get_exception())) {
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
         co_return db::large_data_violation_type::none;
-      } else if (is_timeout_exception(ex)) {
-        ++_stats->total_writes_timedout;
-      }
-      co_await coroutine::return_exception_ptr(std::move(ex));
     }
+    violations |= f.get();
     // Success, prevent incrementing failure counter
     update_writes_failed.cancel();
     co_return violations;
+}
+
+// Continues do_apply() from a commitlog write that waits. op keeps the write
+// in progress until the write completes.
+future<db::large_data_violation_type> database::do_apply_wait_for_commitlog(future<db::rp_handle> f_h, schema_ptr s, const frozen_mutation& m, db::timeout_clock::time_point timeout,
+        shared_ptr<db::large_data_guardrail_base> guardrails, utils::phased_barrier::operation op) {
+    // assume failure until proven otherwise
+    auto update_writes_failed = defer([this] noexcept { ++_stats->total_writes_failed; });
+
+    auto f = co_await coroutine::as_future(std::move(f_h));
+    if (f.failed()) {
+        co_await coroutine::return_exception_ptr(commitlog_add_failed(s, m, f.get_exception()));
+    }
+    auto f_mem = co_await coroutine::as_future(apply_in_memory(m, std::move(s), f.get(), timeout, std::move(guardrails)));
+    if (f_mem.failed()) {
+        if (auto ex = apply_in_memory_failed(f_mem.get_exception())) {
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+        co_return db::large_data_violation_type::none;
+    }
+    // Success, prevent incrementing failure counter
+    update_writes_failed.cancel();
+    co_return f_mem.get();
+}
+
+// Continues do_apply() from a memtable write that waits. op keeps the write
+// in progress until the write completes.
+future<db::large_data_violation_type> database::do_apply_wait_for_memtable(future<db::large_data_violation_type> f, utils::phased_barrier::operation op) {
+    // assume failure until proven otherwise
+    auto update_writes_failed = defer([this] noexcept { ++_stats->total_writes_failed; });
+
+    auto f_mem = co_await coroutine::as_future(std::move(f));
+    if (f_mem.failed()) {
+        if (auto ex = apply_in_memory_failed(f_mem.get_exception())) {
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+        co_return db::large_data_violation_type::none;
+    }
+    // Success, prevent incrementing failure counter
+    update_writes_failed.cancel();
+    co_return f_mem.get();
+}
+
+// Accounts a failed commitlog write of do_apply() and returns the exception
+// to fail the write with.
+std::exception_ptr database::commitlog_add_failed(const schema_ptr& s, const frozen_mutation& m, std::exception_ptr ex) {
+    if (is_timeout_exception(ex)) {
+        ++_stats->total_writes_timedout;
+    }
+    return wrap_commitlog_add_error(s, m, std::move(ex));
+}
+
+// Accounts a failed memtable write of do_apply() and returns the exception to
+// fail the write with, or null when the write raced with a truncate and is dropped.
+std::exception_ptr database::apply_in_memory_failed(std::exception_ptr ex) {
+    if (try_catch<mutation_reordered_with_truncate_exception>(ex)) {
+        // This mutation raced with a truncate, so we can just drop it.
+        dblog.debug("replay_position reordering detected");
+        return nullptr;
+    } else if (is_timeout_exception(ex)) {
+        ++_stats->total_writes_timedout;
+    }
+    return ex;
 }
 
 template<typename Future>

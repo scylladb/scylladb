@@ -1209,7 +1209,10 @@ class sstring:
 
 class managed_bytes:
     def __init__(self, val):
-        self.val = val
+        try:
+            self.val = val['_s']
+        except gdb.error:
+            self.val = val
 
     def is_multi_chunk(self):
         return int(self.val['_inline_size']) < -1;

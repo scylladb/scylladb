@@ -225,10 +225,96 @@ get_mutations(const modification_statement& stmt, query_processor& qp, const que
     });
 }
 
+namespace {
+
+using write_consistency_guardrail_state = query_processor::write_consistency_guardrail_state;
+
+[[gnu::noinline]]
+std::exception_ptr forbidden_write_consistency_level(db::consistency_level cl) {
+    return std::make_exception_ptr(exceptions::invalid_request_exception(
+            format("Write consistency level {} is forbidden by the current configuration "
+                   "setting of write_consistency_levels_disallowed. Please use a different "
+                   "consistency level, or remove {} from write_consistency_levels_disallowed "
+                   "set in the configuration.", cl, cl)));
+}
+
+void add_write_consistency_level_warning(cql_transport::messages::result_message& result, db::consistency_level cl) {
+    result.add_warning(format("Using write consistency level {} listed on the "
+                              "write_consistency_levels_warned is not recommended.", cl));
+}
+
+[[gnu::noinline]]
+future<::shared_ptr<cql_transport::messages::result_message>>
+commit_with_condition(const modification_statement& stmt, query_processor& qp, service::query_state& qs,
+        const query_options& options, write_consistency_guardrail_state guardrail_state, db::consistency_level cl) {
+    auto result = co_await execute_with_condition(stmt, qp, qs, options);
+    if (guardrail_state == write_consistency_guardrail_state::WARN) {
+        add_write_consistency_level_warning(*result, cl);
+    }
+    co_return result;
+}
+
+// Starts a write without conditions. Sets token for a write to a single partition.
+[[gnu::noinline]]
+future<coordinator_result<>>
+start_write(const modification_statement& stmt, query_processor& qp, service::query_state& qs,
+        const query_options& options, db::large_data_violation_type& violations, std::optional<dht::token>& token) {
+    modification_spec spec(stmt, options);
+    if (spec.keys.size() == 1) {
+        token = spec.keys[0].start()->value().token();
+    }
+    return execute_without_condition(stmt, qp, qs, options, std::move(spec), &violations);
+}
+
+// Builds the response to a successful write without conditions.
+[[gnu::noinline]]
+::shared_ptr<cql_transport::messages::result_message>
+make_write_result(const modification_statement& stmt, service::query_state& qs, const query_options& options,
+        write_consistency_guardrail_state guardrail_state, db::consistency_level cl,
+        db::large_data_violation_type violations, const std::optional<dht::token>& token) {
+    auto result = seastar::make_shared<cql_transport::messages::result_message::void_message>();
+    if (guardrail_state == write_consistency_guardrail_state::WARN) {
+        add_write_consistency_level_warning(*result, cl);
+    }
+    // Surface any coordinator-side large data guardrail soft limit violations
+    // detected during the write to the client as a CQL warning.
+    if (auto warning = db::large_data_soft_violation_warning(violations); !warning.empty()) [[unlikely]] {
+        result->add_warning(std::move(warning));
+    }
+
+    auto&& table = stmt.s->table();
+
+    if (token && stmt.may_use_token_aware_routing()) {
+        if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
+            // We only return routing information for EXECUTE requests.
+            // They will carry a tablet version block; QUERY requests
+            // will not.
+            if (options.get_tablet_version_block().has_value()) {
+                auto tablet_info_v2 = table.tablet_routing_info_v2_for(*token, *options.get_tablet_version_block());
+                if (tablet_info_v2) {
+                    result->add_tablet_info_v2(std::move(*tablet_info_v2));
+                }
+            }
+        } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
+            auto tablet_info = table.tablet_routing_info_for(*token, qs.get_client_state().get_original_shard());
+            if (tablet_info.has_value()) {
+                result->add_tablet_info(std::move(*tablet_info));
+            }
+        }
+    }
+
+    return result;
+}
+
+} // namespace
+
 future<::shared_ptr<cql_transport::messages::result_message>>
 modification_executor::commit(const modification_statement& stmt, query_processor& qp, service::query_state& qs,
         const query_options& options) const {
-    if (!qp.db().try_find_table(stmt.s->id())) {
+    // The conditional path, the error messages, the modification_spec and the
+    // response are out of line, so that their temporaries stay out of the
+    // coroutine frame.
+    if (!stmt.s->maybe_table() && !qp.db().try_find_table(stmt.s->id())) {
         co_return coroutine::exception(
                 std::make_exception_ptr(exceptions::table_not_defined_exception(
                         stmt.keyspace(), stmt.column_family())));
@@ -239,75 +325,26 @@ modification_executor::commit(const modification_statement& stmt, query_processo
     stmt.inc_cql_stats(qs.get_client_state().is_internal());
 
     const auto cl = options.get_consistency();
-    const query_processor::write_consistency_guardrail_state guardrail_state = qp.check_write_consistency_levels_guardrail(cl, qs.get_client_state());
-    if (guardrail_state == query_processor::write_consistency_guardrail_state::FAIL) {
-        co_return coroutine::exception(
-                std::make_exception_ptr(exceptions::invalid_request_exception(
-                        format("Write consistency level {} is forbidden by the current configuration "
-                               "setting of write_consistency_levels_disallowed. Please use a different "
-                               "consistency level, or remove {} from write_consistency_levels_disallowed "
-                               "set in the configuration.", cl, cl))));
+    const write_consistency_guardrail_state guardrail_state = qp.check_write_consistency_levels_guardrail(cl, qs.get_client_state());
+    if (guardrail_state == write_consistency_guardrail_state::FAIL) {
+        co_return coroutine::exception(forbidden_write_consistency_level(cl));
     }
 
     stmt.validate_primary_key(options);
 
     if (stmt.has_conditions()) {
-        auto result = co_await execute_with_condition(stmt, qp, qs, options);
-        if (guardrail_state == query_processor::write_consistency_guardrail_state::WARN) {
-            result->add_warning(format("Using write consistency level {} listed on the "
-                                       "write_consistency_levels_warned is not recommended.", cl));
-        }
-        co_return result;
-    }
-
-    modification_spec spec(stmt, options);
-
-    bool keys_size_one = spec.keys.size() == 1;
-    auto token = dht::token();
-    if (keys_size_one) {
-        token = spec.keys[0].start()->value().token();
+        co_return co_await commit_with_condition(stmt, qp, qs, options, guardrail_state, cl);
     }
 
     auto violations = db::large_data_violation_type::none;
-    auto res = co_await execute_without_condition(stmt, qp, qs, options, std::move(spec), &violations);
+    std::optional<dht::token> token;
+    auto res = co_await start_write(stmt, qp, qs, options, violations, token);
 
     if (!res) {
         co_return seastar::make_shared<cql_transport::messages::result_message::exception>(std::move(res).assume_error());
     }
 
-    auto result = seastar::make_shared<cql_transport::messages::result_message::void_message>();
-    if (guardrail_state == query_processor::write_consistency_guardrail_state::WARN) {
-        result->add_warning(format("Using write consistency level {} listed on the "
-                                   "write_consistency_levels_warned is not recommended.", cl));
-    }
-    // Surface any coordinator-side large data guardrail soft limit violations
-    // detected during the write to the client as a CQL warning.
-    if (auto warning = db::large_data_soft_violation_warning(violations); !warning.empty()) [[unlikely]] {
-        result->add_warning(std::move(warning));
-    }
-
-    auto&& table = stmt.s->table();
-
-    if (keys_size_one && stmt.may_use_token_aware_routing()) {
-        if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
-            // We only return routing information for EXECUTE requests.
-            // They will carry a tablet version block; QUERY requests
-            // will not.
-            if (options.get_tablet_version_block().has_value()) {
-                auto tablet_info_v2 = table.tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
-                if (tablet_info_v2) {
-                    result->add_tablet_info_v2(std::move(*tablet_info_v2));
-                }
-            }
-        } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            auto tablet_info = table.tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
-            if (tablet_info.has_value()) {
-                result->add_tablet_info(std::move(*tablet_info));
-            }
-        }
-    }
-
-    co_return std::move(result);
+    co_return make_write_result(stmt, qs, options, guardrail_state, cl, violations, token);
 }
 
 const cql3::statements::batch_executor& modification_executor::for_batch() const {

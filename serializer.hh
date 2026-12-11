@@ -17,11 +17,38 @@
 #include <boost/variant/variant.hpp>
 #include "bytes_ostream.hh"
 #include "utils/fragment_range.hh"
+#include "utils/input_stream.hh"
 #include <variant>
 
 #include <type_traits>
 
 namespace ser {
+
+// Copies a deserialization stream.
+template <typename Stream>
+Stream copy_stream(const Stream& s) {
+    return s;
+}
+
+// Copies a simple stream with two 8-byte loads. Streams are typically written field by
+// field (skip(), read_substream()) just before they are copied, and a 16-byte load of
+// them would not be store-forwarded. The asm statement keeps the compiler from merging
+// the loads.
+inline seastar::simple_memory_input_stream copy_stream(const seastar::simple_memory_input_stream& s) {
+    auto p = s.begin();
+    auto n = s.size();
+    asm ("" : "+r"(p), "+r"(n));
+    return seastar::simple_memory_input_stream(p, n);
+}
+
+// Copies the stream held by s, so a simple stream goes through the overload above.
+// The copy constructor of utils::input_stream copies the whole union, with loads
+// wider than the simple stream's fields.
+inline utils::input_stream copy_stream(const utils::input_stream& s) {
+    return seastar::with_serialized_stream(s, [] (auto& s) {
+        return utils::input_stream(copy_stream(s));
+    });
+}
 
 /// A fragmented view of an opaque buffer in a stream of serialised data
 ///
@@ -310,6 +337,11 @@ void serialize(Output& out, const unknown_variant_type& v);
 
 template<typename Input>
 unknown_variant_type deserialize(Input& in, std::type_identity<unknown_variant_type>);
+
+// Reads the rest of a variant with an unrecognized index, whose frame size and index
+// the caller has already read.
+template<typename Input>
+unknown_variant_type read_unknown_variant(Input& in, size_type size, size_type index);
 
 template <typename T>
 struct normalize {

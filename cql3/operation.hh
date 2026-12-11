@@ -20,6 +20,8 @@
 
 #include <optional>
 
+class deletable_row;
+
 namespace cql3 {
 
 class update_parameters;
@@ -105,6 +107,15 @@ public:
      * Execute the operation. Check should_skip_operation() first.
      */
     virtual void execute(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params) = 0;
+
+    /**
+     * Like execute(m, prefix, params), for the operations of one update of the
+     * row with key prefix: row points to that row in m, or is null. Operations
+     * which override it set their regular cells through it.
+     */
+    virtual void execute(mutation& m, const clustering_key_prefix& prefix, deletable_row*& row, const update_parameters& params) {
+        execute(m, prefix, params);
+    }
 
     bool should_skip_operation(const query_options& qo) const {
         return _unset_guard.is_unset(qo);
