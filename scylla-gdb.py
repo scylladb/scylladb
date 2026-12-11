@@ -4369,6 +4369,13 @@ class scylla_fiber(gdb.Command):
 
         return None
 
+    @staticmethod
+    def _can_use_seastar_heap(ptr_meta):
+        if scylla_ptr.is_seastar_allocator_used():
+            return True
+        gdb.write(f"Cannot search for the tasks that task 0x{int(ptr_meta.ptr):016x} waits on without the seastar allocator\n")
+        return False
+
     # Find futures waited-on by this task
     def _walk_backward(self, ptr_meta, name, i, max_depth, scanned_region_size, using_seastar_allocator, verbose):
         orig = gdb.selected_thread()
@@ -4376,6 +4383,9 @@ class scylla_fiber(gdb.Command):
 
         # Threads need special handling as they allocate the thread_wait_task object on their stack.
         if 'thread_context' in name:
+            # The size of the stack comes from the seastar heap.
+            if not self._can_use_seastar_heap(ptr_meta):
+                return None
             context = gdb.parse_and_eval('(seastar::thread_context*)0x{:x}'.format(ptr_meta.ptr))
             stack_ptr = int(std_unique_ptr(context['_stack']).get())
             self._maybe_log("Current task is a thread, trying to find the thread_wake_task on its stack: 0x{:x}\n".format(stack_ptr), verbose)
@@ -4404,6 +4414,10 @@ class scylla_fiber(gdb.Command):
             self._maybe_log("Current task is a when_all_state, looking for references to its continuation field 0x{:x}\n".format(ptr), verbose)
             return self._probe_pointer(ptr, scanned_region_size, using_seastar_allocator, verbose)
 
+        # The search for references below walks the seastar heap.
+        if not self._can_use_seastar_heap(ptr_meta):
+            return None
+
         # Async work items will have references on the remote shard, so we first
         # have to find out which is the remote shard and then switch to it.
         # Have to match the start of the name, as async_work_item kicks off
@@ -4423,7 +4437,7 @@ class scylla_fiber(gdb.Command):
             if shard < 0 or shard >= cpus():
                 return None
             switch_to_shard(shard)
-        else:
+        elif ptr_meta.thread is not None:
             ptr_meta.thread.switch()
 
         try:
@@ -4503,7 +4517,8 @@ class scylla_fiber(gdb.Command):
         def format_task_line(i, task_info):
             tptr_meta, vptr, name = task_info
             tptr = tptr_meta.ptr
-            shard = self._thread_map[tptr_meta.thread.num]
+            # In fallback mode pointers have no owning thread, so the shard is unknown.
+            shard = self._thread_map[tptr_meta.thread.num] if tptr_meta.thread is not None else '?'
             gdb.write("[shard {:2}] #{:<2d} (task*) 0x{:016x} 0x{:016x} {}\n".format(shard, i, int(tptr), int(vptr), name))
 
         try:
