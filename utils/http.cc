@@ -10,6 +10,7 @@
 #include "rest/client.hh"
 
 #include <boost/regex.hpp>
+#include <charconv>
 #include <seastar/coroutine/all.hh>
 
 future<shared_ptr<tls::certificate_credentials>> utils::http::system_trust_credentials() {
@@ -150,11 +151,20 @@ utils::http::url_info utils::http::parse_simple_url(std::string_view uri) {
     if (host.size() > 2 && host.front() == '[' && host.back() == ']') {
         host = host.substr(1, host.size() - 2);
     }
+    uint16_t port_number = https ? 443 : 80;
+    if (!port.empty()) {
+        auto digits = std::string_view(port).substr(1);
+        auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), port_number);
+        if (ec != std::errc()) {
+            throw std::invalid_argument(fmt::format("Invalid port in URI {}", uri));
+        }
+    }
     return url_info {
         .scheme = std::move(scheme),
         .host = std::move(host),
         .path = std::move(path),
-        .port = uint16_t(port.empty() ? (https ? 443 : 80) : std::stoi(port.substr(1)))
+        .port = port_number,
+        .has_port = !port.empty(),
     };
 }
 

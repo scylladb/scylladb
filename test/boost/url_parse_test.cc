@@ -63,6 +63,23 @@ BOOST_AUTO_TEST_CASE(test_parse_path) {
     BOOST_CHECK_EQUAL(info.path, "/ola/korv");
 }
 
+BOOST_AUTO_TEST_CASE(test_parse_port) {
+    BOOST_CHECK(!parse_simple_url("http://127.0.0.1").has_port);
+    BOOST_CHECK(!parse_simple_url("https://[::1]/path").has_port);
+
+    auto info = parse_simple_url("http://127.0.0.1:80");
+    BOOST_CHECK(info.has_port);
+    BOOST_CHECK_EQUAL(info.port, 80);
+
+    info = parse_simple_url("http://[::1]:65535");
+    BOOST_CHECK(info.has_port);
+    BOOST_CHECK_EQUAL(info.port, 65535);
+
+    for (std::string_view uri : {"http://127.0.0.1:65536", "http://127.0.0.1:70000", "https://[::1]:99999999999"}) {
+        BOOST_CHECK_THROW(parse_simple_url(uri), std::invalid_argument);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_parse_content_range) {
     auto r = parse_content_range("bytes 4096-8191/8192");
     BOOST_REQUIRE(r);
