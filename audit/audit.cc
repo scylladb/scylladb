@@ -249,6 +249,7 @@ future<> audit::start_audit(const db::config& cfg, sharded<locator::shared_token
     if (audit_sinks.contains(audit_sink::rfc5424)) {
         // Checked here, since audit storage starts only after the node has joined the cluster.
         audit_rfc5424_storage_helper::check_address(cfg.audit_rfc5424_address());
+        audit_rfc5424_storage_helper::check_encryption_options(cfg.audit_rfc5424_encryption_options());
     } else if (!cfg.audit_rfc5424_address().empty()) {
         logger.warn("audit_rfc5424_address is set, but it is not used, since audit (\"{}\") does not include rfc5424", cfg.audit());
     }

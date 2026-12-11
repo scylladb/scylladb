@@ -663,8 +663,17 @@ audit_categories: "DCL,DDL,AUTH,ADMIN"
 # audit_unix_socket_path: "/dev/log"
 #
 # The syslog server or log collector that the rfc5424 sink sends audit messages to,
-# one message per line. Required when 'audit' includes "rfc5424".
+# one message per line, or over TLS each preceded by its length. Required when 'audit' includes "rfc5424".
 # audit_rfc5424_address: "<host>:<port>"
+#
+# TLS for the connections of the rfc5424 sink. The certificate and keyfile are needed only
+# for a server that requires a client certificate. The files are read when the node starts.
+# audit_rfc5424_encryption_options:
+#    enabled: false
+#    truststore: <not set, use system trust>
+#    certificate: <not set>
+#    keyfile: <not set>
+#    priority_string: <not set, use default>
 
 # Distribution of data among cores (shards) within a node
 #

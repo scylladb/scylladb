@@ -1888,6 +1888,13 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , audit_rfc5424_address(this, "audit_rfc5424_address", value_status::Used, "",
         "The address of a syslog server or log collector, as <host>:<port>, that the rfc5424 audit sink sends its messages to. "
         "Required when audit includes rfc5424.")
+    , audit_rfc5424_encryption_options(this, "audit_rfc5424_encryption_options", value_status::Used, {},
+        "TLS for the connections of the rfc5424 audit sink. The node reads the files when it starts. The available options are:\n"
+        "* enabled: (Default: false) Whether the connections use TLS.\n"
+        "* truststore: (Default: <not set, use the system truststore>) The certificates, in PEM format, that the certificate of the server must be signed with.\n"
+        "* certificate: (Default: <not set>) The certificate, in PEM format, that the node presents to the server, for mutual TLS. Requires keyfile.\n"
+        "* keyfile: (Default: <not set>) The private key of the certificate, in PEM format. Requires certificate.\n"
+        "* priority_string: (Default: not set, use default) GnuTLS priority string controlling TLS algorithms used/allowed.")
     , audit_syslog_write_buffer_size(this, "audit_syslog_write_buffer_size", value_status::Unused, 1048576, "The size (in bytes) of a write buffer used when writing to syslog socket.")
      , audit_rules(this, "audit_rules", liveness::LiveUpdate, value_status::Used, {},
         "List of granular audit rules. Each rule has: sinks, categories, qualified_table_names, roles. "

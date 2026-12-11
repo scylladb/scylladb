@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include <unordered_map>
+
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/shared_ptr.hh>
 
@@ -19,14 +21,16 @@ namespace audit {
 class syslog_tcp_stream;
 class syslog_record_batcher;
 
-// Sends each audit record as one syslog line to a server over TCP, through
-// a connection of its own shard.
+// Sends each audit record as an RFC 5424 syslog message to a server over TCP, or over TLS when
+// audit_rfc5424_encryption_options enables it, through a connection of its own shard.
 class audit_rfc5424_storage_helper : public storage_helper {
     sstring _hostname;
     shared_ptr<syslog_tcp_stream> _stream;
     shared_ptr<syslog_record_batcher> _batcher;
     // reused for each record
     bytes_ostream _record;
+    // whether each record is preceded by its length, as RFC 5425 frames messages over TLS, instead of followed by a line break
+    bool _octet_counting = false;
 
     future<> send_record();
 public:
@@ -44,6 +48,8 @@ public:
     virtual ~audit_rfc5424_storage_helper();
     // Throws audit_exception unless `address` is a valid value of audit_rfc5424_address.
     static void check_address(std::string_view address);
+    // Throws audit_exception unless `options` is a valid value of audit_rfc5424_encryption_options whose files can be read.
+    static void check_encryption_options(const std::unordered_map<sstring, sstring>& options);
     virtual future<> start(const db::config& cfg) override;
     virtual future<> stop() override;
     virtual future<> write(audit_sink_set sinks,

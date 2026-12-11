@@ -13,6 +13,7 @@
 #include <chrono>
 #include <climits>
 #include <random>
+#include <system_error>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <syslog.h>
@@ -35,9 +36,11 @@
 #include <seastar/net/api.hh>
 #include <seastar/net/dns.hh>
 #include <seastar/net/inet_address.hh>
+#include <seastar/net/tls.hh>
 #include <seastar/util/defer.hh>
 
 #include "audit/syslog_message.hh"
+#include "db/config.hh"
 #include "utils/exceptions.hh"
 #include "utils/http.hh"
 #include "utils/utf8.hh"
@@ -137,6 +140,30 @@ syslog_server parse_address(std::string_view address) {
         }
     }
     return {sstring(url.host), url.port};
+}
+
+using encryption_options = std::unordered_map<sstring, sstring>;
+
+bool tls_enabled(const encryption_options& options) {
+    auto enabled = options.find("enabled");
+    return enabled != options.end() && strcasecmp(enabled->second.c_str(), "true") == 0;
+}
+
+future<shared_ptr<tls::certificate_credentials>> make_credentials(encryption_options options) {
+    tls::credentials_builder builder;
+    auto priority_string = options.find("priority_string");
+    builder.set_priority_string(priority_string != options.end() ? priority_string->second : db::config::default_tls_priority);
+    auto truststore = options.find("truststore");
+    if (truststore != options.end()) {
+        co_await builder.set_x509_trust_file(truststore->second, tls::x509_crt_format::PEM);
+    } else {
+        co_await builder.set_system_trust();
+    }
+    auto certificate = options.find("certificate");
+    if (certificate != options.end()) {
+        co_await builder.set_x509_key_file(certificate->second, options.at("keyfile"), tls::x509_crt_format::PEM);
+    }
+    co_return builder.build_certificate_credentials();
 }
 
 future<std::vector<socket_address>> resolve(syslog_server server) {
@@ -327,15 +354,15 @@ public:
         , _flush(std::move(flush))
     {}
 
-    // Appends `record` to the next batch as one line, and resolves once its batch is written.
+    // Appends `record` between `prefix` and `suffix` to the next batch, and resolves once its batch is written.
     // Fails at the timeout or with the batch, and at once if the current flush is that old or there is no room.
-    future<> write_record(const bytes_ostream& record) {
+    future<> write_record(std::string_view prefix, const bytes_ostream& record, std::string_view suffix) {
         auto now = lowres_clock::now();
         if (_flushing && now - _flush_started > _timeout) {
             return make_exception_future<>(audit_exception(seastar::format(
                     "RFC 5424 audit backend has not finished a write for over {}", _timeout)));
         }
-        size_t size = record.size() + 1;
+        size_t size = prefix.size() + record.size() + suffix.size();
         size_t available = _unwritten_memory.available_units();
         // A record longer than the limit fits once no other record waits.
         if (available < _max_unwritten_memory && size > available) {
@@ -345,8 +372,9 @@ public:
         }
         auto pending_mark = _pending.mark();
         try {
+            _pending.append(prefix);
             _pending.append(record);
-            _pending.append("\n");
+            _pending.append(suffix);
             _pending.hold(consume_units(_unwritten_memory, std::min(size, _max_unwritten_memory)));
             if (!_pending_flushed) {
                 _pending_flushed.emplace();
@@ -375,18 +403,27 @@ public:
 namespace {
 
 struct syslog_tcp_connection {
+    // the socket that made the connection, whose shutdown ends it at once, also under TLS
+    seastar::socket transport;
     connected_socket socket;
     data_sink sink;
     input_stream<char> in;
     lowres_clock::time_point opened = lowres_clock::now();
 
-    explicit syslog_tcp_connection(connected_socket s)
-        : socket(std::move(s))
+    syslog_tcp_connection(seastar::socket t, connected_socket s)
+        : transport(std::move(t))
+        , socket(std::move(s))
         , sink(socket.output().detach())
         , in(socket.input())
     {}
 
+    // Ends the connection without sending what it has not sent yet.
     void shutdown() noexcept {
+        try {
+            transport.shutdown();
+        } catch (...) {
+            logger.warn("RFC 5424 audit backend failed to shut down its connection: {}", std::current_exception());
+        }
         try {
             socket.shutdown_input();
         } catch (...) {
@@ -418,6 +455,8 @@ class syslog_tcp_stream : public enable_shared_from_this<syslog_tcp_stream> {
 
     sstring _address;
     std::optional<syslog_server> _server;
+    // set when the connections use TLS
+    shared_ptr<tls::certificate_credentials> _credentials;
     std::chrono::milliseconds _timeout;
     std::chrono::milliseconds _min_retry_delay;
     std::chrono::milliseconds _stable_time;
@@ -516,13 +555,6 @@ class syslog_tcp_stream : public enable_shared_from_this<syslog_tcp_stream> {
         }
         try {
             auto socket = co_await _connecting->connect(address);
-            // An abort can come after the connection is made and before this resumes. It shuts the connection down too.
-            if (timed_out) {
-                throw timed_out_error();
-            }
-            if (_stop.abort_requested()) {
-                throw abort_requested_exception();
-            }
             socket.set_nodelay(true);
             // Little unsent data in the kernel lets a write see the progress of a slow server in time, while the data
             // in flight still grows with the connection's window.
@@ -553,7 +585,32 @@ class syslog_tcp_stream : public enable_shared_from_this<syslog_tcp_stream> {
                     logger.debug("RFC 5424 audit backend cannot set keepalive on its connection to {}: {}", _address, std::current_exception());
                 }
             }
-            _connection = make_lw_shared<syslog_tcp_connection>(std::move(socket));
+            if (_credentials) {
+                // RFC 6066 allows no IP address as the server name, so the certificate of a server at an IP address is checked below.
+                auto ip = net::inet_address::parse_numerical(_server->host);
+                socket = co_await tls::wrap_client(_credentials, std::move(socket), tls::tls_options{
+                    .server_name = ip ? sstring() : _server->host,
+                    // how long closing the connection waits for the server to answer, also when the timeout is shorter than a second
+                    .bye_timeout = std::max(std::chrono::ceil<std::chrono::seconds>(_timeout), std::chrono::seconds(1)),
+                });
+                // Completes the handshake now, so that a failed handshake counts as a failure to connect.
+                co_await tls::check_session_is_resumed(socket);
+                if (ip) {
+                    auto names = co_await tls::get_alt_name_information(socket, {tls::subject_alt_name_type::ipaddress});
+                    if (!std::ranges::contains(names, tls::subject_alt_name::value_type(*ip), &tls::subject_alt_name::value)) {
+                        throw std::runtime_error(seastar::format("the certificate of the server does not name {}", _server->host));
+                    }
+                }
+            }
+            // An abort can come after the connection is made and before this resumes. It shuts the connection down too.
+            if (timed_out) {
+                throw timed_out_error();
+            }
+            if (_stop.abort_requested()) {
+                throw abort_requested_exception();
+            }
+            _connection = make_lw_shared<syslog_tcp_connection>(std::move(*_connecting), std::move(socket));
+            _connecting.reset();
         } catch (...) {
             if (timed_out) {
                 throw timed_out_error();
@@ -672,8 +729,9 @@ public:
         , _retry_delay(retry_delay)
     {}
 
-    void start() {
+    void start(shared_ptr<tls::certificate_credentials> credentials) {
         _server = parse_address(_address);
+        _credentials = std::move(credentials);
     }
 
     // Ends any attempt to connect and the waits between them, and starts no new one.
@@ -761,7 +819,10 @@ public:
             } catch (...) {
                 logger.warn("RFC 5424 audit backend failed to close its connection to {}: {}", _address, std::current_exception());
             }
-            connection->shutdown();
+            // A TLS connection ends once the server answers the alert that closes it, or after the timeout.
+            if (!_credentials) {
+                connection->shutdown();
+            }
         }
         if (_connector) {
             try {
@@ -792,9 +853,56 @@ void audit_rfc5424_storage_helper::check_address(std::string_view address) {
     parse_address(address);
 }
 
-future<> audit_rfc5424_storage_helper::start(const db::config&) {
-    _stream->start();
-    co_return;
+void audit_rfc5424_storage_helper::check_encryption_options(const std::unordered_map<sstring, sstring>& options) {
+    auto invalid = [] (std::string_view reason) {
+        return audit_exception(seastar::format("Bad configuration: invalid 'audit_rfc5424_encryption_options': {}", reason));
+    };
+    for (const auto& [name, value] : options) {
+        if (name != "enabled" && name != "truststore" && name != "certificate" && name != "keyfile" && name != "priority_string") {
+            throw invalid(seastar::format("unknown option '{}'", name));
+        }
+    }
+    auto enabled = options.find("enabled");
+    if (enabled != options.end() && strcasecmp(enabled->second.c_str(), "true") != 0 && strcasecmp(enabled->second.c_str(), "false") != 0) {
+        throw invalid(seastar::format("'enabled' is \"{}\", but it must be true or false", enabled->second));
+    }
+    if (!tls_enabled(options)) {
+        return;
+    }
+    if (options.contains("certificate") != options.contains("keyfile")) {
+        throw invalid("'certificate' and 'keyfile' must be set together");
+    }
+    auto priority_string = options.find("priority_string");
+    if (priority_string != options.end()) {
+        try {
+            tls::certificate_credentials().set_priority_string(priority_string->second);
+        } catch (...) {
+            throw invalid(seastar::format("'priority_string' is invalid: {}", std::current_exception()));
+        }
+    }
+    for (auto name : {"truststore", "certificate", "keyfile"}) {
+        auto file = options.find(name);
+        if (file != options.end() && ::access(file->second.c_str(), R_OK) != 0) {
+            auto error = std::error_code(errno, std::system_category());
+            throw invalid(seastar::format("cannot read the {} \"{}\": {}", name, file->second, error.message()));
+        }
+    }
+}
+
+future<> audit_rfc5424_storage_helper::start(const db::config& cfg) {
+    auto options = cfg.audit_rfc5424_encryption_options();
+    check_encryption_options(options);
+    shared_ptr<tls::certificate_credentials> credentials;
+    if (tls_enabled(options)) {
+        try {
+            credentials = co_await make_credentials(std::move(options));
+        } catch (...) {
+            throw audit_exception(seastar::format("Bad configuration: cannot load the files of 'audit_rfc5424_encryption_options': {}",
+                    std::current_exception()));
+        }
+    }
+    _octet_counting = bool(credentials);
+    _stream->start(std::move(credentials));
 }
 
 future<> audit_rfc5424_storage_helper::send_record() {
@@ -806,7 +914,12 @@ future<> audit_rfc5424_storage_helper::send_record() {
             return current_exception_as_future();
         }
     }
-    return _batcher->write_record(_record);
+    if (!_octet_counting) {
+        return _batcher->write_record({}, _record, "\n");
+    }
+    std::array<char, 24> length;
+    auto end = fmt::format_to(length.data(), "{} ", _record.size());
+    return _batcher->write_record(std::string_view(length.data(), end), _record, {});
 }
 
 future<> audit_rfc5424_storage_helper::stop() {
