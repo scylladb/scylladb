@@ -45,7 +45,10 @@ from typing import Any, Awaitable, Optional, Callable
 
 import pytest
 from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
-from test.cluster.strong_consistency.outcomes import tolerate_resets
+from test.cluster.strong_consistency.outcomes import (
+    check_dropped_writes_stay_dropped,
+    tolerate_resets,
+)
 from test.cluster.strong_consistency.register_workload import (
     RESET,
     RegisterWorkload,
@@ -340,3 +343,5 @@ async def test_sc_linearizability_with_schema_changes(
 
         await check_linearizable(
             workload, output_dir=tmp_path / "porcupine-checker-output")
+        logger.info("Writes cut off by a DROP that stayed dropped: %d",
+                    check_dropped_writes_stay_dropped(workload))
