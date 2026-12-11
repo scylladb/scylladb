@@ -30,7 +30,7 @@ async def local_partition_count(manager: ScyllaClusterManager, cql, server, ks: 
 
 @pytest.mark.parametrize("leftover_filtered_repair", [
     False,
-    pytest.param(True, marks=pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')),
+    pytest.param(True, marks=pytest.mark.requires_error_injection),
 ])
 async def test_leftover_filtered_repair_does_not_narrow_rebuild_repair(manager: ScyllaClusterManager, leftover_filtered_repair: bool):
     """
