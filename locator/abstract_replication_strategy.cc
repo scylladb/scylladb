@@ -616,7 +616,8 @@ static_effective_replication_map::factory_key static_effective_replication_map::
     return factory_key(rs->get_type(), rs->get_config_options(), tmptr->get_ring_version());
 }
 
-future<static_effective_replication_map_ptr> effective_replication_map_factory::create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr) {
+future<static_effective_replication_map_ptr> effective_replication_map_factory::create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
+        static_effective_replication_map_ptr reuse_from) {
     // lookup key on local shard
     auto key = static_effective_replication_map::make_factory_key(rs, tmptr);
     auto erm = find_effective_replication_map(key);
@@ -626,6 +627,17 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
     }
 
     mutable_static_effective_replication_map_ptr new_erm;
+
+    const vnode_effective_replication_map* reuse_vnode = reuse_from ? reuse_from->maybe_as_vnode_effective_replication_map() : nullptr;
+    if (reuse_vnode && this_shard_id() == 0 && !rs->is_local()
+            && reuse_vnode->get_replication_strategy().get_type() == rs->get_type()
+            && reuse_vnode->get_replication_strategy().get_config_options() == rs->get_config_options()) {
+        rslogger.debug("create_static_effective_replication_map: reusing the replicas of ring version {} for {}",
+                reuse_vnode->get_token_metadata_ptr()->get_ring_version(), key);
+        new_erm = co_await reuse_vnode->clone_gently(rs, tmptr);
+        ++_stats.vnode_maps_reused;
+        co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
+    }
 
     if (rs->is_local()) {
         // Local replication strategy does not benefit from cloning across shards
@@ -644,6 +656,7 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
             new_erm = co_await ref_erm->clone_gently(std::move(rs), std::move(tmptr));
         } else {
             new_erm = co_await calculate_vnode_effective_replication_map(std::move(rs), std::move(tmptr));
+            ++_stats.vnode_maps_calculated;
         }
     }
     co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
