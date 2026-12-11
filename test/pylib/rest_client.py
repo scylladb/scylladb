@@ -282,7 +282,7 @@ class ScyllaRESTAPIClient:
         if self.build_mode == "release":
             pytest.fail(f"The error injection {injection} cannot be enabled because error "
                         "injections are disabled in release mode, so the test must be marked "
-                        "with skip_mode(mode='release')")
+                        "with @pytest.mark.requires_error_injection")
 
     async def enable_injection(self, node_ip: str, injection: str, one_shot: bool, parameters: dict[str, Any] = {}) -> None:
         """Enable error injection named `injection` on `node_ip`. Depending on `one_shot`,
