@@ -42,7 +42,7 @@ async def endpoint_states(manager: ScyllaClusterManager, node_ip: str) -> dict[s
     }
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.asyncio
 async def test_gossiper_partially_applied_state_is_not_stored(manager: ScyllaClusterManager) -> None:
     servers = await manager.servers_add(NODES, cmdline=['--logger-log-level=gossip=debug'])

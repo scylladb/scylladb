@@ -194,7 +194,7 @@ async def test_dropped_table_data_not_resurrected_in_recreated_table(manager: Sc
         assert not rows, f"Data of the dropped table was resurrected: {len(rows)} rows"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_during_drop_keyspace(manager: ScyllaClusterManager):
     """Kill the node while DROP KEYSPACE is cleaning up its tables.
 
@@ -249,7 +249,7 @@ async def test_crash_during_drop_keyspace(manager: ScyllaClusterManager):
     await cql.run_async(f"DROP KEYSPACE {ks}")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_keyspace_during_shutdown(manager: ScyllaClusterManager):
     """Drop a keyspace while the node is shutting down.
 

@@ -112,15 +112,15 @@ async def do_test_tablet_repair_progress_split_merge(manager: ScyllaClusterManag
     await inject_error_off(manager, "tablet_repair_skip_sched", servers)
     await wait_task_progress(nr_tablets, nr_tablets)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_progress(manager: ScyllaClusterManager):
     await do_test_tablet_repair_progress_split_merge(manager, do_split=False, do_merge=False)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_progress_split(manager: ScyllaClusterManager):
     await do_test_tablet_repair_progress_split_merge(manager, do_split=True)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_progress_merge(manager: ScyllaClusterManager):
     await do_test_tablet_repair_progress_split_merge(manager, do_merge=True)
 
@@ -207,7 +207,7 @@ async def test_tablet_manual_repair_async(manager: ScyllaClusterManager):
     logging.info(f"{res=}")
     assert len(res) == 1
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_manual_repair_reject_parallel_requests(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=False)
     token = -1
@@ -235,7 +235,7 @@ async def test_tablet_manual_repair_reject_parallel_requests(manager: ScyllaClus
     assert state.ok == 1
     assert state.error == 2
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_error_and_retry(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
 
@@ -245,7 +245,7 @@ async def test_tablet_repair_error_and_retry(manager: ScyllaClusterManager):
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", token)
     await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_error_not_finish(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
 
@@ -259,7 +259,7 @@ async def test_tablet_repair_error_not_finish(manager: ScyllaClusterManager):
         logger.info("Repair timeout as expected")
     await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_error_delete(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
 
@@ -302,7 +302,7 @@ def check_repairs(row_num_before: list[int], row_num_after: list[int], expected_
         else:
             assert val_before == row_num_after[i]
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("included_host_count", [2, 1, 0])
 async def test_tablet_repair_hosts_filter(manager: ScyllaClusterManager, included_host_count):
     injection = "handle_tablet_migration_repair_fail"
@@ -354,7 +354,7 @@ async def prepare_multi_dc_repair(manager) -> tuple[list[ServerInfo], CassandraS
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
     return (servers, cql, hosts, ks, table_id)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("dcs_filter_and_res", [("DC1", [0, 1]), ("DC2", []), ("DC3", [])])
 async def test_tablet_repair_dcs_filter(manager: ScyllaClusterManager, dcs_filter_and_res):
     dcs_filter, expected_repairs = dcs_filter_and_res
@@ -387,7 +387,7 @@ async def test_tablet_repair_dcs_filter(manager: ScyllaClusterManager, dcs_filte
     row_num_after = [get_repair_row_from_disk(server) for server in servers]
     check_repairs(row_num_before, row_num_after, expected_repairs)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_hosts_and_dcs_filter(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await prepare_multi_dc_repair(manager)
     dcs_filter = "DC1,DC2"
@@ -416,7 +416,7 @@ async def test_tablet_repair_hosts_and_dcs_filter(manager: ScyllaClusterManager)
     row_num_after = [get_repair_row_from_disk(server) for server in servers]
     check_repairs(row_num_before, row_num_after, [0, 2])
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_multiple_rows(manager: ScyllaClusterManager):
     cmdline = ["--hinted-handoff-enabled", "0"]
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair_multiple_rows(manager, cmdline=cmdline)
@@ -483,11 +483,11 @@ async def run_tablet_repair_multiple_rows_merge(manager: ScyllaClusterManager, i
     rows_query = [(r.pk, r.ck, r.data) for r in results]
     assert sorted(rows) == sorted(rows_query)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_multiple_rows_merge_fragments_nr(manager: ScyllaClusterManager):
     await run_tablet_repair_multiple_rows_merge(manager, "row_level_repair_max_fragments_nr", "10")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_multiple_rows_merge_fragments_size(manager: ScyllaClusterManager):
     await run_tablet_repair_multiple_rows_merge(manager, "row_level_repair_max_fragments_size", "1000")
 
@@ -519,7 +519,7 @@ async def pause_repairs_and_start_auto_repair(manager: ScyllaClusterManager, tm:
     while not await list_auto_repair_tasks(tm, servers[0], ks):
         await asyncio.sleep(0.1)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_user_repair_waits_for_auto_repair(manager: ScyllaClusterManager):
     """A user repair request on a tablet under auto repair is queued, not rejected.
 
@@ -576,7 +576,7 @@ async def test_tablet_user_repair_waits_for_auto_repair(manager: ScyllaClusterMa
     await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
     await inject_error_off(manager, injection, servers)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_user_repair_pending_abort(manager: ScyllaClusterManager):
     """Aborting a user repair request removes it from the tablets where it is still pending.
 
@@ -616,7 +616,7 @@ async def test_tablet_user_repair_pending_abort(manager: ScyllaClusterManager):
     await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
     await inject_error_off(manager, injection, servers)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_user_repair_await_completion_split(manager: ScyllaClusterManager):
     """A repair call with await_completion returns only after both tablets of a split finish.
 
@@ -666,7 +666,7 @@ async def test_tablet_user_repair_await_completion_split(manager: ScyllaClusterM
     await asyncio.wait_for(call, timeout=300)
     assert await finished_user_repairs() == 2 * nr_tablets
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_auto_repair(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, disable_flush_cache_time=True)
 
@@ -835,7 +835,7 @@ def verify_sort_order(plans):
                 is_sorted = False
     return is_sorted
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_user_and_auto_repair_priority(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, fast_stats_refresh=True, disable_flush_cache_time=True)
 

@@ -71,7 +71,7 @@ async def test_concurrent_repairs_share_one_flush(manager: ScyllaClusterManager)
     assert self_flushes == 0
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("tombstone_gc_mode", ["repair", "timeout"])
 async def test_user_repair_records_no_repair_time_when_flush_fails(manager: ScyllaClusterManager, tombstone_gc_mode: str):
     """
@@ -116,7 +116,7 @@ async def test_user_repair_records_no_repair_time_when_flush_fails(manager: Scyl
     assert all(v is not None and v.year > 2000 for v in after.values()), f"{after=}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_auto_repair_fails_and_recovers_when_flush_fails(manager: ScyllaClusterManager):
     """
     An auto repair is there to advance the repair time, so unlike a user
@@ -185,7 +185,7 @@ async def test_flush_for_table_without_repair_tombstone_gc(manager: ScyllaCluste
             assert all(v is not None and v.year > 2000 for v in times.values()), f"{times=}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_without_peers_needs_no_flush(manager: ScyllaClusterManager):
     """
     A tablet with a single replica has no peer to repair with, so the
@@ -214,7 +214,7 @@ async def test_repair_without_peers_needs_no_flush(manager: ScyllaClusterManager
             assert rounds == 0
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_flushes_itself_for_request_without_flush_mode(manager: ScyllaClusterManager):
     """
     A request from a coordinator too old to say what to do about the flush
@@ -242,7 +242,7 @@ async def test_repair_flushes_itself_for_request_without_flush_mode(manager: Scy
     assert all(v is not None for v in times.values()), f"{times=}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_user_repair_which_flushes_itself_records_no_repair_time_when_flush_fails(manager: ScyllaClusterManager):
     """
     A user repair which flushes on all nodes itself, for a coordinator too

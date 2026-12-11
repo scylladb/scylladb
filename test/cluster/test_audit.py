@@ -2668,7 +2668,7 @@ async def test_insert_failure_standalone(manager: ScyllaClusterManager):
     await CQLAuditTester(manager)._test_insert_failure_doesnt_report_success()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_audit_write_timeout_follows_write_request_timeout(manager: ScyllaClusterManager):
     """An audit write gets as long as a client write before it times out (SCYLLADB-5625)."""
     server = await manager.server_add(config={

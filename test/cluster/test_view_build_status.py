@@ -299,7 +299,7 @@ async def test_view_build_status_extended_on_added_node(manager: ScyllaClusterMa
         await wait_for_view_build_status(cql, ks, "vt1", "SUCCESS", node_count+1)
 
 # Test that when removing the view, its build status is cleaned from the status table
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_view_build_status_marked_started_on_node_added_during_building(manager: ScyllaClusterManager):
     node_count = 4
     servers = await manager.servers_add(node_count, cmdline=[

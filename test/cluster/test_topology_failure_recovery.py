@@ -50,7 +50,7 @@ async def remove_error_on(manager: ScyllaClusterManager, error_name: str, server
     await asyncio.gather(*errs)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_drain_failure_during_decommission(manager: ScyllaClusterManager):
     cfg = {'enable_user_defined_functions': False, 'tablets_mode_for_new_keyspaces': 'enabled'}
     servers = [await manager.server_add(config=cfg) for _ in range(3)]
@@ -74,7 +74,7 @@ async def test_tablet_drain_failure_during_decommission(manager: ScyllaClusterMa
 
 
 @pytest.mark.prepare_3_nodes_cluster
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_topology_streaming_failure(request, manager: ScyllaClusterManager):
     """Fail streaming while doing a topology operation"""
     init_random_seed()

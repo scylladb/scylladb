@@ -139,7 +139,7 @@ SSTABLE_FORMAT_MATRIX: list[tuple[Optional[str], bool, bool, bool, str]] = [
     ("mu",   True,  True,  True,  "mu"),
 ]
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_bti_index_output_format(manager: ScyllaClusterManager) -> None:
     """Checks that the sstable format written by Scylla is consistent with the
     current set of enabled cluster features and the chosen `sstable_format` config.
@@ -198,7 +198,7 @@ async def test_bti_index_output_format(manager: ScyllaClusterManager) -> None:
 
     manager.driver_close()
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_bti_index_read_path(manager: ScyllaClusterManager) -> None:
     """Checks that the read path uses the right index components for each sstable
     format (Index.db for ME; Partitions.db/Rows.db for MS and MT), both with and

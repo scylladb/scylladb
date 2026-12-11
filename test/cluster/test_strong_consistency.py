@@ -731,7 +731,7 @@ async def test_sc_persistence_after_crash(manager: ScyllaClusterManager):
 
     await manager.server_stop_gracefully(server.server_id)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
     servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     # We don't want `servers[2]` to be a Raft leader (for both group0 and strong consistency groups),
@@ -778,7 +778,7 @@ async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
         metrics = await manager.metrics.query(servers[2].ip_addr)
         assert metrics.get(f'{SC_APPLY_METRICS_PREFIX}schema_barrier_waits', {'ks': ks, 'cf': 'test'}) == 1
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_old_schema_when_apply_write(manager: ScyllaClusterManager):
     servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     # We don't want `servers[2]` to be a Raft leader (for both group0 and strong consistency groups),
@@ -905,7 +905,7 @@ async def test_forward_cql_cache_invalidation(manager: ScyllaClusterManager):
             prepared_not_found_after = metrics_after.get('scylla_transport_requests_forwarded_prepared_not_found') or 0
             assert prepared_not_found_after > prepared_not_found_before
 
-@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_forward_cql_exception_passthrough(manager: ScyllaClusterManager):
     """
     Verify that coordinator exception returned on the target replica is correctly returned to the client.
@@ -978,7 +978,7 @@ async def test_forward_cql_exception_passthrough(manager: ScyllaClusterManager):
             await manager.api.message_injection(leader_host.address, "wait_before_handling_forwarded_request")
             await manager.api.message_injection(non_leader_replica_host.address, "wait_before_handling_forwarded_request")
 
-@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_forward_cql_prepare_exception_passthrough(manager: ScyllaClusterManager):
     """
     Regression test for SCYLLADB-5549: when the target of a forwarded request has to prepare
@@ -1018,7 +1018,7 @@ async def test_forward_cql_prepare_exception_passthrough(manager: ScyllaClusterM
         await manager.api.message_injection(forwarder.ip_addr, "group0_state_machine::block_apply")
 
 
-@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("opcode", ['QUERY', 'EXECUTE', 'BATCH'])
 async def test_forwarded_write_keeps_its_deadline(manager: ScyllaClusterManager, scale_timeout, opcode: str):
     """
@@ -1085,7 +1085,7 @@ async def test_forwarded_write_keeps_its_deadline(manager: ScyllaClusterManager,
     assert not rows
 
 
-@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("kind", ['insert', 'select'])
 async def test_forwarded_request_arriving_after_its_deadline(manager: ScyllaClusterManager, kind: str):
     """
@@ -1134,7 +1134,7 @@ async def test_forwarded_request_arriving_after_its_deadline(manager: ScyllaClus
         assert not rows
 
 
-@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("kind", ['insert', 'select', 'non_linearizable_select'])
 async def test_shard_bounced_request_keeps_its_deadline(manager: ScyllaClusterManager, scale_timeout, kind: str):
     """
@@ -1199,7 +1199,7 @@ async def test_shard_bounced_request_keeps_its_deadline(manager: ScyllaClusterMa
         assert not rows
 
 
-@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_forward_cql_prepare_timeout(manager: ScyllaClusterManager):
     """
     Verifies that a forwarded request whose statement times out while the Raft leader prepares
@@ -1232,7 +1232,7 @@ async def test_forward_cql_prepare_timeout(manager: ScyllaClusterManager):
             await manager.api.message_injection(leader.ip_addr, injection)
 
 
-@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_drop_table_during_insert(manager: ScyllaClusterManager):
     """Regression test for SCYLLADB-1450: node crashes when DROP TABLE races with
     an in-flight DML on a strongly-consistent table.
@@ -1315,7 +1315,7 @@ async def test_drop_table_erases_raft_groups_rows(manager: ScyllaClusterManager)
         await wait_for(rows_erased, time.time() + 60, label="the rows of the dropped table's groups to be erased")
 
 
-@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_restart_erases_raft_groups_rows_of_dropped_table(manager: ScyllaClusterManager):
     """SCYLLADB-6261: a crash between DROP TABLE and the erase of the groups' rows leaves the rows
     behind; the next start erases them."""
@@ -1352,7 +1352,7 @@ async def create_sc_tablet_to_migrate(manager: ScyllaClusterManager, cql, server
     return str(tablet.raft_group_id), src_host_id, src_shard, src_server, dst_server
 
 
-@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_migration_erases_raft_groups_row_before_cleanup(manager: ScyllaClusterManager):
     """The teardown of a leaving replica's group erases the group's row in system.raft_groups.
     The tablet cleanup only waits for that teardown, so the row goes while the coordinator is
@@ -1381,7 +1381,7 @@ async def test_migration_erases_raft_groups_row_before_cleanup(manager: ScyllaCl
         await migration
 
 
-@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_restart_erases_raft_groups_row_of_migrated_tablet(manager: ScyllaClusterManager):
     """A crash between the teardown of a leaving replica's group and the erase of its row leaves
     the row behind, and the group is still in tablet metadata. Nothing but the next start erases
@@ -1412,7 +1412,7 @@ async def test_restart_erases_raft_groups_row_of_migrated_tablet(manager: Scylla
         await migration
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_timed_out_queries(manager: ScyllaClusterManager):
     """
     A simple test verifying that we don't get stuck for an indefinite amount
@@ -1532,7 +1532,7 @@ async def test_timed_out_queries(manager: ScyllaClusterManager):
             assert metrics.get(f'{SC_REQUEST_METRICS_PREFIX}write_errors', timeouts) == 1
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
     """Verify that in-flight reads and writes are promptly aborted when
     a strongly consistent table is dropped.
@@ -1646,7 +1646,7 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
             await read_fut
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("target", ["leader", "follower"])
 async def test_queries_when_shutting_down(manager: ScyllaClusterManager, target: str):
     """
@@ -1733,7 +1733,7 @@ async def test_queries_when_shutting_down(manager: ScyllaClusterManager, target:
             )) for follower in followers])
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClusterManager):
     """
     This test verifies that ongoing executions of state_machine::apply are
@@ -1810,7 +1810,7 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
         await manager.api.disable_injection(target_server.ip_addr, block_barrier_injection)
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_abort_state_machine_apply_during_shutdown(manager: ScyllaClusterManager):
     """
     This test verifies that ongoing executions of state_machine::apply are
@@ -1891,7 +1891,7 @@ async def test_abort_state_machine_apply_during_shutdown(manager: ScyllaClusterM
         assert len(rows) == 1
         assert rows[0].v == 13
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_write_resumed_during_shutdown_succeeds(manager: ScyllaClusterManager):
     """
     A graceful shutdown lets the requests running on its CQL server finish. A
@@ -2165,7 +2165,7 @@ async def test_read_forwarding(manager: ScyllaClusterManager, leaseguard_config)
                 assert rows[0].c == i * 10, f"Linearizability violation: pk={100 + i}, expected c={i * 10}, got c={rows[0].c}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_linearizable_read_waits_for_leader_apply(manager: ScyllaClusterManager):
     """
     A write is acked once its raft entry is committed, not once it's applied, so
@@ -2393,7 +2393,7 @@ async def test_redirected_requests_latency_metrics(manager: ScyllaClusterManager
             assert on_replica.get('scylla_strong_consistency_coordinator_read_latency_count') == 1
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_stale_leader_retries_metrics(manager: ScyllaClusterManager, scale_timeout):
     """
     Verify that a write and a read whose local raft server names a leader that can't
@@ -2417,7 +2417,7 @@ async def test_stale_leader_retries_metrics(manager: ScyllaClusterManager, scale
             await manager.api.disable_injection(server.ip_addr, "sc_report_stale_leader")
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_dropped_table_errors_metrics(manager: ScyllaClusterManager):
     """
     Verify that a write and a read failing because their table was dropped while they
@@ -2501,7 +2501,7 @@ async def test_dropped_table_errors_metrics(manager: ScyllaClusterManager):
         assert await read_errors() - read_errors_before == 1
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_prepared_write_across_table_recreation(manager: ScyllaClusterManager):
     """
     Regression test for SCYLLADB-4655: a prepared write in flight while its table is
@@ -2538,7 +2538,7 @@ async def test_prepared_write_across_table_recreation(manager: ScyllaClusterMana
         assert [row.v for row in rows] == [2]
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_write_in_raft_log_of_dropped_table_is_write_failure(manager: ScyllaClusterManager):
     """
     Regression test for SCYLLADB-6492: a strongly consistent write that the leader has
@@ -2590,7 +2590,7 @@ async def test_write_in_raft_log_of_dropped_table_is_write_failure(manager: Scyl
             await manager.api.disable_injection(follower.ip_addr, drop_entries)
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_foreground_requests_metrics(manager: ScyllaClusterManager):
     """
     Verify that a write and a read are counted in foreground_writes and foreground_reads
@@ -2626,7 +2626,7 @@ async def test_foreground_requests_metrics(manager: ScyllaClusterManager):
             assert metrics.get('scylla_strong_consistency_coordinator_foreground_reads') == 0
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_stepdown_on_graceful_shutdown(manager: ScyllaClusterManager):
     """
     Verify that a node which is being shut down gracefully hands the leadership
@@ -2907,7 +2907,7 @@ async def test_tablet_migration_rf1(manager: ScyllaClusterManager):
             await check()
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_rollback(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -3105,7 +3105,7 @@ async def test_rf_change(manager: ScyllaClusterManager):
                 assert rows[0].c == i, f"Expected c={i}, got {rows[0].c}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_config_change_retried(manager: ScyllaClusterManager):
     """A raft configuration change that fails once must be re-driven.
 
@@ -3186,7 +3186,7 @@ async def test_tablet_migration_config_change_retried(manager: ScyllaClusterMana
             await check()
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_rollback_from_sc_become_voter(manager: ScyllaClusterManager):
     """Rolling back from sc_become_voter must not require completing the change
     being rolled back.
@@ -3328,7 +3328,7 @@ async def test_tablet_migration_rollback_from_sc_become_voter(manager: ScyllaClu
             assert rows[0].c == 101
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_leader_not_among_tablet_replicas(manager: ScyllaClusterManager):
     """A leader reported by the local raft server that isn't a tablet replica must not
     be treated as an internal error.
@@ -3403,7 +3403,7 @@ async def boot_cluster_led_from_rack3(manager: ScyllaClusterManager):
     return servers, cql, hosts, host_ids
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_requests_on_leaving_leader_after_its_demotion(manager: ScyllaClusterManager):
     """Requests coordinated by a leaving replica after the migration demoted it must be
     served while the migration is still at sc_become_voter (SCYLLADB-4704).
@@ -3486,7 +3486,7 @@ async def test_requests_on_leaving_leader_after_its_demotion(manager: ScyllaClus
             assert len(rows) == 1 and rows[0].c == 2, f"Expected the write to be applied, got {rows}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_read_barrier_on_leaving_leader_across_its_demotion(manager: ScyllaClusterManager):
     """A linearizable read whose read barrier starts on a leaving replica after the
     migration demoted it must be served while the migration is still at sc_become_voter
@@ -3583,7 +3583,7 @@ async def test_read_barrier_on_leaving_leader_across_its_demotion(manager: Scyll
             await move_task
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_during_insert(manager: ScyllaClusterManager):
     """An INSERT that resolved its raft group on the leaving replica at sc_become_voter
     is served, and the leaving replica keeps its raft server until the INSERT is done
@@ -3676,7 +3676,7 @@ async def test_tablet_migration_during_insert(manager: ScyllaClusterManager):
             assert len(rows) == 1 and rows[0].v == 1
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_pending_replica_skips_start_migration(manager: ScyllaClusterManager):
     """A pending replica that applies start_migration together with the next stages, in one
     group0 apply, has the tablet's storage before its raft server applies anything
@@ -3830,7 +3830,7 @@ async def test_raft_group_torn_down_before_tablet_cleanup(manager: ScyllaCluster
                 f"The raft group was torn down after the tablet cleanup: {[m[0] for m in matches]}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_late_raft_apply_after_tablet_cleanup(manager: ScyllaClusterManager):
     """A raft entry that the leaving replica hasn't applied yet must not be applied
     after the tablet cleanup of the migration that removed it.
@@ -3946,7 +3946,7 @@ async def test_late_raft_apply_after_tablet_cleanup(manager: ScyllaClusterManage
                 assert rows[0].c == expected, f"Expected c={expected} for pk={i}, got {rows[0].c}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_no_raft_replay_into_a_tablet_that_moved_away(manager: ScyllaClusterManager):
     """Commitlog replay must not feed a raft group's entries back into a tablet this
     shard no longer holds a replica of.
@@ -4040,7 +4040,7 @@ async def test_no_raft_replay_into_a_tablet_that_moved_away(manager: ScyllaClust
                 assert rows[0].c == i + 1, f"Expected c={i + 1} for pk={i}, got {rows[0].c}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_write_paused_across_leadership_change(manager: ScyllaClusterManager):
     """
     Verifies that a strongly consistent write operation is correctly executed
@@ -4207,7 +4207,7 @@ async def test_forwarding_to_leader_without_cql_server(manager: ScyllaClusterMan
                 await manager.api.enablebinary(target.ip_addr)
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_forwarding_to_leader_before_auth_starts(manager: ScyllaClusterManager):
     """
     Verifies that a request forwarded to the Raft leader of a tablet, which has not
@@ -4251,7 +4251,7 @@ async def test_forwarding_to_leader_before_auth_starts(manager: ScyllaClusterMan
             assert [r.v for r in rows] == [2]
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_drain_waits_for_forwarded_requests(manager: ScyllaClusterManager):
     """
     Verifies that draining the Raft leader of a tablet waits for the requests forwarded
@@ -4908,7 +4908,7 @@ async def test_truncate_twice_survives_replay(manager: ScyllaClusterManager, flu
         assert await count_rows_by_key(cql, ks, 'test', keys_c) == len(keys_c)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_replays_entry_when_record_not_flushed(manager: ScyllaClusterManager):
     """The node is killed after the tablet was emptied but before the truncate record was
     written. The entry is still in the commitlog: the replay applies the writes it finds
@@ -4937,7 +4937,7 @@ async def test_truncate_replays_entry_when_record_not_flushed(manager: ScyllaClu
         assert any(r.truncate_index for r in rows)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_in_one_batch_with_writes_survives_replay(manager: ScyllaClusterManager):
     """The followers are cut off while writes and the truncate are appended on the leader, so
     once reconnected they get all of it in one batch whose header commit_idx is below the
@@ -4993,7 +4993,7 @@ async def test_truncate_in_one_batch_with_writes_survives_replay(manager: Scylla
         assert await count_rows_by_key(cql, ks, 'test', keys) == 0
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_coordinator_crash_dedup(manager: ScyllaClusterManager):
     """The topology coordinator is killed right after the tablet's truncate entry is committed. The
     new coordinator re-drives the request and the group gets a second entry with the same request
@@ -5046,7 +5046,7 @@ async def test_truncate_coordinator_crash_dedup(manager: ScyllaClusterManager):
         assert [r.c for r in rows] == [9999]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_refused(manager: ScyllaClusterManager):
     """
     Repair is not supported for strongly consistent tables: raft replicates

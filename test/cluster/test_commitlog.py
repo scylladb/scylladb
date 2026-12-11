@@ -16,7 +16,7 @@ from test.pylib.random_tables import Column, TextType
 
 logger = logging.getLogger(__name__)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_reboot(request, manager: ScyllaClusterManager):
     # Check that commitlog provides durability in case of a node reboot.
     #

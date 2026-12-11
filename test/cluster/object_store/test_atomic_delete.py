@@ -56,7 +56,7 @@ async def assert_registry_clean_after_restart(manager, server, table_id):
     return cql, entries
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_after_compaction_prepare(manager: ScyllaClusterManager, object_storage):
     """Error injection throws after atomic_delete_prepare marks input sstable
     entries as 'removing' but before any S3 objects are actually deleted.
@@ -117,7 +117,7 @@ async def test_crash_after_compaction_prepare(manager: ScyllaClusterManager, obj
         assert count == 20, f"Expected 20 rows after recovery, got {count}"
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_after_compaction_unlink(manager: ScyllaClusterManager, object_storage):
     """Error injection throws after S3 objects have been unlinked but before
     atomic_delete_complete removes the registry entries.
@@ -149,7 +149,7 @@ async def test_crash_after_compaction_unlink(manager: ScyllaClusterManager, obje
         assert count == 20, f"Expected 20 rows after recovery, got {count}"
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_during_truncate(manager: ScyllaClusterManager, object_storage):
     """Error injection throws in delete_atomically after atomic_delete_prepare
     marks entries as 'removing' but before S3 objects are deleted.
@@ -179,7 +179,7 @@ async def test_crash_during_truncate(manager: ScyllaClusterManager, object_stora
         await assert_registry_clean_after_restart(manager, server, table_id)
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_before_batch_mutation_commits(manager: ScyllaClusterManager, object_storage):
     """Error injection throws inside batch_update_entry_status BEFORE the
     mutation is applied to the commitlog.

@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 @pytest.mark.parametrize("enforce", [True, False])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_add_node_in_new_rack_violating_rf_rack(manager: ScyllaClusterManager, enforce: bool):
     """
     Test adding a node to a new rack when it would violate RF-rack constraints.
@@ -60,7 +60,7 @@ async def test_add_node_in_new_rack_violating_rf_rack(manager: ScyllaClusterMana
 
 @pytest.mark.parametrize("enforce", [True, False])
 @pytest.mark.parametrize("op", ["remove", "decommission"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_remove_node_violating_rf_rack(manager: ScyllaClusterManager, enforce: bool, op: str):
     """
     Test removing a node when it would violate RF-rack constraints.
@@ -120,7 +120,7 @@ async def test_remove_node_violating_rf_rack(manager: ScyllaClusterManager, enfo
 
 
 @pytest.mark.parametrize("injection", ["before_bootstrap", "after_bootstrap"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_keyspace_creation_during_node_join(manager: ScyllaClusterManager, injection: str):
     """
     Test keyspace creation behavior during node join at different stages.
@@ -225,7 +225,7 @@ async def test_keyspace_creation_during_node_join(manager: ScyllaClusterManager,
 
 
 @pytest.mark.parametrize("op", ["remove", "decommission"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_keyspace_creation_during_node_remove(manager: ScyllaClusterManager, op: str):
     """
     Test keyspace creation behavior during node removal or decommission.

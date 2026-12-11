@@ -163,7 +163,7 @@ async def test_all_replicas_down_fails_fast(manager: ScyllaClusterManager):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_all_replicas_down_mid_rf_change_counts_raft_voters(manager: ScyllaClusterManager):
     """
     Verify the number of required replicas in an Unavailable during an RF increase from 1 to 2.

@@ -208,7 +208,7 @@ async def rows_on(manager: ScyllaClusterManager, server: ServerInfo, table: str,
     return {key for key, found in zip(keys, rows) if found}
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("unreachable", ["rejecting", "down"])
 async def test_repair_discards_hints_it_cannot_wait_for(manager: ScyllaClusterManager, unreachable: str):
     """
@@ -285,7 +285,7 @@ async def test_repair_discards_hints_it_cannot_wait_for(manager: ScyllaClusterMa
     assert await keys_on(manager, n2, "ks.hinted") == set(new_keys)
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_tablet_repair_discards_hints_it_cannot_wait_for(manager: ScyllaClusterManager):
     """
     A tablet repair whose hints flush times out finishes without recording a repair time, like a vnode
@@ -327,7 +327,7 @@ async def test_tablet_repair_discards_hints_it_cannot_wait_for(manager: ScyllaCl
     await wait_for_metric(manager, [n1], DISCARDED, 1)
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_repair_discards_hints_only_once_view_hints_are_sent(manager: ScyllaClusterManager):
     """
     The flush waits for view hints too, but only regular hints can be discarded. While the view hints

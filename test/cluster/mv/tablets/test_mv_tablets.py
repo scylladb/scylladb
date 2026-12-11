@@ -116,7 +116,7 @@ async def inject_error_on(manager, error_name, servers):
     errs = [manager.api.enable_injection(s.ip_addr, error_name, False) for s in servers]
     await asyncio.gather(*errs)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_alternator_lsi_consistency(manager: ScyllaClusterManager):
     """A reproducer for a bug where Alternator LSI was not using synchronous
        view updates when tablets are enabled, which could cause strongly-
@@ -221,7 +221,7 @@ async def test_tablet_lsi_create(manager: ScyllaClusterManager):
         await cql.run_async(f"CREATE INDEX my_idx ON {ks}.test((pk),c)")
         await cql.run_async(f"DROP INDEX {ks}.my_idx")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_cql_lsi(manager: ScyllaClusterManager):
     """A simple reproducer for issue #16371 where CQL LSI (local secondary
        index) was not using synchronous view updates when tablets are enabled,
@@ -271,7 +271,7 @@ async def test_tablet_cql_lsi(manager: ScyllaClusterManager):
         # immediately after the previous INSERT returned.
         assert [(7,42)] == list(await cql.run_async(f"SELECT * FROM {ks}.test WHERE pk=7 AND c=42"))
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_tablet_split(manager: ScyllaClusterManager):
     """A basic test for checking that tablet split works on MV tables.
        We create a table with a materialized view, starting with one tablet

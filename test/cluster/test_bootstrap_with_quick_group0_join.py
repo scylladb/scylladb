@@ -18,7 +18,7 @@ from test.pylib.util import wait_for
 logger = logging.getLogger(__name__)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_bootstrap_with_quick_group0_join(manager: ScyllaClusterManager):
     """Regression test for https://scylladb.atlassian.net/browse/SCYLLADB-959.
 

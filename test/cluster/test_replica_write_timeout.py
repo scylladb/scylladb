@@ -13,7 +13,7 @@ from test.pylib.rest_client import inject_error
 from test.cluster.util import new_test_keyspace, new_test_table
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_remote_replica_write_timeout_is_reported_as_timeout(manager: ScyllaClusterManager):
     """
     A write that times out on a remote replica must reach the client as

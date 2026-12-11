@@ -386,7 +386,7 @@ async def test_localnodes_down_normal_node(manager: ScyllaClusterManager):
 
 
 @pytest.mark.tier2
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_localnodes_joining_nodes(manager: ScyllaClusterManager):
     """Test that if a cluster is being enlarged and a node is coming up but
        not yet responsive, a "/localnodes" request should NOT return that node.
@@ -758,7 +758,7 @@ async def test_index_in_rf_rack_valid_keyspace_does_not_require_rf_rack_flag(man
         ]
     )
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_index_requires_rf_rack_valid_keyspace(manager: ScyllaClusterManager):
     """
     Verify that creating a table with GSI or LSI and adding GSI to an existing table fails if
@@ -862,7 +862,7 @@ async def test_index_requires_rf_rack_valid_keyspace(manager: ScyllaClusterManag
             ]
         )
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_rf_rack_flag_enforces_rf_rack_validity(manager: ScyllaClusterManager):
     """
     Verify that the flag `rf_rack_valid_keyspaces` enforces RF-rack-validity.
@@ -1343,7 +1343,7 @@ async def test_alternator_concurrent_rmw_same_partition_different_server(manager
         table.delete()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_alternator_invalid_shard_for_lwt(manager: ScyllaClusterManager):
     """
     Reproducer for issue #27353.
@@ -1458,7 +1458,7 @@ async def test_alternator_invalid_shard_for_lwt(manager: ScyllaClusterManager):
     stop_event.set()
     t.join()
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_deferred_stream_enablement_on_tablets(manager: ScyllaClusterManager):
     """Test that enabling Alternator Streams on a tablet table uses deferred
        enablement: the table goes through an ENABLING state (where the intent
@@ -2203,7 +2203,7 @@ async def test_s3_system_tables_readable_on_all_nodes(manager: ScyllaClusterMana
             assert schema.default_time_to_live == default_ttl, f"node {host}: {table} has {schema}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """The Alternator TTL expiration service is stopped only after drain, so
        an expiration delete can reach a table after drain has flushed it. On
