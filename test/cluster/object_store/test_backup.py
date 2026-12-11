@@ -2979,6 +2979,8 @@ async def run_failed_cluster_backup_and_retry(object_storage, injection: str, er
 @pytest.mark.parametrize("injection, error", [
     # The node uploads the files of each SSTable, and then the upload mark fails.
     ("cluster_backup_mark_failure", "cluster_backup_mark_failure: injected error"),
+    # The node reads the snapshot catalog, and the read does not find the SSTables of the request.
+    ("cluster_backup_sstables_not_found", "requested SSTables"),
 ])
 async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager, object_storage, injection, error):
     """
