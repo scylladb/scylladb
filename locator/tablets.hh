@@ -910,6 +910,7 @@ private:
 
 /// Holds information about all tablets in the cluster.
 ///
+/// Mutators may be used only before the instance is published in a token_metadata.
 /// When this instance is obtained via token_metadata_ptr, it is immutable
 /// (represents a snapshot) and references obtained through this are guaranteed
 /// to remain valid as long as the containing token_metadata_ptr is held.
