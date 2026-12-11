@@ -4908,150 +4908,19 @@ future<std::pair<std::vector<sstables::shared_sstable>, table::sstable_list_perm
 }
 
 future<bool> table::snapshot_exists(sstring tag) {
-    auto* so = std::get_if<storage_options::local>(&_storage_opts->value);
-    if (so == nullptr || so->dir.empty()) {
-        co_return false; // Technically it doesn't as snapshots only work for local storage
+    auto storage = sstables::try_make_storage(_sstables_manager, _schema, *_storage_opts, sstables::sstable_state::normal);
+    if (!storage) {
+        co_return false;
     }
-
-    sstring jsondir = (so->dir / sstables::snapshots_dir / tag).native();
-    bool exists = false;
-    try {
-        future<stat_data> (&file_stat)(std::string_view, follow_symlink) noexcept = seastar::file_stat;
-        auto sd = co_await io_check(file_stat, jsondir, follow_symlink::no);
-        if (sd.type != directory_entry_type::directory) {
-            throw std::error_code(ENOTDIR, std::system_category());
-        }
-        exists = true;
-    } catch (std::system_error& e) {
-        if (e.code() != std::error_code(ENOENT, std::system_category())) {
-            throw;
-        }
-    }
-    co_return exists;
+    co_return co_await storage->snapshot_exists(std::move(tag));
 }
 
 future<std::unordered_map<sstring, table::snapshot_details>> table::get_snapshot_details(db::with_snapshot_times wst) {
-    return seastar::async([this, wst] {
-        std::unordered_map<sstring, snapshot_details> all_snapshots;
-        auto* so = std::get_if<storage_options::local>(&_storage_opts->value);
-        if (so == nullptr || so->dir.empty()) {
-            return all_snapshots;
-        }
-
-        auto datadirs = _sstables_manager.get_local_directories(*so);
-        for (auto& datadir : datadirs) {
-            fs::path snapshots_dir = datadir / sstables::snapshots_dir;
-            auto file_exists = io_check([&snapshots_dir] { return seastar::file_exists(snapshots_dir.native()); }).get();
-            if (!file_exists) {
-                continue;
-            }
-
-            auto lister = directory_lister(snapshots_dir, lister::dir_entry_types::of<directory_entry_type::directory>());
-            auto close_lister = deferred_close(lister);
-            while (auto de = lister.get().get()) {
-                auto snapshot_name = de->name;
-                all_snapshots.emplace(snapshot_name, snapshot_details());
-                auto details = get_snapshot_details(snapshots_dir / fs::path(snapshot_name), datadir, wst).get();
-                auto& sd = all_snapshots.at(snapshot_name);
-                sd.total += details.total;
-                sd.live += details.live;
-                // The snapshot was taken at once across all the data directories,
-                // so the times are the same in each of them.
-                if (!sd.created_at) {
-                    sd.created_at = details.created_at;
-                    sd.expires_at = details.expires_at;
-                }
-                utils::get_local_injector().inject("get_snapshot_details", [] {
-                    throw std::runtime_error("Injected exception in get_snapshot_details");
-                });
-            }
-        }
-        return all_snapshots;
-    });
-}
-
-future<table::snapshot_details> table::get_snapshot_details(fs::path snapshot_dir, fs::path datadir, db::with_snapshot_times wst) {
-    table::snapshot_details details{};
-    if (wst == db::with_snapshot_times::yes) {
-        if (auto times = co_await db::snapshot::read_snapshot_times(snapshot_dir)) {
-            details.created_at = times->created_at;
-            details.expires_at = times->expires_at;
-        }
+    auto storage = sstables::try_make_storage(_sstables_manager, _schema, *_storage_opts, sstables::sstable_state::normal);
+    if (!storage) {
+        co_return std::unordered_map<sstring, snapshot_details>{};
     }
-    file snapshot_directory = co_await io_check(open_directory, snapshot_dir.native());
-    file data_directory = co_await io_check(open_directory, datadir.native());
-    file staging_directory;
-    std::optional<fs::path> staging_dir = datadir / sstables::staging_dir;
-    if (!co_await file_exists(staging_dir->native())) {
-        staging_dir.reset();
-    } else {
-        staging_directory = co_await io_check(open_directory, staging_dir->native());
-    }
-
-    auto lister = directory_lister(snapshot_directory, snapshot_dir, lister::dir_entry_types::of<directory_entry_type::regular>());
-    std::exception_ptr ex;
-    try {
-        while (auto de = co_await lister.get()) {
-            const auto& name = de->name;
-            future<stat_data> (&file_stat)(file& directory, std::string_view name, follow_symlink) noexcept = seastar::file_stat;
-            auto sd = co_await io_check(file_stat, snapshot_directory, name, follow_symlink::no);
-            auto size = sd.allocated_size;
-
-            utils::get_local_injector().inject("per-snapshot-get_snapshot_details", [] {
-                throw std::runtime_error("Injected exception in per-snapshot-get_snapshot_details");
-            });
-
-            // The manifest and schema.cql files are the only files expected to be in this directory not belonging to the SSTable.
-            //
-            // All the others should just generate an exception: there is something wrong, so don't blindly
-            // add it to the size.
-            if (name != "manifest.json" && name != "schema.cql") {
-                details.total += size;
-                if (sd.number_of_links == 1) {
-                    // File exists only in the snapshot directory.
-                    details.live += size;
-                    continue;
-                }
-                // If the number of links is greater than 1, it is still possible that the file is linked to another snapshot
-                // So check the datadir for the file too.
-            } else {
-                continue;
-            }
-
-            auto exists_in_dir = [&] (file& dir, const fs::path& path, std::string_view name) -> future<bool> {
-              try {
-                // File exists in the main SSTable directory. Snapshots are not contributing to size
-                auto psd = co_await io_check(file_stat, dir, name, follow_symlink::no);
-                // File in main SSTable directory must be hardlinked to the file in the snapshot dir with the same name.
-                if (psd.device_id != sd.device_id || psd.inode_number != sd.inode_number) {
-                    dblog.warn("[{} device_id={} inode_number={} size={}] is not the same file as [{} device_id={} inode_number={} size={}]",
-                            (path / name).native(), psd.device_id, psd.inode_number, psd.size,
-                            (snapshot_dir / name).native(), sd.device_id, sd.inode_number, sd.size);
-                    co_return false;
-                }
-                co_return true;
-              } catch (std::system_error& e) {
-                if (e.code() != std::error_code(ENOENT, std::system_category())) {
-                    throw;
-                }
-                co_return false;
-              }
-            };
-            // Check staging dir first, as files might be moved from there to the datadir concurrently to this check
-            if ((!staging_dir || !co_await exists_in_dir(staging_directory, *staging_dir, name)) &&
-                    !co_await exists_in_dir(data_directory, datadir, name)) {
-                details.live += size;
-            }
-        }
-    } catch (...) {
-        ex = std::current_exception();
-    }
-    co_await lister.close();
-    if (ex) {
-        co_await coroutine::return_exception_ptr(std::move(ex));
-    }
-
-    co_return details;
+    co_return co_await storage->get_snapshot_details(wst);
 }
 
 future<> compaction_group::flush_memtables(std::optional<db::replay_position> pos) noexcept {

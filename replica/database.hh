@@ -1250,8 +1250,6 @@ public:
     future<std::pair<std::vector<sstables::shared_sstable>, sstable_list_permit>> snapshot_sstables();
 
     future<std::unordered_map<sstring, snapshot_details>> get_snapshot_details(db::with_snapshot_times = db::with_snapshot_times::no);
-    static future<snapshot_details> get_snapshot_details(std::filesystem::path snapshot_dir, std::filesystem::path datadir,
-            db::with_snapshot_times = db::with_snapshot_times::no);
 
     // FIXME: incremental backups are deprecated; remove support for them in a future release (SCYLLADB-5498).
     bool incremental_backups_enabled() const {

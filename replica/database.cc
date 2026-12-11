@@ -3558,7 +3558,7 @@ future<std::unordered_map<sstring, database::snapshot_details>> database::get_sn
                 auto cf_name_and_uuid = parse_table_directory_name(de.name);
                 co_return co_await lister::scan_dir(cf_dir / sstables::snapshots_dir, lister::dir_entry_types::of<directory_entry_type::directory>(), [&details, wst, &ks_name, &cf_name = cf_name_and_uuid.first, &cf_dir] (fs::path parent_dir, directory_entry de) -> future<> {
                     auto snapshot_name = de.name;
-                    auto cf_details = co_await table::get_snapshot_details(parent_dir / snapshot_name, cf_dir, wst);
+                    auto cf_details = co_await sstables::get_snapshot_dir_details(parent_dir / snapshot_name, cf_dir, wst);
                     details[snapshot_name].emplace_back(ks_name, cf_name, std::move(cf_details));
                 });
             });
