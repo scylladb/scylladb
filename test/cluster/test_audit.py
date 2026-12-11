@@ -16,8 +16,11 @@ import os.path
 from pathlib import Path
 import re
 import select
+import shutil
 import socket
 import socketserver
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -464,7 +467,7 @@ syslog_listeners: dict[str, UnixSockerListener] = {}
 
 @pytest.fixture(scope="module", autouse=True)
 def stop_syslog_listeners():
-    global rfc5424_listener
+    global rfc5424_listener, rfc5424_tls_listener
     yield
     for socket_path, listener in syslog_listeners.items():
         listener.shutdown()
@@ -474,6 +477,10 @@ def stop_syslog_listeners():
     if rfc5424_listener:
         rfc5424_listener.shutdown()
         rfc5424_listener = None
+    if rfc5424_tls_listener:
+        rfc5424_tls_listener.shutdown()
+        rfc5424_tls_listener = None
+        shutil.rmtree(rfc5424_tls_certificates)
 
 
 class AuditBackendSyslog(AuditBackend):
@@ -552,10 +559,11 @@ class AuditBackendSyslog(AuditBackend):
 
 
 class Rfc5424Listener:
-    """A syslog server on 127.0.0.1 that collects the lines of every connection."""
+    """A syslog server on 127.0.0.1 that collects the messages of every connection, which are lines, or over TLS
+    are preceded by their length."""
 
-    def __init__(self, bound: socket.socket | None = None):
-        """Listen on a new port, or on the port that `bound` holds."""
+    def __init__(self, bound: socket.socket | None = None, tls: ssl.SSLContext | None = None):
+        """Listen on a new port, or on the port that `bound` holds, and take TLS connections with `tls`."""
         if bound:
             bound.listen()
             self.listener = bound
@@ -563,6 +571,7 @@ class Rfc5424Listener:
             self.listener = socket.create_server(("127.0.0.1", 0))
         self.listener.setblocking(False)
         self.address = f"127.0.0.1:{self.listener.getsockname()[1]}"
+        self.tls = tls
         self.lock = threading.Lock()
         self.lines: list[str] = []
         self.unterminated: dict[socket.socket, bytes] = {}
@@ -580,23 +589,42 @@ class Rfc5424Listener:
             except BlockingIOError:
                 break
             connection.setblocking(False)
+            if self.tls:
+                connection = self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False)
             self.unterminated[connection] = b""
         for connection in list(self.unterminated):
             while True:
                 try:
                     data = connection.recv(1 << 16)
-                except BlockingIOError:
+                except (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
                     break
-                except ConnectionError:
+                except (ConnectionError, ssl.SSLError):
                     data = b""
                 if not data:
                     del self.unterminated[connection]
                     connection.close()
                     break
                 received = True
-                *lines, self.unterminated[connection] = (self.unterminated[connection] + data).split(b"\n")
-                self.lines.extend(line.decode() for line in lines)
+                self.unterminated[connection] += data
+                self.lines.extend(message.decode() for message in self._take_messages(connection))
         return received
+
+    def _take_messages(self, connection: socket.socket) -> list[bytes]:
+        """Remove the whole messages from what `connection` has sent, and return them."""
+        data = self.unterminated[connection]
+        messages = []
+        if self.tls:
+            while (space := data.find(b" ")) != -1:
+                length = int(data[:space])
+                start = space + 1
+                if len(data) - start < length:
+                    break
+                messages.append(data[start:start + length])
+                data = data[start + length:]
+        else:
+            *messages, data = data.split(b"\n")
+        self.unterminated[connection] = data
+        return messages
 
     def _serve(self) -> None:
         while not self.stopping.is_set():
@@ -610,7 +638,7 @@ class Rfc5424Listener:
                 self._poll()
 
     def _drain(self) -> None:
-        """Read until nothing has arrived for 50 ms and no connection holds part of a line,
+        """Read until nothing has arrived for 50 ms and no connection holds part of a message,
         for at most 10 seconds. The caller holds the lock."""
         deadline = time.monotonic() + 10
         quiet_since = time.monotonic()
@@ -622,7 +650,7 @@ class Rfc5424Listener:
             time.sleep(0.01)
 
     def get_lines(self) -> list[str]:
-        """Return the lines received so far.
+        """Return the messages received so far.
 
         A node's audit write ends once the kernel has the record. On the loopback interface
         the record arrives here at once, or under load a few milliseconds later.
@@ -658,12 +686,16 @@ class AuditBackendRfc5424(AuditBackend):
     audit_default_settings = {"audit": "rfc5424", "audit_categories": "ADMIN,AUTH,QUERY,DML,DDL,DCL", "audit_keyspaces": "ks"}
 
     def __init__(self, socket_path: str | None = None):
-        global rfc5424_listener
         super().__init__(socket_path=socket_path)
+        self.listener = self._shared_listener()
+        self.named_tuple_factory = namedtuple("Row", ["date", "node", "event_time", "category", "consistency", "error", "keyspace_name", "operation", "source", "table_name", "username"])
+
+    @staticmethod
+    def _shared_listener() -> Rfc5424Listener:
+        global rfc5424_listener
         if rfc5424_listener is None:
             rfc5424_listener = Rfc5424Listener()
-        self.listener = rfc5424_listener
-        self.named_tuple_factory = namedtuple("Row", ["date", "node", "event_time", "category", "consistency", "error", "keyspace_name", "operation", "source", "table_name", "username"])
+        return rfc5424_listener
 
     @override
     def audit_mode(self) -> str:
@@ -679,8 +711,12 @@ class AuditBackendRfc5424(AuditBackend):
         if new_audit_settings.get("audit") == "table":
             new_audit_settings["audit"] = self.audit_mode()
         new_audit_settings["audit_rfc5424_address"] = self.listener.address
+        new_audit_settings.update(self._encryption_settings())
         new_audit_settings.update(modifiers or {})
         return new_audit_settings
+
+    def _encryption_settings(self) -> dict[str, Any]:
+        return {}
 
     @override
     def get_audit_log_dict(self, session, consistency_level):
@@ -707,6 +743,53 @@ class AuditBackendRfc5424(AuditBackend):
             datetime.datetime(2000, 1, 1, 0, 0), AuditBackendSyslog._parse_address(fields["node"]), uuid.UUID(int=idx),
             fields["category"], fields["cl"], fields["error"] == "true", fields["keyspace"], fields["query"],
             AuditBackendSyslog._parse_address(fields["client_ip"]), fields["table"], fields["username"])
+
+
+# Certificates and a TLS server for the whole module, like rfc5424_listener.
+rfc5424_tls_certificates: str | None = None
+rfc5424_tls_listener: Rfc5424Listener | None = None
+
+
+def make_tls_certificates(directory: str) -> None:
+    """Make ca.pem, and server.pem for 127.0.0.1 and client.pem, each with its .key, signed by ca.pem."""
+    def make(name: str, subject: str, *extensions: str) -> None:
+        args = ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                "-subj", subject, "-keyout", f"{directory}/{name}.key", "-out", f"{directory}/{name}.pem"]
+        for extension in extensions:
+            args += ["-addext", extension]
+        if name != "ca":
+            args += ["-addext", "basicConstraints=critical,CA:FALSE", "-CA", f"{directory}/ca.pem", "-CAkey", f"{directory}/ca.key"]
+        subprocess.run(args, check=True, capture_output=True)
+    make("ca", "/CN=audit test CA")
+    make("server", "/CN=localhost", "subjectAltName=IP:127.0.0.1")
+    make("client", "/CN=audit test client")
+
+
+class AuditBackendRfc5424MutualTls(AuditBackendRfc5424):
+    """The rfc5424 backend over TLS, to a server that requires a client certificate."""
+
+    @override
+    @staticmethod
+    def _shared_listener() -> Rfc5424Listener:
+        global rfc5424_tls_certificates, rfc5424_tls_listener
+        if rfc5424_tls_listener is None:
+            rfc5424_tls_certificates = tempfile.mkdtemp()
+            make_tls_certificates(rfc5424_tls_certificates)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(f"{rfc5424_tls_certificates}/server.pem", f"{rfc5424_tls_certificates}/server.key")
+            context.load_verify_locations(f"{rfc5424_tls_certificates}/ca.pem")
+            context.verify_mode = ssl.CERT_REQUIRED
+            rfc5424_tls_listener = Rfc5424Listener(tls=context)
+        return rfc5424_tls_listener
+
+    @override
+    def _encryption_settings(self) -> dict[str, Any]:
+        return {"audit_rfc5424_encryption_options": {
+            "enabled": "true",
+            "truststore": f"{rfc5424_tls_certificates}/ca.pem",
+            "certificate": f"{rfc5424_tls_certificates}/client.pem",
+            "keyfile": f"{rfc5424_tls_certificates}/client.key",
+        }}
 
 
 class AuditBackendComposite(AuditBackend):
@@ -2135,10 +2218,11 @@ class CQLAuditTester(AuditTester):
                     old_values[param] = await test.manager.api.get_config(srv.ip_addr, param)
                 for param in settings:
                     session = await test.manager.get_cql_exclusive(srv)
-                    logger.debug(f"Changing config via CQL: Node={srv.ip_addr} param={param} value={settings[param]}")
+                    value = settings[param] if isinstance(settings[param], str) else json.dumps(settings[param])
+                    logger.debug(f"Changing config via CQL: Node={srv.ip_addr} param={param} value={value}")
                     rejected = False
                     try:
-                        session.execute(f"UPDATE system.config SET value='{settings[param]}' where name='{param}';")
+                        session.execute(f"UPDATE system.config SET value='{value}' where name='{param}';")
                     except WriteFailure:
                         rejected = True
                     assert rejected == expect_rejection
@@ -2207,7 +2291,7 @@ class CQLAuditTester(AuditTester):
     async def _test_config_no_liveupdate(self, helper_class, audit_config_changer):
         """
         Test audit config parameters that don't allow config changes.
-        Modification of "audit", "audit_unix_socket_path" and "audit_rfc5424_address" should be forbidden.
+        Modification of "audit", "audit_unix_socket_path", "audit_rfc5424_address" and "audit_rfc5424_encryption_options" should be forbidden.
         """
         with helper_class() as helper, audit_config_changer() as config_changer:
             session = await self.prepare(helper=helper)
@@ -2225,10 +2309,11 @@ class CQLAuditTester(AuditTester):
             auditted_query = SimpleStatement("INSERT INTO test_config_no_lifeupdate (userid, password, name) VALUES ('user2', 'password2', 'second user');", consistency_level=ConsistencyLevel.QUORUM)
             expected_new_entries = [AuditEntry(category="DML", statement=auditted_query.query_string, table="test_config_no_lifeupdate", ks="ks", user="anonymous", cl="QUORUM", error=False)]
 
-            # Modifications of "audit", "audit_unix_socket_path" and "audit_rfc5424_address" are forbidden and will fail
+            # Modifications of "audit", "audit_unix_socket_path", "audit_rfc5424_address" and "audit_rfc5424_encryption_options" are forbidden and will fail
             await config_changer.change_config(self, {"audit": "none"}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
             await config_changer.change_config(self, {"audit_unix_socket_path": "/path/"}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
             await config_changer.change_config(self, {"audit_rfc5424_address": "127.0.0.1:1"}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
+            await config_changer.change_config(self, {"audit_rfc5424_encryption_options": {"enabled": "true"}}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
 
             # Despite unsuccesful attempts to change config, audit works as expected
             with self.assert_entries_were_added(session, expected_new_entries, merge_duplicate_rows=False):
@@ -3000,6 +3085,13 @@ async def test_audit_rfc5424_auth(manager: ScyllaClusterManager, rules_mode: boo
     await t._test_permissions(AuditBackendRfc5424)
 
 
+async def test_audit_rfc5424_mutual_tls(manager: ScyllaClusterManager):
+    """RFC 5424 backend over TLS, with a client certificate, no auth, single node."""
+    t = CQLAuditTester(manager)
+    await t._test_audit_keyspace(AuditBackendRfc5424MutualTls)
+    await t._test_batch(AuditBackendRfc5424MutualTls)
+
+
 async def test_audit_rfc5424_multiline_query(manager: ScyllaClusterManager):
     """A query with quotes, backslashes and a line break reaches the syslog server
     of the rfc5424 sink as one line, from which it is read back unchanged."""
@@ -3043,12 +3135,26 @@ async def test_audit_rfc5424_server_starts_late(manager: ScyllaClusterManager):
         reserved.close()
 
 
-async def test_audit_rfc5424_invalid_config_standalone(manager: ScyllaClusterManager):
-    """A new node with a missing or invalid audit_rfc5424_address stops before it joins the cluster."""
+async def test_audit_rfc5424_invalid_config_standalone(manager: ScyllaClusterManager, tmp_path):
+    """A new node with an invalid audit_rfc5424_address or audit_rfc5424_encryption_options, or with files that do not load, stops before it joins the cluster."""
+    make_tls_certificates(str(tmp_path))
+    (tmp_path / "malformed.pem").write_text("not a certificate\n")
+
+    def tls(**options: str | None) -> dict[str, Any]:
+        return {"audit_rfc5424_address": "127.0.0.1:514", "audit_rfc5424_encryption_options": {"enabled": "true", **options}}
+
+    invalid_option = "Bad configuration: invalid 'audit_rfc5424_encryption_options': "
+    unloadable_files = "Bad configuration: cannot load the files of 'audit_rfc5424_encryption_options'"
     invalid_settings = [
         ({"audit_rfc5424_address": "tcp://127.0.0.1:514"},
          r"Bad configuration: invalid 'audit_rfc5424_address' \"tcp://127.0.0.1:514\": expected <host>:<port>, without a scheme"),
         ({"audit_rfc5424_address": ""}, "Bad configuration: 'audit' includes rfc5424, but 'audit_rfc5424_address' is not set"),
+        (tls(truststore="/nonexistent/ca.pem"), invalid_option + 'cannot read the truststore "/nonexistent/ca.pem"'),
+        (tls(certificate=f"{tmp_path}/client.pem"), invalid_option + "'certificate' and 'keyfile' must be set together"),
+        (tls(certificate=f"{tmp_path}/client.pem", keyfile=None), "bad conversion : audit_rfc5424_encryption_options"),
+        (tls(priority_string="NOT-A-PRIORITY"), invalid_option + "'priority_string' is invalid"),
+        (tls(certificate=f"{tmp_path}/client.pem", keyfile=f"{tmp_path}/server.key"), unloadable_files),
+        (tls(certificate=f"{tmp_path}/malformed.pem", keyfile=f"{tmp_path}/client.key"), unloadable_files),
     ]
 
     await manager.server_add()
@@ -3077,7 +3183,7 @@ _composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_
     pytest.param(AuditBackendRfc5424, CQLAuditTester.AuditCqlConfigChanger, id="rfc5424-cql"),
 ])
 async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
-    """Non-live audit config params (audit, audit_unix_socket_path, audit_rfc5424_address) must be unmodifiable."""
+    """Non-live audit config params (audit, audit_unix_socket_path, audit_rfc5424_address, audit_rfc5424_encryption_options) must be unmodifiable."""
     await CQLAuditTester(manager)._test_config_no_liveupdate(helper_class, config_changer)
 
 

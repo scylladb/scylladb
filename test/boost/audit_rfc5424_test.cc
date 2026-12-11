@@ -9,6 +9,7 @@
 #include <boost/test/unit_test.hpp>
 #include <climits>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <regex>
 #include <set>
@@ -33,6 +34,7 @@
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/net/api.hh>
 #include <seastar/net/dns.hh>
+#include <seastar/net/tls.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/defer.hh>
 
@@ -40,6 +42,8 @@
 #include "db/config.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
+#include "test/lib/proc_utils.hh"
+#include "test/lib/tmpdir.hh"
 
 BOOST_AUTO_TEST_SUITE(audit_rfc5424_test)
 
@@ -57,17 +61,22 @@ audit::audit_sink_set test_sinks() {
     return sinks;
 }
 
-// Holds one connection to the test server, and the lines it has sent so far.
+// Holds one connection to the test server, and the messages it has sent so far.
 struct test_connection {
     connected_socket socket;
     input_stream<char> in;
+    // whether the connection uses TLS, where each message is preceded by its length instead of followed by a line break
+    bool tls;
+    // the subject of the client's certificate, once a TLS handshake has taken one
+    std::optional<sstring> client_subject;
     std::vector<std::string> lines;
     std::string unterminated;
     bool closed = false;
 
-    explicit test_connection(connected_socket s)
+    test_connection(connected_socket s, bool tls)
         : socket(std::move(s))
         , in(socket.input())
+        , tls(tls)
     {}
 };
 
@@ -78,9 +87,10 @@ listen_options test_listen_options() {
     return options;
 }
 
-// Runs a syslog server on this shard, which collects the lines of each connection.
+// Runs a syslog server on this shard, which collects the messages of each connection.
 class test_server {
     server_socket _listener;
+    shared_ptr<tls::server_credentials> _credentials;
     std::vector<std::unique_ptr<test_connection>> _connections;
     shared_promise<> _reading;
     std::chrono::milliseconds _read_pause{0};
@@ -96,7 +106,11 @@ class test_server {
             } catch (...) {
                 co_return;
             }
-            auto& connection = *_connections.emplace_back(std::make_unique<test_connection>(std::move(accepted.connection)));
+            auto socket = std::move(accepted.connection);
+            if (_credentials) {
+                socket = co_await tls::wrap_server(_credentials, std::move(socket));
+            }
+            auto& connection = *_connections.emplace_back(std::make_unique<test_connection>(std::move(socket), bool(_credentials)));
             _changed.broadcast();
             (void)with_gate(_gate, [this, &connection] {
                 return read_loop(connection);
@@ -105,16 +119,36 @@ class test_server {
     }
 
     future<> read_loop(test_connection& connection) {
-        co_await _reading.get_shared_future();
         try {
+            if (connection.tls) {
+                // The handshake does not wait for the server to start reading.
+                if (auto dn = co_await tls::get_dn_information(connection.socket)) {
+                    connection.client_subject = dn->subject;
+                    _changed.broadcast();
+                }
+            }
+            co_await _reading.get_shared_future();
             while (auto buf = co_await connection.in.read()) {
                 auto searched = connection.unterminated.size();
                 connection.unterminated.append(buf.get(), buf.size());
                 size_t start = 0;
-                for (auto end = connection.unterminated.find('\n', searched); end != std::string::npos;
-                        end = connection.unterminated.find('\n', start)) {
-                    connection.lines.emplace_back(connection.unterminated, start, end - start);
-                    start = end + 1;
+                if (connection.tls) {
+                    // Each message is "<length> <message>", as RFC 5425 frames it.
+                    for (auto space = connection.unterminated.find(' '); space != std::string::npos;
+                            space = connection.unterminated.find(' ', start)) {
+                        auto length = std::stoul(connection.unterminated.substr(start, space - start));
+                        if (connection.unterminated.size() - space - 1 < length) {
+                            break;
+                        }
+                        connection.lines.emplace_back(connection.unterminated, space + 1, length);
+                        start = space + 1 + length;
+                    }
+                } else {
+                    for (auto end = connection.unterminated.find('\n', searched); end != std::string::npos;
+                            end = connection.unterminated.find('\n', start)) {
+                        connection.lines.emplace_back(connection.unterminated, start, end - start);
+                        start = end + 1;
+                    }
                 }
                 connection.unterminated.erase(0, start);
                 _changed.broadcast();
@@ -124,14 +158,20 @@ class test_server {
             }
         } catch (...) {
         }
+        // Like a syslog server, this one closes a TLS connection once the client has closed it or the handshake failed.
+        if (connection.tls) {
+            connection.socket.shutdown_output();
+        }
         connection.closed = true;
         _changed.broadcast();
     }
 public:
-    // Unless `reading`, the server reads nothing until start_reading().
+    // Unless `reading`, the server reads nothing until start_reading(). With `credentials`, it takes TLS connections.
     explicit test_server(bool reading = true, listen_options options = test_listen_options(),
-                         socket_address address = socket_address(ipv4_addr("127.0.0.1", 0)))
+                         socket_address address = socket_address(ipv4_addr("127.0.0.1", 0)),
+                         shared_ptr<tls::server_credentials> credentials = {})
         : _listener(seastar::listen(address, options))
+        , _credentials(std::move(credentials))
     {
         if (reading) {
             _reading.set_value();
@@ -229,11 +269,96 @@ struct unresponsive_server {
 // and the sink lets the kernel hold only about 128 KiB of unsent data.
 constexpr size_t stalling_record_size = 1024 * 1024;
 
-// Returns a server that reads nothing until start_reading(), with a small receive buffer.
-running_server stalled_server() {
+// Returns a server that reads nothing until start_reading(), with a small receive buffer, and that takes TLS connections with `credentials`.
+running_server stalled_server(shared_ptr<tls::server_credentials> credentials = {}) {
     auto options = test_listen_options();
     options.so_rcvbuf = 4096;
-    return running_server(false, options);
+    return running_server(false, options, socket_address(ipv4_addr("127.0.0.1", 0)), std::move(credentials));
+}
+
+bool watches_files() {
+    for (const auto& fd : std::filesystem::directory_iterator("/proc/self/fd")) {
+        std::error_code error;
+        if (std::filesystem::read_symlink(fd.path(), error) == "anon_inode:inotify") {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Holds a CA and the certificates it signed: one for a server on localhost, 127.0.0.1 and ::1, and one for a client.
+struct test_certificates {
+    tmpdir dir;
+    sstring ca = path("ca.pem");
+    sstring server = path("server.pem");
+    sstring server_key = path("server.key");
+    sstring client = path("client.pem");
+    sstring client_key = path("client.key");
+
+    sstring path(std::string_view name) const {
+        return (dir.path() / name).native();
+    }
+
+    static void run_openssl(std::vector<std::string> args) {
+        auto openssl = tests::proc::find_file_in_path("openssl");
+        args.insert(args.begin(), openssl.string());
+        auto process = tests::proc::process_fixture::create(openssl, args, {}, {},
+                tests::proc::process_fixture::create_copy_handler(std::cerr)).get();
+        auto status = process.wait().get();
+        auto exited = std::get_if<tests::proc::process_fixture::wait_exited>(&status);
+        BOOST_REQUIRE(exited && exited->exit_code == 0);
+    }
+
+    // Makes `certificate` and its `key`. The CA signs it, unless it is the certificate of the CA itself.
+    void make_certificate(std::string subject, std::vector<std::string> extensions, const sstring& certificate, const sstring& key) {
+        std::vector<std::string> args{"req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                "-days", "1", "-subj", subject, "-keyout", key, "-out", certificate};
+        for (auto& extension : extensions) {
+            args.insert(args.end(), {"-addext", extension});
+        }
+        if (certificate != ca) {
+            args.insert(args.end(), {"-addext", "basicConstraints=critical,CA:FALSE", "-CA", ca, "-CAkey", path("ca.key")});
+        }
+        run_openssl(std::move(args));
+    }
+
+    test_certificates() {
+        make_certificate("/CN=audit test CA", {}, ca, path("ca.key"));
+        make_certificate("/CN=localhost", {"subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1"}, server, server_key);
+        make_certificate("/CN=audit test client", {}, client, client_key);
+    }
+
+    ~test_certificates() {
+        // Seastar's file watcher ends some time after the credentials are destroyed. LeakSanitizer fails a test that exits before that.
+        BOOST_CHECK(eventually_true([] { return !watches_files(); }));
+    }
+
+    // Returns credentials of a server that presents the server certificate, and that
+    // requires a certificate the CA signed from each client if `require_client_certificate`.
+    shared_ptr<tls::server_credentials> server_credentials(bool require_client_certificate = false) const {
+        tls::credentials_builder builder;
+        builder.set_x509_key_file(server, server_key, tls::x509_crt_format::PEM).get();
+        builder.set_x509_trust_file(ca, tls::x509_crt_format::PEM).get();
+        if (require_client_certificate) {
+            builder.set_client_auth(tls::client_auth::REQUIRE);
+        }
+        return builder.build_server_credentials();
+    }
+};
+
+const char* test_resource_ca = "test/resource/certs/cacert.pem";
+// a certificate for CN=scylla, with no subject alternative names, signed by test_resource_ca, and its key
+const char* test_resource_certificate = "test/resource/certs/scylla.pem";
+
+// Makes the connections of `cfg` use TLS with `options`.
+void enable_tls(db::config& cfg, std::unordered_map<sstring, sstring> options) {
+    options.emplace("enabled", "true");
+    cfg.audit_rfc5424_encryption_options.set(std::move(options));
+}
+
+running_server tls_server(shared_ptr<tls::server_credentials> credentials, bool reading = true, listen_options options = test_listen_options(),
+                          socket_address address = socket_address(ipv4_addr("127.0.0.1", 0))) {
+    return running_server(reading, options, address, std::move(credentials));
 }
 
 // Every tenth query is longer than the largest chunk of a batch.
@@ -332,7 +457,7 @@ std::pair<unsigned, int> test_record_id(const std::string& line) {
 // flush it waited for, whichever came first.
 auto timed_out(std::chrono::milliseconds timeout) {
     return exception_predicate::message_matches(
-            seastar::format(".*(did not write the record within|a write did not finish within|no connection within) {}.*", timeout));
+            seastar::format(".*(did not write the record within|a write did not finish within|no (TLS )?connection within) {}.*", timeout));
 }
 
 // Holds the writes of one shard that are not finished yet, with the records they write.
@@ -390,6 +515,16 @@ bool can_listen_on(const net::inet_address& address) {
     return can_listen_on(socket_address(address, 0));
 }
 
+// Returns whether `host` resolves to `address` on this machine.
+bool resolves_to(const sstring& host, const net::inet_address& address) {
+    try {
+        auto addresses = net::dns::get_host_by_name(host).get().addr_entries;
+        return std::ranges::contains(addresses, address, &net::hostent::address_entry::addr);
+    } catch (...) {
+        return false;
+    }
+}
+
 // Returns a socket that is bound to `address` but does not listen, so it refuses connections and keeps the port.
 file_desc refuse_connections_on(socket_address address) {
     auto fd = file_desc::socket(address.family(), SOCK_STREAM);
@@ -424,11 +559,9 @@ future<> start_write_in(scheduling_group group, helper_type& helper, sstring que
 
 }
 
-// Each shard sends its records on a connection of its own, whole and in the
-// order they were written, also when they are longer than a chunk of a batch.
-SEASTAR_THREAD_TEST_CASE(test_sends_records_of_each_shard_in_order) {
-    running_server server;
-    db::config cfg;
+namespace {
+
+void require_records_of_each_shard_in_order(test_server& server, const db::config& cfg) {
     sharded<helper_type> helpers;
     helpers.start(server.address(), default_scheduling_group()).get();
     auto stop_helpers = defer([&helpers] noexcept {
@@ -459,6 +592,15 @@ SEASTAR_THREAD_TEST_CASE(test_sends_records_of_each_shard_in_order) {
     }
 }
 
+}
+
+// Each shard sends its records on a connection of its own, whole and in the
+// order they were written, also when they are longer than a chunk of a batch.
+SEASTAR_THREAD_TEST_CASE(test_sends_records_of_each_shard_in_order) {
+    running_server server;
+    require_records_of_each_shard_in_order(server, db::config());
+}
+
 // A record or a login whose sinks do not include rfc5424 is not sent.
 SEASTAR_THREAD_TEST_CASE(test_skips_records_of_other_sinks) {
     running_server server;
@@ -479,6 +621,276 @@ SEASTAR_THREAD_TEST_CASE(test_skips_records_of_other_sinks) {
     write_test_record(helper, 1).get();
     server.wait_for_lines(1).get();
     BOOST_REQUIRE(server.connections().at(0)->lines.at(0).ends_with(test_record(0, 1)));
+}
+
+// Over TLS, each record is preceded by its length instead of followed by a line break.
+SEASTAR_THREAD_TEST_CASE(test_sends_records_over_tls) {
+    test_certificates certificates;
+    auto server = tls_server(certificates.server_credentials());
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}});
+    require_records_of_each_shard_in_order(server, cfg);
+}
+
+// A server is accepted if its certificate names the host of the address, whether a name or an IP address.
+SEASTAR_THREAD_TEST_CASE(test_accepts_server_by_name_or_ip_address) {
+    test_certificates certificates;
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}});
+    std::vector<std::pair<net::inet_address, sstring>> hosts{{net::inet_address("127.0.0.1"), "localhost"},
+                                                             {net::inet_address("127.0.0.1"), "127.0.0.1"}};
+    if (can_listen_on(net::inet_address("::1"))) {
+        hosts.emplace_back(net::inet_address("::1"), "[::1]");
+    } else {
+        std::cerr << "Cannot run test " << get_name() << " with a server on ::1" << std::endl;
+    }
+    // Only some DNS servers know this name, and a certificate never has the trailing dot.
+    if (resolves_to("localhost.", net::inet_address("127.0.0.1"))) {
+        hosts.emplace_back(net::inet_address("127.0.0.1"), "localhost.");
+    } else {
+        std::cerr << "Cannot run test " << get_name() << " with a host name that ends in a dot" << std::endl;
+    }
+    for (const auto& [listen_address, host] : hosts) {
+        BOOST_TEST_INFO(host);
+        auto server = tls_server(certificates.server_credentials(), true, test_listen_options(), socket_address(listen_address, 0));
+        helper_type helper(seastar::format("{}:{}", host, server.port()), default_scheduling_group());
+        helper.start(cfg).get();
+        auto stop_helper = defer([&helper] noexcept {
+            helper.stop().get();
+        });
+        write_test_record(helper, 1).get();
+        server.wait_for_lines(1).get();
+    }
+}
+
+// A server is rejected if its certificate names another host, or is not signed by a trusted certificate,
+// both with a truststore and with the certificates that the system trusts.
+SEASTAR_THREAD_TEST_CASE(test_rejects_server_with_wrong_certificate) {
+    test_certificates certificates;
+    // The error quotes the subject of the certificate, and must stay on one line.
+    auto untrusted_certificate = certificates.path("untrusted.pem");
+    auto untrusted_key = certificates.path("untrusted.key");
+    certificates.make_certificate("/CN=two\nlines", {"subjectAltName=IP:127.0.0.1"}, untrusted_certificate, untrusted_key);
+    struct rejected_server {
+        sstring certificate;
+        sstring key;
+        sstring host;
+        std::unordered_map<sstring, sstring> options;
+        std::string_view error;
+    };
+    for (const auto& [certificate, key, host, options, error] : std::vector<rejected_server>{
+            {untrusted_certificate, untrusted_key, "127.0.0.1", {{"truststore", test_resource_ca}}, "The certificate is NOT trusted"},
+            {untrusted_certificate, untrusted_key, "127.0.0.1", {}, "The certificate is NOT trusted"},
+            {test_resource_certificate, test_resource_certificate, "127.0.0.1", {{"truststore", test_resource_ca}},
+                    "the certificate of the server does not name 127.0.0.1"},
+            {test_resource_certificate, test_resource_certificate, "localhost", {{"truststore", test_resource_ca}},
+                    "The name in the certificate does not match the expected"}}) {
+        BOOST_TEST_INFO(host + ": " + sstring(error));
+        tls::credentials_builder builder;
+        builder.set_x509_key_file(certificate, key, tls::x509_crt_format::PEM).get();
+        auto server = tls_server(builder.build_server_credentials());
+        db::config cfg;
+        enable_tls(cfg, options);
+        helper_type helper(seastar::format("{}:{}", host, server.port()), default_scheduling_group());
+        helper.start(cfg).get();
+        auto stop_helper = defer([&helper] noexcept {
+            helper.stop().get();
+        });
+        BOOST_REQUIRE_EXCEPTION(write_test_record(helper, 1).get(), audit::audit_exception, [error] (const audit::audit_exception& e) {
+            auto message = std::string_view(e.what());
+            return message.contains(error) && !message.contains('\n');
+        });
+        BOOST_REQUIRE_EQUAL(server.line_count(), 0u);
+    }
+}
+
+// By default the node rejects a server without TLS 1.3, and priority_string lets it accept one.
+SEASTAR_THREAD_TEST_CASE(test_takes_tls_versions_from_priority_string) {
+    test_certificates certificates;
+    tls::credentials_builder builder;
+    builder.set_x509_key_file(certificates.server, certificates.server_key, tls::x509_crt_format::PEM).get();
+    builder.set_priority_string("SECURE128:-VERS-ALL:+VERS-TLS1.2");
+    auto server = tls_server(builder.build_server_credentials());
+    auto write_with = [&] (std::unordered_map<sstring, sstring> options) {
+        options.emplace("truststore", certificates.ca);
+        db::config cfg;
+        enable_tls(cfg, std::move(options));
+        helper_type helper(server.address(), default_scheduling_group());
+        helper.start(cfg).get();
+        auto stop_helper = defer([&helper] noexcept {
+            helper.stop().get();
+        });
+        write_test_record(helper, 1).get();
+    };
+
+    BOOST_REQUIRE_EXCEPTION(write_with({}), audit::audit_exception, exception_predicate::message_contains("is not connected to"));
+    // The documentation gives this value for a server without TLS 1.3.
+    write_with({{"priority_string", "SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA"}});
+    server.wait_for_lines(1).get();
+}
+
+// With a certificate and its key, the node presents the certificate to a server that requires one.
+SEASTAR_THREAD_TEST_CASE(test_presents_client_certificate) {
+    test_certificates certificates;
+    auto server = tls_server(certificates.server_credentials(true));
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}, {"certificate", certificates.client}, {"keyfile", certificates.client_key}});
+    helper_type helper(server.address(), default_scheduling_group());
+    helper.start(cfg).get();
+    auto stop_helper = defer([&helper] noexcept {
+        helper.stop().get();
+    });
+
+    write_test_record(helper, 1).get();
+    server.wait_for_lines(1).get();
+    BOOST_REQUIRE_EQUAL(server.connections().at(0)->client_subject.value_or(""), "CN=audit test client");
+}
+
+namespace {
+
+// Replaces the certificate and key files, by writing over them or by renaming new files over them,
+// and checks that the node presents the new certificate on its next connections, on every shard.
+void require_reload_of_client_certificate(bool rename) {
+    test_certificates certificates;
+    auto certificate = certificates.path("node.pem");
+    auto key = certificates.path("node.key");
+    // The server does not accept the first certificate, which its CA did not sign.
+    std::filesystem::copy_file(test_resource_certificate, certificate.c_str());
+    std::filesystem::copy_file(test_resource_certificate, key.c_str());
+    auto server = tls_server(certificates.server_credentials(true));
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}, {"certificate", certificate}, {"keyfile", key}});
+    sharded<helper_type> helpers;
+    helpers.start(server.address(), default_scheduling_group(), default_timeout, default_max_unwritten_memory, std::chrono::milliseconds(1)).get();
+    auto stop_helpers = defer([&helpers] noexcept {
+        helpers.stop().get();
+    });
+    helpers.invoke_on_all([&helpers] (helper_type& helper) {
+        helper.set_invoke_on_others([&helpers] (std::function<void(helper_type&)> func) {
+            return helpers.invoke_on_others([func = std::move(func)] (helper_type& helper) {
+                func(helper);
+            });
+        });
+    }).get();
+    helpers.invoke_on(0, [&cfg] (helper_type& helper) {
+        return helper.load_credentials(cfg);
+    }).get();
+    helpers.invoke_on_all([&cfg] (helper_type& helper) {
+        return helper.start(cfg);
+    }).get();
+    auto write_on_each_shard = [&helpers] {
+        helpers.invoke_on_all([] (helper_type& helper) {
+            return write_test_record(helper, 1).handle_exception_type([] (const audit::audit_exception&) {});
+        }).get();
+    };
+
+    write_on_each_shard();
+    server.wait_until([&server] {
+        return !server.connections().empty() && server.connections().front()->closed;
+    }).get();
+    BOOST_REQUIRE_EQUAL(server.line_count(), 0u);
+
+    auto replace = [rename] (const sstring& from, const sstring& to) {
+        if (rename) {
+            auto renamed = to + ".new";
+            std::filesystem::copy_file(from.c_str(), renamed.c_str());
+            std::filesystem::rename(renamed.c_str(), to.c_str());
+        } else {
+            std::filesystem::copy_file(from.c_str(), to.c_str(), std::filesystem::copy_options::overwrite_existing);
+        }
+    };
+    replace(certificates.client, certificate);
+    replace(certificates.client_key, key);
+    auto shards_with_lines = [&server] {
+        std::set<unsigned> shards;
+        for (const auto& connection : server.connections()) {
+            for (const auto& line : connection->lines) {
+                shards.insert(test_record_id(line).first);
+            }
+        }
+        return shards.size();
+    };
+    BOOST_REQUIRE(eventually_true([&] {
+        write_on_each_shard();
+        return shards_with_lines() == this_smp_shard_count();
+    }));
+    for (const auto& connection : server.connections()) {
+        if (!connection->lines.empty()) {
+            BOOST_REQUIRE_EQUAL(connection->client_subject.value_or(""), "CN=audit test client");
+        }
+    }
+}
+
+}
+
+SEASTAR_THREAD_TEST_CASE(test_reloads_client_certificate_written_over) {
+    require_reload_of_client_certificate(false);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_reloads_client_certificate_renamed_over) {
+    require_reload_of_client_certificate(true);
+}
+
+// If the changed files do not load, the node keeps the certificate it has, and it loads them once they change again.
+SEASTAR_THREAD_TEST_CASE(test_keeps_client_certificate_if_reload_fails) {
+    test_certificates certificates;
+    auto server = tls_server(certificates.server_credentials(true));
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}, {"certificate", certificates.client}, {"keyfile", certificates.client_key}});
+    // Any connection is stable, so the helper connects again soon after each loss.
+    helper_type helper(server.address(), default_scheduling_group(), default_timeout, default_max_unwritten_memory,
+            std::chrono::milliseconds(1), std::chrono::milliseconds(0));
+    helper.start(cfg).get();
+    auto stop_helper = defer([&helper] noexcept {
+        helper.stop().get();
+    });
+    write_test_record(helper, 1).get();
+    server.wait_for_lines(1).get();
+    auto subject_on_next_connection = [&server] {
+        auto count = server.connections().size();
+        server.close_connections();
+        server.wait_until([&server, count] {
+            return server.connections().size() > count && server.connections().back()->client_subject;
+        }).get();
+        return *server.connections().back()->client_subject;
+    };
+
+    std::ofstream(certificates.client.c_str()) << "not a certificate\n";
+    // Seastar reports the failed load half a second after the change.
+    seastar::sleep(std::chrono::seconds(1)).get();
+    BOOST_REQUIRE_EQUAL(subject_on_next_connection(), "CN=audit test client");
+
+    certificates.make_certificate("/CN=renewed client", {}, certificates.client, certificates.client_key);
+    BOOST_REQUIRE(eventually_true([&] { return subject_on_next_connection() == "CN=renewed client"; }));
+}
+
+// A server that requires a client certificate gets no record from a node without one. Under TLS 1.3
+// the node learns that only after the handshake, so it can lose records it has handed to the connection.
+SEASTAR_THREAD_TEST_CASE(test_server_requiring_client_certificate_gets_no_record_without_one) {
+    test_certificates certificates;
+    auto server = tls_server(certificates.server_credentials(true));
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}});
+    // A delay before connecting again would outlast the test.
+    helper_type helper(server.address(), default_scheduling_group(), default_timeout, default_max_unwritten_memory, std::chrono::minutes(1));
+    helper.start(cfg).get();
+    auto stop_helper = defer([&helper] noexcept {
+        helper.stop().get();
+    });
+
+    // A record can be handed to the connection before the server rejects it.
+    BOOST_REQUIRE(eventually_true([&helper] {
+        try {
+            write_test_record(helper, 1).get();
+        } catch (const audit::audit_exception& e) {
+            return std::string_view(e.what()).contains("is not connected to");
+        }
+        return false;
+    }));
+    server.wait_until([&server] {
+        return !server.connections().empty() && server.connections().front()->closed;
+    }).get();
+    BOOST_REQUIRE_EQUAL(server.line_count(), 0u);
 }
 
 // Each line is an RFC 5424 message: priority user.notice, version 1, the time in UTC with microseconds, the host name,
@@ -585,11 +997,18 @@ SEASTAR_THREAD_TEST_CASE(test_escapes_long_invalid_field) {
     BOOST_REQUIRE(server.connections().at(0)->lines.at(0).ends_with(seastar::format(R"(username="{}")", escaped)));
 }
 
-// Stopping sends the records still waiting and then closes the connection.
-SEASTAR_THREAD_TEST_CASE(test_closes_connection_on_stop) {
-    auto server = stalled_server();
-    helper_type helper(server.address(), default_scheduling_group(), std::chrono::seconds(30));
-    helper.start(db::config()).get();
+namespace {
+
+// Stopping sends the records still waiting and then closes the connection, over TLS if `certificates` are given.
+void require_records_sent_on_stop(const test_certificates* certificates) {
+    auto server = stalled_server(certificates ? certificates->server_credentials() : nullptr);
+    db::config cfg;
+    if (certificates) {
+        enable_tls(cfg, {{"truststore", certificates->ca}});
+    }
+    constexpr auto timeout = std::chrono::seconds(30);
+    helper_type helper(server.address(), default_scheduling_group(), timeout);
+    helper.start(cfg).get();
     auto stop_helper = defer([&helper] noexcept {
         helper.stop().get();
     });
@@ -601,7 +1020,10 @@ SEASTAR_THREAD_TEST_CASE(test_closes_connection_on_stop) {
     auto writes = write_test_records(helper, 10);
     server.start_reading();
     stop_helper.cancel();
+    auto stop_started = std::chrono::steady_clock::now();
     helper.stop().get();
+    // Closing a TLS connection waits for the server's answer, not for the timeout.
+    BOOST_REQUIRE_LT(std::chrono::steady_clock::now() - stop_started, timeout / 2);
     long_write.get();
     writes.get();
 
@@ -610,6 +1032,39 @@ SEASTAR_THREAD_TEST_CASE(test_closes_connection_on_stop) {
     }).get();
     BOOST_REQUIRE_EQUAL(server.connections().size(), 1u);
     BOOST_REQUIRE_EQUAL(server.connections().front()->lines.size(), 12u);
+}
+
+}
+
+SEASTAR_THREAD_TEST_CASE(test_closes_connection_on_stop) {
+    require_records_sent_on_stop(nullptr);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_closes_tls_connection_on_stop) {
+    test_certificates certificates;
+    require_records_sent_on_stop(&certificates);
+}
+
+// Stopping does not wait longer than the timeout for the server to answer the alert that closes a TLS connection.
+SEASTAR_THREAD_TEST_CASE(test_stops_without_answer_to_tls_closing_alert) {
+    test_certificates certificates;
+    // The server reads nothing, so it does not answer.
+    auto server = stalled_server(certificates.server_credentials());
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}});
+    helper_type helper(server.address(), default_scheduling_group(), std::chrono::seconds(2));
+    helper.start(cfg).get();
+    auto stop_helper = defer([&helper] noexcept {
+        helper.stop().get();
+    });
+    // This record opens the connection, and fits in the kernel's buffers.
+    write_test_record(helper, 1).get();
+
+    auto started = std::chrono::steady_clock::now();
+    stop_helper.cancel();
+    helper.stop().get();
+    // By default, Seastar would wait for 10 s.
+    BOOST_REQUIRE_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(9));
 }
 
 // After the server closes a connection that stayed open for the stable time, the helper
@@ -812,6 +1267,27 @@ SEASTAR_THREAD_TEST_CASE(test_gives_up_on_unresponsive_server) {
     BOOST_REQUIRE_LT(write_until_not_connected([&helper] { return write_test_record(helper, 2); }), 50);
 }
 
+// A server that never answers the TLS handshake, such as one that expects plain TCP, is given up after the timeout.
+SEASTAR_THREAD_TEST_CASE(test_gives_up_on_server_without_tls) {
+    constexpr auto timeout = std::chrono::milliseconds(500);
+    test_certificates certificates;
+    running_server server;
+    db::config cfg;
+    enable_tls(cfg, {{"truststore", certificates.ca}});
+    // A delay before connecting again would outlast the test.
+    helper_type helper(server.address(), default_scheduling_group(), timeout, default_max_unwritten_memory, std::chrono::minutes(1));
+    helper.start(cfg).get();
+    auto stop_helper = defer([&helper] noexcept {
+        helper.stop().get();
+    });
+
+    BOOST_REQUIRE_EXCEPTION(write_test_record(helper, 1).get(), audit::audit_exception, timed_out(timeout));
+    // The attempt has ended, so writes no longer wait for it.
+    write_until_not_connected([&helper] { return write_test_record(helper, 2); });
+    BOOST_REQUIRE_EXCEPTION(write_test_record(helper, 3).get(), audit::audit_exception,
+            exception_predicate::message_contains(seastar::format("no TLS connection within {}", timeout)));
+}
+
 // Stopping sends the records still waiting for one write timeout at most.
 SEASTAR_THREAD_TEST_CASE(test_stops_within_timeout_while_sending) {
     constexpr auto timeout = std::chrono::milliseconds(500);
@@ -861,15 +1337,21 @@ SEASTAR_THREAD_TEST_CASE(test_stops_without_waiting_for_connection) {
     BOOST_REQUIRE_EXCEPTION(write.get(), audit::audit_exception, exception_predicate::message_contains("is not connected to"));
 }
 
-// A write to a server that does not read is given up after the timeout, the
-// next write fails at once, and stopping does not wait.
-SEASTAR_THREAD_TEST_CASE(test_gives_up_on_stalled_reader) {
+namespace {
+
+// A write to a server that does not read is given up after the timeout, the next write fails
+// at once, and stopping does not wait. Over TLS if `certificates` are given.
+void require_stalled_reader_given_up(const test_certificates* certificates) {
     constexpr auto timeout = std::chrono::milliseconds(1500);
-    auto server = stalled_server();
+    auto server = stalled_server(certificates ? certificates->server_credentials() : nullptr);
+    db::config cfg;
+    if (certificates) {
+        enable_tls(cfg, {{"truststore", certificates->ca}});
+    }
     // Even a stable connection that a write stalled on is not opened again at once, and the delay outlasts the test.
     helper_type helper(server.address(), default_scheduling_group(), timeout, default_max_unwritten_memory, std::chrono::minutes(1),
             std::chrono::milliseconds(0));
-    helper.start(db::config()).get();
+    helper.start(cfg).get();
     auto stop_helper = defer([&helper] noexcept {
         helper.stop().get();
     });
@@ -878,13 +1360,24 @@ SEASTAR_THREAD_TEST_CASE(test_gives_up_on_stalled_reader) {
     write_test_record(helper, 1).get();
     BOOST_REQUIRE_EXCEPTION(write_query(helper, sstring(stalling_record_size, 'a')).get(), audit::audit_exception, timed_out(timeout));
 
-    // The stalled write ends with the timeout.
+    // The stalled write ends with the timeout. Under TLS, waiting for the server to answer the closing alert would take about 200 sleeps more.
     BOOST_REQUIRE_LT(write_until_not_connected([&helper] { return write_test_record(helper, 2); }), 175);
     auto started = std::chrono::steady_clock::now();
     stop_helper.cancel();
     helper.stop().get();
     // The next attempt to connect comes after at least 30 s.
     BOOST_REQUIRE_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(20));
+}
+
+}
+
+SEASTAR_THREAD_TEST_CASE(test_gives_up_on_stalled_reader) {
+    require_stalled_reader_given_up(nullptr);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_gives_up_on_stalled_tls_reader) {
+    test_certificates certificates;
+    require_stalled_reader_given_up(&certificates);
 }
 
 // A write to a server that keeps reading, but slower than the record is written, is not given up. Its record times out for the writer,
@@ -1274,6 +1767,65 @@ SEASTAR_THREAD_TEST_CASE(test_rejects_invalid_address) {
         helper_type::check_address(address);
         helper_type helper(address, default_scheduling_group());
         helper.start(db::config()).get();
+        helper.stop().get();
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_rejects_invalid_encryption_options) {
+    test_certificates certificates;
+    auto malformed = certificates.path("malformed.pem");
+    std::ofstream(malformed.c_str()) << "not a certificate\n";
+    using options_type = std::unordered_map<sstring, sstring>;
+    for (const auto& [options, error] : std::vector<std::pair<options_type, std::string>>{
+            {{{"enabled", "yes"}}, R"('enabled' is "yes", but it must be true or false)"},
+            {{{"truststore", certificates.ca}}, "'enabled' must be set together with the other options"},
+            {{{"enabled", "false"}, {"trust_store", certificates.ca}}, "unknown option 'trust_store'"},
+            {{{"enabled", "true"}, {"certificate", certificates.client}}, "'certificate' and 'keyfile' must be set together"},
+            {{{"enabled", "true"}, {"keyfile", certificates.client_key}}, "'certificate' and 'keyfile' must be set together"},
+            {{{"enabled", "true"}, {"priority_string", "NOT-A-PRIORITY"}}, "'priority_string' is invalid"},
+            {{{"enabled", "true"}, {"truststore", certificates.path("missing.pem")}}, "cannot read the truststore"},
+            {{{"enabled", "true"}, {"certificate", certificates.path("missing.pem")}, {"keyfile", certificates.client_key}}, "cannot read the certificate"}}) {
+        BOOST_TEST_INFO(error);
+        auto matches = exception_predicate::message_contains(seastar::format("Bad configuration: invalid 'audit_rfc5424_encryption_options': {}", error));
+        BOOST_REQUIRE_EXCEPTION(helper_type::check_encryption_options(options).get(), audit::audit_exception, matches);
+        db::config cfg;
+        cfg.audit_rfc5424_address.set("127.0.0.1:514");
+        cfg.audit_rfc5424_encryption_options.set(options_type(options));
+        BOOST_REQUIRE_EXCEPTION(helper_type::check_config(cfg).get(), audit::audit_exception, matches);
+        helper_type helper("127.0.0.1:514", default_scheduling_group());
+        auto stop_helper = defer([&helper] noexcept {
+            helper.stop().get();
+        });
+        BOOST_REQUIRE_EXCEPTION(helper.start(cfg).get(), audit::audit_exception, matches);
+    }
+
+    // A file that can be read but does not load, or a key that does not match the certificate, fails only when the files are loaded.
+    for (const auto& options : {options_type{{"enabled", "true"}, {"certificate", malformed}, {"keyfile", certificates.client_key}},
+                                options_type{{"enabled", "true"}, {"certificate", certificates.client}, {"keyfile", certificates.server_key}}}) {
+        BOOST_TEST_INFO(options.at("certificate") + " " + options.at("keyfile"));
+        helper_type::check_encryption_options(options).get();
+        db::config cfg;
+        cfg.audit_rfc5424_address.set("127.0.0.1:514");
+        cfg.audit_rfc5424_encryption_options.set(options_type(options));
+        auto matches = exception_predicate::message_contains("Bad configuration: cannot load the files of 'audit_rfc5424_encryption_options'");
+        BOOST_REQUIRE_EXCEPTION(helper_type::check_config(cfg).get(), audit::audit_exception, matches);
+        helper_type helper("127.0.0.1:514", default_scheduling_group());
+        auto stop_helper = defer([&helper] noexcept {
+            helper.stop().get();
+        });
+        BOOST_REQUIRE_EXCEPTION(helper.start(cfg).get(), audit::audit_exception, matches);
+    }
+
+    for (const auto& options : {options_type{}, options_type{{"enabled", "false"}}, options_type{{"enabled", "False"}, {"truststore", "missing.pem"}},
+                                options_type{{"enabled", "TRUE"}, {"truststore", certificates.ca}, {"priority_string", "NORMAL"},
+                                             {"certificate", certificates.client}, {"keyfile", certificates.client_key}}}) {
+        helper_type::check_encryption_options(options).get();
+        db::config cfg;
+        cfg.audit_rfc5424_address.set("127.0.0.1:514");
+        cfg.audit_rfc5424_encryption_options.set(options_type(options));
+        helper_type::check_config(cfg).get();
+        helper_type helper("127.0.0.1:514", default_scheduling_group());
+        helper.start(cfg).get();
         helper.stop().get();
     }
 }
