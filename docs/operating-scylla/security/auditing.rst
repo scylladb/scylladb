@@ -318,7 +318,7 @@ To redirect the Syslog output to a file, follow the steps below (available only 
 Sending RFC 5424 Audit Messages to a Syslog Server
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The ``rfc5424`` backend sends audit messages over TCP to a syslog server or a log collector,
+The ``rfc5424`` backend sends audit messages over TCP, or :ref:`over TLS <auditing-rfc5424-tls>`, to a syslog server or a log collector,
 for example where no syslog daemon runs next to ScyllaDB, as in a container.
 
 **Procedure**
@@ -327,7 +327,7 @@ for example where no syslog daemon runs next to ScyllaDB, as in a container.
 
    * It must accept a connection from each shard of every node. By default, syslog-ng accepts 10 connections on a source
      (``max-connections()``), and rsyslog 200 (``MaxSessions``).
-   * It must expect messages separated by line breaks, which is the non-transparent framing of RFC 6587.
+   * Without TLS, it must expect messages separated by line breaks, which is the non-transparent framing of RFC 6587.
    * It must accept long messages, since each one holds the whole audited operation. rsyslog, for example, splits a message
      longer than ``maxMessageSize``, 8 KiB by default, and takes the rest as a separate message, which a client could shape
      like a message from another host. Set the limit above the longest message, or have the server discard the rest
@@ -364,8 +364,53 @@ While the server is unreachable, messages go to the ScyllaDB log, and the node t
 
 .. note::
 
-   The connection is neither encrypted nor authenticated. Messages that the node has handed to the connection
+   Unless TLS is enabled, the connection is neither encrypted nor authenticated. Messages that the node has handed to the connection
    are lost if the connection breaks before the server reads them, and they are not written to the ScyllaDB log either.
+
+.. _auditing-rfc5424-tls:
+
+Sending RFC 5424 Audit Messages over TLS
+""""""""""""""""""""""""""""""""""""""""
+
+To encrypt the connections and verify the server, set ``audit_rfc5424_encryption_options`` and restart the node:
+
+.. code-block:: yaml
+
+   audit_rfc5424_encryption_options:
+     enabled: true
+     truststore: /etc/scylla/syslog-ca.pem
+
+The certificate of the server must be signed by a certificate in ``truststore``, a PEM file,
+or by one that the operating system trusts if ``truststore`` is not set.
+It must also name the host of ``audit_rfc5424_address``, and an IP address must be in a subject alternative name of the IP address type.
+``priority_string`` sets the TLS versions and ciphers that the node allows, as a GnuTLS priority string. It defaults to TLS 1.3 only.
+For a server without TLS 1.3, use ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``.
+
+For a server that requires a client certificate (mutual TLS), also set ``certificate`` and ``keyfile``
+to the certificate that the node presents and its private key, both PEM files:
+
+.. code-block:: yaml
+
+   audit_rfc5424_encryption_options:
+     enabled: true
+     truststore: /etc/scylla/syslog-ca.pem
+     certificate: /etc/scylla/audit.crt
+     keyfile: /etc/scylla/audit.key
+
+Over TLS, each message is preceded by its length and a space, which is the octet-counting framing of RFC 5425,
+and the server must expect that framing. In rsyslog, also set ``MaxFrameSize``, 200,000 bytes by default, above the longest message,
+since after a longer one rsyslog loses the later messages of the connection.
+
+The node watches the files and loads them again when they change. A renewed certificate is used for the connections
+that open after that, while an open connection keeps the certificate it started with. If the changed files are not valid,
+the node logs a warning and keeps the certificates it has. It also keeps them if it cannot read a changed file, but without a warning,
+so set the owner and permissions of a new file before you move it into place.
+A node does not start if the options are invalid, for example if ``certificate`` is set without ``keyfile``
+or if the lines under ``audit_rfc5424_encryption_options`` are not indented, if it cannot read a file that they name,
+or if the certificate and its key do not load.
+
+Under TLS 1.3, a server that rejects the client certificate of the node, or that requires one the node does not present,
+can do so after the node has handed messages to the connection. Those messages are lost, and they are not written to the ScyllaDB log.
 
 .. _auditing-table-storage:
 

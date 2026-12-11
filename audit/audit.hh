@@ -71,6 +71,7 @@ public:
 };
 
 class storage_helper;
+class audit_rfc5424_storage_helper;
 class audit_schema_listener;
 
 class audit final : public seastar::async_sharded_service<audit> {
@@ -89,6 +90,8 @@ private:
     preprocessed_audit_rules _preprocessed_rules;
 
     std::unique_ptr<storage_helper> _storage_helper_ptr;
+    // the rfc5424 sink among the helpers of _storage_helper_ptr, if audit includes it
+    audit_rfc5424_storage_helper* _rfc5424_storage_helper = nullptr;
     // Guards only the startup window: set once when start_storage() finishes and
     // never reset. The pending-writes gate handles shutdown by draining and
     // rejecting writes, so this flag just prevents writes from reaching the

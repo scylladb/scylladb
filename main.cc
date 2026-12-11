@@ -232,7 +232,12 @@ read_config(bpo::variables_map& opts, db::config& cfg) {
     }
     try {
         co_await check_direct_io_support(file);
-        co_await cfg.read_from_file(file, [](auto & opt, auto & msg, auto status) {
+        co_await cfg.read_from_file(file, [&cfg](auto & opt, auto & msg, auto status) {
+            if (opt == cfg.audit_rfc5424_encryption_options.name()) {
+                // Ignoring an invalid value could turn TLS off, and audit messages would be sent unencrypted.
+                // Only startup can fail here: a reload does not read the value of an option that cannot change at runtime.
+                throw std::invalid_argument(seastar::format("{} : {}", msg, opt));
+            }
             auto level = log_level::warn;
             if (auto value = status.value_or(db::config::value_status::Invalid);
                 value != db::config::value_status::Invalid && value != db::config::value_status::Deprecated) {

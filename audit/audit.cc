@@ -111,7 +111,7 @@ static void warn_on_sink_mismatch(const std::vector<audit_rule>& rules, audit_si
 }
 
 static std::unique_ptr<storage_helper> create_storage_helper(audit_sink_set audit_sinks, cql3::query_processor& qp, service::migration_manager& mm,
-        seastar::scheduling_group flush_group) {
+        seastar::scheduling_group flush_group, audit_rfc5424_storage_helper*& rfc5424_storage_helper) {
     SCYLLA_ASSERT(audit_sinks);
 
     std::vector<std::unique_ptr<storage_helper>> helpers;
@@ -122,7 +122,9 @@ static std::unique_ptr<storage_helper> create_storage_helper(audit_sink_set audi
         helpers.emplace_back(std::make_unique<audit_syslog_storage_helper>(qp, mm));
     }
     if (audit_sinks.contains(audit_sink::rfc5424)) {
-        helpers.emplace_back(std::make_unique<audit_rfc5424_storage_helper>(qp.db().get_config().audit_rfc5424_address(), flush_group));
+        auto helper = std::make_unique<audit_rfc5424_storage_helper>(qp.db().get_config().audit_rfc5424_address(), flush_group);
+        rfc5424_storage_helper = helper.get();
+        helpers.emplace_back(std::move(helper));
     }
 
     SCYLLA_ASSERT(!helpers.empty());
@@ -228,7 +230,14 @@ audit::audit(locator::shared_token_metadata& token_metadata,
     , _rules_rebuild_action([this] { return rebuild_rules(); })
 {
     _cfg_rules_observer.emplace(cfg.audit_rules.observe(_rules_rebuild_action.make_observer()));
-    _storage_helper_ptr = create_storage_helper(audit_sinks, qp, mm, flush_group);
+    _storage_helper_ptr = create_storage_helper(audit_sinks, qp, mm, flush_group, _rfc5424_storage_helper);
+    if (_rfc5424_storage_helper) {
+        _rfc5424_storage_helper->set_invoke_on_others([] (std::function<void(audit_rfc5424_storage_helper&)> func) {
+            return audit_instance().invoke_on_others([func = std::move(func)] (audit& local_audit) {
+                func(*local_audit._rfc5424_storage_helper);
+            });
+        });
+    }
 }
 
 audit::~audit() = default;
@@ -280,9 +289,8 @@ future<> audit::start_audit(const db::config& cfg, sharded<locator::shared_token
 
 future<> audit::check_storage_config(const db::config& cfg) {
     if (parse_audit_sinks(cfg.audit()).contains(audit_sink::rfc5424)) {
-        audit_rfc5424_storage_helper::check_address(cfg.audit_rfc5424_address());
+        co_await audit_rfc5424_storage_helper::check_config(cfg);
     }
-    co_return;
 }
 
 future<> audit::start_storage(const db::config& cfg) {
@@ -291,6 +299,9 @@ future<> audit::start_storage(const db::config& cfg) {
     }
     co_await audit_instance().invoke_on_all([] (audit& local_audit) {
         local_audit._migration_notifier.register_listener(local_audit._schema_listener.get());
+    });
+    co_await audit_instance().invoke_on(0, [&cfg] (audit& local_audit) {
+        return local_audit._rfc5424_storage_helper ? local_audit._rfc5424_storage_helper->load_credentials(cfg) : make_ready_future<>();
     });
     co_await audit_instance().invoke_on_all([&cfg] (audit& local_audit) -> future<> {
         co_await local_audit._storage_helper_ptr->start(cfg);
@@ -330,6 +341,10 @@ audit_info_ptr create_audit_info(statement_category cat, const sstring& keyspace
 }
 
 future<> audit::shutdown() {
+    if (_rfc5424_storage_helper) {
+        // stop_storage() stops the reloads too, but it is not called if start_storage() failed.
+        co_await _rfc5424_storage_helper->stop_reloading();
+    }
     _cfg_rules_observer.reset();
     co_await _migration_notifier.unregister_listener(_schema_listener.get());
     co_await _rules_rebuild_action.join();
