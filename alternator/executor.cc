@@ -4349,7 +4349,11 @@ future<executor::request_return_type> executor::put_item(client_state& client_st
     }
 
     tracing::add_alternator_table_name(trace_state, op->schema()->cf_name());
-    const bool needs_read_before_write = op->needs_read_before_write();
+    // With alternator_force_read_before_write, the WCU depends on the old
+    // item's size. In always_use_lwt mode, the LWT reads the old item for it.
+    // In the other modes, read_previous_item_size() below reads its size.
+    const bool force_read = _proxy.data_dictionary().get_config().alternator_force_read_before_write();
+    const bool needs_read_before_write = op->needs_read_before_write() || (force_read && op->always_uses_lwt());
 
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, op->schema(), auth::permission::MODIFY, _stats);
 
@@ -4371,6 +4375,11 @@ future<executor::request_return_type> executor::put_item(client_state& client_st
                 return e.put_item(client_state, std::move(trace_state), empty_service_permit(), std::move(request), audit_info);
             });
         });
+    }
+    if (force_read && !needs_read_before_write) {
+        if (auto error = co_await op->read_previous_item_size(_proxy, client_state, trace_state, permit, _stats, *per_table_stats)) {
+            co_return std::move(*error);
+        }
     }
     uint64_t wcu_total = 0;
     auto res = co_await op->execute(_proxy, std::move(cas_shard), client_state, trace_state, std::move(permit), needs_read_before_write, _stats, *per_table_stats, wcu_total);

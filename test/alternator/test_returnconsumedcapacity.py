@@ -128,8 +128,10 @@ def test_long_put(test_table):
 # over an existing item, the longer of the items is the
 # limit calculation
 # By default, Alternator does not perform a read-before-write.
-# To force it to, we need to request the old value.
-def test_short_after_long_put(test_table):
+# To force it to, we need to request the old value, or enable
+# alternator_force_read_before_write.
+@pytest.mark.parametrize('read_old_item', ['ReturnValues', 'force_read_before_write'])
+def test_short_after_long_put(dynamodb, test_table, read_old_item):
     p = random_string()
     c = random_string()
     val = random_string()
@@ -140,7 +142,10 @@ def test_short_after_long_put(test_table):
     assert 'ConsumedCapacity' in response
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
-    response = test_table.put_item(Item={'p': p, 'c': c, 'att': val, 'another': 'a'}, ReturnConsumedCapacity='TOTAL', ReturnValues='ALL_OLD')  # Perform a put_item with total length < 1KB
+    return_values = {'ReturnValues': 'ALL_OLD'} if read_old_item == 'ReturnValues' else {}
+    with scylla_config_temporary(dynamodb, 'alternator_force_read_before_write', 'true',
+            nop=read_old_item == 'ReturnValues' or is_aws(dynamodb)):
+        response = test_table.put_item(Item={'p': p, 'c': c, 'att': val, 'another': 'a'}, ReturnConsumedCapacity='TOTAL', **return_values)  # Perform a put_item with total length < 1KB
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
 # This test validate that attribute names that are longer than one byte
