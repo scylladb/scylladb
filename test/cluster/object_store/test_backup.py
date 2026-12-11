@@ -2873,9 +2873,11 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     assert backup_status is not None and backup_status.get('state') == 'done', "Cluster backup failed"
 
     # system_distributed is not NetworkTopologyStrategy, so the default LOCAL_QUORUM is not
-    # always achievable in a cluster of several datacenters
+    # always achievable in a cluster of several datacenters. Its RF is 3, so a cluster of one
+    # node achieves only ONE.
+    cl = ConsistencyLevel.ONE if len(servers) == 1 else ConsistencyLevel.QUORUM
     def read(query):
-        return list(cql.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.QUORUM)))
+        return list(cql.execute(SimpleStatement(query, consistency_level=cl)))
 
     snap = read(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'")
     assert len(snap) == 1
@@ -2897,7 +2899,7 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     assert not missing, f"manifest references sstables that were not uploaded: {[(sst['node'], sst['toc_name']) for sst in missing]}"
 
     for ss in servers:
-        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND datacenter = '{ss.datacenter}'")
+        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_rows_name(cql, snapshot_name, cl)}' AND datacenter = '{ss.datacenter}'")
         assert len(locations) == 1
         assert locations[0].state >= 3
         assert locations[0].endpoint == object_storage.address
@@ -2906,7 +2908,7 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
 
         sstables = read(f"""
                     SELECT * FROM system_distributed.snapshot_sstables WHERE 
-                    snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND \"keyspace\" = '{ks}' AND
+                    snapshot_name = '{snapshot_rows_name(cql, snapshot_name, cl)}' AND \"keyspace\" = '{ks}' AND
                     \"table\" = '{cf}' AND datacenter = '{ss.datacenter}' AND
                     rack = '{ss.rack}'
                     """)
@@ -2922,12 +2924,18 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     return manifest
 
 @pytest.mark.asyncio
-async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage):
+@pytest.mark.parametrize("topology", [
+    pytest.param(topo(rf = 3, nodes = 3, racks = 3, dcs = 1), id="three_nodes"),
+    # The snapshot catalog is in system_distributed, whose RF is 3. A cluster of one node
+    # cannot achieve QUORUM there (SCYLLADB-2835).
+    pytest.param(topo(rf = 1, nodes = 1, racks = 1, dcs = 1), id="one_node"),
+])
+async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage, topology):
     """
     Tests a cluster snapshot can be backed up across cluster, and the files
     are where we expect
     """
-    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup, object_storage, 'rapunzel'), object_storage)
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup, object_storage, 'rapunzel'), object_storage, topology=topology)
 
 @pytest.mark.asyncio
 async def test_cluster_backup_with_auto_snapshot(manager: ScyllaClusterManager, object_storage):
@@ -3942,15 +3950,15 @@ def snapshot_ref_attempts(keys, tag):
             attempts.add(m.group('attempt'))
     return attempts
 
-def snapshot_attempt_rows(cql, tag):
+def snapshot_attempt_rows(cql, tag, cl=ConsistencyLevel.QUORUM):
     return list(cql.execute(SimpleStatement(f"SELECT attempt, committed FROM system_distributed.snapshot_attempts WHERE tag = '{tag}'",
-                                            consistency_level=ConsistencyLevel.QUORUM)))
+                                            consistency_level=cl)))
 
-def snapshot_rows_name(cql, tag):
+def snapshot_rows_name(cql, tag, cl=ConsistencyLevel.QUORUM):
     """The name the tag's catalog rows are written under: the committed
     attempt's "{tag}/{attempt}". Falls back to the tag for a tag that was
     never snapshotted, so callers can assert that nothing was written."""
-    committed = [r.attempt for r in snapshot_attempt_rows(cql, tag) if r.committed]
+    committed = [r.attempt for r in snapshot_attempt_rows(cql, tag, cl) if r.committed]
     assert len(committed) <= 1, f'tag {tag} has several committed attempts: {committed}'
     return f'{tag}/{committed[0]}' if committed else tag
 
