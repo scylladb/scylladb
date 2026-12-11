@@ -1075,21 +1075,36 @@ future<> delete_object_storage_components(object_storage_client& client, sstring
             all_possible_components(version), as, log_errors);
 }
 
-future<> release_object_storage_snapshot_ref(object_storage_client& client,
-        const data_dictionary::storage_options::object_storage& os,
-        std::string_view tag, const entry_descriptor& desc) {
+// Deletes the reference `ref_name` of an sstable, relative to "{prefix}/{sid}/", and the component
+// objects when no reference remains.
+static future<> release_object_storage_ref(object_storage_client& client, const data_dictionary::storage_options::object_storage& os,
+        sstring ref_name, const entry_descriptor& desc) {
     if (!desc.sid) {
-        on_internal_error(sstlog, fmt::format("Cannot release snapshot reference of generation={}: no sstable_id", desc.generation));
+        on_internal_error(sstlog, fmt::format("Cannot release reference {} of generation={}: no sstable_id", ref_name, desc.generation));
     }
     auto sid = *desc.sid;
     auto prefix = object_storage_prefix(os);
-    co_await delete_object_storage_snapshot_ref(client,
-            object_name(sstring(os.bucket), prefix, sid, object_storage_snapshot_ref_name(tag, desc.generation)));
+    auto ref = object_name(sstring(os.bucket), prefix, sid, std::move(ref_name));
+    const auto ref_str = ref.str();
+    co_await client.delete_object(std::move(ref));
+    sstlog.debug("Deleted reference {}", ref_str);
 
     auto refs = co_await list_object_storage_references(client, sstring(os.bucket), prefix, sid);
     if (refs.empty()) {
         co_await delete_object_storage_components(client, sstring(os.bucket), sstring(prefix), sid, desc.version);
     }
+}
+
+future<> release_object_storage_snapshot_ref(object_storage_client& client,
+        const data_dictionary::storage_options::object_storage& os,
+        std::string_view tag, const entry_descriptor& desc) {
+    return release_object_storage_ref(client, os, object_storage_snapshot_ref_name(tag, desc.generation), desc);
+}
+
+future<> release_object_storage_backup_ref(object_storage_client& client,
+        const data_dictionary::storage_options::object_storage& os,
+        std::string_view backup_id, const entry_descriptor& desc) {
+    return release_object_storage_ref(client, os, object_storage_backup_ref_name(backup_id, desc.generation), desc);
 }
 
 void object_storage_base::open(sstable& sst) {
