@@ -674,7 +674,11 @@ protected:
         // Write lock is used to synchronize selection of sstables for compaction and their registration.
         // Also used to synchronize with regular compaction, so major waits for regular to cease before selecting candidates.
         auto lock_holder = co_await _compaction_state.lock.hold_write_lock();
-        if (!can_proceed()) {
+        if (!can_proceed(_do_throw_if_stopping)) {
+            if (_do_throw_if_stopping) {
+                // Compaction is disabled for the table, e.g. while it is being cleaned up.
+                throw compaction_stopped_exception(_compacting_table->schema()->ks_name(), _compacting_table->schema()->cf_name(), "compaction is disabled");
+            }
             co_return std::nullopt;
         }
 
@@ -701,6 +705,15 @@ protected:
             // is in that set without being an input: it is still consulted, which can only keep
             // more tombstones, never purge more.
             descriptor.gc_scope = tombstone_gc_scope::skip_memtable;
+        }
+        // A stop requested while waiting for the sstable set lock or for the candidates above
+        // is recorded in _compaction_data, which setup_new_compaction() replaces, so check it
+        // again, or the compaction would run to completion despite the stop.
+        if (!can_proceed(_do_throw_if_stopping)) {
+            if (_do_throw_if_stopping) {
+                throw compaction_stopped_exception(_compacting_table->schema()->ks_name(), _compacting_table->schema()->cf_name(), "compaction is disabled");
+            }
+            co_return std::nullopt;
         }
         auto compacting = compacting_sstable_registration(_cm, _cm.get_compaction_state(t), descriptor.sstables);
         auto on_replace = compacting.update_on_sstable_replacement();
@@ -782,13 +795,17 @@ future<> compaction_manager::close_compaction_state_gate(compaction_state& cs) {
     return cs.gate_closed->get_future();
 }
 
-future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state) {
+future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state,
+        throw_if_stopping do_throw_if_stopping) {
     auto gh = start_compaction(t);
     if (!gh) {
+        if (do_throw_if_stopping) {
+            throw compaction_stopped_exception(t.schema()->ks_name(), t.schema()->cf_name(), "compaction manager is stopped or disabled, or the table is being removed");
+        }
         co_return;
     }
 
-    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state)).discard_result();
+    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, do_throw_if_stopping, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state)).discard_result();
 }
 
 class custom_compaction_task_executor : public compaction_task_executor {
@@ -2019,10 +2036,12 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
 
 class offstrategy_compaction_task_executor : public compaction_task_executor {
     bool& _performed;
+    retry_on_failure _retry;
 public:
-    offstrategy_compaction_task_executor(compaction_manager& mgr, throw_if_stopping do_throw_if_stopping, compaction_group_view* t, bool& performed)
+    offstrategy_compaction_task_executor(compaction_manager& mgr, throw_if_stopping do_throw_if_stopping, compaction_group_view* t, bool& performed, retry_on_failure retry)
         : compaction_task_executor(mgr, do_throw_if_stopping, t, compaction_type::Reshape, "Offstrategy compaction")
         , _performed(performed)
+        , _retry(retry)
     {
         _performed = false;
     }
@@ -2070,6 +2089,12 @@ private:
             auto on_replace = compacting.update_on_sstable_replacement();
 
             try {
+                // A stop requested while the next job was selected is recorded in
+                // _compaction_data, which setup_new_compaction() replaces, so check it
+                // first, or the job would run to completion despite the stop.
+                if (_compaction_data.is_stop_requested()) {
+                    throw make_compaction_stopped_exception();
+                }
                 setup_new_compaction();
                 compaction_result res = co_await compact_sstables(std::move(*desc), _compaction_data, on_replace,
                                                                           compaction_manager::can_purge_tombstones::no,
@@ -2140,6 +2165,9 @@ protected:
             }
 
             finish_compaction(state::failed);
+            if (!_retry) {
+                co_await coroutine::return_exception_ptr(std::move(ex));
+            }
             if ((co_await maybe_retry(std::move(ex))) == stop_iteration::yes) {
                 co_return std::nullopt;
             }
@@ -2149,14 +2177,14 @@ protected:
     }
 };
 
-future<bool> compaction_manager::perform_offstrategy(compaction_group_view& t, tasks::task_info info) {
+future<bool> compaction_manager::perform_offstrategy(compaction_group_view& t, tasks::task_info info, retry_on_failure retry) {
     auto gh = start_compaction(t);
     if (!gh) {
         co_return false;
     }
 
     bool performed;
-    co_await perform_compaction<offstrategy_compaction_task_executor>({.type = offstrategy_compaction_task_type}, throw_if_stopping::no, info, &t, performed);
+    co_await perform_compaction<offstrategy_compaction_task_executor>({.type = offstrategy_compaction_task_type}, throw_if_stopping::no, info, &t, performed, retry);
     co_return performed;
 }
 

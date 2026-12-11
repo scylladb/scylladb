@@ -8,6 +8,9 @@
 #############################################################################
 
 import json
+import subprocess
+
+import requests
 
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest
@@ -528,3 +531,15 @@ def test_logstor_large_values(cql, test_keyspace):
             row = cql.execute(f"SELECT pk, v FROM {table} WHERE pk = {i}").one()
             assert row.pk == i
             assert row.v == f"{i}-{large_value}"
+
+# Major compaction compacts sstables, which a logstor table doesn't have, so asking
+# for it by name is rejected, rather than reported as done without compacting
+# anything. Compacting the whole keyspace still works, and skips the table.
+def test_logstor_major_compaction_rejected(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int",
+                        " WITH storage_engine = 'logstor'") as table:
+        cql.execute(f"INSERT INTO {table} (pk, v) VALUES (1, 10)")
+        with pytest.raises((requests.HTTPError, subprocess.CalledProcessError)):
+            nodetool.compact(cql, table)
+        nodetool.compact_keyspace(cql, test_keyspace)
+        assert cql.execute(f"SELECT v FROM {table} WHERE pk = 1").one().v == 10

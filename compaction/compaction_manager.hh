@@ -47,6 +47,7 @@ namespace sstables { class test_env_compaction_manager; }
 
 namespace compaction {
 using throw_if_stopping = bool_class<struct throw_if_stopping_tag>;
+using retry_on_failure = bool_class<struct retry_on_failure_tag>;
 
 class compaction_task_executor;
 class sstables_task_executor;
@@ -399,7 +400,10 @@ public:
 
     // Submit a table to be off-strategy compacted.
     // Returns true iff off-strategy compaction was required and performed.
-    future<bool> perform_offstrategy(compaction::compaction_group_view& t, tasks::task_info info);
+    // A failed off-strategy compaction is retried, with a backoff, until it succeeds or is
+    // stopped. With retry_on_failure::no it fails with the error instead.
+    future<bool> perform_offstrategy(compaction::compaction_group_view& t, tasks::task_info info,
+            compaction::retry_on_failure retry = compaction::retry_on_failure::yes);
 
     // Submit a table to be cleaned up and wait for its termination.
     //
@@ -454,8 +458,11 @@ public:
     // holds a snapshot of the gc state taken before that flush. It is a precondition for narrowing
     // tombstone GC to skip the memtable check, so a major that did not flush keeps consulting the
     // memtables. See tombstone_gc_scope.
+    // With throw_if_stopping::yes, a major compaction which doesn't run to completion, because
+    // it is stopped or compaction is disabled, fails with compaction_stopped_exception, rather
+    // than completing as if it succeeded.
     future<> perform_major_compaction(compaction::compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data = false,
-            std::optional<tombstone_gc_state> pre_flush_gc_state = {});
+            std::optional<tombstone_gc_state> pre_flush_gc_state = {}, throw_if_stopping do_throw_if_stopping = throw_if_stopping::no);
 
     // Splits a compaction group by segregating all its sstable according to the classifier[1].
     // [1]: See compaction_type_options::splitting::classifier.

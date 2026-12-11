@@ -39,6 +39,11 @@ sstring validate_keyspace(const http_context& ctx, const http::request& req);
 // returns the table_id of the table if found
 table_id validate_table(data_dictionary::database db, sstring ks_name, sstring table_name);
 
+// Throws bad_param_exception if any of the tables uses the logstor storage engine. A logstor
+// table keeps its data in log segments, compacted by logstor's own compaction, and has no
+// sstables for the given operation, e.g. "Major compaction", to work on.
+void reject_logstor_tables(data_dictionary::database db, const sstring& ks_name, const std::vector<table_info>& table_infos, std::string_view operation);
+
 // for the endpoints that are per-table once a keyspace replicates by tablets:
 // throws bad_param_exception naming api_endpoint_path if ks_name is such a keyspace.
 void ensure_tablets_disabled(const http_context& ctx, const sstring& ks_name, const sstring& api_endpoint_path);
