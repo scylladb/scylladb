@@ -55,6 +55,8 @@ struct url_info {
     std::string host;
     std::string path;
     uint16_t port;
+    // whether the URL names a port; without one, `port` is 443 for https and 80 for any other scheme
+    bool has_port = false;
 
     bool is_https() const;
 };

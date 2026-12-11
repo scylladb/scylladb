@@ -1015,6 +1015,16 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoint_region_empty) {
     }
 }
 
+SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoint_port_out_of_range) {
+    for (auto entry : {"name: http://localhost:65536\naws_region: us-east-1\n",
+                       "name: primary\nuri: http://localhost:65536\naws_region: us-east-1\n",
+                       "name: localhost\nport: 65536\naws_region: us-east-1\n",
+                       "name: http://localhost:65536\ntype: gs\n"}) {
+        BOOST_TEST_INFO(entry);
+        BOOST_REQUIRE_THROW(object_storage_endpoint_param::decode(YAML::Load(entry)), std::invalid_argument);
+    }
+}
+
 SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoint_uri) {
     // With `uri` the name is the lookup key and the uri is the address.
     auto s3 = object_storage_endpoint_param::decode(
