@@ -13,6 +13,11 @@
 
 namespace utils::http {
 
+// The default cap of a pool of streaming downloads (see idle_streams): large,
+// because it bounds only the number of sockets - a download needs a connection
+// whatever the cap is, and past it one is taken from the download idle longest.
+inline constexpr unsigned default_stream_connections = 1024;
+
 // The streaming downloads of a connection pool (an http::client) whose
 // responses are open while their readers don't read them.
 //
