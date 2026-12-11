@@ -4116,6 +4116,7 @@ static executor::request_return_type rmw_operation_return(rjson::value&& attribu
 static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previous_item(
             service::storage_proxy& proxy,
             service::client_state& client_state,
+            tracing::trace_state_ptr trace_state,
             schema_ptr schema,
             const partition_key& pk,
             const clustering_key& ck,
@@ -4129,7 +4130,7 @@ static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previo
         service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr = 
                 co_await proxy.query_result(
                     schema, command, to_partition_ranges(*schema, pk), cl,
-                    service::storage_proxy::coordinator_query_options(executor::default_timeout(), std::move(permit), client_state));
+                    service::storage_proxy::coordinator_query_options(executor::default_timeout(), std::move(permit), client_state, std::move(trace_state)));
         if (!rqr) {
             co_return create_api_error_from_coordinators_exception(std::move(rqr).assume_error());
         }
@@ -4144,6 +4145,7 @@ static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previo
 static future<std::variant<uint64_t, api_error>> get_previous_item_size(
             service::storage_proxy& proxy,
             service::client_state& client_state,
+            tracing::trace_state_ptr trace_state,
             schema_ptr schema,
             const partition_key& pk,
             const clustering_key& ck,
@@ -4151,7 +4153,7 @@ static future<std::variant<uint64_t, api_error>> get_previous_item_size(
     uint64_t item_length = 0;
     // The use of get_previous_item here is for DynamoDB calculation compatibility mode,
     // and the actual value is ignored. For performance reasons, we use CL_LOCAL_ONE.
-    auto res = co_await get_previous_item(proxy, client_state, schema, pk, ck, permit, db::consistency_level::LOCAL_ONE, item_length);
+    auto res = co_await get_previous_item(proxy, client_state, std::move(trace_state), schema, pk, ck, permit, db::consistency_level::LOCAL_ONE, item_length);
     if (auto error = std::get_if<api_error>(&res)) {
         co_return std::move(*error);
     }
@@ -4180,7 +4182,7 @@ future<executor::request_return_type> rmw_operation::execute(service::storage_pr
         if (_write_isolation == write_isolation::UNSAFE_RMW) {
             // This is the old, unsafe, read before write which does first
             // a read, then a write. TODO: remove this mode entirely.
-            return get_previous_item(proxy, client_state, schema(), _pk, _ck, permit, db::consistency_level::LOCAL_QUORUM, _consumed_capacity._total_bytes).then(
+            return get_previous_item(proxy, client_state, trace_state, schema(), _pk, _ck, permit, db::consistency_level::LOCAL_QUORUM, _consumed_capacity._total_bytes).then(
                     [this, &proxy, &wcu_total, &global_stats, &per_table_stats, trace_state, permit = std::move(permit), cdc_opts = std::move(cdc_opts)] (std::variant<std::unique_ptr<rjson::value>, api_error> previous_item_result) mutable {
                 if (auto error = std::get_if<api_error>(&previous_item_result)) {
                     return make_ready_future<executor::request_return_type>(std::move(*error));
@@ -4796,6 +4798,7 @@ future<executor::request_return_type> executor::batch_write_item(client_state& c
             previous_items_sizes.emplace_back(futurize_invoke(get_previous_item_size,
                 _proxy,
                 client_state,
+                trace_state,
                 b.first,
                 b.second.pk(),
                 b.second.ck(),
