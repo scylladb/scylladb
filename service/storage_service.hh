@@ -1044,6 +1044,8 @@ private:
     future<bool> try_transit_tablet(table_id, dht::token, noncopyable_function<sstring(group0_update_collector&, const locator::tablet_map& tmap, api::timestamp_type)> prepare_mutations);
     future<service::group0_guard> get_guard_for_tablet_update();
     future<bool> exec_tablet_update(service::group0_guard guard, group0_update_collector updates, sstring reason);
+    // Adds the revocation of every pending split and merge decision to `updates`.
+    future<> add_resize_decision_revocations(group0_update_collector& updates, const group0_guard& guard);
 public:
     struct all_tokens_tag {};
     future<std::unordered_map<sstring, sstring>> add_repair_tablet_request(table_id table, std::variant<utils::chunked_vector<dht::token>, all_tokens_tag> tokens_variant, std::unordered_set<locator::host_id> hosts_filter, std::unordered_set<sstring> dcs_filter, bool await_completion, locator::tablet_repair_incremental_mode incremental_mode);
@@ -1056,6 +1058,7 @@ public:
     // When disabling, waits for the in-flight tablet transitions. Those still in flight after
     // grace_period are cancelled where possible; zero cancels nothing. Without grace_period, the
     // tablet_transition_abort_grace_period_in_seconds option applies.
+    // Disabling also revokes the pending split and merge decisions.
     future<> set_tablet_balancing_enabled(bool enabled, std::optional<std::chrono::seconds> grace_period = std::nullopt);
 
     // Disabling also revokes the pending split and merge decisions, so the tablet count of every

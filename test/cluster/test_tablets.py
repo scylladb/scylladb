@@ -2446,8 +2446,8 @@ async def test_tablet_split_finalization_with_migrations(manager: ScyllaClusterM
         3) Trigger a split in the table by increasing `min_tablet_count`
         4) Wait for the table `test` to reach split finalization stage
         5) Create and populate another table `blocker`
-        6) Disable tablet balancing and move all tablets of `test` and `blocker` table from node 2 to node 1
-        7) Enable tablet balancing and disable error injection to allow migration and finalisation to proceed.
+        6) Stop balancer migrations and move all tablets of `test` and `blocker` table from node 2 to node 1
+        7) Let the balancer schedule migrations and disable error injection to allow migration and finalisation to proceed.
         8) Expect finalization in `test` to be preferred over migrations in both tables
     """
     logger.info("Starting Cluster")
@@ -2489,9 +2489,10 @@ async def test_tablet_split_finalization_with_migrations(manager: ScyllaClusterM
     blocker_table_id = (await cql.run_async("SELECT id FROM system_schema.tables WHERE keyspace_name = 'test' AND table_name = 'blocker'"))[0].id
 
     s0_host_id = await manager.get_host_id(servers[0].server_id)
+    # Keeps the load balancer from undoing the moves below, while the split stays pending.
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "tablet_migration_bypass", one_shot=False) for s in servers])
     for cf in ["test", "blocker"]:
         logger.info(f"Move all tablets of test.{cf} from Node 2 to Node 1")
-        await manager.disable_tablet_balancing()
         s1_replicas = await get_all_tablet_replicas(manager, servers[1], "test", cf)
         migration_tasks = [
             manager.api.move_tablet(servers[0].ip_addr, "test", cf,
@@ -2501,9 +2502,9 @@ async def test_tablet_split_finalization_with_migrations(manager: ScyllaClusterM
         ]
         await asyncio.gather(*migration_tasks)
 
-    logger.info("Re-enable tablet balancing; it should be blocked by pending split finalization")
-    await manager.enable_tablet_balancing()
-    mark, _ = await log.wait_for("Setting tablet balancing to true")
+    logger.info("Let the balancer schedule migrations; it should be blocked by pending split finalization")
+    mark = await log.mark()
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, "tablet_migration_bypass") for s in servers])
 
     logger.info("Unblock resize finalisation and verify that the finalisation is preferred over migrations")
     await manager.api.disable_injection(servers[0].ip_addr, "tablet_split_finalization_postpone")
