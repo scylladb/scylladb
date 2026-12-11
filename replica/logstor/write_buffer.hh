@@ -583,6 +583,9 @@ class write_buffer_ring {
     // progress again: queued writes arrive, the head buffer gains data or
     // advances, a flush completes, a tail is reclaimed, or shutdown begins.
     seastar::condition_variable _consumer_progress_cv;
+    // Counts the wakeups of wake_consumer(), so that the consumer doesn't miss one that
+    // comes while it isn't waiting.
+    uint64_t _consumer_wakeups = 0;
 
     // Notified when queued writes are removed or expired, so flush() can wait
     // for the pre-flush queue boundary to advance.
@@ -620,6 +623,7 @@ class write_buffer_ring {
     bool has_pending_buffers() const noexcept;
     bool should_rotate_head_for_flush() const noexcept;
     bool maybe_advance_head() noexcept;
+    void wake_consumer() noexcept;
 
     std::optional<future<record_location_with_holder>> append_to_head_buffer(log_record_writer&, write_target&);
 

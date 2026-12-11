@@ -509,9 +509,14 @@ sstable_writer_config sstables_manager::configure_writer(sstring origin) const {
     return cfg;
 }
 
+void sstables_manager::notify_components_memory_change() noexcept {
+    _components_memory_changed = true;
+    _components_memory_change_event.signal();
+}
+
 void sstables_manager::increment_total_reclaimable_memory(sstable* sst) {
     _total_reclaimable_memory += sst->total_reclaimable_memory_size();
-    _components_memory_change_event.signal();
+    notify_components_memory_change();
 }
 
 future<> sstables_manager::maybe_reclaim_components() {
@@ -545,7 +550,7 @@ size_t sstables_manager::get_memory_available_for_reclaimable_components() const
 future<> sstables_manager::components_reclaim_reload_fiber() {
     auto components_memory_reclaim_threshold_observer = _config.memory_reclaim_threshold.observe([&] (double) {
         // any change to the components_memory_reclaim_threshold config should trigger reload/reclaim
-        _components_memory_change_event.signal();
+        notify_components_memory_change();
     });
 
     co_await coroutine::switch_to(_maintenance_sg);
@@ -553,7 +558,10 @@ future<> sstables_manager::components_reclaim_reload_fiber() {
     sstlog.trace("components_reloader_fiber start");
 
     while (true) {
-        co_await _components_memory_change_event.when();
+        while (!_components_memory_changed) {
+            co_await _components_memory_change_event.when();
+        }
+        _components_memory_changed = false;
 
         if (_closing) {
             co_return;
@@ -645,7 +653,7 @@ void sstables_manager::deactivate(sstable* sst) {
 void sstables_manager::remove(sstable* sst) {
     _undergoing_close.erase(_undergoing_close.iterator_to(*sst));
     delete sst;
-    _components_memory_change_event.signal();
+    notify_components_memory_change();
     maybe_done();
 }
 
@@ -696,7 +704,7 @@ future<> sstables_manager::close() noexcept {
     co_await _done.get_future();
     co_await _sstable_metadata_concurrency_sem.stop();
     // stop the components reload fiber
-    _components_memory_change_event.signal();
+    notify_components_memory_change();
     co_await std::move(_components_reloader_status);
     co_await _signal_gate.close();
 }

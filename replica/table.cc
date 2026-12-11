@@ -906,6 +906,9 @@ class tablet_storage_group_manager final : public storage_group_manager {
     locator::resize_decision::seq_number_t _split_ready_seq_number = std::numeric_limits<locator::resize_decision::seq_number_t>::min();
     future<> _merge_completion_fiber;
     condition_variable _merge_completion_event;
+    // Set with each signal of _merge_completion_event by a merge completion, so that the
+    // merge completion fiber doesn't miss one that comes while it isn't waiting.
+    bool _merge_completion_pending = false;
     // Ensures that processes such as incremental repair will wait for pending work from
     // merge fiber before proceeding. This guarantees stability on the compaction groups.
     // NOTE: it's important that we don't await on the barrier with any compaction group
@@ -4173,6 +4176,9 @@ future<> tablet_storage_group_manager::merge_completion_fiber() {
     co_await coroutine::switch_to(_t.get_config().maintenance_scheduling_group);
 
     while (!_t.async_gate().is_closed()) {
+        // This round handles the merge completions so far; one that comes during it sets
+        // the flag again, for the next round.
+        _merge_completion_pending = false;
         try {
             co_await utils::get_local_injector().inject("merge_completion_fiber", utils::wait_for_message(5min));
             auto ks_name = schema()->ks_name();
@@ -4211,7 +4217,9 @@ future<> tablet_storage_group_manager::merge_completion_fiber() {
             tlogger.info("Merge completion fiber finished, about to sleep");
         });
         _pending_merge_fiber_work.reset();
-        co_await _merge_completion_event.wait();
+        co_await _merge_completion_event.wait([this] {
+            return _merge_completion_pending || _t.async_gate().is_closed();
+        });
         tlogger.debug("Merge completion fiber woke up for {}.{}", schema()->ks_name(), schema()->cf_name());
     }
 }
@@ -4298,6 +4306,7 @@ void tablet_storage_group_manager::handle_tablet_merge_completion(locator::effec
     }
     _storage_groups = std::move(new_storage_groups);
     _pending_merge_fiber_work = _merge_fiber_barrier.start();
+    _merge_completion_pending = true;
     _merge_completion_event.signal();
 }
 

@@ -100,7 +100,10 @@ seastar::future<> dns::refresh_addr_task() {
                 break;
             }
 
-            co_await _refresh_cv.when();
+            co_await _refresh_cv.when([this] {
+                return _refresh_requested || _abort_refresh.abort_requested();
+            });
+            _refresh_requested = false;
         } catch (const std::exception& e) {
             _logger.error("Vector Store Client refresh task failed: {}", e.what());
             exception_occurred = true;
