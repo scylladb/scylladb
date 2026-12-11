@@ -471,6 +471,52 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_select_compaction_batch_threshold) {
     }
 }
 
+// A segment that has a reference other than the one of its set is not a candidate, and the scan
+// counts it in the limit of `batch_cap` skipped segments.
+SEASTAR_THREAD_TEST_CASE(test_logstor_select_compaction_batch_skips_held_segments) {
+    constexpr uint64_t segment_size = 128 * 1024;
+    constexpr size_t record_size = 1024;
+    constexpr size_t records_per_segment = segment_size / record_size;
+    constexpr size_t batch_cap = 4;
+
+    std::deque<segment_descriptor> descs;
+    auto add_segment = [&] (segment_set& set, size_t live_records) -> segment_descriptor& {
+        auto& desc = descs.emplace_back();
+        desc.reset(segment_size);
+        desc.on_write(live_records * record_size, live_records);
+        set.add_segment(desc);
+        return desc;
+    };
+    // Gives the segment a reference other than the one of its set, as a record stream source does.
+    auto hold = [] (segment_descriptor& desc) {
+        ++desc.ref_count;
+    };
+
+    segment_set dead{segment_size};
+    hold(add_segment(dead, 0));
+    add_segment(dead, 0);
+    auto batch = select_compaction_batch(dead, segment_size, any_batch(batch_cap), 0);
+    BOOST_REQUIRE(batch);
+    BOOST_REQUIRE_EQUAL(batch->segments.size(), 1u);
+    BOOST_REQUIRE(!batch->segments[0]->is_held());
+
+    // The held segments are dead, so the scan reads them before the two segments that are a quarter
+    // full.
+    for (size_t held_count : {batch_cap - 1, batch_cap}) {
+        segment_set capped{segment_size};
+        for (size_t i = 0; i < 2; ++i) {
+            add_segment(capped, records_per_segment / 4);
+        }
+        for (size_t i = 0; i < held_count; ++i) {
+            hold(add_segment(capped, 0));
+        }
+        BOOST_TEST_CONTEXT("held_count=" << held_count) {
+            auto batch = select_compaction_batch(capped, segment_size, any_batch(batch_cap), 0);
+            BOOST_REQUIRE_EQUAL(bool(batch), held_count < batch_cap);
+        }
+    }
+}
+
 // The backlog counts the segments under the threshold, and the count does not decrease as the
 // threshold increases.
 SEASTAR_THREAD_TEST_CASE(test_logstor_reclaimable_backlog) {

@@ -99,12 +99,18 @@ public:
         ++_set_changes;
     }
 
+    // Counts a change that the statistics do not show, see segment_set::on_hold_released().
+    void on_hold_released() noexcept {
+        ++_set_changes;
+    }
+
     const segment_stats& stats() const noexcept {
         return _stats;
     }
 
     // Returns the count of the changes to the sets of the shard since the start. A change adds a
-    // segment to a set, removes a segment from a set, or frees records in a segment of a set. A
+    // segment to a set, removes a segment from a set, frees records in a segment of a set, or
+    // releases the last reference to a segment of a set other than the reference of the set. A
     // merge adds and removes each segment that it moves.
     uint64_t set_changes() const noexcept {
         return _set_changes;

@@ -836,8 +836,11 @@ private:
         return segment_ref(seg_id,
             [this, seg_id] {
                 auto& desc = get_segment_descriptor(seg_id);
-                if (--desc.ref_count == 0 && !desc.kept) {
+                --desc.ref_count;
+                if (desc.ref_count == 0 && !desc.kept) {
                     free_segment(seg_id);
+                } else if (desc.ref_count == 1 && desc.owner) {
+                    desc.owner->on_hold_released();
                 }
             },
             [this, seg_id] {

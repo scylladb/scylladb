@@ -42,6 +42,7 @@
 #include "replica/logstor/write_buffer.hh"
 #include "schema/schema_builder.hh"
 #include "serializer.hh"
+#include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/logstor_record_utils.hh"
 #include "test/lib/logstor_test_utils.hh"
@@ -1500,66 +1501,45 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_does_not_send_records_erased
     BOOST_REQUIRE(timestamps_in(chunks) == timestamps_of({second}));
 }
 
-// Compaction of the group runs while a source of the group exists. The source still sends every
-// record that was live when it was made, because it owns a reference to each segment in its list,
-// and a segment that compaction took out of the group is freed only after the source has read it.
-SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_that_compaction_moved) {
+// Compaction does not select a segment that a source holds, because compaction cannot free the
+// segment until the source releases it. The release lets automatic compaction select the segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_skips_the_segments_that_a_source_holds) {
     auto schema = make_schema();
     logstor_env env;
     test_logstor_group group(schema, env.ls);
     auto& cm = env.ls.get_compaction_manager();
-    auto& sm = env.ls.get_segment_manager();
     auto setup_guard = std::make_optional(cm.disable_compaction(group).get());
-    auto segment_of = [&] (const test_record& r) {
-        return lookup_location(group.logstor_index(), index_key_of(schema, r), *schema)->segment;
-    };
-    // read_chunks() fails only at a free segment here, because the segments of the test are valid.
-    auto is_free = [&] (log_segment_id segment_id) {
-        try {
-            segment_manager_test_access(sm).read_chunks(segment_id, [] (const scanned_chunk&) { return make_ready_future<>(); }).get();
-            return false;
-        } catch (const std::runtime_error&) {
-            return true;
-        }
-    };
 
-    const auto first = make_records(10, 100);
-    const auto overwritten = overwrite(first, 2000);
-    const auto second = make_records(10, 100, 10);
-    write_segment(env.ls, group, schema, first);
-    write_segment(env.ls, group, schema, overwritten);
-    write_segment(env.ls, group, schema, second);
-    const std::set<log_segment_id> listed{segment_of(overwritten[0]), segment_of(second[0])};
-    BOOST_REQUIRE_EQUAL(listed.size(), 2);
+    const auto records = make_records(10, 100);
+    write_segment(env.ls, group, schema, records);
+    auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    // The listed segment is dead after the overwrite, so compaction would free it without a copy.
+    write_segment(env.ls, group, schema, overwrite(records, 2000));
+    BOOST_REQUIRE_EQUAL(group.logstor_segments().segment_count(), 2);
     setup_guard.reset();
 
-    auto source = sm.make_record_stream_source(group).get();
-    BOOST_REQUIRE(source);
     cm.submit(group);
     // Waits for a compaction that runs.
     cm.disable_compaction(group).get();
-    // Compaction moved the live records to segments that are not in the list of the source.
-    BOOST_REQUIRE(!listed.contains(segment_of(overwritten[0])));
-    BOOST_REQUIRE(!listed.contains(segment_of(second[0])));
-    BOOST_REQUIRE(std::ranges::none_of(listed, is_free));
+    BOOST_REQUIRE_EQUAL(group.logstor_segments().segment_count(), 2);
 
-    const auto sent = timestamps_in(read_all(*source));
-    for (const auto timestamp : timestamps_of({overwritten, second})) {
-        BOOST_REQUIRE_EQUAL(sent.count(timestamp), 1);
-    }
-    BOOST_REQUIRE(std::ranges::all_of(listed, is_free));
+    // The source sends the old records, because the new records are in a segment that is not in its
+    // list.
+    BOOST_REQUIRE(timestamps_in(read_all(*source)) == timestamps_of({records}));
+    // The test does not read the segment, because a read takes a reference, and the release of that
+    // reference would also let automatic compaction select the segment.
+    BOOST_REQUIRE(eventually_true([&] { return group.logstor_segments().segment_count() == 1; }));
 }
 
 // A tablet merge can move the segments of a group to another group while a source of the group
-// exists, and compaction of that group can then move their records. The source still sends every
-// record that was live when it was made.
+// exists. The source still sends every record that was live when it was made.
 SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_of_segments_that_a_merge_moved) {
     auto schema = make_schema();
     logstor_env env;
     test_logstor_group group(schema, env.ls);
     test_logstor_group merge_target(schema, env.ls, group.logstor_index());
-    auto& cm = env.ls.get_compaction_manager();
-    auto setup_guard = std::make_optional(cm.disable_compaction(group).get());
+    auto setup_guard = std::make_optional(env.ls.get_compaction_manager().disable_compaction(group).get());
 
     const auto first = make_records(10, 100);
     const auto overwritten = overwrite(first, 2000);
@@ -1572,10 +1552,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_of_segments_th
     auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
     BOOST_REQUIRE(source);
     merge_target.logstor_segments().merge(group.logstor_segments()).get();
-    cm.submit(merge_target);
-    // Waits for a compaction that runs.
-    cm.disable_compaction(merge_target).get();
-    BOOST_REQUIRE_LT(merge_target.logstor_segments().segment_count(), 3);
 
     const auto sent = timestamps_in(read_all(*source));
     for (const auto timestamp : timestamps_of({overwritten, second})) {
