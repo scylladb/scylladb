@@ -40,7 +40,7 @@ from test.alternator.test_cql_rbac import new_dynamodb, new_dynamodb_streams, ne
 from test.alternator.test_import import delete_table_afterwards
 from test.alternator.util import random_string, new_test_table, is_aws, scylla_config_read, scylla_config_temporary, get_signed_request, unique_table_name, metrics, get_metrics, get_metric, check_increases_metric, check_increases_metric_exact, check_increases_operation, check_table_increases_operation
 from test.pylib.skip_types import skip_env
-from test.alternator.test_streams import wait_for_active_stream
+from test.alternator.test_streams import wait_for_active_stream, create_stream_test_table, disable_stream
 from test.alternator.test_export import accepted_export_row, export_metadata, unstarted_export_arn
 
 @lru_cache
@@ -1123,6 +1123,34 @@ def test_authorization_failure(dynamodb, cql, metrics, test_table_s, enforce_aut
                     assert new_auth_failures == saved_auth_failures + 1
                 else:
                     assert new_auth_failures == saved_auth_failures
+
+# Test that an UpdateTable which re-enables a disabled stream, by a role
+# without the ALTER permission, counts one authorization failure. With
+# enforce_auth off, the request succeeds. Alternator then does two schema
+# changes: it drops the old CDC log, then it updates the table. The failure
+# must be counted once, not once for each schema change.
+@pytest.mark.parametrize("enforce_auth", [True, False])
+def test_authorization_failure_reenable_stream_counted_once(dynamodb, dynamodbstreams, cql, metrics, enforce_auth):
+    tags = [{'Key': 'system:initial_tablets', 'Value': 'none'}]
+    with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY', Tags=tags) as table:
+        wait_for_active_stream(dynamodbstreams, table)
+        disable_stream(dynamodbstreams, table)
+        # With both flags off, Alternator does not check the permission.
+        # warn_auth=True makes the enforce_auth=False case count the denial.
+        with scylla_config_auth_temporary(dynamodb, enforce_auth, warn_auth=True):
+            with new_role(cql) as (role, key):
+                with new_dynamodb(dynamodb, role, key) as d:
+                    saved_auth_failures = get_metric(metrics, 'scylla_alternator_authorization_failures')
+                    try:
+                        d.meta.client.update_table(TableName=table.name,
+                            StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+                        operation_succeeded = True
+                    except ClientError as e:
+                        assert 'AccessDeniedException' in str(e)
+                        operation_succeeded = False
+                    assert operation_succeeded == (not enforce_auth)
+                    new_auth_failures = get_metric(metrics, 'scylla_alternator_authorization_failures')
+                    assert new_auth_failures == saved_auth_failures + 1
 
 # Some users looked for a metric which counts read and write activity and
 # that both CQL and Alternator operations increment, and found the metrics

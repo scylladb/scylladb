@@ -189,9 +189,13 @@ void verify_all_are_used(const rjson::value* field,
         const char* operation);
 
 /// Check CQL's Role-Based Access Control (RBAC) permission (MODIFY,
-/// SELECT, DROP, etc.) on the given table. When permission is denied an
-/// appropriate user-readable api_error::access_denied is thrown.
-future<> verify_permission(bool enforce_authorization, bool warn_authorization, const service::client_state&, const schema_ptr&, auth::permission, stats& stats);
+/// SELECT, DROP, etc.) on the given table. Each denial increments
+/// stats.authorization_failures and, with warn_authorization, logs a warning.
+/// With enforce_authorization, a denial throws a user-readable
+/// api_error::access_denied. Otherwise the function returns false on a
+/// denial. It returns true when the permission is granted, or when both
+/// flags are false and nothing is checked.
+future<bool> verify_permission(bool enforce_authorization, bool warn_authorization, const service::client_state&, const schema_ptr&, auth::permission, stats& stats);
 
 /// Similar to verify_permission() above, but just for CREATE operations.
 /// Those do not operate on any specific table, so require permissions on

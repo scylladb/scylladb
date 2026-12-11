@@ -2882,10 +2882,12 @@ future<executor::request_return_type> executor::update_table(client_state& clien
         auto* stop_as = &e.local()._stop_as;
         schema_ptr schema;
         size_t retries = mm.get_concurrent_ddl_retries();
+        bool alter_denial_reported = false;
         for (;;) {
             auto group0_guard = co_await mm.start_group0_operation(std::nullopt, stop_as);
 
             schema_ptr tab = get_table(p.local(), request);
+            bool drop_old_cdc_log = false;
 
             e.local().maybe_audit(audit_info, audit::statement_category::DDL, tab->ks_name(), tab->cf_name(), "UpdateTable", request);
 
@@ -2994,18 +2996,10 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                         // test_vectorindex_newly_enabled_stream_should_be_empty).
                         auto logname = cdc::log_name(tab->cf_name());
                         auto& local_db = p.local().local_db();
-                        if (tab->indices().empty()
+                        // The drop is done below, after all the checks of this pass.
+                        drop_old_cdc_log = tab->indices().empty()
                                 && local_db.has_schema(tab->ks_name(), logname)
-                                && cdc::is_log_schema(*local_db.find_schema(tab->ks_name(), logname))) {
-                            auto drop_m = co_await service::prepare_column_family_drop_announcement(
-                                p.local(), tab->ks_name(), logname,
-                                group0_guard.write_timestamp());
-                            co_await mm.announce(std::move(drop_m), std::move(group0_guard),
-                                format("alternator-executor: drop old CDC log for {}", tab->cf_name()), std::nullopt, stop_as);
-                            co_await mm.wait_for_schema_agreement(
-                                p.local().local_db(), db::timeout_clock::now() + 10s, nullptr);
-                            continue;
-                        }
+                                && cdc::is_log_schema(*local_db.find_schema(tab->ks_name(), logname));
                     }
                     else if (!tab->cdc_options().enabled() && !tab->cdc_options().enable_requested()) {
                         co_return api_error::validation("Table has no stream to disable: TableName: " + tab->cf_name());
@@ -3406,7 +3400,31 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                 co_return api_error::validation("UpdateTable requires one of GlobalSecondaryIndexUpdates, VectorIndexUpdates, StreamSpecification, BillingMode or WarmThroughput to be specified");
             }
 
-            co_await verify_permission(enforce_authorization, warn_authorization, local_client_state, schema, auth::permission::ALTER, e.local()._stats);
+            // The loop can run more than once for one request: after the drop
+            // of the old CDC log below, and after a concurrent schema change.
+            // Each pass checks again, because the permission can be revoked
+            // between passes. Without enforce_authorization, a denial does not
+            // throw. After a denial, skip the ALTER check in the later passes,
+            // so that the denial is counted and logged only once.
+            if (!alter_denial_reported) {
+                alter_denial_reported = !co_await verify_permission(enforce_authorization, warn_authorization, local_client_state, schema, auth::permission::ALTER, e.local()._stats);
+            }
+            // The old CDC log holds the disabled stream and its records. Drop it
+            // only after all the checks of this pass, so that a request refused
+            // by them keeps the disabled stream (SCYLLADB-7173). A refusal in
+            // the next pass still comes after the drop. SCYLLADB-7209 tracks
+            // this.
+            if (drop_old_cdc_log) {
+                auto drop_m = co_await service::prepare_column_family_drop_announcement(
+                    p.local(), tab->ks_name(), cdc::log_name(tab->cf_name()),
+                    group0_guard.write_timestamp());
+                co_await mm.announce(std::move(drop_m), std::move(group0_guard),
+                    format("alternator-executor: drop old CDC log for {}", tab->cf_name()), std::nullopt, stop_as);
+                co_await mm.wait_for_schema_agreement(
+                    p.local().local_db(), db::timeout_clock::now() + 10s, nullptr);
+                // The next pass does not find the old CDC log, so it updates the table.
+                continue;
+            }
             auto m = co_await service::prepare_column_family_update_announcement(p.local(), schema, std::move(updated_views), group0_guard.write_timestamp());
             for (view_ptr view : new_views) {
                 auto m2 = co_await service::prepare_new_view_announcement(p.local(), view, group0_guard.write_timestamp());
