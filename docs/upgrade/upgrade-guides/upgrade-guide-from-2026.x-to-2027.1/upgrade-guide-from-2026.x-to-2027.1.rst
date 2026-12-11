@@ -1,10 +1,10 @@
 .. |SCYLLA_NAME| replace:: ScyllaDB
 
 .. |SRC_VERSION| replace:: 2026.x
-.. |NEW_VERSION| replace:: 2026.4
+.. |NEW_VERSION| replace:: 2027.1
 
-.. |SCYLLA_METRICS| replace:: ScyllaDB Metrics Update - ScyllaDB 2026.x to 2026.4
-.. _SCYLLA_METRICS: ../metric-update-2026.x-to-2026.4
+.. |SCYLLA_METRICS| replace:: ScyllaDB Metrics Update - ScyllaDB 2026.x to 2027.1
+.. _SCYLLA_METRICS: ../metric-update-2026.x-to-2027.1
 
 =======================================================================================
 Upgrade from |SCYLLA_NAME| |SRC_VERSION| to |SCYLLA_NAME| |NEW_VERSION|
