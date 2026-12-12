@@ -16,6 +16,8 @@ import collections
 import json
 import re
 import ssl
+import pytest
+from enum import Enum
 from contextlib import contextmanager
 
 from cassandra.auth import PlainTextAuthProvider
@@ -614,3 +616,26 @@ class Clock:
     def _restore(self):
         if self._original is not None and self._jumped:
             self._set(self._original)
+
+# StorageEngine is the storage engine of a test table. The value of each
+# member is the clause that a test adds to the CREATE TABLE statement of its
+# table to select the engine.
+class StorageEngine(Enum):
+    NORMAL = ""
+    LOGSTOR = " WITH storage_engine = 'logstor'"
+
+    @property
+    def table_options(self):
+        return self.value
+
+    # Returns this engine as a pytest.param with the given marks, for example
+    # to mark only this engine of a test as xfail. The test ID is the name of
+    # the engine in lowercase.
+    def with_marks(self, *marks):
+        return pytest.param(self, id=self.name.lower(), marks=marks)
+
+# Returns the arguments of pytest.mark.parametrize for the "storage_engine"
+# fixture. Each argument is a StorageEngine member, or the result of
+# with_marks() to give marks to one engine.
+def storage_engines(*engines):
+    return [e.with_marks() if isinstance(e, StorageEngine) else e for e in engines]

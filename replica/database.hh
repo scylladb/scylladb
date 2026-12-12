@@ -1344,6 +1344,13 @@ public:
     // Bytes of the live records of this table, which is less than the space its segments take by
     // however much room those segments still have.
     uint64_t logstor_live_record_bytes() const;
+    // Returns the number of keys in the logstor index of this table, and returns 0 for a table that
+    // does not use logstor.
+    uint64_t logstor_key_count() const;
+    // Returns the live records of the logstor index of this table counted by frame size, in the
+    // buckets of the partition size histogram of an sstable. Returns an empty histogram for a table
+    // that does not use logstor.
+    utils::estimated_histogram logstor_record_size_histogram() const;
 
     locator::combined_load_stats table_load_stats() const;
 
@@ -1621,7 +1628,7 @@ public:
 
     future<compaction_reenablers_and_lock_holders> get_compaction_reenablers_and_lock_holders_for_repair(replica::database& db,
             const service::frozen_topology_guard& guard, dht::token_range range);
-    future<uint64_t> estimated_partitions_in_range(dht::token_range tr);
+    future<uint64_t> estimated_partitions_in_range(dht::token_range tr) const;
 
     bool ready_for_writes() const {
         return !_readonly;

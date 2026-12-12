@@ -9,7 +9,7 @@ import requests
 import threading
 import time
 
-from ..cqlpy.util import new_test_table, new_test_keyspace
+from ..cqlpy.util import new_test_table, new_test_keyspace, StorageEngine, storage_engines
 from test.rest_api.rest_util import scylla_inject_error
 
 def do_test_column_family_attribute_api_table(cql, this_dc, rest_api, api_name):
@@ -154,6 +154,55 @@ def test_column_family_compaction_strategy(cql, this_dc, rest_api):
             resp = rest_api.send("POST", f"column_family/compaction_strategy/{table_name}", params={"class_name": "SizeTieredCompactionStrategy"})
             resp.raise_for_status()
             check_strategy("IncrementalCompactionStrategy")
+
+
+# Test that the minimum partition size of a table, which nodetool cfstats
+# shows, is the minimum of the shards that hold partitions of the table.
+# The table has one partition, so only one shard holds a partition of the
+# table, and a shard that holds no partition must not make the minimum 0.
+@pytest.mark.parametrize("storage_engine", storage_engines(StorageEngine.NORMAL, StorageEngine.LOGSTOR), indirect=True)
+def test_column_family_min_row_size(cql, test_keyspace, rest_api, storage_engine):
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int", storage_engine.table_options) as t:
+        test_table = t.split('.')[1]
+        cql.execute(f"INSERT INTO {t} (pk, v) VALUES (1, 1)")
+        resp = rest_api.send("POST", f"storage_service/keyspace_flush/{test_keyspace}", params={"cf": test_table})
+        resp.raise_for_status()
+
+        resp = rest_api.send("GET", f"column_family/metrics/min_row_size/{test_keyspace}:{test_table}")
+        resp.raise_for_status()
+        assert resp.json() > 0
+
+        resp = rest_api.send("GET", "column_family/metrics/min_row_size")
+        resp.raise_for_status()
+        assert resp.json() > 0
+
+
+# Test that the column_family API counts the writes of a table and times
+# them. nodetool cfstats reads this API.
+@pytest.mark.parametrize("storage_engine", storage_engines(StorageEngine.NORMAL, StorageEngine.LOGSTOR), indirect=True)
+def test_column_family_write_stats(cql, test_keyspace, rest_api, storage_engine):
+    key_count = 10
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int", storage_engine.table_options) as t:
+        test_table = t.split('.')[1]
+        insert = cql.prepare(f"INSERT INTO {t} (pk, v) VALUES (?, ?)")
+        for pk in range(key_count):
+            cql.execute(insert, [pk, pk])
+
+        resp = rest_api.send("GET", f"column_family/metrics/write/{test_keyspace}:{test_table}")
+        resp.raise_for_status()
+        assert resp.json() == key_count
+
+        resp = rest_api.send("GET", f"column_family/metrics/write_latency/moving_average_histogram/{test_keyspace}:{test_table}")
+        resp.raise_for_status()
+        latency = resp.json()
+        assert latency['hist']['count'] == key_count
+        # A logstor write returns only after its buffer is written to disk,
+        # so its time is much more than the resolution of 1 us, and a time
+        # of 0 shows that the latency counter did not start.
+        # A memtable write can take less than 1 us, so the check is only for
+        # a logstor table.
+        if storage_engine is StorageEngine.LOGSTOR:
+            assert latency['hist']['max'] > 0
 
 
 # Test that get_live|total_disk_space_used returns sane values
