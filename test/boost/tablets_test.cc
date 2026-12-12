@@ -9694,6 +9694,100 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_repair_max_shards_percent_reserves_one_slot
     }, std::move(cfg_in)).get();
 }
 
+// While a left node still has a tablet replica, the load balancer schedules no auto repair, so
+// that auto repairs do not take the streaming slots the rebuild needs. A user repair still runs.
+// With left_replica_in_sc_table, the left replica is only in a strongly consistent table. Such a
+// table is never repaired, but its rebuild needs the same slots. Reproduces SCYLLADB-7020.
+static void run_no_auto_repair_while_left_node_has_replicas(cql_test_env& e, bool left_replica_in_sc_table) {
+    topology_builder topo(e);
+    const unsigned shard_count = 4;
+    auto dc1 = topo.dc();
+    auto rack1 = topo.rack();
+    auto host1 = topo.add_node(node_state::normal, shard_count);
+    auto host4 = topo.add_node(node_state::normal, shard_count, rack1);
+    topo.start_new_rack();
+    auto host2 = topo.add_node(node_state::normal, shard_count);
+    topo.start_new_rack();
+    auto host3 = topo.add_node(node_state::normal, shard_count);
+
+    auto ks_name = add_keyspace(e, {{dc1, 3}}, 4);
+    auto table1 = add_table(e, ks_name).get();
+    std::optional<table_id> sc_table;
+    if (left_replica_in_sc_table) {
+        sc_table = add_table(e, ks_name).get();
+    }
+
+    // Tablet i is on shard i. Tablet 0 has its rack1 replica on tablet0_host. Tablet 2 of table1 has a user repair request.
+    auto make_tablet_map = [&] (bool with_raft_info, host_id tablet0_host) {
+        tablet_map tmap(4, with_raft_info);
+        for (auto tid : tmap.tablet_ids()) {
+            auto shard = shard_id(tid.value());
+            tablet_info ti{tablet_replica_set{
+                tablet_replica{tid.value() == 0 ? tablet0_host : host1, shard},
+                tablet_replica{host2, shard},
+                tablet_replica{host3, shard},
+            }};
+            if (!with_raft_info && tid.value() == 2) {
+                ti.pending_repair_request = std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_user_repair_request());
+            }
+            tmap.set_tablet(tid, std::move(ti));
+            if (with_raft_info) {
+                tmap.set_tablet_raft_info(tid, tablet_raft_info{raft::group_id(utils::UUID_gen::get_time_UUID())});
+            }
+        }
+        return tmap;
+    };
+    auto set_tablets = [&] (host_id rack1_host) {
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            if (sc_table) {
+                tmeta.set_tablet_map(table1, make_tablet_map(false, host1));
+                tmeta.set_tablet_map(*sc_table, make_tablet_map(true, rack1_host));
+            } else {
+                tmeta.set_tablet_map(table1, make_tablet_map(false, rack1_host));
+            }
+            co_return;
+        });
+    };
+    auto planned_repairs = [&] {
+        auto& stm = e.shared_token_metadata().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        auto plan = e.get_tablet_allocator().local().balance_tablets(stm.get(), &topology,
+                &e.get_system_keyspace().local(), topo.get_load_stats()).get();
+        std::set<size_t> repairs;
+        for (const auto& gid : plan.repair_plan().repairs()) {
+            BOOST_REQUIRE(gid.table == table1);
+            repairs.insert(gid.tablet.value());
+        }
+        return repairs;
+    };
+
+    set_tablets(host4);
+    topo.set_node_state(host4, node_state::left);
+    BOOST_REQUIRE(planned_repairs() == std::set<size_t>{2});
+
+    // Tablet 0 is rebuilt on host1.
+    set_tablets(host1);
+    BOOST_REQUIRE(planned_repairs() == (std::set<size_t>{0, 1, 2, 3}));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_no_auto_repair_while_left_node_has_replicas) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        run_no_auto_repair_while_left_node_has_replicas(e, false);
+    }, std::move(cfg_in)).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_no_auto_repair_while_left_node_has_strongly_consistent_replicas) {
+    auto cfg_in = strongly_consistent_tablet_cql_test_config();
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        run_no_auto_repair_while_left_node_has_replicas(e, true);
+    }, std::move(cfg_in)).get();
+}
+
 void run_tablet_manual_repair_rf1(cql_test_env& e) {
     topology_builder topo(e);
 
