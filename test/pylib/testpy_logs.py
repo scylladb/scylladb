@@ -18,6 +18,7 @@ import urllib.parse
 from itertools import chain
 from typing import TYPE_CHECKING
 
+import allure
 import pytest
 
 from test import HOST_ID
@@ -138,6 +139,15 @@ def save_phase_log(item: pytest.Item, report: pytest.TestReport) -> None:
             for section in report.sections:
                 f.write(section[0] + "\n")
                 f.write(section[1] + "\n")
+
+
+async def gather_related_logs(cluster: ScyllaCluster, failed_test_path_dir: pathlib.Path) -> None:
+    """Copy the cluster's server logs into a failed test's directory and attach them to the allure report."""
+
+    for server in await cluster.all_servers():
+        log_file = await cluster.server_open_log(server_id=server.server_id)
+        shutil.copyfile(log_file.file, failed_test_path_dir / f"{pathlib.Path(log_file.file).name}")
+        allure.attach(log_file.file.read_bytes(), name=log_file.file.name, attachment_type=allure.attachment_type.TEXT)
 
 
 def save_failed_phase_logs(item: pytest.Item, report: pytest.TestReport, clusters: list[ScyllaCluster],

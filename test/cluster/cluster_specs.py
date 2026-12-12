@@ -20,7 +20,7 @@ import pytest
 from test import TOP_SRC_DIR, path_to
 from test.pylib.cluster_spec import ClusterSpec
 from test.pylib.runner import PHASE_REPORT_KEY, SEASTAR_IO_KEY
-from test.pylib.testpy_logs import make_failed_test_dir
+from test.pylib.testpy_logs import gather_related_logs, make_failed_test_dir
 
 if TYPE_CHECKING:
     from test.pylib.scylla_cluster import ScyllaCluster
@@ -68,7 +68,7 @@ class EmptyCluster(ClusterSpec):
             # still exist; the stacktrace and links are attached by
             # pytest_runtest_makereport.
             try:
-                await cluster.gather_related_logs(failed_test_dir_path)
+                await gather_related_logs(cluster, failed_test_dir_path)
             except Exception:
                 logger.warning("Failed to gather logs for failed test %s", test_case_name, exc_info=True)
 
@@ -138,7 +138,7 @@ class EmptyCluster(ClusterSpec):
                 # above; copy the logs now, before recycle() deletes them.
                 failed_test_dir_path = make_failed_test_dir(request.config, cluster.mode, test_case_name)
                 try:
-                    await cluster.gather_related_logs(failed_test_dir_path)
+                    await gather_related_logs(cluster, failed_test_dir_path)
                 except Exception:
                     logger.warning("Failed to gather logs for failed test %s", test_case_name, exc_info=True)
             if not failed:

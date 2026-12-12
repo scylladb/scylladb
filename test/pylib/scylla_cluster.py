@@ -14,7 +14,6 @@ import inspect
 import logging
 import pathlib
 import re
-import shutil
 import ssl
 import threading
 import traceback
@@ -27,7 +26,6 @@ from functools import reduce, wraps
 from time import time
 from typing import Any, Concatenate, NamedTuple, cast, overload
 
-import allure
 import psutil
 from cassandra import ConsistencyLevel
 from cassandra.auth import AuthProvider
@@ -1274,12 +1272,6 @@ class ScyllaCluster:
             if found_cores := [core for core in cores if f".{server.pid}." in core]:
                 server_cores[server] = found_cores
         return server_cores
-
-    async def gather_related_logs(self, failed_test_path_dir: pathlib.Path) -> None:
-        for server in await self.all_servers():
-            log_file = await self.server_open_log(server_id=server.server_id)
-            shutil.copyfile(log_file.file, failed_test_path_dir / f"{pathlib.Path(log_file.file).name}")
-            allure.attach(log_file.file.read_bytes(), name=log_file.file.name, attachment_type=allure.attachment_type.TEXT)
 
     async def all_servers_by_host_id(self) -> dict[HostID, ServerInfo]:
         result = dict()

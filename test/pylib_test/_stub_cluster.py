@@ -8,7 +8,6 @@
 
 import logging
 import pathlib
-import shutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -84,6 +83,12 @@ class StubCluster:
     async def running_servers(self) -> list[ServerInfo]:
         return [self.server_info(server_id) for server_id in self.servers]
 
+    all_servers = running_servers
+
+    async def server_open_log(self, server_id: ServerNum) -> SimpleNamespace:
+        self.record(f"server_open_log({server_id})")
+        return SimpleNamespace(file=self.servers[server_id].log_filename)
+
     async def driver_connect(self) -> None:
         self.record(f"driver_connect(port={self.port}, ssl={self.use_ssl},"
                     f" auth={getattr(self.auth_provider, "username", None)})")
@@ -98,11 +103,6 @@ class StubCluster:
     async def check_all_errors(self, all_errors: bool = False) -> dict[ServerInfo, dict[str, list[str] | str]]:
         self.record(f"check_all_errors(all_errors={all_errors})")
         return self.found_errors
-
-    async def gather_related_logs(self, failed_test_path_dir: pathlib.Path) -> None:
-        self.record(f"gather_related_logs({failed_test_path_dir.name})")
-        for server in self.servers.values():
-            shutil.copyfile(server.log_filename, failed_test_path_dir / server.log_filename.name)
 
     async def drain_operations(self) -> str:
         self.record("drain_operations")
