@@ -21,10 +21,10 @@ unexpected exception is a finding, not noise.
 
 Tests take the default, compose the built-ins, or write their own::
 
-    RegisterWorkload(ks=ks)                                  # DDL only
+    RegisterWorkload(ks=ks)                                  # nothing may fail
+    RegisterWorkload(ks=ks, exception_policy=tolerate_resets)  # DROP+CREATE
     RegisterWorkload(ks=ks, exception_policy=first_match(    # also kills nodes
         tolerate_resets, tolerate_unavailability))
-    RegisterWorkload(ks=ks, exception_policy=strict)         # nothing may fail
     RegisterWorkload(ks=ks, exception_policy=first_match(    # also restarts nodes
         tolerate_resets, only_during("restart", tolerate_reboot)))
 
@@ -123,6 +123,11 @@ def is_table_absence_error(exc: BaseException) -> bool:
 # dropped (coordinator.cc, SCYLLADB-6492).
 DROPPED_AFTER_SUBMIT = "the table was dropped after the write was submitted to Raft"
 
+#: Name of the window
+#: :meth:`~test.cluster.strong_consistency.register_workload.RegisterWorkload.reset_window`
+#: opens.  A test's own windows may take any other name.
+RESET = "reset"
+
 
 # The node that executes the request found too few live replicas and refused it
 # before doing anything, so nothing can have been applied -- whatever the
@@ -149,7 +154,7 @@ READ_SAFE_TO_DROP = (ReadTimeout, ReadFailure, OperationTimedOut)
 
 
 def strict(exc: BaseException, ctx: FailureContext) -> Optional[Outcome]:
-    """Tolerate nothing: any exception fails the test."""
+    """Tolerate nothing: any exception fails the test.  The workload's default."""
     return None
 
 
@@ -165,9 +170,9 @@ def tolerate_resets(
 
     A write handed to raft before the table was dropped gets a WriteFailure
     instead (SCYLLADB-6492): it may have been applied before the drop, so it
-    is ``unknown``. This weakens the check: the checker may order such a
-    write after the reset's write(0), so it cannot catch a write that
-    survives the drop.
+    is ``unknown``. The checker may then order such a write after the reset's
+    write(0), so it cannot catch a write that survives the drop: call
+    :func:`check_dropped_writes_stay_dropped` after it for that.
 
     The same errors *outside* a reset window are not tolerated: that is the bug
     this kind of test is looking for.
@@ -180,6 +185,49 @@ def tolerate_resets(
             and ctx.workload.overlaps_reset(ctx.t_call_ns, ctx.t_return_ns)):
         return Outcome.UNKNOWN
     return None
+
+
+def check_dropped_writes_stay_dropped(workload: "RegisterWorkload") -> int:
+    """Fail if a write cut off by a DROP is read back after the reset.
+
+    A write that ended with :data:`DROPPED_AFTER_SUBMIT` is ``unknown`` to the
+    checker, which keeps it open to the end of the history, so its value
+    showing up in the recreated table does not look like a violation.  It is
+    one: the table it was written to is gone.
+
+    The write belongs to the first reset window that opened after it was
+    called.  A write called before a reset was handed to the table that
+    reset drops.  One called inside a reset may have reached the table that
+    reset creates, and then it is the next reset that cuts it off; and if it
+    reached the dropped one instead, that next reset leaves its value no way
+    back either.  Once that window has closed, no ``ok`` read called after it
+    may return the write's value; values are unique, so a read that does
+    returns this write.  A write with no reset window after its call -- one
+    cut off by the reset it was called in, the last one -- is not checked.
+
+    Returns how many writes were checked, so that a test can log it: zero
+    means the check proved nothing in that run.
+    """
+    resets = workload.windows(RESET)
+    checked = 0
+    for op in workload.indeterminate:
+        if not (op.ctx.is_write and isinstance(op.exc, WriteFailure)
+                and DROPPED_AFTER_SUBMIT in str(op.exc)):
+            continue
+        reset = next((w for w in resets if w.start_ns > op.ctx.t_call_ns), None)
+        if reset is None:
+            continue
+        _, reset_end_ns = reset.span_ns
+        checked += 1
+        resurfaced = [read_id for read_id, t_call_ns
+                      in workload.history.ok_reads(op.ctx.key, op.value)
+                      if t_call_ns > reset_end_ns]
+        assert not resurfaced, (
+            f"write #{op.op_id} of {op.value} to pk={op.ctx.key} was cut off by "
+            f"a DROP ({op.exc!r}), yet read #{resurfaced[0]} returned it after "
+            f"the reset that dropped it ended at time_ns={reset_end_ns}; all "
+            f"such reads: {resurfaced}, seed={workload.seed}")
+    return checked
 
 
 def tolerate_unavailability(
@@ -274,11 +322,6 @@ def tolerate_reboot(
     ==============================  =========  ============================
     NoHostAvailable                 fail       no live host to send it to:
                                                it never left the client
-    ServerError "unknown verb"      fail       forwarded to a node whose CQL
-                                               server, which registers the
-                                               forwarding verbs, is not up
-                                               yet (SCYLLADB-4722); refused
-                                               before anything ran
     ConnectionException (write)     unknown    the connection died with the
                                                request in flight
     ServerError "outcome unknown"   unknown    raft appended the entry and
@@ -288,8 +331,7 @@ def tolerate_reboot(
     anything else                   as tolerate_unavailability
     ==============================  =========  ============================
     """
-    if isinstance(exc, NoHostAvailable) or (
-            isinstance(exc, ServerError) and "unknown verb" in str(exc)):
+    if isinstance(exc, NoHostAvailable):
         return Outcome.FAIL
     if isinstance(exc, ConnectionException) or (
             isinstance(exc, ServerError) and OUTCOME_UNKNOWN in str(exc)):

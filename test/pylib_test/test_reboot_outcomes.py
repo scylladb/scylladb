@@ -49,7 +49,9 @@ def test_what_a_reboot_error_means():
     write, read = _ctx(workload, op="write"), _ctx(workload, op="read")
 
     assert tolerate_reboot(NoHostAvailable("no host", {}), write) is Outcome.FAIL
-    assert tolerate_reboot(_server_error("unknown verb"), write) is Outcome.FAIL
+    # The forwarding verbs are registered before the node listens and removed
+    # after it stops (SCYLLADB-4722), so a restart is no excuse for this one.
+    assert tolerate_reboot(_server_error("unknown verb"), write) is None
     assert tolerate_reboot(ConnectionShutdown("connection died"), write) is Outcome.UNKNOWN
     assert tolerate_reboot(ConnectionShutdown("connection died"), read) is Outcome.FAIL
     assert tolerate_reboot(_server_error(OUTCOME_UNKNOWN), write) is Outcome.UNKNOWN

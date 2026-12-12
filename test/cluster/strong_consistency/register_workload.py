@@ -25,14 +25,18 @@ A test supplies its own *disruptor* — a coroutine that misbehaves in some
 interesting way while the workload runs (random schema changes, ALTER TYPE,
 node kills, tablet migrations, leader stepdowns, ...) — and an
 :data:`~test.cluster.strong_consistency.outcomes.ExceptionPolicy` saying
-which failures that disruption may legitimately cause.  The harness itself
-knows only about the register model and about one disruption primitive that
-changes the model: a *reset*, i.e. an operation that returns every register to
-0 (DROP+CREATE of the table or of the whole keyspace).  Use
+which failures that disruption may legitimately cause.  Without one the
+workload excuses nothing: what a disruption may cause is the test's claim, not
+the harness's.
+
+The harness knows only about the register model, and so about the one kind of
+disruption that changes the model: a *reset*, i.e. an operation that returns
+every register to 0 (DROP+CREATE of the table or of the whole keyspace).  Use
 :meth:`RegisterWorkload.reset_window` around such an operation; it emits a
 synthetic ``write(0)`` per key spanning the whole window, so Porcupine accepts
-the reset happening at any instant inside it, and it marks the window so the
-policy can tell a legitimate table-absence error from a real bug.
+the reset happening at any instant inside it.  Which errors a reset may cause
+is up to the test, as for any other disruption:
+:func:`~test.cluster.strong_consistency.outcomes.tolerate_resets` knows them.
 
 Every other disruption leaves the model alone: a node that restarts must come
 back with every register it had, so the harness has nothing to put into the
@@ -58,7 +62,8 @@ the same error on a whole cluster still fails the test.
 
 Typical usage::
 
-    workload = RegisterWorkload(ks=ks, num_keys=100)
+    workload = RegisterWorkload(ks=ks, num_keys=100,
+                                exception_policy=tolerate_resets)
     await workload.create_table(cql)
 
     errors = await run_workload(
@@ -93,10 +98,11 @@ from cassandra.query import PreparedStatement
 
 from test.cluster.tools.porcupine import run_porcupine_checker
 from test.cluster.strong_consistency.outcomes import (
+    RESET,
     ExceptionPolicy,
     FailureContext,
     Outcome,
-    tolerate_resets,
+    strict,
 )
 
 logger = logging.getLogger(__name__)
@@ -234,6 +240,14 @@ class HistoryRecorder:
 
         return first_op_id, self._next_id - 1
 
+    def ok_reads(self, key: int, value: int) -> list[tuple[int, int]]:
+        """``(op_id, t_call_ns)`` of every ``ok`` read of ``key`` that returned
+        ``value``, in the order they returned."""
+        calls = {e["id"]: e for e in self._events if e["kind"] == "call"}
+        return [(e["id"], calls[e["id"]]["time_ns"]) for e in self._events
+                if e["kind"] == "return" and e["op"] == "read" and e["key"] == key
+                and e["value"] == value and e["status"] == Outcome.OK]
+
     def to_jsonl(self) -> str:
         """Serialize all recorded events to a JSON-lines string."""
         return "".join(
@@ -330,11 +344,6 @@ class ResetWindow:
         return f"#{self.first_op_id}-#{self.last_op_id}"
 
 
-#: Name of the window :meth:`RegisterWorkload.reset_window` opens.  A test's
-#: own windows may take any other name.
-RESET = "reset"
-
-
 @dataclass
 class DisruptionWindow:
     """One stretch of ``time.monotonic_ns()`` during which the cluster was broken.
@@ -359,6 +368,21 @@ class DisruptionWindow:
         if self.end_ns is None:
             return t_return_ns >= self.start_ns
         return intervals_overlap(t_call_ns, t_return_ns, self.start_ns, self.end_ns)
+
+
+@dataclass(frozen=True)
+class IndeterminateOp:
+    """An operation the policy called ``unknown``, with the error that made it so.
+
+    The history keeps such an operation as a call without a return, which is
+    all the checker needs.  A check that knows more about some error than
+    "it may or may not have happened" needs the error too, and the value.
+    """
+
+    ctx: FailureContext
+    op_id: int
+    value: int
+    exc: BaseException
 
 
 #: The table every :class:`RegisterWorkload` runs against; ``c`` is the register.
@@ -388,8 +412,9 @@ class RegisterWorkload:
     # Pause between two consecutive DML operations of a single client.
     dml_pause_s: tuple[float, float] = (0.005, 0.02)
     # Decides how a failed operation is recorded; see the outcomes module.
-    # The default tolerates only the harness's own disruption primitive.
-    exception_policy: ExceptionPolicy = tolerate_resets
+    # The default excuses nothing: a test that disrupts the cluster names the
+    # failures its disruption may cause.
+    exception_policy: ExceptionPolicy = strict
 
     # Master seed for every RNG in the run: each task derives its own stream
     # from it via rng_for(), so adding or removing a task leaves the others
@@ -406,13 +431,10 @@ class RegisterWorkload:
     write_stmt: Optional[PreparedStatement] = field(default=None, repr=False)
     read_stmt: Optional[PreparedStatement] = field(default=None, repr=False)
 
-    # Completed resets.  Not a per-operation counter: it counts the disruptor's
-    # windows, one per DROP+CREATE sequence, and nothing in the history says
-    # where one window ends and the next begins.
-    reset_count: int = 0
-
     # stats() of the whole run, counted once when run_workload() finishes.
     totals: Optional[Stats] = field(default=None, init=False)
+    # Every operation recorded as indeterminate, in the order it failed.
+    indeterminate: list[IndeterminateOp] = field(default_factory=list, init=False)
 
     _next_value: int = field(default=1, init=False)
     # Every window opened so far by name, resets included, open ones too.
@@ -458,6 +480,11 @@ class RegisterWorkload:
     def overlaps_reset(self, t_call_ns: int, t_return_ns: int) -> bool:
         """True if [t_call_ns, t_return_ns] intersects any reset window."""
         return self.overlaps_window(RESET, t_call_ns, t_return_ns)
+
+    def overlapped_windows(self, t_call_ns: int, t_return_ns: int) -> list[str]:
+        """Names of the windows [t_call_ns, t_return_ns] intersects, each once."""
+        return [name for name, windows in self._windows.items()
+                if any(w.overlaps(t_call_ns, t_return_ns) for w in windows)]
 
     @contextlib.asynccontextmanager
     async def disruption_window(self, name: str) -> AsyncIterator[DisruptionWindow]:
@@ -532,8 +559,6 @@ class RegisterWorkload:
         window.first_op_id, window.last_op_id = self.history.record_reset(
             self.reset_client_id, range(self.num_keys), *span.span_ns)
 
-        self.reset_count += 1
-
     def _classify(self, exc: BaseException, ctx: FailureContext) -> Outcome:
         """Ask the policy how to record a failed operation.
 
@@ -546,8 +571,9 @@ class RegisterWorkload:
             raise AssertionError(
                 f"{ctx.op} by client {ctx.client_id} for pk={ctx.key}: "
                 f"unexpected {type(exc).__name__}, not accepted by the "
-                f"exception policy (overlaps_reset="
-                f"{self.overlaps_reset(ctx.t_call_ns, ctx.t_return_ns)}): {exc!r}"
+                f"exception policy (overlapped windows: "
+                f"{self.overlapped_windows(ctx.t_call_ns, ctx.t_return_ns) or 'none'}"
+                f"): {exc!r}"
             ) from exc
         return outcome
 
@@ -598,7 +624,9 @@ class RegisterWorkload:
             t_call_ns=t_call_ns, t_return_ns=time.monotonic_ns(),
         )
         outcome = self._classify(exc, ctx)  # raises if the policy says no
-        if outcome is not Outcome.UNKNOWN:
+        if outcome is Outcome.UNKNOWN:
+            self.indeterminate.append(IndeterminateOp(ctx, op_id, value, exc))
+        else:
             self.history.record_return(
                 op_id, client_id, op, key, value, outcome, ctx.t_return_ns)
 
@@ -614,8 +642,9 @@ class RegisterWorkload:
         return self.totals
 
     def stats_line(self) -> str:
+        windows = " ".join(f"{name}={len(ws)}" for name, ws in self._windows.items())
         return (
-            f"{self._totals()} | resets={self.reset_count} | "
+            f"{self._totals()} | windows: {windows or 'none'} | "
             f"ops={self.history.op_count} events={self.history.event_count}"
         )
 

@@ -18,7 +18,7 @@ These tests need neither a cluster nor the checker.
 from __future__ import annotations
 
 import pytest
-from cassandra import WriteFailure
+from cassandra import WriteFailure, WriteTimeout
 from cassandra.connection import ConnectionShutdown
 from cassandra.protocol import InvalidRequest, InvalidRequestException, ServerError
 
@@ -26,10 +26,13 @@ from test.cluster.strong_consistency import register_workload as workload_module
 from test.cluster.strong_consistency.outcomes import (
     FailureContext,
     Outcome,
+    check_dropped_writes_stay_dropped,
+    first_match,
     is_table_absence_error,
     only_during,
     tolerate_reboot,
     tolerate_resets,
+    tolerate_unavailability,
 )
 from test.cluster.strong_consistency.register_workload import RESET, DisruptionWindow, RegisterWorkload
 
@@ -139,7 +142,20 @@ async def test_a_reset_is_a_window_too(clock):
 
     assert [w.span_ns for w in workload.windows(RESET)] == [(10, 20)]
     assert workload.overlaps_reset(15, 16) and not workload.overlaps_reset(21, 22)
-    assert workload.reset_count == 1
+
+
+async def test_the_default_policy_excuses_nothing_even_in_a_reset(clock):
+    """A reset does not excuse its own errors by itself: a test that runs one
+    says so with tolerate_resets, as for any other disruption."""
+    workload = _workload()
+    clock.now = 10
+    async with workload.reset_window():
+        clock.now = 20
+    op_id, _ = workload.history.record_call(0, "write", 0, 1, time_ns=12)
+
+    with pytest.raises(AssertionError, match=r"overlapped windows: \['reset'\]"):
+        workload.record_failure(_invalid_request("unconfigured table t"), op_id=op_id,
+                                client_id=0, op="write", key=0, value=1, t_call_ns=12)
 
 
 def _invalid_request(message: str) -> InvalidRequest:
@@ -191,3 +207,90 @@ async def test_a_write_cut_off_by_a_drop_is_unknown_only_in_a_reset(clock):
     assert tolerate_resets(exc, _ctx(workload, 12, 18)) is Outcome.UNKNOWN
     assert tolerate_resets(exc, _ctx(workload, 30, 40)) is None
     assert tolerate_resets(WriteFailure("Write to ks.t failed."), _ctx(workload, 12, 18)) is None
+
+
+CUT_OFF = WriteFailure("Write to ks.t may or may not have been applied: "
+                       "the table was dropped after the write was submitted to Raft.")
+
+
+class Run:
+    """A history built by hand: resets, writes that failed, reads that returned.
+
+    Everything is given its own times, so a scenario reads as a timeline.
+    """
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.workload = RegisterWorkload(ks="unused", exception_policy=first_match(
+            tolerate_resets, tolerate_unavailability))
+
+    async def reset(self, start: int, end: int) -> None:
+        self.clock.now = start
+        async with self.workload.reset_window():
+            self.clock.now = end
+
+    def failed_write(self, exc: BaseException, t_call: int, t_return: int, value: int, key: int = 0) -> None:
+        op_id, _ = self.workload.history.record_call(0, "write", key, value, time_ns=t_call)
+        self.clock.now = t_return
+        self.workload.record_failure(exc, op_id=op_id, client_id=0, op="write",
+                                     key=key, value=value, t_call_ns=t_call)
+
+    def read(self, t_call: int, t_return: int, value: int, key: int = 0) -> None:
+        op_id, _ = self.workload.history.record_call(1, "read", key, time_ns=t_call)
+        self.workload.history.record_return(op_id, 1, "read", key, value, Outcome.OK, t_return)
+
+
+async def test_a_write_cut_off_by_a_drop_must_not_come_back(clock):
+    """The property the checker loses once such a write is unknown: its value
+    read from the table created after the drop."""
+    run = Run(clock)
+    await run.reset(10, 20)
+    run.failed_write(CUT_OFF, t_call=5, t_return=15, value=7)
+    run.read(25, 26, value=7)
+
+    with pytest.raises(AssertionError, match=r"write #\d+ of 7 to pk=0 was cut off by a DROP .* yet read #\d+ returned it"):
+        check_dropped_writes_stay_dropped(run.workload)
+
+
+async def test_a_cut_off_write_may_be_read_until_the_reset_ends(clock):
+    """It may have been applied before the drop, and a read called before the
+    reset ended may have run before the drop too."""
+    run = Run(clock)
+    await run.reset(10, 20)
+    run.failed_write(CUT_OFF, t_call=5, t_return=15, value=7)
+    run.read(12, 13, value=7)
+    run.read(18, 30, value=7)      # called inside, returned after
+    run.read(25, 26, value=8)      # another value
+    run.read(25, 26, value=7, key=1)  # another key
+
+    assert check_dropped_writes_stay_dropped(run.workload) == 1
+
+
+async def test_a_write_called_inside_a_reset_belongs_to_the_next_one(clock):
+    """It may have reached the table the reset created, and then it is the
+    next reset that cuts it off: until that one ends it may be read."""
+    run = Run(clock)
+    await run.reset(10, 20)
+    await run.reset(40, 50)
+    run.failed_write(CUT_OFF, t_call=15, t_return=45, value=7)
+    run.read(30, 31, value=7)
+    assert check_dropped_writes_stay_dropped(run.workload) == 1
+
+    run.read(55, 56, value=7)
+    with pytest.raises(AssertionError, match="cut off by a DROP"):
+        check_dropped_writes_stay_dropped(run.workload)
+
+
+async def test_only_writes_cut_off_by_a_drop_are_checked(clock):
+    """Another unknown write may legitimately be read at any time after it was
+    called; and a write cut off by the last reset has no later one to judge
+    it by."""
+    run = Run(clock)
+    await run.reset(10, 20)
+    run.failed_write(WriteTimeout("timed out", write_type=0), t_call=5, t_return=15, value=7)
+    run.failed_write(CUT_OFF, t_call=12, t_return=18, value=8)
+    run.read(25, 26, value=7)
+    run.read(25, 26, value=8)
+
+    assert len(run.workload.indeterminate) == 2
+    assert check_dropped_writes_stay_dropped(run.workload) == 0
