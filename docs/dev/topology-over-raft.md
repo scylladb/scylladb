@@ -1082,7 +1082,9 @@ There are also a few static columns for cluster-global properties:
 - `fence_version` - the current fence version
 - `enabled_features` - the list of cluster features enabled by the cluster
 - `session` - if set contains the ID of the current session
-- `tablet_balancing_enabled` - if false, the tablet balancing has been disabled
+- `tablet_balancing_enabled` - if false, the tablet balancing has been disabled. The pending resize
+  decisions are revoked in the same group0 command which disables balancing, because the load
+  balancer makes no resize decisions while balancing is disabled.
 - `tablet_resize_enabled` - if false, tablet splits and merges have been disabled: the load balancer
   makes no resize decisions. The pending ones are revoked in the same group0 command which disables
   resize.
