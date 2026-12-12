@@ -20,8 +20,12 @@
 
 import pytest
 import math
-from .util import new_test_table, unique_key_int
+import re
+from datetime import datetime
+from decimal import Decimal
+from .util import new_test_table, unique_key_int, is_scylla
 from cassandra.protocol import InvalidRequest
+from cassandra.util import Date
 from ctypes import c_float
 
 @pytest.fixture(scope="module")
@@ -304,5 +308,198 @@ def test_cast_nan_and_infinity_to_decimal(cql, table3, column, cassandra_bug):
         cql.execute(f'INSERT INTO {table3} (p, {column}) VALUES ({p}, {value})')
         with pytest.raises(InvalidRequest, match='cannot be cast to decimal'):
             cql.execute(f'SELECT CAST({column} AS decimal) FROM {table3} WHERE p={p}')
+
+# The driver names UTF8Type "varchar", its alias; call it "text" like CQL does.
+def column_types(rs):
+    return ['text' if t.cql_parameterized_type() == 'varchar' else t.cql_parameterized_type() for t in rs.column_types]
+
+# avg() of a cast column must be computed in, and return, the cast's type.
+@pytest.mark.parametrize('col_type,cast_type', [('int', 'double'), ('bigint', 'double'), ('float', 'float'), ('double', 'double')])
+def test_cast_in_avg(cql, test_keyspace, col_type, cast_type):
+    with new_test_table(cql, test_keyspace, f'sensor_id text, time timestamp, co_ppm {col_type}, PRIMARY KEY (sensor_id, time)') as table:
+        values = [('07:01:00', 17), ('07:01:01', 18), ('07:01:02', 19), ('07:01:03', 20), ('07:01:04', 30), ('07:01:05', 31), ('07:01:10', 20)]
+        inserts = ''.join(f"INSERT INTO {table}(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 {t}', {v});\n" for t, v in values)
+        cql.execute(f'BEGIN UNLOGGED BATCH\n{inserts}APPLY BATCH')
+        rs = cql.execute(f'SELECT avg(CAST(co_ppm AS {cast_type})) FROM {table}')
+        assert column_types(rs) == [cast_type]
+        expected = 155 / 7
+        if cast_type == 'float':
+            # float32 division of 155 by 7, as Scylla does it
+            expected = c_float(expected).value
+        assert list(rs) == [(expected,)]
+
+# avg() over integers cast to decimal gives scale 1 (1.5). Cassandra rounds
+# to the operands' scale 0 (1.5 -> 2), so this is scylla_only.
+def test_cast_integers_to_decimal_in_avg(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, h varint') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, h) VALUES (1, 2, 3, 4, 8)')
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, h) VALUES (2, 3, 4, 5, 9)')
+        rs = cql.execute(f'SELECT CAST(avg(CAST(a AS decimal)) AS text), CAST(avg(CAST(b AS decimal)) AS text), '
+                         f'CAST(avg(CAST(c AS decimal)) AS text), CAST(avg(CAST(d AS decimal)) AS text), '
+                         f'CAST(avg(CAST(h AS decimal)) AS text) FROM {table}')
+        assert column_types(rs) == ['text'] * 5
+        assert list(rs) == [('1.5', '2.5', '3.5', '4.5', '8.5')]
+
+# Casting a decimal to bigint drops the fraction and wraps around like varint.
+def test_cast_decimal_to_bigint(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, value decimal') as table:
+        cases = {
+            'k1': ('9223372036854775807', 2**63 - 1),
+            'k2': ('9223372036854775808', -2**63),
+            'k3': ('18446744073709551615', -1),
+            'k4': ('18446744073709551616', 0),
+            'k5': ('18446744073709551617', 1),
+            'k6': ('18446744073709551617.1', 1),
+            'k7': ('18446744073709551617.9', 1),
+            'k8': ('-1', -1),
+            'k9': ('-9223372036854775808', -2**63),
+            'k10': ('-9223372036854775809', 2**63 - 1),
+        }
+        for k, (v, _) in cases.items():
+            cql.execute(f"INSERT INTO {table} (key, value) VALUES ('{k}', {v})")
+        rs = cql.execute(f'SELECT key, CAST(value AS bigint) FROM {table}')
+        assert column_types(rs) == ['text', 'bigint']
+        assert sorted(rs) == sorted((k, r) for k, (_, r) in cases.items())
+
+# Casting a decimal to float must honor its exponent (1e1, 100e-1).
+def test_cast_decimal_to_float(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, value decimal') as table:
+        cases = {'k1': ('10', 10.0), 'k2': ('1e1', 10.0), 'k3': ('100e-1', 10.0), 'k4': ('-1e1', -10.0)}
+        for k, (v, _) in cases.items():
+            cql.execute(f"INSERT INTO {table} (key, value) VALUES ('{k}', {v})")
+        rs = cql.execute(f'SELECT key, CAST(value AS float) FROM {table}')
+        assert column_types(rs) == ['text', 'float']
+        assert sorted(rs) == sorted((k, r) for k, (_, r) in cases.items())
+
+# Casting a varint to a narrower integer keeps its low bits (wraps around).
+@pytest.mark.parametrize('cast_type,bits', [('bigint', 64), ('int', 32)])
+def test_cast_varint_to_integer(cql, test_keyspace, cast_type, bits):
+    m = 2**(bits - 1)
+    cases = {
+        'k1': (m - 1, m - 1),
+        'k2': (m, -m),
+        'k3': (2 * m - 1, -1),
+        'k4': (2 * m, 0),
+        'k5': (2 * m + 1, 1),
+        'k6': (-1, -1),
+        'k7': (-m, -m),
+        'k8': (-m - 1, m - 1),
+    }
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, value varint') as table:
+        for k, (v, _) in cases.items():
+            cql.execute(f"INSERT INTO {table} (key, value) VALUES ('{k}', {v})")
+        rs = cql.execute(f'SELECT key, CAST(value AS {cast_type}) FROM {table}')
+        assert column_types(rs) == ['text', cast_type]
+        assert sorted(rs) == sorted((k, r) for k, (_, r) in cases.items())
+
+@pytest.fixture(scope="module")
+def numeric_table(cql, test_keyspace):
+    # i is left null, to check that a null stays null after a cast.
+    with new_test_table(cql, test_keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, e float, f double, g decimal, h varint, i int') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, e, f, g, h) VALUES (1, 2, 3, 4, 5.2, 6.3, 7.3, 8)')
+        yield table
+
+def select_casts(cql, table, cols, cast_type):
+    return cql.execute('SELECT ' + ', '.join(f'CAST({c} AS {cast_type})' for c in cols) + f' FROM {table}')
+
+# Casting any numeric type to an integer type truncates toward zero.
+@pytest.mark.parametrize('cast_type', ['tinyint', 'smallint', 'int', 'bigint'])
+def test_cast_numeric_to_integer(cql, numeric_table, cast_type):
+    rs = select_casts(cql, numeric_table, 'abcdefghi', cast_type)
+    assert column_types(rs) == [cast_type] * 9
+    assert list(rs) == [(1, 2, 3, 4, 5, 6, 7, 8, None)]
+
+# rel=1e-6 absorbs float32 rounding of the non-integer values.
+@pytest.mark.parametrize('cast_type', ['float', 'double', 'decimal'])
+def test_cast_numeric_to_floating(cql, numeric_table, cast_type):
+    rs = select_casts(cql, numeric_table, 'abcdefghi', cast_type)
+    assert column_types(rs) == [cast_type] * 9
+    row = rs.one()
+    assert row[8] is None
+    for val, expected in zip(row[:8], [1, 2, 3, 4, 5.2, 6.3, 7.3, 8]):
+        assert float(val) == pytest.approx(expected, rel=1e-6)
+
+# Numbers cast to strings print as CQL literals; a null stays null.
+@pytest.mark.parametrize('cast_type', ['ascii', 'text'])
+def test_cast_numeric_to_string(cql, numeric_table, cast_type):
+    rs = select_casts(cql, numeric_table, 'abcdefghi', cast_type)
+    assert column_types(rs) == [cast_type] * 9
+    assert list(rs) == [('1', '2', '3', '4', '5.2', '6.3', '7.3', '8', None)]
+
+# Casting an integer to decimal gives scale 1 (e.g., 1.0), not scale 0.
+# Cassandra gives scale 0, so this is scylla_only.
+def test_cast_integers_to_decimal(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, h varint') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, h) VALUES (1, 2, 3, 4, 8)')
+        rs = select_casts(cql, table, 'abcdh', 'decimal')
+        assert column_types(rs) == ['decimal'] * 5
+        assert [d.as_tuple() for d in rs.one()] == [Decimal(f'{x}.0').as_tuple() for x in [1, 2, 3, 4, 8]]
+
+# Casts of a reversed (DESC) clustering column must use the underlying type.
+# Cassandra 5.0 finds no cast_as_* overload for the reversed type.
+def test_cast_reversed_clustering_column(cql, test_keyspace, cassandra_bug):
+    with new_test_table(cql, test_keyspace, 'a int, b smallint, c double, PRIMARY KEY (a, b)', 'WITH CLUSTERING ORDER BY (b DESC)') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c) VALUES (1, 2, 6.3)')
+        for cast_type, expected in [('tinyint', (1, 2, 6)), ('smallint', (1, 2, 6)), ('double', (1.0, 2.0, 6.3)),
+                                    ('text', ('1', '2', '6.3')), ('ascii', ('1', '2', '6.3'))]:
+            rs = select_casts(cql, table, 'abc', cast_type)
+            assert column_types(rs) == [cast_type] * 3
+            assert list(rs) == [expected]
+
+# String types can't be cast to numbers; Scylla's error names both types,
+# Cassandra 5 finds no matching cast_as_int overload.
+@pytest.mark.parametrize('col_type,type_name', [('text', 'UTF8Type'), ('ascii', 'AsciiType')])
+def test_cast_string_to_int_unsupported(cql, test_keyspace, col_type, type_name):
+    with new_test_table(cql, test_keyspace, f'sensor_id text, time timestamp, co_ppm {col_type}, PRIMARY KEY (sensor_id, time)') as table:
+        match = re.escape(f'{type_name} cannot be cast to org.apache.cassandra.db.marshal.Int32Type') if is_scylla(cql) else 'none of its type signatures match'
+        with pytest.raises(InvalidRequest, match=match):
+            cql.execute(f'SELECT CAST(co_ppm AS int) FROM {table}')
+
+@pytest.fixture(scope="module")
+def time_table(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'a timeuuid PRIMARY KEY, b timestamp, c date, d time') as table:
+        cql.execute(f"INSERT INTO {table} (a, b, c, d) VALUES (d2177dd0-eaa2-11de-a572-001b779c76e3, '2015-05-21 11:03:02+00', '2015-05-21', '11:03:02')")
+        yield table
+
+# timeuuid, timestamp and date convert through the time point they share.
+def test_cast_between_time_types(cql, time_table):
+    rs = cql.execute(f'SELECT CAST(a AS timestamp), CAST(a AS date), CAST(b AS date), CAST(c AS timestamp) FROM {time_table}')
+    assert column_types(rs) == ['timestamp', 'date', 'date', 'timestamp']
+    assert list(rs) == [(datetime(2009, 12, 17, 0, 26, 29, 805000), Date('2009-12-17'), Date('2015-05-21'), datetime(2015, 5, 21))]
+
+# Time types cast to strings use the ISO-8601 forms Cassandra prints.
+@pytest.mark.parametrize('cast_type', ['text', 'ascii'])
+def test_cast_time_types_to_string(cql, time_table, cast_type):
+    rs = cql.execute(f'SELECT CAST(CAST(a AS timestamp) AS {cast_type}), CAST(CAST(a AS date) AS {cast_type}), '
+                     f'CAST(CAST(b AS date) AS {cast_type}), CAST(CAST(c AS timestamp) AS {cast_type}) FROM {time_table}')
+    assert column_types(rs) == [cast_type] * 4
+    assert list(rs) == [('2009-12-17T00:26:29.805Z', '2009-12-17', '2015-05-21', '2015-05-21T00:00:00.000Z')]
+    rs = cql.execute(f'SELECT CAST(a AS {cast_type}), CAST(b AS {cast_type}), CAST(c AS {cast_type}), CAST(d AS {cast_type}) FROM {time_table}')
+    assert column_types(rs) == [cast_type] * 4
+    assert list(rs) == [('d2177dd0-eaa2-11de-a572-001b779c76e3', '2015-05-21T11:03:02.000Z', '2015-05-21', '11:03:02.000000000')]
+
+# Non-numeric types cast to strings give their CQL literal form.
+@pytest.mark.parametrize('cast_type', ['text', 'ascii'])
+def test_cast_ascii_inet_boolean_to_string(cql, test_keyspace, cast_type):
+    with new_test_table(cql, test_keyspace, 'a ascii PRIMARY KEY, b inet, c boolean') as table:
+        cql.execute(f"INSERT INTO {table} (a, b, c) VALUES ('test', '127.0.0.1', true)")
+        rs = cql.execute(f'SELECT CAST(a AS {cast_type}), CAST(b AS {cast_type}), CAST(c AS {cast_type}) FROM {table}')
+        assert column_types(rs) == [cast_type] * 3
+        assert list(rs) == [('test', '127.0.0.1', 'true')]
+
+# A cast to the column's own type is dropped (see test_ignore_cast_to_the_same_type);
+# check that every type is still accepted.
+def test_identity_casts(cql, table3):
+    p = unique_key_int()
+    values = {'a': ("'val'", 'ascii'), 'bi': ('0', 'bigint'), 'b': ('0x0000000000000003', 'blob'), 'bool': ('true', 'boolean'),
+              'db': ('0.0', 'double'), 'f': ('0.0', 'float'), 'i': ('0', 'int'), 'si': ('0', 'smallint'), 't': ("'val'", 'text'),
+              'ts': ("'2011-02-03 04:05+0000'", 'timestamp'), 'ti': ('0', 'tinyint'), 'u': ('123e4567-e89b-12d3-a456-426655440000', 'uuid'),
+              'tu': ('123e4567-e89b-12d3-a456-426655440000', 'timeuuid'), 'd': ("'2011-02-03'", 'date'), 'tim': ("'08:12:54.123456789'", 'time'),
+              'addr': ("'192.168.1.1'", 'inet'), 'vi': ('0', 'varint'), 'dec': ('0.0', 'decimal'), 'dur': ('5h23m10s', 'duration')}
+    for col, (value, col_type) in values.items():
+        cql.execute(f'INSERT INTO {table3} (p, {col}) VALUES ({p}, {value})')
+        rs = cql.execute(f'SELECT CAST({col} AS {col_type}) FROM {table3} WHERE p = {p}')
+        assert column_types(rs) == [col_type], col
+        assert list(rs) == list(cql.execute(f'SELECT {col} FROM {table3} WHERE p = {p}')), col
 
 # TODO: test casts from more types.

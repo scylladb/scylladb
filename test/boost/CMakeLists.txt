@@ -375,7 +375,6 @@ add_scylla_test(combined_tests
     table_helper_test.cc
     table_streaming_reader_test.cc
     cache_algorithm_test.cc
-    castas_fcts_test.cc
     cdc_test.cc
     cluster_config_manager_test.cc
     column_mapping_test.cc
