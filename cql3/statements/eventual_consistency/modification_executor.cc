@@ -274,21 +274,28 @@ modification_executor::commit(const modification_statement& stmt, query_processo
         result->add_warning(std::move(warning));
     }
 
-    auto&& table = stmt.s->table();
+    // Internal statements, e.g. those of an LWT, never carry a block, so they
+    // don't stop here.
+    if (options.get_tablet_version_block()) {
+        co_await utils::get_local_injector().inject("modification_statement_before_routing_info", utils::wait_for_message(std::chrono::minutes(5)));
+    }
 
-    if (keys_size_one && stmt.may_use_token_aware_routing()) {
+    // The table may have been dropped during the write.
+    const replica::table* table = stmt.s->maybe_table();
+
+    if (table && keys_size_one && stmt.may_use_token_aware_routing()) {
         if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
             // We only return routing information for EXECUTE requests.
             // They will carry a tablet version block; QUERY requests
             // will not.
             if (options.get_tablet_version_block().has_value()) {
-                auto tablet_info_v2 = table.tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
+                auto tablet_info_v2 = table->tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
                 if (tablet_info_v2) {
                     result->add_tablet_info_v2(std::move(*tablet_info_v2));
                 }
             }
         } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            auto tablet_info = table.tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
+            auto tablet_info = table->tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
             if (tablet_info.has_value()) {
                 result->add_tablet_info(std::move(*tablet_info));
             }
