@@ -24,7 +24,9 @@
 namespace replica::logstor {
 
 void log_record_writer::write_frame(seastar::simple_memory_output_stream& out) const {
-    ondisk::write_record_frame(out, _record.header, _record.value);
+    // The frame of the writer does not change, so a later write of the frame writes the CRC of the
+    // first write and does not calculate the CRC again.
+    _crc = ondisk::write_record_frame(out, _record.header, _record.value, _crc);
 }
 
 void log_record_bytes_writer::write_frame(seastar::simple_memory_output_stream& out) const {

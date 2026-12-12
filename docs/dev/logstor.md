@@ -348,7 +348,8 @@ chunk whose header is durable but whose body was only partly written.
 
 A record frame holds one record and has these parts, in this order:
 
-- the **frame header**, which gives the sizes of the parts that follow and the flags of the record.
+- the **frame header**, which gives the sizes of the parts that follow, the flags of the record and
+  a CRC of the frame.
 - the **record header**, which holds the token, the timestamp, the schema version and the partition
   key. It does not hold the table, because a schema version belongs to one table (see
   [Schema Table](#schema-table)).

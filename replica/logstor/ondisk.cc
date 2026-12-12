@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <utility>
 #include <fmt/format.h>
+#include <libdeflate.h>
 #include <seastar/core/byteorder.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/util/log.hh>
@@ -170,6 +171,38 @@ void throw_invalid_record_frame(std::span<const char> frame) {
 
 void throw_unknown_record_flags(uint16_t unknown) {
     throw std::runtime_error(fmt::format("Record frame has unknown flags {:#x}", unknown));
+}
+
+namespace {
+
+static_assert(offsetof(record_frame_header, crc) == 0,
+        "crc must be the first field of record_frame_header, because calculate_record_crc() covers the bytes after it");
+constexpr size_t record_crc_size = sizeof(record_frame_header::crc);
+
+uint32_t stored_record_crc(std::span<const char> frame) noexcept {
+    return seastar::read_le<uint32_t>(frame.data());
+}
+
+} // anonymous namespace
+
+uint32_t calculate_record_crc(std::span<const char> frame) noexcept {
+    return libdeflate_crc32(0, frame.data() + record_crc_size, frame.size() - record_crc_size);
+}
+
+uint32_t write_record_crc(std::span<char> frame) noexcept {
+    const auto crc = calculate_record_crc(frame);
+    seastar::write_le<uint32_t>(frame.data(), crc);
+    return crc;
+}
+
+void check_record_crc(std::span<const char> frame) {
+    if (frame.size() < record_crc_size) [[unlikely]] {
+        throw_invalid_record_frame(frame);
+    }
+    const auto expected = calculate_record_crc(frame);
+    if (const auto crc = stored_record_crc(frame); crc != expected) [[unlikely]] {
+        throw std::runtime_error(fmt::format("Record frame of {} bytes is corrupt: CRC {:#x}, expected {:#x}", frame.size(), crc, expected));
+    }
 }
 
 } // namespace replica::logstor::ondisk

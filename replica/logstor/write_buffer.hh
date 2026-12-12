@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 #include <seastar/core/abort_source.hh>
@@ -56,6 +57,8 @@ struct write_target {
 class log_record_writer {
     log_record _record;
     const schema_mapping* _mapping;
+    // Holds the CRC of the frame after the first write_frame().
+    mutable std::optional<uint32_t> _crc;
 
 public:
     log_record_writer(log_record record, const schema_mapping& mapping)
@@ -72,7 +75,7 @@ public:
     // The record without its frame header: the record header and the value.
     size_t record_size() const { return header_size() + value_size(); }
 
-    // Write the record's frame - frame header, record header, value - to an output stream.
+    // Writes the frame of the record to `out`: the frame header, the record header and the value.
     void write_frame(seastar::simple_memory_output_stream& out) const;
 };
 

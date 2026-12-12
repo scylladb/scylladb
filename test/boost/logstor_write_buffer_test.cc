@@ -478,6 +478,21 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_bytes_writer_writes_the_same
     BOOST_REQUIRE(rewritten.frame_bytes(rewritten_frame) == original_bytes);
 }
 
+// Checks that a second write of a log_record_writer, as the separator does it, writes the same frame
+// as the first write, with a valid CRC.
+SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_second_write_of_a_writer_writes_the_same_frame) {
+    auto schema = make_kv_schema();
+    const auto writer = make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(5)));
+    chunk_builder mixed(32 * 1024, segment_kind::mixed);
+    const auto first_bytes = mixed.frame_bytes(mixed.append(writer));
+    chunk_builder full(32 * 1024, segment_kind::full);
+    const auto second_bytes = full.frame_bytes(full.append(writer));
+    BOOST_REQUIRE(second_bytes == first_bytes);
+
+    seastar::simple_memory_input_stream in(reinterpret_cast<const char*>(second_bytes.data()), second_bytes.size());
+    BOOST_REQUIRE(ondisk::read_record_frame(in).value == writer.record().value);
+}
+
 // Checks that a buffer holding records that were never flushed can still be closed and reused
 // after aborting its writes. A pending write is resolved only by the flush and holds the buffer's
 // write gate until then, so close() alone never completes. The compaction buffer pool relies on
