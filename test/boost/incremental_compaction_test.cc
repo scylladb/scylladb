@@ -681,6 +681,59 @@ SEASTAR_TEST_CASE(gc_sstable_incremental_release_test) {
     });
 }
 
+// The garbage collected (GC) sstables of a compaction of repaired sstables have
+// to be repaired too. With repaired_at=0 they are classified as unrepaired, so
+// they belong to the unrepaired view while the compaction that holds them runs
+// on the repaired view. Stopping the compactions of the unrepaired view, as an
+// incremental repair does, then doesn't stop their owner, and the repair's
+// component rewrite replaced them under it, aborting the node on the owner's
+// next replacement (SCYLLADB-5896).
+SEASTAR_TEST_CASE(gc_sstables_inherit_repaired_at_test) {
+    return test_env::do_with_async([](test_env& env) {
+        auto schema = schema_builder(this_smp_shard_count(), "ks", "gc_sstables_inherit_repaired_at_test")
+                              .with_column("pk", utf8_type, column_kind::partition_key)
+                              .with_column("data", utf8_type)
+                              .with_tombstone_gc_options(tombstone_gc_options{tombstone_gc_mode::immediate})
+                              .build();
+
+        constexpr int num_sstables = 8;
+        constexpr int keys_per_sstable = 100;
+        constexpr int64_t repaired_at = 2;
+
+        auto dks = tests::generate_partition_keys(num_sstables * keys_per_sstable, schema, local_shard_only::yes);
+
+        table_for_tests cf = env.make_table_for_tests(schema);
+        auto close_cf = deferred_stop(cf);
+
+        const auto run_id = sstables::run_id::create_random_id();
+        std::vector<shared_sstable> input_sstables;
+        for (int i = 0; i < num_sstables; i++) {
+            auto sst = add_input_sstable(env, cf, schema, dks, i * keys_per_sstable, keys_per_sstable, run_id);
+            sst->update_repaired_at(repaired_at);
+            BOOST_REQUIRE(repair::is_repaired(repaired_at, sst));
+            input_sstables.push_back(std::move(sst));
+        }
+
+        std::vector<shared_sstable> gc_sstables;
+        auto replacer = [&](compaction::compaction_completion_desc desc) {
+            gc_sstables.insert(gc_sstables.end(), desc.new_gc_sstables.begin(), desc.new_gc_sstables.end());
+            auto new_sstables = desc.all_new_sstables();
+            column_family_test(cf).rebuild_sstable_list(cf.as_compaction_group_view(), new_sstables, desc.old_sstables).get();
+            env.test_compaction_manager().propagate_replacement(cf.as_compaction_group_view(), desc.old_sstables, std::move(new_sstables));
+        };
+
+        auto desc = compaction::compaction_descriptor(std::move(input_sstables), 1, 512);
+        desc.enable_garbage_collection(cf->get_sstable_set());
+        compact_sstables(env, std::move(desc), cf, env.make_sst_factory(schema), replacer).get();
+
+        BOOST_REQUIRE(!gc_sstables.empty());
+        for (const auto& sst : gc_sstables) {
+            BOOST_CHECK_MESSAGE(sst->get_stats_metadata().repaired_at == repaired_at,
+                    fmt::format("GC sstable {} has repaired_at={}, expected {}", sst->get_filename(), sst->get_stats_metadata().repaired_at, repaired_at));
+        }
+    });
+}
+
 // Test that GC sstables are NOT prematurely released when input sstables have
 // overlapping key ranges. A GC sstable's tombstones may shadow data in
 // not-yet-exhausted overlapping input sstables, so releasing the GC sstable
