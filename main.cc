@@ -2697,7 +2697,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             ss.local().set_forwarded_cql_requests_drain([&cql_forwarding_service] {
                 return cql_forwarding_service.invoke_on_all(&cql_transport::cql_forwarding_service::drain);
             });
+            ss.local().set_forwarded_cql_requests_wait([&cql_forwarding_service] (lowres_clock::time_point deadline) {
+                return cql_forwarding_service.invoke_on_all([deadline] (cql_transport::cql_forwarding_service& s) {
+                    return s.wait_for_requests(deadline);
+                });
+            });
             auto stop_cql_forwarding_service = defer_verbose_shutdown("CQL forwarding service", [&ss, &cql_forwarding_service] {
+                ss.local().set_forwarded_cql_requests_wait({});
                 ss.local().set_forwarded_cql_requests_drain({});
                 cql_forwarding_service.stop().get();
             });

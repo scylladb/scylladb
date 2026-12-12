@@ -4258,9 +4258,14 @@ async def test_drain_waits_for_forwarded_requests(manager: ScyllaClusterManager)
     to it. A forwarded write which outlived the drain would reach Raft after the commitlog
     is shut down, and abort the node. With a single replica the leader cannot hand its
     leadership over, so it stays the leader through the drain.
+
+    The stop first waits for the forwarded requests before it shuts down gossip
+    (SCYLLADB-5594); a short shutdown timeout makes it give up on the held write, so that the
+    write is still running when the drain of forwarded requests starts.
     """
     injection = "wait_before_handling_forwarded_request"
-    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    servers = await manager.servers_add(2, config={"request_timeout_on_shutdown_in_seconds": 1},
+                                        cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
 
@@ -4298,6 +4303,336 @@ async def test_drain_waits_for_forwarded_requests(manager: ScyllaClusterManager)
 
             await manager.server_stop_gracefully(leader_server.server_id)
             await manager.server_start(leader_server.server_id)
+
+
+SC_RF3_KS_OPTS = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}"
+                  " AND tablets = {'initial': 1} AND consistency = 'global'")
+
+
+# test.py sets shutdown_announce_in_ms to 0, so the other nodes drop their RPC connections to a
+# stopping node as soon as they learn of its shutdown, and a reply it sent just before it
+# announced the shutdown would race with the drop. Tests which stop a node while it serves a
+# forwarded request use the default interval, which such replies have in production.
+STOPPING_NODE_CONFIG = {"shutdown_announce_in_ms": 2000}
+
+
+async def add_three_sc_nodes(manager: ScyllaClusterManager, pin_first_as_leader: bool,
+                             first_config: dict | None = None, config: dict | None = None) -> list[ServerInfo]:
+    """Add three nodes in three racks of one DC and disable tablet balancing. With
+    `pin_first_as_leader`, the other two start with avoid_being_raft_leader, so the first
+    node is the only one that can lead a group until the injection is disabled on them.
+    `config` applies to all three nodes, `first_config` to the first one only."""
+    first = await manager.server_add(config=(config or {}) | (first_config or {}), cmdline=DEFAULT_CMDLINE,
+                                     property_file={"dc": "dc1", "rack": "r1"})
+    others_config = config or {}
+    if pin_first_as_leader:
+        others_config = others_config | {"error_injections_at_startup": ["avoid_being_raft_leader"]}
+    others = await manager.servers_add(2, config=others_config, cmdline=DEFAULT_CMDLINE, property_file=[
+        {"dc": "dc1", "rack": "r2"},
+        {"dc": "dc1", "rack": "r3"},
+    ])
+    await manager.disable_tablet_balancing()
+    return [first, *others]
+
+
+async def wait_for_leader_other_than(manager: ScyllaClusterManager, server: ServerInfo, group_id: str,
+                                     host_id: HostID, timeout: float = 60) -> HostID:
+    """Wait until `server` reports a leader of `group_id` other than `host_id`."""
+    async def other_leader():
+        leader = await manager.api.get_raft_leader(server.ip_addr, group_id)
+        return leader if leader is not None and leader != host_id else None
+    return await wait_for(other_leader, time.time() + timeout, label=f"group {group_id} to be led by a node other than {host_id}")
+
+
+async def forward_write_across_leader_stop(manager: ScyllaClusterManager, origin_cql, leader: ServerInfo,
+                                           origin: ServerInfo, table: str, pk: int, before_release=None,
+                                           drain: bool = False):
+    """Write row `pk` through `origin`, which forwards it to `leader`, and stop `leader`
+    gracefully while it holds the forwarded write before executing it. The write is released
+    once the leader has stopped its CQL server and either waits for the forwarded requests
+    (with the fix) or has shut down gossip and messaging_service (before the fix, so the reply
+    cannot be sent), after `before_release`, if given, returns.
+
+    With `drain`, the leader is drained (nodetool drain) instead of stopped. No signal stops its
+    gossip then, so the RPC_READY=false it sets when its CQL server stops reaches the origin
+    while the leader holds the write, and the write is released only once the origin sees
+    the leader's CQL server as down (it used to drop its RPC clients to it then, until
+    SCYLLADB-6213).
+
+    Returns the write's result, the stop's result (exceptions included), and whether the write
+    had finished before it was released."""
+    injection = "wait_before_handling_forwarded_request"
+    leader_log = await manager.server_open_log(leader.server_id)
+    # The write's own timeout leaves room for the stepdown attempt (5s) and the stop.
+    insert = SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES ({pk}, {pk}) USING TIMEOUT 120s",
+                             retry_policy=FallthroughRetryPolicy())
+
+    await manager.api.enable_injection(leader.ip_addr, injection, one_shot=True)
+    write = asyncio.ensure_future(origin_cql.run_async(insert))
+    stop = None
+    finished_before_release = False
+    try:
+        await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
+        # Only the forwarded write can take the pause, but check that it was ours.
+        assert not write.done(), f"SCYLLADB-5594: the write was not held on the leader {leader.ip_addr}"
+
+        logger.info(f"Stopping the leader {leader.ip_addr} while it holds the write forwarded by {origin.ip_addr}")
+        leader_mark = await leader_log.mark()
+        if drain:
+            stop = asyncio.create_task(manager.api.drain(leader.ip_addr))
+        else:
+            stop = asyncio.create_task(manager.server_stop_gracefully(leader.server_id))
+        # On a stop (not a drain), the node stops gossiping as soon as it gets the signal, so the RPC_READY=false
+        # it sets when its CQL server stops never reaches the other nodes. They learn that it is
+        # going down only from its gossip shutdown, after which they drop their RPC clients to it.
+        # Before the fix, the stop shuts down gossip and messaging_service right after the CQL
+        # server, without waiting for the forwarded requests, so the reply is lost. With the fix
+        # it waits for them first. Either line is printed while the write is held.
+        await leader_log.wait_for("Stop transport: waiting for forwarded CQL requests"
+                                  "|Stop transport: shutdown messaging_service done",
+                                  from_mark=leader_mark, timeout=60)
+        if drain:
+            # The origin learns that the leader is going down from its RPC_READY=false or, before
+            # the fix, possibly first from its gossip shutdown, after which it ignores the
+            # leader's later states. Either way we release the write only after that.
+            async def origin_sees_leader_going_down():
+                return (not await manager.api.sees_cql_ready(origin.ip_addr, leader.ip_addr)
+                        or leader.ip_addr in await manager.api.get_down_endpoints(origin.ip_addr)
+                        or None)
+            await wait_for(origin_sees_leader_going_down, time.time() + 60, period=0.1)
+        if before_release:
+            await before_release()
+        # The wait must hold the stop while the leader holds the write. If it ended already, it
+        # did not count the write, which could then still reply within shutdown_announce_in_ms,
+        # and the test would pass without covering the wait. Before the fix there is no wait.
+        wait_done = await leader_log.grep("Stop transport: wait for forwarded CQL requests done",
+                                          from_mark=leader_mark)
+        assert not wait_done, f"The stop of {leader.ip_addr} stopped waiting for forwarded CQL requests " \
+                              "while it still held the forwarded write"
+        finished_before_release = write.done()
+        logger.info(f"Releasing the forwarded write (finished before release: {finished_before_release})")
+    finally:
+        # The leader cannot finish its stop while it holds the write, so it can still be told to release it.
+        # Errors here must not hide the one that brought us here.
+        try:
+            if stop is None or not stop.done():
+                await manager.api.message_injection(leader.ip_addr, injection)
+            if stop is None:
+                await manager.api.disable_injection(leader.ip_addr, injection)
+        except Exception as e:
+            logger.warning(f"Could not release the forwarded write on {leader.ip_addr}: {e!r}")
+        write_result, stop_result = await asyncio.gather(write, stop if stop else asyncio.sleep(0), return_exceptions=True)
+    return write_result, stop_result, finished_before_release
+
+
+def check_forwarded_write_survived_stop(write_result, stop_result, finished_before_release: bool, leader: ServerInfo):
+    """Fail with the SCYLLADB-5594 symptom if the forwarded write failed, and then with the
+    stop's error if the stop failed."""
+    if isinstance(write_result, (WriteFailure, WriteTimeout)):
+        when = "before" if finished_before_release else "after"
+        pytest.fail(f"SCYLLADB-5594: the write forwarded to {leader.ip_addr}, which was stopping gracefully, "
+                    f"failed {when} the leader was let to execute it: {write_result!r}")
+    for result in (write_result, stop_result):
+        if isinstance(result, BaseException):
+            raise result
+
+
+async def read_back_after_leader_stop(manager: ScyllaClusterManager, origin_cql, origin: ServerInfo, group_id: str,
+                                      stopped_host_id: HostID, table: str, pk: int):
+    """Read row `pk` linearizably through `origin` once a node other than the stopped one leads the group."""
+    await wait_for_leader_other_than(manager, origin, group_id, stopped_host_id)
+    rows = await origin_cql.run_async(SimpleStatement(f"SELECT v FROM {table} WHERE pk = {pk}",
+                                                      consistency_level=ConsistencyLevel.QUORUM))
+    assert [r.v for r in rows] == [pk], f"SCYLLADB-5594: the acknowledged forwarded write of pk={pk} is not readable"
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.parametrize("how", ["stop", "drain"])
+async def test_shutdown_does_not_lose_forwarded_write_reply(manager: ScyllaClusterManager, how: str):
+    """
+    Reproducer for SCYLLADB-5594.
+
+    A follower (the origin) forwards a write to the Raft leader of the tablet with
+    FORWARD_CQL_EXECUTE, and the leader is stopped gracefully (`stop`) or drained (`drain`)
+    while it handles the write. The leader cannot hand its leadership over (the followers
+    avoid being leaders), so it stays the leader through the stop and has to execute the write
+    itself. Before the fix the leader shuts down gossip right after its CQL server, without
+    waiting for the forwarded requests, and then messaging_service, so the reply is lost. The
+    origin fails the write with WriteFailure "Write request failed while forwarding to <leader>".
+
+    Unlike a stop, a drain leaves gossip running, so the RPC_READY=false the leader sets when
+    its CQL server stops reaches the origin while the leader still holds the write.
+
+    The write is held on the leader until its stop is past the CQL server, then released; it
+    must succeed and be readable from the surviving replicas.
+    """
+    servers = await add_three_sc_nodes(manager, pin_first_as_leader=True, config=STOPPING_NODE_CONFIG)
+    leader, followers = servers[0], servers[1:]
+    origin = followers[0]
+    cql, _ = await manager.get_ready_cql(servers)
+    leader_host_id = await manager.get_host_id(leader.server_id)
+
+    async with new_test_keyspace(manager, SC_RF3_KS_OPTS) as ks:
+        table = f"{ks}.test"
+        await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
+        await read_barrier(manager.api, origin.ip_addr)
+        group_id = await get_table_raft_group_id(manager, ks, "test")
+        await wait_for_leader(manager, origin, group_id, expected_host_id=leader_host_id)
+        # Only the origin serves this driver, so the write reaches the leader only by forwarding.
+        origin_cql = await manager.get_cql_exclusive(origin)
+
+        leader_at_release = None
+        async def record_leader():
+            nonlocal leader_at_release
+            leader_at_release = await manager.api.get_raft_leader(origin.ip_addr, group_id)
+
+        try:
+            write_result, stop_result, finished_before_release = await forward_write_across_leader_stop(
+                    manager, origin_cql, leader, origin, table, pk=1, before_release=record_leader,
+                    drain=(how == "drain"))
+        finally:
+            # Let the survivors elect a leader, for the read below and the keyspace drop.
+            await gather_safely(*[manager.api.disable_injection(f.ip_addr, "avoid_being_raft_leader") for f in followers])
+        check_forwarded_write_survived_stop(write_result, stop_result, finished_before_release, leader)
+        # Checked after the write's outcome: before the fix the origin may already have marked
+        # the leader dead at this point, and the lost write is the failure to report. The failed
+        # stepdown attempt can leave the group without a known leader for a moment; that is
+        # fine, since the followers cannot lead, only the stopping node can execute the write.
+        assert leader_at_release in (leader_host_id, None), \
+            f"The stopping leader {leader_host_id} lost leadership to {leader_at_release} before the release, " \
+            "so the write was not executed by the stopping node and the test did not check what it should"
+
+        logger.info("Reading the write back from the surviving replicas")
+        await read_back_after_leader_stop(manager, origin_cql, origin, group_id, leader_host_id, table, pk=1)
+        if how == "drain":
+            # The drained node is still running.
+            await manager.server_stop_gracefully(leader.server_id)
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_shutdown_redirects_forwarded_write_after_stepdown(manager: ScyllaClusterManager):
+    """
+    Reproducer for SCYLLADB-5594.
+
+    As test_shutdown_does_not_lose_forwarded_write_reply, but the leader is free to hand its
+    leadership over, which the graceful stop does before it stops the transport. The write
+    held on the stopping node is released after the leadership has moved, so the stopping
+    node answers it with a redirect to the new leader, and the origin sends it there. Before
+    the fix the redirect is lost with the RPC connection, and the origin fails the write with
+    WriteFailure "Write request failed while forwarding to <stopping node>".
+    """
+    servers = await add_three_sc_nodes(manager, pin_first_as_leader=False, config=STOPPING_NODE_CONFIG)
+    cql, _ = await manager.get_ready_cql(servers)
+    host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
+
+    async with new_test_keyspace(manager, SC_RF3_KS_OPTS) as ks:
+        table = f"{ks}.test"
+        await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
+        group_id = await get_table_raft_group_id(manager, ks, "test")
+        leader_host_id = await wait_for_leader(manager, servers[0], group_id)
+        leader = servers[host_ids.index(leader_host_id)]
+        origin = next(s for s in servers if s != leader)
+        await read_barrier(manager.api, origin.ip_addr)
+        await wait_for_leader(manager, leader, group_id, expected_host_id=leader_host_id)
+        await wait_for_leader(manager, origin, group_id, expected_host_id=leader_host_id)
+        origin_cql = await manager.get_cql_exclusive(origin)
+
+        async def leadership_moved():
+            # The stop hands the leadership over before it stops the transport, so it is done by
+            # now. Otherwise the write is not redirected and the test does not check what it should.
+            new_leader = await wait_for_leader_other_than(manager, origin, group_id, leader_host_id, timeout=10)
+            logger.info(f"The leadership moved from {leader_host_id} to {new_leader}")
+
+        write_result, stop_result, finished_before_release = await forward_write_across_leader_stop(
+                manager, origin_cql, leader, origin, table, pk=1, before_release=leadership_moved)
+        check_forwarded_write_survived_stop(write_result, stop_result, finished_before_release, leader)
+
+        logger.info("Reading the write back from the surviving replicas")
+        await read_back_after_leader_stop(manager, origin_cql, origin, group_id, leader_host_id, table, pk=1)
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_shutdown_aborts_stuck_forwarded_write(manager: ScyllaClusterManager):
+    """
+    A write forwarded to the Raft leader can never commit, because the followers drop the
+    leader's entries. A graceful stop of the leader may wait for the forwarded requests it
+    runs (SCYLLADB-5594), but only for request_timeout_on_shutdown_in_seconds, not for the
+    write's own, much longer, timeout: the stop has to finish and the write has to fail.
+
+    Without the SCYLLADB-5594 fix the stop does not wait for the write at all, and the test
+    fails on the missing timeout line; with the fix, it guards the wait against a hang.
+    """
+    injection = "wait_before_handling_forwarded_request"
+    drop = "raft_drop_incoming_append_entries_for_specified_group"
+    shutdown_timeout = 2
+    servers = await add_three_sc_nodes(manager, pin_first_as_leader=True,
+                                       first_config={"request_timeout_on_shutdown_in_seconds": shutdown_timeout})
+    leader, followers = servers[0], servers[1:]
+    origin = followers[0]
+    cql, _ = await manager.get_ready_cql(servers)
+    leader_host_id = await manager.get_host_id(leader.server_id)
+
+    async with new_test_keyspace(manager, SC_RF3_KS_OPTS) as ks:
+        table = f"{ks}.test"
+        await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
+        await read_barrier(manager.api, origin.ip_addr)
+        group_id = await get_table_raft_group_id(manager, ks, "test")
+        await wait_for_leader(manager, origin, group_id, expected_host_id=leader_host_id)
+        origin_cql = await manager.get_cql_exclusive(origin)
+        # The write's own timeout is far beyond what the stop may take.
+        insert = SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES (1, 1) USING TIMEOUT 300s",
+                                 retry_policy=FallthroughRetryPolicy())
+        # The trace line of add_entry shows that the forwarded write is stuck in Raft.
+        await manager.api.set_logger_level(leader.ip_addr, "sc_coordinator", "trace")
+        leader_log = await manager.server_open_log(leader.server_id)
+
+        write = None
+        try:
+            for follower in followers:
+                await manager.api.enable_injection(follower.ip_addr, drop, one_shot=False, parameters={"value": group_id})
+            await manager.api.enable_injection(leader.ip_addr, injection, one_shot=True)
+            mark = await leader_log.mark()
+            write = asyncio.ensure_future(origin_cql.run_async(insert))
+            try:
+                # The pause only proves that the write reached the leader by forwarding.
+                await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
+            finally:
+                await manager.api.message_injection(leader.ip_addr, injection)
+            await leader_log.wait_for(r"mutate\(\): add_entry\(", from_mark=mark, timeout=60)
+            assert not write.done(), "The forwarded write finished although the followers drop the leader's entries"
+
+            logger.info(f"Stopping the leader {leader.ip_addr} while the forwarded write is stuck in Raft")
+            stop_mark = await leader_log.mark()
+            # The write's own timeout is much longer than the stop's, so the stop finishing
+            # at all shows that the wait gave up.
+            await manager.server_stop_gracefully(leader.server_id)
+            # The stop waited for the write and gave up at the shutdown timeout, not later.
+            started = await leader_log.grep("Stop transport: waiting for forwarded CQL requests", from_mark=stop_mark)
+            gave_up = await leader_log.grep("Forwarded CQL requests did not finish before the shutdown timeout",
+                                            from_mark=stop_mark)
+            assert started and gave_up, "The stop did not wait for the stuck forwarded write until the shutdown timeout"
+            def log_time(line: str) -> datetime:
+                ts = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3})", line)
+                assert ts, f"No timestamp in the log line: {line}"
+                return datetime.strptime(ts.group(1), "%Y-%m-%d %H:%M:%S,%f")
+            waited = (log_time(gave_up[0][0]) - log_time(started[0][0])).total_seconds()
+            logger.info(f"The stop waited {waited:.1f}s for the stuck forwarded write")
+            # Not shorter than the timeout, up to the lowres clock's granularity and log timing.
+            # Generous above it for scheduling, but far below the default shutdown timeout (30s).
+            assert shutdown_timeout - 1 <= waited < shutdown_timeout + 10, \
+                f"The stop waited {waited:.1f}s for the stuck forwarded write, its timeout is {shutdown_timeout}s"
+
+            await asyncio.wait([write], timeout=60)
+            assert write.done(), "The forwarded write did not finish after the leader stopped"
+            with pytest.raises((WriteFailure, WriteTimeout)):
+                write.result()
+        finally:
+            if write is not None and not write.done():
+                write.cancel()
+                await asyncio.gather(write, return_exceptions=True)
+            await gather_safely(*[manager.api.disable_injection(follower.ip_addr, name)
+                                  for follower in followers for name in (drop, "avoid_being_raft_leader")])
+
 
 async def test_bootstrap_with_existing_sc_table(manager: ScyllaClusterManager):
     """

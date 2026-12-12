@@ -2092,6 +2092,17 @@ future<> storage_service::stop_transport() {
             shutdown_protocol_servers().get();
             step("shutdown rpc and cql server done");
 
+            // The other nodes drop their RPC connections to us once we shut gossip down, and
+            // then the CQL requests they forwarded to us cannot reply. Let the running ones
+            // finish first, as the CQL server lets its own requests finish. An isolated node
+            // does not wait: its storage has failed, and it must go down quickly.
+            if (_wait_for_forwarded_cql_requests && !_isolated) {
+                auto timeout = std::chrono::seconds(_db.local().get_config().request_timeout_on_shutdown_in_seconds());
+                slogger.info("Stop transport: waiting for forwarded CQL requests");
+                _wait_for_forwarded_cql_requests(lowres_clock::now() + timeout).get();
+                step("wait for forwarded CQL requests done");
+            }
+
             _gossiper.container().invoke_on_all(&gms::gossiper::shutdown).get();
             step("stop_gossiping done");
 
@@ -7898,6 +7909,10 @@ future<> storage_service::start_maintenance_mode() {
 
 void storage_service::set_forwarded_cql_requests_drain(std::function<future<>()> drain) {
     _drain_forwarded_cql_requests = std::move(drain);
+}
+
+void storage_service::set_forwarded_cql_requests_wait(std::function<future<>(lowres_clock::time_point)> wait) {
+    _wait_for_forwarded_cql_requests = std::move(wait);
 }
 
 future<> storage_service::register_protocol_server(protocol_server& server, bool start_instantly) {

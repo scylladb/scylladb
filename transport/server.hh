@@ -47,7 +47,9 @@
 #include "transport/forward.hh"
 #include "service/qos/service_level_controller.hh"
 #include <seastar/core/abort_source.hh>
+#include <seastar/core/gate.hh>
 #include <seastar/core/shared_future.hh>
+#include "utils/phased_barrier.hh"
 
 namespace cql3 {
 
@@ -289,6 +291,11 @@ class cql_forwarding_service : public seastar::peering_sharded_service<cql_forwa
     shared_promise<with_clock<lowres_clock>> _auth_started;
     // Resolved when the drain started by the first drain() call finishes.
     std::optional<shared_future<>> _drained;
+    // Every forwarded request holds an operation from the start of its handler on this shard
+    // until it is handled, including its execution on another shard.
+    utils::phased_barrier _requests{"forwarded_cql_requests"};
+    // Held by wait_for_requests(), so that drain() does not leave it behind.
+    seastar::gate _wait_gate;
 public:
     cql_forwarding_service(sharded<cql3::query_processor>& qp, cql_processor& processor, sharded<auth::service>& auth_service,
             qos::service_level_controller& sl_controller, netw::messaging_service& ms, scheduling_group_key stats_key);
@@ -297,6 +304,11 @@ public:
     // Must be called only after auth::service has started on all shards.
     // Has no effect if drain() was called first.
     void set_auth_started() noexcept;
+    // Waits until the forwarded requests whose handlers started on this shard before the call
+    // are handled, or until the deadline passes. The requests which arrive later are still served, but
+    // not waited for. Called on shutdown before gossip and messaging_service shut down, so
+    // that the requests can still be handled and replied to. Does nothing after drain().
+    future<> wait_for_requests(lowres_clock::time_point deadline);
     // Unregisters the verbs and waits for the forwarded requests to finish.
     // Must be called before the commitlog shuts down and before auth::service stops.
     // Can be called more than once, and every call waits for the drain to finish.
