@@ -447,10 +447,23 @@ clustering_key_prefix ck_prefix_from_json(const rjson::value& item, schema_ptr s
         return clustering_key_prefix::make_empty();
     }
     std::vector<bytes> raw_ck;
+    // encode_paging_state() never writes a gap, so only a client-built key can
+    // have one. Taking the columns before the gap as the prefix would resume the
+    // read at a wrong position. After the gap, do not parse the values: a parse
+    // error gives an internal server error, not a ValidationException.
+    const column_definition* first_missing_column = nullptr;
     for (const column_definition& cdef : schema->clustering_key_columns()) {
+        if (first_missing_column) {
+            if (rjson::find(item, cdef.name_as_text())) {
+                throw api_error::validation(fmt::format("Key column {} found, but preceding key column {} is missing",
+                        cdef.name_as_text(), first_missing_column->name_as_text()));
+            }
+            continue;
+        }
         auto raw_value = try_get_key_column_value(item,  cdef);
         if (!raw_value) {
-            break;
+            first_missing_column = &cdef;
+            continue;
         }
         raw_ck.push_back(std::move(*raw_value));
     }

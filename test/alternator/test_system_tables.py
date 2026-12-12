@@ -98,6 +98,40 @@ def test_fetch_from_system_tables(scylla_only, dynamodb, rest_api):
 
     assert keyspaces_done != {}
 
+# Reproduces SCYLLADB-6662. When a scan page of a system table ends at a range
+# tombstone, the LastEvaluatedKey can have only a prefix of the clustering key.
+# Check that an ExclusiveStartKey which omits a clustering column but has a
+# later one gets a ValidationException. Also check that a key which omits only
+# trailing clustering columns is accepted.
+def test_exclusive_start_key_with_clustering_key_gap(scylla_only, dynamodb):
+    client = dynamodb.meta.client
+    schema_history_table = f"{internal_prefix}system.scylla_table_schema_history"
+    # scylla_table_schema_history has a primary key of (cf_id, schema_version, column_name)
+    # The region and weight make Scylla decode the clustering key as a prefix.
+    # Without them, Scylla requires all the clustering columns.
+    schema_history_start_key = {'cf_id': 'eee7eb26-a372-4eb4-aeaa-72f224cf0000',
+                                ':scylla:paging:region': 'clustered', ':scylla:paging:weight': 1}
+    # A prefix that omits only the trailing column is accepted
+    client.scan(TableName=schema_history_table, Limit=1,
+                ExclusiveStartKey={**schema_history_start_key, 'schema_version': 'eee7eb26-a372-4eb4-aeaa-82f224cf0000'})
+    with pytest.raises(ClientError, match='ValidationException.*schema_version'):
+        client.scan(TableName=schema_history_table, Limit=1,
+                    ExclusiveStartKey={**schema_history_start_key, 'column_name': 'a'})
+    # large_rows has a primary key of ((keyspace_name, table_name), sstable_name,
+    # row_size, partition_key, clustering_key). Its four clustering columns let
+    # the test put a gap between two present columns.
+    large_rows_table = f"{internal_prefix}system.large_rows"
+    large_rows_start_key = {'keyspace_name': 'ks', 'table_name': 't',
+                            ':scylla:paging:region': 'clustered', ':scylla:paging:weight': 1}
+    # 'zzz' is not a valid bigint. Scylla must report the gap without parsing
+    # row_size, because a parse error gives an internal server error.
+    with pytest.raises(ClientError, match='ValidationException.*sstable_name'):
+        client.scan(TableName=large_rows_table, Limit=1,
+                    ExclusiveStartKey={**large_rows_start_key, 'row_size': 'zzz'})
+    with pytest.raises(ClientError, match='ValidationException.*row_size'):
+        client.scan(TableName=large_rows_table, Limit=1,
+                    ExclusiveStartKey={**large_rows_start_key, 'sstable_name': 's', 'partition_key': 'p'})
+
 def test_block_access_to_non_system_tables_with_virtual_interface(scylla_only, test_table_s, dynamodb):
     client = dynamodb.meta.client
     with pytest.raises(ClientError, match='ResourceNotFoundException.*{}'.format(internal_prefix)):
