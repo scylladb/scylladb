@@ -1274,6 +1274,9 @@ protected:
     std::optional<tag> _tag;
     object_metadata _metadata;
     seastar::abort_source* _as;
+    // Set when starting the upload fails: the buffers of the part that triggered it are gone,
+    // so the sink stays failed rather than let a later flush write the rest as the object.
+    std::exception_ptr _start_error;
     // Set once this sink has produced its object, either with a plain PUT or with
     // a completed multipart upload. finalize_upload() clears _upload_id and
     // output_stream::close() flushes a second time, so upload_started() alone
@@ -1308,6 +1311,7 @@ protected:
     }
 
     future<> start_upload();
+    future<> do_start_upload();
     future<> finalize_upload();
     future<> upload_part(memory_data_sink_buffers bufs);
     future<> upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
@@ -1320,17 +1324,6 @@ protected:
 
     bool upload_started() const noexcept {
         return !_upload_id.empty();
-    }
-
-    // Create the object even though nothing was written into the sink. A
-    // zero-length component is still a component, and object stores hold
-    // zero-length objects. Without this the object is silently missing.
-    future<> put_empty_object() {
-        s3l.trace("PUT empty object {}", _object_name);
-        _object_produced = true;
-        return _client->put_object_and_get_etag(_object_name, temporary_buffer<char>(), _metadata, _as).then([this] (sstring tag) {
-            _produced_etag = std::move(tag);
-        });
     }
 
     multipart_upload(shared_ptr<client> cln, sstring object_name, object_metadata metadata, std::optional<tag> tag, seastar::abort_source* as)
@@ -1522,6 +1515,18 @@ future<> dump_multipart_upload_parts(output_stream<char> out, const utils::chunk
 }
 
 future<> client::multipart_upload::start_upload() {
+    if (_start_error) {
+        co_await coroutine::return_exception_ptr(_start_error);
+    }
+    try {
+        co_await do_start_upload();
+    } catch (...) {
+        _start_error = std::current_exception();
+        throw;
+    }
+}
+
+future<> client::multipart_upload::do_start_upload() {
     s3l.trace("POST uploads {} (tag {})", _object_name, seastar::value_of([this] { return _tag ? _tag->key + "=" + _tag->value : "none"; }));
     auto rep = http::request::make("POST", _client->_host, _object_name);
     rep.set_query_param("uploads", "");
@@ -1543,9 +1548,11 @@ future<> client::multipart_upload::start_upload() {
 // Throws if the s3_upload_part_fail injection names this part index. The parts
 // upload at the same time, so the injection selects one part by its index. It is
 // separate from s3_copy_part_fail, because a jumbo piece and its target share
-// part indexes.
-static void maybe_inject_upload_part_failure(uint64_t part_number) {
-    if (utils::get_local_injector().inject_parameter<uint64_t>("s3_upload_part_fail") == part_number) {
+// part indexes. Its optional "object" parameter limits it to the parts of that object.
+static void maybe_inject_upload_part_failure(std::string_view object_name, uint64_t part_number) {
+    auto& injector = utils::get_local_injector();
+    if (injector.inject_parameter<uint64_t>("s3_upload_part_fail") == part_number
+            && injector.inject_parameter("s3_upload_part_fail", "object").value_or(object_name) == object_name) {
         throw std::runtime_error(seastar::format("injected failure of the upload of part {}", part_number));
     }
 }
@@ -1601,7 +1608,7 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
         if (auto possible_error = aws::aws_error::parse(co_await util::read_entire_stream_contiguous(in))) {
             throw aws::aws_exception(std::move(possible_error.value()));
         }
-        maybe_inject_upload_part_failure(part_number);
+        maybe_inject_upload_part_failure(_object_name, part_number);
         auto etag = rep.get_header("ETag");
         if (etag.empty()) {
             throw std::runtime_error("the reply to UploadPart has no ETag");
@@ -1739,14 +1746,15 @@ future<> client::multipart_upload::finalize_upload() {
 }
 
 future<> client::upload_sink_base::flush() {
+    auto flushed = _start_error ? make_exception_future<>(_start_error) : do_flush();
     if (!_etag) {
-        return do_flush();
+        return flushed;
     }
     // The first flush produces the object, or fails trying, so it is the one that
     // resolves the etag future, either way. Failing it with the flush's exception
     // tells the caller why there is no tag better than the broken_promise it would
     // otherwise get when the sink is destroyed.
-    return do_flush().then_wrapped([this] (future<> f) {
+    return flushed.then_wrapped([this] (future<> f) {
         auto etag = std::exchange(_etag, std::nullopt);
         if (f.failed()) {
             auto ex = f.get_exception();
@@ -1802,9 +1810,10 @@ public:
     {}
 
     // True while nothing has been written into the sink, so it has no object to
-    // copy-upload from. Used by upload_jumbo_sink to skip such a piece.
+    // copy-upload from. Used by upload_jumbo_sink to skip such a piece. A sink whose
+    // start failed lost its buffers, so it is not empty: its flush must fail.
     bool empty() const noexcept {
-        return _bufs.size() == 0 && !upload_started();
+        return _bufs.size() == 0 && !upload_started() && !_start_error;
     }
 
     // The number of bytes put into the sink, i.e. the size of the object it produces.
@@ -1917,14 +1926,35 @@ class client::upload_jumbo_sink final : public upload_sink_base {
 
     const unsigned _maximum_parts_in_piece;
     const uint64_t _max_copy_part_size;
+    // Half of the part numbers (or max_parts_per_piece, if smaller); pieces use the rest,
+    // ~10 per ~50 GiB piece, so an object tops out near 25 TB.
+    const unsigned _maximum_direct_parts;
+    // Most objects end here: one PUT or a plain multipart upload, with no piece to copy.
+    bool _direct = true;
+    memory_data_sink_buffers _bufs;
+    unsigned _next_piece = 0;
     std::unique_ptr<upload_sink> _current;
 
+    std::unique_ptr<upload_sink> make_piece() {
+        return std::make_unique<upload_sink>(_client, format("{}_{}", _object_name, _next_piece++), object_metadata{}, piece_tag, _as);
+    }
+
     future<> maybe_flush() {
+        if (_direct) {
+            if (_bufs.size() < minimum_part_size) {
+                co_return;
+            }
+            co_await upload_part(std::move(_bufs));
+            if (parts_count() >= _maximum_direct_parts) {
+                // Everything buffered went into the part, so no short part is left behind.
+                _direct = false;
+                _current = make_piece();
+            }
+            co_return;
+        }
         if (_current->parts_count() >= _maximum_parts_in_piece) {
-            auto next_name = format("{}_{}", _object_name, parts_count() + 1);
-            auto next = std::make_unique<upload_sink>(_client, next_name, object_metadata{}, piece_tag, _as);
-            co_await upload_part(std::exchange(_current, std::move(next)), _max_copy_part_size);
-            s3l.trace("Initiated piece {} (upload_id {})", next_name, _upload_id);
+            s3l.trace("Initiating piece {} (upload_id {})", _next_piece, _upload_id);
+            co_await upload_part(std::exchange(_current, make_piece()), _max_copy_part_size);
         }
     }
 
@@ -1934,19 +1964,36 @@ public:
         : upload_sink_base(std::move(cln), std::move(object_name), std::move(metadata), std::nullopt, as)
         , _maximum_parts_in_piece(max_parts_per_piece.value_or(maximum_parts_in_piece))
         , _max_copy_part_size(max_copy_part_size.value_or(maximum_part_size))
-        , _current(std::make_unique<upload_sink>(_client, format("{}_{}", _object_name, parts_count()), object_metadata{}, piece_tag, _as))
+        , _maximum_direct_parts(std::min(_maximum_parts_in_piece, maximum_parts_in_piece / 2))
     {
         // Below 2 * minimum_part_size, the equal parts of a piece could not all reach minimum_part_size.
         SCYLLA_ASSERT(_max_copy_part_size >= 2 * minimum_part_size && _max_copy_part_size <= maximum_part_size);
     }
 
     virtual future<> put(std::span<temporary_buffer<char>> data) override {
-        co_await _current->put(std::move(data));
+        if (_direct) {
+            append_buffers(_bufs, std::move(data));
+        } else {
+            co_await _current->put(std::move(data));
+        }
         co_await maybe_flush();
     }
 
     virtual future<> do_flush() override {
-        if (_current) {
+        if (_direct) {
+            if (_object_produced) {
+                co_return;
+            }
+            if (!upload_started()) {
+                // This also makes the zero-length object.
+                _object_produced = true;
+                _produced_etag = co_await _client->put_object_and_get_etag(_object_name, std::move(_bufs), _metadata, _as);
+                co_return;
+            }
+            if (_bufs.size() != 0) {
+                co_await upload_part(std::move(_bufs));
+            }
+        } else if (_current) {
             auto piece = std::exchange(_current, nullptr);
             if (piece->empty()) {
                 // Nothing was written into the piece, so upload_sink::flush()
@@ -1968,8 +2015,6 @@ public:
                 co_await abort_upload();
                 std::rethrow_exception(ex);
             }
-        } else if (!_object_produced) {
-            co_await put_empty_object();
         }
     }
 
@@ -2449,7 +2494,7 @@ class client::do_upload_file : private multipart_upload {
             if (auto possible_error = aws::aws_error::parse(co_await util::read_entire_stream_contiguous(in))) {
                 throw aws::aws_exception(std::move(possible_error.value()));
             }
-            maybe_inject_upload_part_failure(part_number);
+            maybe_inject_upload_part_failure(_object_name, part_number);
             auto etag = reply.get_header("ETag");
             if (etag.empty()) {
                 throw std::runtime_error("the reply to UploadPart has no ETag");
