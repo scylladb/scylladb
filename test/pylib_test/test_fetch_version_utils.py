@@ -176,34 +176,18 @@ def test_download_scylla_version_streams_to_output_dir(monkeypatch, tmp_path):
             assert chunk_size == 1024 * 1024
             return self.chunks.pop(0)
 
-    def fake_get_version_url(*args, **kwargs):
-        return url
-
     def fake_urlopen(request_url, timeout):
         calls.append(request_url)
         assert timeout == 60
         return FakeResponse()
 
-    monkeypatch.setattr(vfu, "_get_version_url", fake_get_version_url)
     monkeypatch.setattr(vfu.urllib.request, "urlopen", fake_urlopen)
 
-    path = vfu.download_scylla_version(major=2026, minor=1, output_dir=tmp_path)
+    path = vfu.download_scylla_version(url=url, output_dir=tmp_path)
 
     assert path == tmp_path / "scylla-2026.1.0-0.20260201.f94296e0ae43.x86_64.tar.gz"
     assert path.read_bytes() == b"abcdef"
     assert calls == [url]
-
-
-def test_download_scylla_version_returns_none_when_no_version(monkeypatch, tmp_path):
-    
-    def fake_get_version_url(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(vfu, "_get_version_url", fake_get_version_url)
-    monkeypatch.setattr(vfu.urllib.request, "urlopen",
-                        lambda *args, **kwargs: pytest.fail("unexpected download"))
-
-    assert vfu.download_scylla_version(output_dir=tmp_path) is None
 
 
 def test_get_file_name_and_url_from_url_uses_direct_url():
@@ -269,21 +253,6 @@ def test_get_file_name_and_url_from_url_resolves_version_to_unified_package(monk
     assert vfu.get_file_name_and_url_from_url(url=url, arch="aarch64")[1] == \
         "scylla-unified-2026.1.9-0.20260716.66fb4eb48e87.aarch64.tar.gz"
     assert calls == [(*expected, "aarch64", "unified")]
-
-
-def test_get_file_name_and_url_from_url_supports_rc_zero(monkeypatch):
-    calls = []
-
-    def fake_get_version_url(major, minor, patch, rc, arch, pack):
-        calls.append((major, minor, patch, rc, arch, pack))
-        return "https://example.com/scylla-2026.1.0~rc0.x86_64.tar.gz"
-
-    monkeypatch.setattr(vfu, "_get_version_url", fake_get_version_url)
-
-    assert vfu.get_file_name_and_url_from_url(2026, 1, rc=0) == (
-        "https://example.com/scylla-2026.1.0~rc0.x86_64.tar.gz",
-        "scylla-2026.1.0~rc0.x86_64.tar.gz")
-    assert calls == [(2026, 1, 0, 0, "x86_64", "")]
 
 
 def test_download_scylla_version_retries_after_url_error(monkeypatch, tmp_path):
