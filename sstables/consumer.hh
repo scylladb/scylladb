@@ -834,6 +834,12 @@ public:
         return _input->stream_position();
     }
 
+    // Returns the position of the first byte after the range being consumed,
+    // or a disengaged value if the range extends to the end of the file.
+    std::optional<sstables::sstable_position> end_position() const {
+        return _end_position;
+    }
+
     bool eof() const {
         return _end_position.has_value() && position() >= _end_position.value();
     }
