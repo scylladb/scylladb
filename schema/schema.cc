@@ -636,7 +636,6 @@ bool operator==(const schema& x, const schema& y)
         && x._raw._regular_column_name_type == y._raw._regular_column_name_type
         && x._raw._is_dense == y._raw._is_dense
         && x._raw._is_compound == y._raw._is_compound
-        && x._raw._type == y._raw._type
         && x._raw._dropped_columns == y._raw._dropped_columns
         && x._raw._collections == y._raw._collections
         && indirect_equal_to<std::unique_ptr<::view_info>>()(x._view_info, y._view_info)
@@ -870,7 +869,6 @@ auto fmt::formatter<schema>::format(const schema& s, fmt::format_context& ctx) c
     out = fmt::format_to(out, "cfId={}", s._raw._id);
     out = fmt::format_to(out, ",ksName=={}", s._raw._ks_name);
     out = fmt::format_to(out, ",cfName={}", s._raw._cf_name);
-    out = fmt::format_to(out, ",cfType={}", cf_type_to_sstring(s._raw._type));
     out = fmt::format_to(out, ",comparator={}", cell_comparator::to_sstring(s));
     out = fmt::format_to(out, ",comment={}", s._raw._props.comment);
     out = fmt::format_to(out, ",tombstoneGcOptions={}", s.tombstone_gc_options().to_sstring());

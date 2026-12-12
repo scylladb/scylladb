@@ -27,7 +27,6 @@
 #include "storage_proxy.hh"
 #include "service/topology_state_machine.hh"
 #include "db/view/view_building_state.hh"
-#include "unimplemented.hh"
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/async_utils.hh"
@@ -4477,8 +4476,6 @@ future<result<>>
 storage_proxy::mutate_with_triggers(utils::chunked_vector<mutation> mutations, db::consistency_level cl,
     clock_type::time_point timeout,
     bool should_mutate_atomically, tracing::trace_state_ptr tr_state, service_permit permit, db::allow_per_partition_rate_limit allow_limit, bool raw_counters, coordinator_mutate_options options) {
-    warn(unimplemented::cause::TRIGGERS);
-
     if (!options.bypass_large_data_guardrails) {
         for (const mutation& m : mutations) {
             m.schema()->table().get_large_data_guardrail()->check_coordinator(*m.schema(), m.partition(), m.key(), options.violations_out);

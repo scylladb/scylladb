@@ -32,7 +32,6 @@
 #include "utils/hash.hh"
 #include "storage_service.hh"
 #include "compaction/compaction_manager.hh"
-#include "unimplemented.hh"
 
 extern logging::logger apilog;
 
@@ -701,14 +700,12 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
     });
 
     cf::get_cf_all_memtables_off_heap_size.set(r, [&db] (std::unique_ptr<http::request> req) {
-        warn(unimplemented::cause::INDEXES);
         return map_reduce_cf(db, req->get_path_param("name"), int64_t(0), [](replica::column_family& cf) {
             return cf.occupancy().total_space();
         }, std::plus<int64_t>());
     });
 
     cf::get_all_cf_all_memtables_off_heap_size.set(r, [&db] (std::unique_ptr<http::request> req) {
-        warn(unimplemented::cause::INDEXES);
         return db.map_reduce0([](const replica::database& db){
             return db.dirty_memory_region_group().real_memory_used();
         }, int64_t(0), std::plus<int64_t>()).then([](int res) {
@@ -717,14 +714,12 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
     });
 
     cf::get_cf_all_memtables_live_data_size.set(r, [&db] (std::unique_ptr<http::request> req) {
-        warn(unimplemented::cause::INDEXES);
         return map_reduce_cf(db, req->get_path_param("name"), int64_t(0), [](replica::column_family& cf) {
             return cf.occupancy().used_space();
         }, std::plus<int64_t>());
     });
 
     cf::get_all_cf_all_memtables_live_data_size.set(r, [&db] (std::unique_ptr<http::request> req) {
-        warn(unimplemented::cause::INDEXES);
         return map_reduce_cf(db, int64_t(0), [](replica::column_family& cf) {
             return accumulate_on_active_memtables(cf, [] (replica::memtable& active_memtable) {
                 return active_memtable.region().occupancy().used_space();
@@ -1324,7 +1319,7 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
 
     cf::force_major_compaction.set(r, [&ctx, &db](std::unique_ptr<http::request> req) -> future<json::json_return_type> {
         if (!req->get_query_param("split_output").empty()) {
-            fail(unimplemented::cause::API);
+            throw bad_param_exception("split_output is not supported");
         }
         auto [ks, cf] = parse_fully_qualified_cf_name(req->get_path_param("name"));
         auto flush = get_query_param<bool>(*req, "flush_memtables", true);
