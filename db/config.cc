@@ -1830,8 +1830,16 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "Ignore truncation record stored in system tables as if tables were never truncated.")
     , force_schema_commit_log(this, "force_schema_commit_log", value_status::Deprecated, false,
         "Use separate schema commit log unconditionally rater than after restart following discovery of cluster-wide support for it.")
-    , task_ttl_seconds(this, "task_ttl_in_seconds", liveness::LiveUpdate, value_status::Used, 0, "Time for which information about finished task started internally stays in memory.")
-    , user_task_ttl_seconds(this, "user_task_ttl_in_seconds", liveness::LiveUpdate, value_status::Used, 3600, "Time for which information about finished task started by user stays in memory.")
+    , task_ttl_seconds(this, "task_ttl_in_seconds", liveness::LiveUpdate, value_status::Used, 0,
+        "Task Manager setting: time, in seconds, for which the Task Manager keeps the status of a finished task that was not started by a user. "
+        "During this time, you can query the task through the Task Manager API. 0 means the task is removed as soon as it finishes. "
+        "This setting is not related to CQL or Alternator TTL. Can also be changed with the /task_manager/ttl REST API. "
+        "See Task manager tasks in the ScyllaDB documentation.")
+    , user_task_ttl_seconds(this, "user_task_ttl_in_seconds", liveness::LiveUpdate, value_status::Used, 3600,
+        "Task Manager setting: time, in seconds, for which the Task Manager keeps the status of a finished task that was started by a user. "
+        "During this time, you can query the task through the Task Manager API. 0 means the task is removed as soon as it finishes. "
+        "This setting is not related to CQL or Alternator TTL. Can also be changed with the /task_manager/user_ttl REST API. "
+        "See Task manager tasks in the ScyllaDB documentation.")
     , nodeops_watchdog_timeout_seconds(this, "nodeops_watchdog_timeout_seconds", liveness::LiveUpdate, value_status::Used, 120, "Time in seconds after which node operations abort when not hearing from the coordinator.")
     , nodeops_heartbeat_interval_seconds(this, "nodeops_heartbeat_interval_seconds", liveness::LiveUpdate, value_status::Used, 10, "Period of heartbeat ticks in node operations.")
     , cache_index_pages(this, "cache_index_pages", liveness::LiveUpdate, value_status::Used, true,
