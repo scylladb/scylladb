@@ -3481,10 +3481,10 @@ storage_proxy::storage_proxy(sharded<replica::database>& db, storage_proxy::conf
     , _hints_write_smp_service_group(cfg.hints_write_smp_service_group)
     , _write_ack_smp_service_group(cfg.write_ack_smp_service_group)
     , _next_response_id(std::chrono::system_clock::now().time_since_epoch()/1ms)
-    , _hints_resource_manager(*this, cfg.available_memory / 10, _db.local().get_config().max_hinted_handoff_concurrency)
-    , _hints_manager(*this, _db.local().get_config().hints_directory(), cfg.hinted_handoff_enabled, utils::updateable_value<uint32_t>(_db.local().get_config().max_hint_window_in_ms), _hints_resource_manager, _db, cfg.hints_sched_group)
+    , _hints_resource_manager(std::make_unique<db::hints::resource_manager>(*this, cfg.available_memory / 10, _db.local().get_config().max_hinted_handoff_concurrency))
+    , _hints_manager(std::make_unique<db::hints::manager>(*this, _db.local().get_config().hints_directory(), cfg.hinted_handoff_enabled, utils::updateable_value<uint32_t>(_db.local().get_config().max_hint_window_in_ms), *_hints_resource_manager, _db, cfg.hints_sched_group))
     , _hints_directory_initializer(std::move(cfg.hints_directory_initializer))
-    , _hints_for_views_manager(*this, _db.local().get_config().view_hints_directory(), {}, utils::updateable_value<uint32_t>(_db.local().get_config().max_hint_window_in_ms), _hints_resource_manager, _db, cfg.hints_sched_group)
+    , _hints_for_views_manager(std::make_unique<db::hints::manager>(*this, _db.local().get_config().view_hints_directory(), db::hints::host_filter{}, utils::updateable_value<uint32_t>(_db.local().get_config().max_hint_window_in_ms), *_hints_resource_manager, _db, cfg.hints_sched_group))
     , _stats_key(stats_key)
     , _features(feat)
     , _background_write_throttle_threahsold(cfg.available_memory / 10)
@@ -3506,8 +3506,8 @@ storage_proxy::storage_proxy(sharded<replica::database>& db, storage_proxy::conf
                                         "that we're currently processing a write that generated a large number of view updates.")),
     });
     slogger.trace("hinted DCs: {}", cfg.hinted_handoff_enabled.to_configuration_string());
-    _hints_manager.register_metrics("hints_manager");
-    _hints_for_views_manager.register_metrics("hints_for_views_manager");
+    _hints_manager->register_metrics("hints_manager");
+    _hints_for_views_manager->register_metrics("hints_for_views_manager");
     if (!_db.local().get_config().developer_mode()) {
         // preallocate 128K pointers and set max_load_factor to 8 to support around 1M outstanding requests
         // without re-allocations
@@ -3864,7 +3864,7 @@ storage_proxy::mutate_counter_on_leader_and_replicate(schema_ptr s, const frozen
         if (cannot_hint(erm->get_natural_replicas(token), db::write_type::COUNTER)
                 || cannot_hint(erm->get_pending_replicas(token), db::write_type::COUNTER)) {
             get_stats().writes_failed_due_to_too_many_in_flight_hints++;
-            co_await coroutine::return_exception(overloaded_exception(_hints_manager.size_of_hints_in_progress()));
+            co_await coroutine::return_exception(overloaded_exception(_hints_manager->size_of_hints_in_progress()));
         }
 
         // lock the reading shards in sorted order.
@@ -3957,7 +3957,7 @@ storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::tok
         // The idea is that if we have over maxHintsInProgress hints in flight, this is probably due to
         // a small number of nodes causing problems, so we should avoid shutting down writes completely to
         // healthy nodes.  Any node with no hintsInProgress is considered healthy.
-        return boost::outcome_v2::failure(overloaded_exception(_hints_manager.size_of_hints_in_progress()));
+        return boost::outcome_v2::failure(overloaded_exception(_hints_manager->size_of_hints_in_progress()));
     }
 
     if (should_reject_due_to_view_backlog(all, s)) {
@@ -4723,9 +4723,9 @@ template<typename Range>
 bool storage_proxy::cannot_hint(const Range& targets, db::write_type type) const {
     // if hints are disabled we "can always hint" since there's going to be no hint generated in this case
     return hints_enabled(type) &&
-            _hints_manager.started() && // If the manager hasn't started yet, no mutation will be performed to another node.
+            _hints_manager->started() && // If the manager hasn't started yet, no mutation will be performed to another node.
                                         // No hint will need to be stored.
-            std::ranges::any_of(targets, std::bind(&db::hints::manager::too_many_in_flight_hints_for, &_hints_manager, std::placeholders::_1));
+            std::ranges::any_of(targets, std::bind(&db::hints::manager::too_many_in_flight_hints_for, _hints_manager.get(), std::placeholders::_1));
 }
 
 future<> storage_proxy::send_to_endpoint(
@@ -7473,11 +7473,11 @@ host_id_vector_replica_set storage_proxy::intersection(const host_id_vector_repl
 }
 
 bool storage_proxy::hints_enabled(db::write_type type) const noexcept {
-    return (!_hints_manager.is_disabled_for_all() && type != db::write_type::CAS) || type == db::write_type::VIEW;
+    return (!_hints_manager->is_disabled_for_all() && type != db::write_type::CAS) || type == db::write_type::VIEW;
 }
 
 db::hints::manager& storage_proxy::hints_manager_for(db::write_type type) {
-    return type == db::write_type::VIEW ? _hints_for_views_manager : _hints_manager;
+    return type == db::write_type::VIEW ? *_hints_for_views_manager : *_hints_manager;
 }
 
 future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std::chrono::milliseconds timeout_in_ms) {
@@ -7539,7 +7539,7 @@ void storage_proxy::start_remote(netw::messaging_service& ms, gms::gossiper& g, 
 
 future<> storage_proxy::stop_remote() {
     co_await cancel_nonlocal_write_response_handlers();
-    co_await _hints_resource_manager.stop();
+    co_await _hints_resource_manager->stop();
 
     // Local write handlers must remain alive while storage-proxy RPC
     // handlers can still run. Some local-looking operations, such as
@@ -7612,19 +7612,19 @@ storage_proxy::query_nonsingular_data_locally(schema_ptr s, lw_shared_ptr<query:
 }
 
 future<> storage_proxy::start_hints_manager() {
-    if (!_hints_manager.is_disabled_for_all()) {
-        co_await _hints_resource_manager.register_manager(_hints_manager);
+    if (!_hints_manager->is_disabled_for_all()) {
+        co_await _hints_resource_manager->register_manager(*_hints_manager);
     }
-    co_await _hints_resource_manager.register_manager(_hints_for_views_manager);
-    co_await _hints_resource_manager.start(remote().gossiper().shared_from_this());
+    co_await _hints_resource_manager->register_manager(*_hints_for_views_manager);
+    co_await _hints_resource_manager->start(remote().gossiper().shared_from_this());
 }
 
 void storage_proxy::allow_replaying_hints() noexcept {
-    return _hints_resource_manager.allow_replaying();
+    return _hints_resource_manager->allow_replaying();
 }
 
 future<> storage_proxy::drain_hints_for_left_nodes() {
-    return _hints_resource_manager.drain_hints_for_left_nodes();
+    return _hints_resource_manager->drain_hints_for_left_nodes();
 }
 
 future<> storage_proxy::drain_all_hints() {
@@ -7644,23 +7644,23 @@ future<> storage_proxy::drain_all_hints() {
         slogger.debug("Draining {} hints", kind);
         return m.drain_for(my_id);
     };
-    co_await when_all_succeed(drain(_hints_manager, "regular"), drain(_hints_for_views_manager, "view")).discard_result();
+    co_await when_all_succeed(drain(*_hints_manager, "regular"), drain(*_hints_for_views_manager, "view")).discard_result();
 }
 
 future<> storage_proxy::change_hints_host_filter(db::hints::host_filter new_filter) {
-    if (new_filter == _hints_manager.get_host_filter()) {
+    if (new_filter == _hints_manager->get_host_filter()) {
         co_return;
     }
 
     co_await _hints_directory_initializer.ensure_created_and_verified();
     co_await _hints_directory_initializer.ensure_rebalanced();
     // This function is idempotent
-    co_await _hints_resource_manager.register_manager(_hints_manager);
-    co_await _hints_manager.change_host_filter(std::move(new_filter));
+    co_await _hints_resource_manager->register_manager(*_hints_manager);
+    co_await _hints_manager->change_host_filter(std::move(new_filter));
 }
 
 const db::hints::host_filter& storage_proxy::get_hints_host_filter() const {
-    return _hints_manager.get_host_filter();
+    return _hints_manager->get_host_filter();
 }
 
 future<db::hints::sync_point> storage_proxy::create_hint_sync_point(std::vector<locator::host_id> target_hosts) const {
@@ -7673,8 +7673,8 @@ future<db::hints::sync_point> storage_proxy::create_hint_sync_point(std::vector<
     co_await smp::invoke_on_all([&sharded_sp = container(), &target_hosts, &spoint] {
         const storage_proxy& sp = sharded_sp.local();
         auto shard = this_shard_id();
-        spoint.regular_per_shard_rps[shard] = sp._hints_manager.calculate_current_sync_point(target_hosts);
-        spoint.mv_per_shard_rps[shard] = sp._hints_for_views_manager.calculate_current_sync_point(target_hosts);
+        spoint.regular_per_shard_rps[shard] = sp._hints_manager->calculate_current_sync_point(target_hosts);
+        spoint.mv_per_shard_rps[shard] = sp._hints_for_views_manager->calculate_current_sync_point(target_hosts);
     });
     co_return spoint;
 }
@@ -7735,8 +7735,8 @@ future<> storage_proxy::wait_for_hint_sync_point(const db::hints::sync_point spo
         };
 
         return when_all_succeed(
-            kind != hint_kind::view ? wait_for(sp._hints_manager, spoint.regular_per_shard_rps) : make_ready_future<>(),
-            kind != hint_kind::regular ? wait_for(sp._hints_for_views_manager, spoint.mv_per_shard_rps) : make_ready_future<>()
+            kind != hint_kind::view ? wait_for(*sp._hints_manager, spoint.regular_per_shard_rps) : make_ready_future<>(),
+            kind != hint_kind::regular ? wait_for(*sp._hints_for_views_manager, spoint.mv_per_shard_rps) : make_ready_future<>()
         ).discard_result();
     }).finally([&t, &timer_gate] {
         t.cancel();
@@ -7758,13 +7758,13 @@ future<> storage_proxy::discard_hint_segments_up_to(const db::hints::sync_point&
     }
 
     co_await container().invoke_on_all([&spoint] (storage_proxy& sp) {
-        sp._hints_manager.discard_segments_up_to(spoint.regular_per_shard_rps[this_shard_id()]);
+        sp._hints_manager->discard_segments_up_to(spoint.regular_per_shard_rps[this_shard_id()]);
     });
 }
 
 future<> storage_proxy::flush_hints() {
     co_await container().invoke_on_all([] (storage_proxy& sp) {
-        return sp._hints_manager.flush_hints();
+        return sp._hints_manager->flush_hints();
     });
 }
 
@@ -7778,11 +7778,11 @@ void storage_proxy::on_released(const locator::host_id& hid) {
     // Note that if we don't perform draining here because hint replay is not
     // allowed yet, it'll be conducted by a call to `db::hints::manager::drain_left_nodes()`,
     // which is called by `main.cc` after hint replay is turned on.
-    if (_hints_manager.replay_allowed()) {
-        (void) _hints_manager.drain_for(hid);
+    if (_hints_manager->replay_allowed()) {
+        (void) _hints_manager->drain_for(hid);
     }
-    if (_hints_for_views_manager.replay_allowed()) {
-        (void) _hints_for_views_manager.drain_for(hid);
+    if (_hints_for_views_manager->replay_allowed()) {
+        (void) _hints_for_views_manager->drain_for(hid);
     }
 }
 
