@@ -38,6 +38,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
+#include "transport/messages/result_message.hh"
 
 BOOST_AUTO_TEST_SUITE(schema_change_test)
 

@@ -91,6 +91,7 @@
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"
 #include "schema/schema_builder.hh"
+#include "cql3/selection/selection.hh"
 
 using namespace std::chrono_literals;
 
