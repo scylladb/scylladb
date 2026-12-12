@@ -1024,3 +1024,14 @@ rf_rack_valid_keyspaces: false
 # time, so configuring an individual limit above the combined one makes little
 # sense -- the activity is capped by the combined limit anyway.
 # 
+
+# Logging
+# The default log level for all loggers. Valid values are trace, debug, info,
+# warn, error. The --default-log-level command-line option overrides it.
+# default_log_level: info
+#
+# A map of logger name to log level. Run `scylla --help-loggers` to list the
+# logger names. The --logger-log-level command-line option overrides it.
+# logger_log_level:
+#   sstable: debug
+#   cql_server: trace
