@@ -202,10 +202,10 @@ seastar::future<client::response> client::request_impl(seastar::httpd::operation
     if (content) {
         req.write_body("json", std::move(*content));
     }
-    auto resp = response{seastar::http::reply::status_type::ok, std::vector<seastar::temporary_buffer<char>>()};
+    auto resp = response{seastar::http::reply::status_type::ok, rjson::chunked_content()};
     auto handler = [&resp](http::reply const& reply, input_stream<char> body) -> future<> {
         resp.status = reply._status;
-        resp.content = co_await util::read_entire_stream(body);
+        resp.content = co_await rjson::read_entire_stream(body);
     };
 
     co_await _http_client.make_request(std::move(req), std::move(handler), std::move(expected_status), &as);

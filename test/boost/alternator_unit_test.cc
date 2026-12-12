@@ -10,6 +10,7 @@
 
 #include <seastar/util/defer.hh>
 #include <seastar/core/memory.hh>
+#include <seastar/util/memory-data-source.hh>
 #include "utils/base64.hh"
 #include "utils/rjson.hh"
 #include "alternator/serialization.hh"
@@ -267,6 +268,72 @@ BOOST_AUTO_TEST_CASE(test_allocator_fail_gracefully) {
     // and also be destroyed gracefully later
     rapidjson::internal::Stack stack(&allocator, 0);
     BOOST_REQUIRE_THROW(stack.Push<char>(too_large_alloc_size), rjson::error);
+}
+
+// Split a string into one-byte buffers, in a chunked_content or in a
+// std::vector of buffers.
+template <typename Chunks>
+static Chunks split_into_one_byte_buffers(std::string_view s) {
+    Chunks chunks;
+    for (char c : s) {
+        chunks.emplace_back(&c, 1);
+    }
+    return chunks;
+}
+
+// Test that rjson::parse() and rjson::parse_yieldable() of the content split
+// into one-byte buffers give the same value as parsing the whole string.
+SEASTAR_THREAD_TEST_CASE(test_rjson_parse_chunked_content) {
+    // The second document has more one-byte buffers than one chunk of a
+    // chunked_vector holds, so the parser crosses a chunk boundary.
+    std::string long_array = "[0";
+    for (int i = 1; i < 5000; ++i) {
+        long_array += fmt::format(",{}", i);
+    }
+    long_array += "]";
+    for (std::string_view json : {std::string_view(R"({"a": [1, 2.5, "xyz"], "b": {"c": null, "d": true}})"), std::string_view(long_array)}) {
+        const sstring expected = rjson::print(rjson::parse(json));
+        BOOST_REQUIRE_EQUAL(rjson::print(rjson::parse(split_into_one_byte_buffers<rjson::chunked_content>(json))), expected);
+        BOOST_REQUIRE_EQUAL(rjson::print(rjson::parse_yieldable(split_into_one_byte_buffers<rjson::chunked_content>(json))), expected);
+    }
+    // Check that an empty content is a parse error, not a crash.
+    BOOST_REQUIRE_THROW(rjson::parse(rjson::chunked_content()), rjson::error);
+    BOOST_REQUIRE_THROW(rjson::parse_yieldable(rjson::chunked_content()), rjson::error);
+}
+
+// Test that rjson::read_entire_stream() reads all of a stream's buffers,
+// and that rjson::parse() of the result gives the original document.
+SEASTAR_THREAD_TEST_CASE(test_rjson_read_entire_stream) {
+    std::string_view json = R"({"a": [1, 2.5, "xyz"], "b": {"c": null, "d": true}})";
+    auto in = util::as_input_stream(split_into_one_byte_buffers<std::vector<temporary_buffer<char>>>(json));
+    rjson::chunked_content content = rjson::read_entire_stream(in).get();
+    // Check that each one-byte buffer of the stream was read.
+    BOOST_REQUIRE_EQUAL(content.size(), json.size());
+    BOOST_REQUIRE_EQUAL(rjson::print(rjson::parse(std::move(content))), rjson::print(rjson::parse(json)));
+    // Check that an empty stream gives an empty content.
+    auto empty_in = util::as_input_stream(std::vector<temporary_buffer<char>>());
+    BOOST_REQUIRE(rjson::read_entire_stream(empty_in).get().empty());
+}
+
+// Test that a chunked_content of many small buffers, such as a 16 MB request
+// body which arrives in 1 KB pieces, does not need a large contiguous
+// allocation for its list of buffers. Reproduces SCYLLADB-7103.
+SEASTAR_THREAD_TEST_CASE(test_chunked_content_many_buffers_no_large_allocation) {
+    // Allocations of up to 128 KB (e.g., a chunked_vector chunk) are fine.
+    constexpr size_t large_allocation_threshold = 128 * 1024 + 1;
+    rjson::chunked_content content;
+    [[maybe_unused]] const auto stats_before = memory::stats();
+    {
+        const memory::scoped_large_allocation_warning_threshold _{large_allocation_threshold};
+        for (size_t i = 0; i < 16 * 1024; ++i) {
+            content.emplace_back(1);
+        }
+    }
+    [[maybe_unused]] const auto stats_after = memory::stats();
+    BOOST_REQUIRE_EQUAL(content.size(), 16 * 1024);
+#ifndef SEASTAR_DEFAULT_ALLOCATOR // large allocations are counted only by the seastar allocator
+    BOOST_REQUIRE_EQUAL(stats_after.large_allocations(), stats_before.large_allocations());
+#endif
 }
 
 // Test the alternator::internal::magnitude_and_precision() function which we

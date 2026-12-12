@@ -11,13 +11,14 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/temporary_buffer.hh>
 #include <seastar/net/api.hh>
+#include "utils/chunked_vector.hh"
 #include <algorithm>
 #include <chrono>
 #include <vector>
 
 namespace vector_search {
 
-inline seastar::sstring response_content_to_sstring(const std::vector<seastar::temporary_buffer<char>>& buffers) {
+inline seastar::sstring response_content_to_sstring(const utils::chunked_vector<seastar::temporary_buffer<char>>& buffers) {
     size_t total_size = 0;
     for (const auto& buf : buffers) {
         total_size += buf.size();

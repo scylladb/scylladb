@@ -37,6 +37,7 @@
 #include <seastar/core/future.hh>
 
 namespace seastar {
+    template<typename> class input_stream;
     template<typename> class output_stream;
 }
 
@@ -228,17 +229,23 @@ std::optional<rjson::value> try_parse(std::string_view str, size_t max_nested_le
 // Needs to be run in thread context
 rjson::value parse_yieldable(std::string_view str, size_t max_nested_level = default_max_nested_level);
 
-// chunked_content holds a non-contiguous buffer of bytes - such as bytes
-// read by util::read_entire_stream(). We assume that chunked_content does
-// not contain any empty buffers (the vector can be empty, meaning empty
-// content - but individual buffers cannot).
-using chunked_content = std::vector<temporary_buffer<char>>;
+// chunked_content holds a non-contiguous buffer of bytes - such as the body
+// of an HTTP request. We assume that chunked_content does not contain any
+// empty buffers (the vector can be empty, meaning empty content - but
+// individual buffers cannot). It is a chunked_vector, not a std::vector,
+// because a large body made of many small buffers would need a large
+// contiguous std::vector of them (e.g., 384 KB for 16 MB in 1 KB buffers).
+using chunked_content = utils::chunked_vector<temporary_buffer<char>>;
 
 // Additional variants of parse() and parse_yieldable() that work on non-
 // contiguous chunked_content. The chunked_content is moved into the parsing
 // function so that we can start freeing chunks as soon as we parse them.
 rjson::value parse(chunked_content&&, size_t max_nested_level = default_max_nested_level);
 rjson::value parse_yieldable(chunked_content&&, size_t max_nested_level = default_max_nested_level);
+
+// Read the given stream until its end into a chunked_content. This is like
+// Seastar's util::read_entire_stream(), which returns a std::vector instead.
+future<chunked_content> read_entire_stream(input_stream<char>& in);
 
 // Creates a JSON value (of JSON string type) out of internal string representations.
 // The string value is copied, so str's liveness does not need to be persisted.

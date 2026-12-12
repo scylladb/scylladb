@@ -30,18 +30,36 @@ allocator the_allocator;
 class chunked_content_stream {
 private:
     chunked_content _content;
-    chunked_content::iterator _current_chunk;
+    // The current chunk, or nullptr after the last one. Peek() and Take()
+    // run for every character, so they use this pointer rather than an
+    // iterator: dereferencing a chunked_vector iterator needs index
+    // arithmetic and a double indirection.
+    temporary_buffer<char>* _current_chunk = nullptr;
+    // The index of the chunk after _current_chunk.
+    size_t _next_chunk = 0;
     // _count only needed for Tell(). 32 bits is enough, we don't allow
     // more than 16 MB requests anyway.
     unsigned _count{0};
+    void next_chunk() {
+        _current_chunk = _next_chunk < _content.size() ? &_content[_next_chunk++] : nullptr;
+    }
+    // Free the current chunk, which was fully read, and move to the next
+    // one. This runs once per chunk, so it is not inlined: this keeps Take()
+    // small enough for the compiler to inline it, and the parser functions
+    // that call it, into the parser's per-character loops.
+    [[gnu::noinline]] void finish_chunk() {
+        *_current_chunk = temporary_buffer<char>();
+        next_chunk();
+    }
 public:
     typedef char Ch;
     chunked_content_stream(chunked_content&& content)
         : _content(std::move(content))
-        , _current_chunk(_content.begin())
-    {}
+    {
+        next_chunk();
+    }
     bool eof() const {
-        return _current_chunk == _content.end();
+        return !_current_chunk;
     }
     // Methods needed by rapidjson's Stream concept (see
     // https://rapidjson.org/classrapidjson_1_1_stream.html):
@@ -64,9 +82,8 @@ public:
             char ret = *_current_chunk->begin();
             _current_chunk->trim_front(1);
             ++_count;
-            if (_current_chunk->empty()) {
-                *_current_chunk = temporary_buffer<char>();
-                ++_current_chunk;
+            if (_current_chunk->empty()) [[unlikely]] {
+                finish_chunk();
             }
             return ret;
         }
@@ -384,6 +401,17 @@ rjson::value parse_yieldable(chunked_content&& content, size_t max_nested_level)
     }
     rjson::value& v = d;
     return std::move(v);
+}
+
+future<chunked_content> read_entire_stream(input_stream<char>& in) {
+    chunked_content ret;
+    for (;;) {
+        temporary_buffer<char> buf = co_await in.read();
+        if (buf.empty()) {
+            co_return ret;
+        }
+        ret.push_back(std::move(buf));
+    }
 }
 
 rjson::value& get(rjson::value& value, std::string_view name) {

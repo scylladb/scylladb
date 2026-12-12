@@ -372,7 +372,7 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         auto scope = parse_stream_scope(req->get_query_param("scope"));
         auto primary_replica_only = get_query_param<bool>(*req, "primary_replica_only");
 
-        rjson::chunked_content content = co_await util::read_entire_stream(*req->content_stream);
+        rjson::chunked_content content = co_await rjson::read_entire_stream(*req->content_stream);
         rjson::value parsed = rjson::parse(std::move(content));
         if (!parsed.IsArray()) {
             throw httpd::bad_param_exception("malformatted sstables in body");
@@ -410,7 +410,7 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         }
         auto repair = parse_restore_repair(req->get_query_param("repair"));
 
-        rjson::chunked_content content = co_await util::read_entire_stream(*req->content_stream);
+        rjson::chunked_content content = co_await rjson::read_entire_stream(*req->content_stream);
         rjson::value parsed = rjson::parse(std::move(content));
         if (!parsed.IsArray()) {
             throw httpd::bad_param_exception("backup locations (in body) must be a JSON array");
@@ -1793,7 +1793,7 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
             .skip_flush = get_query_param<bool>(*req, "skip_flush"),
         };
 
-        rjson::chunked_content content = co_await util::read_entire_stream(*req->content_stream);
+        rjson::chunked_content content = co_await rjson::read_entire_stream(*req->content_stream);
         std::optional<rjson::value> body;
         if (!std::ranges::all_of(content, &temporary_buffer<char>::empty)) {
             body = rjson::parse(std::move(content));
@@ -1880,7 +1880,7 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         auto snapshot_name = req->get_query_param("snapshot");
         auto move_files = get_query_param<bool>(*req, "move_files");
 
-        rjson::chunked_content content = co_await util::read_entire_stream(*req->content_stream);
+        rjson::chunked_content content = co_await rjson::read_entire_stream(*req->content_stream);
         rjson::value parsed = rjson::parse(std::move(content));
         // The body is the array of locations, or an object that holds it as 'locations'.
         const rjson::value* locations_json = parsed.IsObject() ? rjson::find(parsed, "locations") : &parsed;
