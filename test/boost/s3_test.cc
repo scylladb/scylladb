@@ -18,19 +18,21 @@
 #include <seastar/core/file.hh>
 #include <seastar/core/fstream.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/http/client.hh>
 #include <seastar/http/exception.hh>
+#include <seastar/http/request.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/core/units.hh>
 #include <seastar/core/metrics_api.hh>
+#include <seastar/net/dns.hh>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 #include "utils/s3/creds.hh"
@@ -39,6 +41,7 @@
 #include "utils/s3/noop_throttling_controller.hh"
 #include "utils/s3/utils/manip_s3.hh"
 #include "utils/exceptions.hh"
+#include "utils/rjson.hh"
 #include "utils/hashers.hh"
 #include "utils/s3/credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
@@ -53,11 +56,11 @@ using namespace std::chrono_literals;
 // but with a delay schedule tuned for a local mock server rather than a remote
 // AWS endpoint.
 //
-// Two very different things make a request fail here. The common one is the s3
-// proxy (test/pylib/s3_proxy.py) injecting a retryable error into a request the
-// server would have served immediately; retrying that after a millisecond keeps
-// the tests fast, and the proxy gives up injecting after at most
-// `--max-retries` errors on the same path. The uncommon one is the mock server
+// Two very different things make a request fail here. The common one is the
+// server failing a request at random on its fuzzed port (PROXY_S3_SERVER_*, see
+// test/pylib/s3mock_server.py), which it would have served immediately; retrying
+// that after a millisecond keeps the tests fast, and the server fails the same
+// request at most `FUZZ_MAX_PER_REQUEST` times. The uncommon one is the mock server
 // itself going unresponsive for tens of seconds under the load of the whole
 // test suite running against it concurrently (SCYLLADB-4576), which no number
 // of millisecond retries can ride out.
@@ -238,6 +241,57 @@ public:
         return fmt::format("/{}/{}", _bucket, object_name);
     }
 };
+
+// The S3 server of the local tests, Labaz, fails the requests that the rules armed over
+// its control path match (see its docs/faults.md). A real S3 endpoint takes none.
+static bool takes_faults() {
+    if (::getenv("AWS_DEFAULT_REGION")) {
+        testlog.info("Skipping the faults, the server takes none");
+        return false;
+    }
+    return true;
+}
+
+// Sends a request to the control path of the test server, and returns its state.
+static sstring request_faults(sstring method, sstring query, sstring body) {
+    auto host = tests::getenv_safe("S3_SERVER_ADDRESS_FOR_TEST");
+    auto addr = net::dns::get_host_by_name(host, net::inet_address::family::INET).get().addr_entries.front().addr;
+    auto cln = http::client(socket_address(addr, std::stoul(tests::getenv_safe("S3_SERVER_PORT_FOR_TEST"))));
+    auto close = deferred_close(cln);
+    auto req = http::request::make(method, host, "/__labaz/faults" + query);
+    req.write_body("json", std::move(body));
+    sstring state;
+    cln.make_request(std::move(req), [&state] (const http::reply&, input_stream<char>&& in) {
+        return do_with(std::move(in), [&state] (input_stream<char>& in) {
+            return util::read_entire_stream_contiguous(in).then([&state] (sstring s) {
+                state = std::move(s);
+            });
+        });
+    }, http::reply::status_type::ok).get();
+    return state;
+}
+
+// Arms rule for the requests to the fixture's bucket, until the returned object is
+// destroyed.
+static auto arm_faults(const s3_test_fixture& guard, std::string_view rule) {
+    request_faults("POST", "", fmt::format(R"({{"rules": [{{"bucket": "{}", "group": "{}", {}}}]}})", guard.bucket(), guard.bucket(), rule));
+    return defer([bucket = guard.bucket()] () noexcept {
+        try {
+            request_faults("DELETE", "?group=" + bucket, "");
+        } catch (...) {
+            testlog.warn("Could not disarm the faults of {}: {}", bucket, std::current_exception());
+        }
+    });
+}
+
+// How many of the rules armed for the fixture's bucket are still armed.
+static size_t faults_left(const s3_test_fixture& guard) {
+    auto state = rjson::parse(request_faults("GET", "", ""));
+    return std::ranges::count_if(state["rules"].GetArray(), [&] (const rjson::value& r) {
+        auto group = rjson::find(r, "group");
+        return group && rjson::to_string_view(*group) == guard.bucket();
+    });
+}
 
 static future<uint32_t> create_file(const std::string& path, size_t file_size) {
     uint32_t ret_val = crc32_utils::init_checksum();
@@ -694,7 +748,6 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_pieces_s3) {
     do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 40_MiB, 3, 5);
 }
 
-#ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // Returns a check for the error of an upload of object. The error must name part
 // part_number (the S3 part number), and the printed text of its nested failure
 // must contain cause.
@@ -707,11 +760,13 @@ static auto part_failure(unsigned part_number, std::string object, std::string c
     };
 }
 
-// Fails the upload of the part with index 1 of each multipart upload until you destroy
-// the returned object.
-static auto fail_upload_of_part_1() {
-    utils::get_local_injector().enable("s3_upload_part_fail", false, {{"value", "1"}});
-    return defer([] () noexcept { utils::get_local_injector().disable("s3_upload_part_fail"); });
+constexpr std::string_view injected_part_failure = "injected failure of part 2";
+
+// Fails the upload or the copy of part 2 of the multipart uploads of object, until you
+// destroy the returned object. The error is not one a client retries.
+static auto fail_part_2(const s3_test_fixture& guard, std::string_view object) {
+    return arm_faults(guard, fmt::format(R"("method": "PUT", "key": "{}", "query": "partNumber=2", "status": 400, "code": "InvalidRequest", "message": "{}", "count": null)",
+                                         object, injected_part_failure));
 }
 
 // Puts 12 MiB in buffers of 512 KiB. A sink uploads this data as parts of 5, 5 and 2 MiB.
@@ -722,22 +777,19 @@ static void put_three_parts(data_sink& sink) {
         sink.put(std::move(buf)).get();
     }
 }
-#endif
 
 // A single piece copied in 4 ranges, where the copy of the second range fails. Its part
 // then has no ETag, so the flush fails with that failure nested in its error and no
 // object is produced. The piece object is still removed.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_failure_s3) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a copy");
-#else
-    utils::get_local_injector().enable("s3_copy_part_fail", false, {{"value", "1"}});
-    auto disable_injection = defer([] () noexcept { utils::get_local_injector().disable("s3_copy_part_fail"); });
-
+    if (!takes_faults()) {
+        return;
+    }
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
     const auto name = guard.object_path("testjumborangedcopyfailureobject");
     const auto piece_name = name + "_0";
+    auto disarm = fail_part_2(guard, "testjumborangedcopyfailureobject");
 
     auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, std::nullopt, jumbo_test_copy_part_size);
     auto close = seastar::deferred_close(sink);
@@ -746,37 +798,35 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_failure_s3) {
         std::fill_n(buf.get_write(), buf.size(), 'x');
         sink.put(std::move(buf)).get();
     }
-    const auto is_second_range_failure = part_failure(2, name, "injected failure of the copy of part 1");
+    const auto is_second_range_failure = part_failure(2, name, std::string(injected_part_failure));
     BOOST_REQUIRE_EXCEPTION(sink.flush().get(), std::runtime_error, is_second_range_failure);
     close.close_now();
     BOOST_REQUIRE_EXCEPTION(etag_f.get(), std::runtime_error, is_second_range_failure);
 
     BOOST_REQUIRE(!cln->object_exists(name).get());
     BOOST_REQUIRE(!cln->object_exists(piece_name).get());
-#endif
 }
 
 // A plain sink uploads 3 parts, and the upload of the second part fails. The flush
 // and the ETag future must fail with that failure nested in their error. The object
 // must not exist. Reproduces SCYLLADB-5550.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_part_failure_s3) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a part upload");
-#else
-    auto disable_injection = fail_upload_of_part_1();
+    if (!takes_faults()) {
+        return;
+    }
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
     const auto name = guard.object_path("testsinkpartfailureobject");
+    auto disarm = fail_part_2(guard, "testsinkpartfailureobject");
 
     auto [sink, etag_f] = cln->make_upload_sink_and_get_etag(name);
     auto close = seastar::deferred_close(sink);
     put_three_parts(sink);
-    const auto is_second_part_failure = part_failure(2, name, "injected failure of the upload of part 1");
+    const auto is_second_part_failure = part_failure(2, name, std::string(injected_part_failure));
     BOOST_REQUIRE_EXCEPTION(sink.flush().get(), std::runtime_error, is_second_part_failure);
     close.close_now();
     BOOST_REQUIRE_EXCEPTION(etag_f.get(), std::runtime_error, is_second_part_failure);
     BOOST_REQUIRE(!cln->object_exists(name).get());
-#endif
 }
 
 // A jumbo sink writes a single piece of 3 parts, which takes part 1 of the object, and
@@ -785,20 +835,20 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_part_failure_s3) {
 // nested in the error of the piece. Neither the object nor the piece must exist.
 // Reproduces SCYLLADB-5550.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_piece_failure_s3) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a part upload");
-#else
-    auto disable_injection = fail_upload_of_part_1();
+    if (!takes_faults()) {
+        return;
+    }
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
     const auto name = guard.object_path("testjumbopiecefailureobject");
     const auto piece_name = name + "_0";
+    auto disarm = fail_part_2(guard, "testjumbopiecefailureobject_0");
 
     auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, std::nullopt);
     auto close = seastar::deferred_close(sink);
     put_three_parts(sink);
     const auto is_piece_failure = [is_piece_part = part_failure(1, name, fmt::format("Failed to upload part 2 of {}", piece_name)),
-                                   is_injected = part_failure(1, name, "injected failure of the upload of part 1")] (const std::runtime_error& e) {
+                                   is_injected = part_failure(1, name, std::string(injected_part_failure))] (const std::runtime_error& e) {
         return is_piece_part(e) && is_injected(e);
     };
     BOOST_REQUIRE_EXCEPTION(sink.flush().get(), std::runtime_error, is_piece_failure);
@@ -806,7 +856,6 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_piece_failure_s3) {
     BOOST_REQUIRE_EXCEPTION(etag_f.get(), std::runtime_error, is_piece_failure);
     BOOST_REQUIRE(!cln->object_exists(name).get());
     BOOST_REQUIRE(!cln->object_exists(piece_name).get());
-#endif
 }
 
 // Uploads object_size bytes through a plain sink and requires the entity tag the
@@ -959,22 +1008,21 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_file_single_part_proxy) {
 // the second part fails. upload_file() must fail with that failure nested in its error,
 // and the object must not exist. Reproduces SCYLLADB-5550.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_file_part_failure_s3) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a part upload");
-#else
+    if (!takes_faults()) {
+        return;
+    }
     tmpdir tmp;
     const auto file_path = tmp.path() / "test";
     create_file(file_path, 12_MiB).get();
 
-    auto disable_injection = fail_upload_of_part_1();
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
     const auto name = guard.object_path("testuploadfilepartfailureobject");
+    auto disarm = fail_part_2(guard, "testuploadfilepartfailureobject");
 
     BOOST_REQUIRE_EXCEPTION(cln->upload_file(file_path, name, std::nullopt, 5_MiB).get(), std::runtime_error,
-            part_failure(2, name, "injected failure of the upload of part 1"));
+            part_failure(2, name, std::string(injected_part_failure)));
     BOOST_REQUIRE(!cln->object_exists(name).get());
-#endif
 }
 
 void client_readable_file(const client_maker_function& client_maker) {
@@ -1310,6 +1358,20 @@ void test_download_data_source_with_delays(const client_maker_function& client_m
         return is_chunked ? cln->make_chunked_download_source(object_name, s3::full_range) : cln->make_download_source(object_name, s3::full_range);
     };
 
+    // The server cuts the data of the first GETs of the object short, and the source has
+    // to fetch the rest each time. The chunked source's fiber gives up after
+    // default_max_retries failed requests in a row, so the cuts have to stay under that --
+    // the proxy flavor spends part of the budget on its own injected errors. The other
+    // source retries the failed attempts to read one buffer with the client's retry
+    // strategy, which allows more.
+    constexpr size_t injected_failures = 3;
+    static_assert(injected_failures < aws::default_aws_retry_strategy::default_max_retries);
+    const bool inject = takes_faults();
+    if (inject) {
+        arm_faults(guard, fmt::format(R"("method": "GET", "key": "test_object", "action": "truncate", "truncate_at": 65536, "count": {})",
+                                      injected_failures)).cancel();
+    }
+
     testlog.info("Download object");
     auto in = input_stream<char>(make_source());
     auto close = seastar::deferred_close(in);
@@ -1318,20 +1380,7 @@ void test_download_data_source_with_delays(const client_maker_function& client_m
     auto file_input = make_file_input_stream(std::move(rf));
     auto close_file = seastar::deferred_close(file_input);
 
-    // The chunked source's fiber gives up after default_max_retries failed requests
-    // in a row, so the failures in a row have to stay under that -- the proxy flavour
-    // adds its own injected errors. The other source retries the failed attempts to
-    // read one buffer with the client's retry strategy, which allows more. Buffers
-    // arrive socket-sized, so the loop spins about object_size / 128 KiB times;
-    // spacing the injections over that spreads them across the download rather
-    // than bunching them at the start.
-    constexpr size_t injected_failures = 3;
-    static_assert(injected_failures < aws::default_aws_retry_strategy::default_max_retries);
-    const size_t trigger_interval = std::max(1ul, object_size / 128_KiB / (injected_failures + 1));
-
     size_t total_size = 0;
-    size_t trigger_counter = 0;
-    size_t injected = 0;
     while (true) {
         // We want the chunked source's background fiber to fill the buffer queue and
         // start waiting to drain it
@@ -1341,25 +1390,17 @@ void test_download_data_source_with_delays(const client_maker_function& client_m
         if (buf.empty()) {
             break;
         }
-        ++trigger_counter;
-        // Arming a one-shot that is still pending is absorbed rather than queued, so
-        // only count an arm the injector actually took, and re-try on the next buffer
-        // until the previous failure has been consumed.
-        if (injected < injected_failures && trigger_counter >= (injected + 1) * trigger_interval &&
-            !utils::get_local_injector().is_enabled("break_s3_inflight_req")) {
-            utils::get_local_injector().enable("break_s3_inflight_req", true);
-            ++injected;
-        }
-
         auto file_buf = file_input.read_exactly(buf.size()).get();
         BOOST_REQUIRE_EQUAL(memcmp(buf.begin(), file_buf.begin(), buf.size()), 0);
     }
 
     BOOST_REQUIRE_EQUAL(total_size, object_size);
-    BOOST_REQUIRE_EQUAL(injected, injected_failures);
-#ifdef SCYLLA_ENABLE_ERROR_INJECTION
-    utils::get_local_injector().enable("kill_s3_inflight_req");
-    auto disable_kill = defer([] () noexcept { utils::get_local_injector().disable("kill_s3_inflight_req"); });
+    if (!inject) {
+        return;
+    }
+    BOOST_REQUIRE_EQUAL(faults_left(guard), 0);
+    // An error the source does not retry ends the read with it.
+    auto disarm = arm_faults(guard, R"("method": "GET", "key": "test_object", "status": 404, "code": "NoSuchKey", "count": null)");
     auto in_throw = input_stream<char>(make_source());
     auto close_throw = seastar::deferred_close(in_throw);
 
@@ -1374,7 +1415,7 @@ void test_download_data_source_with_delays(const client_maker_function& client_m
     if (is_chunked) {
         BOOST_REQUIRE_EXCEPTION(
             reader(), aws::aws_exception, [](const aws::aws_exception& e) {
-                return e.error().get_error_type() == aws::aws_error_type::RESOURCE_NOT_FOUND;
+                return e.error().get_error_type() == aws::aws_error_type::NO_SUCH_KEY;
             });
     } else {
         // download_source maps the failure to the client's usual errors.
@@ -1383,9 +1424,6 @@ void test_download_data_source_with_delays(const client_maker_function& client_m
                 return e.code().value() == ENOENT;
             });
     }
-#else
-    testlog.info("Skipping error injection test, as it requires SCYLLA_ENABLE_ERROR_INJECTION to be enabled");
-#endif
 }
 
 SEASTAR_THREAD_TEST_CASE(test_chunked_download_data_source_with_delays_s3) {
@@ -1497,25 +1535,22 @@ SEASTAR_THREAD_TEST_CASE(test_large_object_copy_with_special_characters_proxy) {
 // part. copy_object() must fail with that failure nested in its error, and the copy
 // must not exist. Reproduces SCYLLADB-5550.
 SEASTAR_THREAD_TEST_CASE(test_object_copy_part_failure_s3) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a copy");
-#else
-    utils::get_local_injector().enable("s3_copy_part_fail", false, {{"value", "1"}});
-    auto disable_injection = defer([] () noexcept { utils::get_local_injector().disable("s3_copy_part_fail"); });
-
+    if (!takes_faults()) {
+        return;
+    }
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
     const auto name = guard.object_path("testcopypartfailure");
     const auto name_copy = guard.object_path("testcopypartfailure-copy");
+    auto disarm = fail_part_2(guard, "testcopypartfailure-copy");
 
     temporary_buffer<char> buf(6_MiB);
     std::fill_n(buf.get_write(), buf.size(), 'x');
     cln->put_object(name, std::move(buf)).get();
 
     BOOST_REQUIRE_EXCEPTION(cln->copy_object(name, name_copy, s3::object_metadata{}, 5_MiB).get(), std::runtime_error,
-            part_failure(2, name_copy, "injected failure of the copy of part 1"));
+            part_failure(2, name_copy, std::string(injected_part_failure)));
     BOOST_REQUIRE(!cln->object_exists(name_copy).get());
-#endif
 }
 
 SEASTAR_THREAD_TEST_CASE(test_creds) {

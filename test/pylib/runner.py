@@ -41,7 +41,6 @@ from test.pylib.resource_gather import setup_cgroup, setup_worker_cgroup, get_re
     SCYLLA_TEST_CGROUP_BASE_ENV, gather_host_info, summarize_resource_utilization
 from test.pylib.db.writer import SQLiteWriter, DEFAULT_DB_NAME, HOST_INFO_TABLE
 from test.pylib.host_registry import HostRegistry
-from test.pylib.s3_proxy import S3ProxyServer
 from test.pylib.s3_server_mock import MockS3Server
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_server import merge_cmdline_options
@@ -1016,20 +1015,6 @@ async def start_3rd_party_services(tempdir_base: pathlib.Path, toxiproxy_byte_li
     )
     await mock_s3_server.start()
     artifacts.add_exit_artifact(mock_s3_server.stop)
-
-    proxy_s3_server = S3ProxyServer(
-        host=await hosts.lease_host(),
-        port=9002,
-        s3_uri=s3_server.uri,
-        max_retries=3,
-        seed=int(time.time()),
-        logger=LogPrefixAdapter(
-            logger=_make_service_logger("s3_proxy", tempdir_base / "s3_proxy.log"),
-            extra={"prefix": "s3_proxy"},
-        ),
-    )
-    await proxy_s3_server.start()
-    artifacts.add_exit_artifact(proxy_s3_server.stop)
 
 
 def prepare_environment(tempdir_base: pathlib.Path,

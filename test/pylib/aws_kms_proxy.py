@@ -11,9 +11,15 @@ import asyncio
 import requests
 import uuid
 
+from http import cookiejar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from functools import partial
-from test.pylib.s3_proxy import _block_all_cookies
+
+
+class _block_all_cookies(cookiejar.DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
+
 
 class AWSKMSForwardingHandler(BaseHTTPRequestHandler):
     """
