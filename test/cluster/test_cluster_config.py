@@ -806,3 +806,25 @@ async def test_invalid_initial_cluster_config_is_ignored_by_a_joining_node(manag
     assert await log.grep(r"Ignoring the initial cluster config, which is invalid \(.*Unknown cluster config option 'no_such_option'.*\):"
                           r" this node joins an existing cluster")
 
+
+
+@pytest.mark.asyncio
+async def test_framework_writes_initial_cluster_config(manager: ScyllaClusterManager) -> None:
+    """The framework writes the cluster_config of server_add() and servers_add() to the
+    server's initial cluster config file, so the cluster is created with it.
+
+    Steps: add two servers concurrently with an option, check the stored value on both,
+    then add a third server with another value and check that it joined with the stored
+    value and ignored its own file.
+    """
+    name = "repair_hints_batchlog_flush_discard_unreplayed_hints"
+    servers = await manager.servers_add(2, cluster_config={name: False})
+    cql, hosts = await manager.get_ready_cql(servers)
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    assert dict(rows[0].configs) == {name: "false"}
+
+    servers.append(await manager.server_add(cluster_config={name: True}))
+    cql, hosts = await manager.get_ready_cql(servers)
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], name, "false")
+    log = await manager.server_open_log(servers[2].server_id)
+    assert await log.grep("Ignoring the initial cluster config: this node joins an existing cluster")

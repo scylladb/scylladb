@@ -47,7 +47,7 @@ from cassandra.policies import (
 )
 from cassandra.pool import Host as CassandraHost
 
-from test.pylib.driver_utils import control_connection_query_fallback_options, safe_driver_shutdown
+from test.pylib.driver_utils import control_connection_query_fallback_options, cql_literal, safe_driver_shutdown
 from test.pylib.host_registry import Host, HostRegistry
 from test.pylib.internal_types import ServerNum, IPAddress, HostID, ServerInfo, ServerUpState, SeastarIOMetricName
 from test.pylib.log_browsing import ScyllaLogFile
@@ -226,7 +226,8 @@ class ScyllaCluster:
                  config_options: dict[str, Any],
                  append_env: dict[str, str],
                  scylla_exe: str,
-                 save_log_on_success: bool = False) -> None:
+                 save_log_on_success: bool = False,
+                 cluster_config_options: dict[str, Any] | None = None) -> None:
         self.test_name = test_name
         self.logger = logger
         self.vardir = vardir
@@ -234,6 +235,8 @@ class ScyllaCluster:
         self.cmdline_options = [cmdline_options] if isinstance(cmdline_options, str) else cmdline_options
         self.cmdline_options_override = cmdline_options_override
         self.config_options = config_options
+        # The suite's extra_scylla_cluster_config_options; see add_server().
+        self.cluster_config_options = dict(cluster_config_options or {})
         self.append_env = append_env
         self.scylla_exe = scylla_exe
         self.save_log_on_success = save_log_on_success
@@ -404,8 +407,15 @@ class ScyllaCluster:
                          server_encryption: str = "none",
                          expected_error: str | None = None,
                          expected_server_up_state: ServerUpState = ServerUpState.SERVING,
-                         launcher: list[str] | None = None) -> ServerInfo:
-        """Add a new server to the cluster"""
+                         launcher: list[str] | None = None,
+                         cluster_config: dict[str, Any] | None = None) -> ServerInfo:
+        """Add a new server to the cluster.
+
+        The suite's cluster config options, updated with `cluster_config`, are written
+        to the server's initial cluster config file. Scylla applies the file only on the
+        server that creates the cluster; other servers ignore it. A None value drops the
+        option from the file.
+        """
 
         assert start or not expected_error, \
             "add_server: cannot add a stopped server and expect an error"
@@ -494,6 +504,10 @@ class ScyllaCluster:
             if property_file and "endpoint_snitch" not in config_options:
                 config_options["endpoint_snitch"] = "GossipingPropertyFileSnitch"
 
+            cluster_config_options = self.cluster_config_options | (cluster_config or {})
+            initial_cluster_config = "".join(f"ALTER CLUSTER WITH {name} = {cql_literal(value)};\n"
+                                             for name, value in cluster_config_options.items() if value is not None)
+
             server = ScyllaServer(
                 logger=self.logger,
                 vardir=self.vardir,
@@ -503,6 +517,7 @@ class ScyllaCluster:
                 property_file=property_file,
                 append_env=self.append_env,
                 launcher=launcher,
+                initial_cluster_config=initial_cluster_config,
             )
             server._per_server_cmdline_options = list(cmdline or [])
             self.starting[server.server_id] = server
@@ -1570,7 +1585,8 @@ class ScyllaCluster:
                          expected_server_up_state: ServerUpState = ServerUpState.SERVING,
                          connect_driver: bool = True,
                          launcher: list[str] | None = None,
-                         driver_connect_opts: dict[str, Any] | None = None) -> ServerInfo:
+                         driver_connect_opts: dict[str, Any] | None = None,
+                         cluster_config: dict[str, Any] | None = None) -> ServerInfo:
         """Add a new server: servers_add() with one server.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -1586,6 +1602,10 @@ class ScyllaCluster:
         on every start, e.g. to run it in another namespace. It must exec the
         executable rather than fork it. By default the executable is started
         directly.
+
+        cluster_config holds cluster config options for the server's initial
+        cluster config file, on top of the suite's extra_scylla_cluster_config_options.
+        Only the server that creates the cluster applies it.
         """
         [s_info] = await self.servers_add(
             servers_num=1,
@@ -1603,6 +1623,7 @@ class ScyllaCluster:
             expected_server_up_state=expected_server_up_state,
             connect_driver=connect_driver,
             launcher=launcher,
+            cluster_config=cluster_config,
         )
         return s_info
 
@@ -1622,7 +1643,8 @@ class ScyllaCluster:
                           timeout: float | None = ScyllaServer.TOPOLOGY_TIMEOUT,
                           expected_server_up_state: ServerUpState = ServerUpState.SERVING,
                           connect_driver: bool = True,
-                          launcher: list[str] | None = None) -> list[ServerInfo]:
+                          launcher: list[str] | None = None,
+                          cluster_config: dict[str, Any] | None = None) -> list[ServerInfo]:
         """Add new servers concurrently.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -1630,8 +1652,8 @@ class ScyllaCluster:
         (ServerUpState.SERVING). When start=False or expected_error is set, no
         readiness wait is performed.
 
-        replace_cfg, expected_server_up_state, connect_driver and launcher work
-        as in server_add(); replace_cfg needs servers_num=1.  timeout is per
+        replace_cfg, expected_server_up_state, connect_driver, launcher and
+        cluster_config work as in server_add(); replace_cfg needs servers_num=1.  timeout is per
         server: the whole call may take timeout * servers_num, and None means
         no limit.
 
@@ -1686,6 +1708,7 @@ class ScyllaCluster:
                         expected_error=expected_error,
                         expected_server_up_state=expected_server_up_state,
                         launcher=launcher,
+                        cluster_config=cluster_config,
                     )
                     for i in range(servers_num)
                 ]
