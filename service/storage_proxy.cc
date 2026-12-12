@@ -5125,7 +5125,8 @@ class digest_read_resolver : public abstract_read_resolver {
 private:
     size_t _block_for;
     size_t _cl_responses = 0;
-    promise<result<digest_read_result>> _cl_promise; // cl is reached
+    // Called once, when the read reaches its consistency level or fails.
+    noncopyable_function<void(result<digest_read_result>&&) noexcept> _on_cl;
     bool _cl_reported = false;
     foreign_ptr<lw_shared_ptr<query::result>> _data_result;
     utils::small_vector<digest_and_last_pos, 3> _digest_results;
@@ -5139,7 +5140,7 @@ private:
     }
     void on_failure(exceptions::coordinator_exception_container&& ex) override {
         if (!_cl_reported) {
-            _cl_promise.set_value(std::move(ex));
+            _on_cl(std::move(ex));
         }
         // we will not need them any more
         _data_result = foreign_ptr<lw_shared_ptr<query::result>>();
@@ -5147,9 +5148,11 @@ private:
         _on_disconnect = {};
     }
 public:
-    digest_read_resolver(schema_ptr schema, db::consistency_level cl, size_t block_for, size_t target_count_for_cl, storage_proxy::clock_type::time_point timeout)
+    digest_read_resolver(schema_ptr schema, db::consistency_level cl, size_t block_for, size_t target_count_for_cl,
+            storage_proxy::clock_type::time_point timeout, noncopyable_function<void(result<digest_read_result>&&) noexcept> on_cl)
         : abstract_read_resolver(std::move(schema), cl, 0, timeout)
         , _block_for(block_for)
+        , _on_cl(std::move(on_cl))
         , _target_count_for_cl(target_count_for_cl)
     {}
     virtual size_t response_count() const override {
@@ -5200,8 +5203,10 @@ private:
             _cl_responses++;
             if (_cl_responses >= _block_for && _data_result) {
                 _cl_reported = true;
-                _cl_promise.set_value(digest_read_result{std::move(_data_result), digests_match()});
-                // The remaining responses are not needed.
+                _on_cl(digest_read_result{std::move(_data_result), digests_match()});
+                // The remaining responses are not needed, and neither are the digests:
+                // the executor, which owns the resolver, may outlive the read.
+                _digest_results.clear();
                 _on_disconnect = {};
                 cancel_requests();
             }
@@ -5239,9 +5244,6 @@ private:
 public:
     bool cl_reported() const noexcept {
         return _cl_reported;
-    }
-    future<result<digest_read_result>> has_cl() {
-        return _cl_promise.get_future();
     }
     void set_on_disconnect(noncopyable_function<void()> cb) {
         _on_disconnect = std::move(cb);
@@ -5794,7 +5796,8 @@ public:
 class abstract_read_executor : public enable_shared_from_this<abstract_read_executor> {
 protected:
     using targets_iterator = host_id_vector_replica_set::iterator;
-    using digest_resolver_ptr = ::shared_ptr<digest_read_resolver>;
+    // The executor owns its digest resolver; a request's callback keeps both alive through shared_from_this().
+    using digest_resolver_ptr = digest_read_resolver*;
     using data_resolver_ptr = ::shared_ptr<data_read_resolver>;
     // Clock type for measuring timeouts.
     using clock_type = storage_proxy::clock_type;
@@ -5816,6 +5819,7 @@ protected:
     lw_shared_ptr<replica::column_family> _cf;
     service_permit _permit; // holds admission permit until operation completes
     db::per_partition_rate_limit::info _rate_limit_info;
+    std::optional<digest_read_resolver> _digest_resolver; // set by execute()
 
 private:
     void on_read_resolved() noexcept {
@@ -6175,74 +6179,93 @@ protected:
     }
 
 public:
+    // Call once. The caller must keep the executor until the returned future resolves:
+    // the executor owns the resolver, whose timer times the read out.
     future<result<foreign_ptr<lw_shared_ptr<query::result>>>> execute(storage_proxy::clock_type::time_point timeout) {
         if (_targets.empty()) {
             // We may have no targets to read from if a DC with zero replication is queried with LOCACL_QUORUM.
             // Return an empty result in this case
             return make_ready_future<result<foreign_ptr<lw_shared_ptr<query::result>>>>(make_foreign(make_lw_shared(query::result())));
         }
-        digest_resolver_ptr digest_resolver = ::make_shared<digest_read_resolver>(_schema, _cl, _block_for, _targets.size(), timeout);
-        auto exec = shared_from_this();
-
-        make_requests(digest_resolver, timeout);
-
-        // Waited on indirectly.
-        (void)digest_resolver->has_cl().then_wrapped([exec, digest_resolver, timeout] (future<result<digest_read_result>> f) mutable {
-            // All errors are handled, it's OK to discard the result.
-            (void)utils::result_try([&] () -> result<> {
-                exec->got_cl();
-
-                auto&& res = f.get(); // can throw
-                if (!res) {
-                    return std::move(res).as_failure();
-                }
-                auto&& [result, digests_match] = res.value();
-
-                if (digests_match) {
-                    if (exec->_proxy->features().empty_replica_pages && digest_resolver->response_count() > 1) {
-                        auto& mp = digest_resolver->min_position();
-                        auto& lp = result->last_position();
-                        if (!mp || bool(lp) < bool(mp) || full_position::cmp(*exec->_schema, *mp, *lp) < 0) {
-                            result->set_last_position(mp);
-                        }
-                    }
-                    exec->_result_promise.set_value(std::move(result));
-                    exec->on_read_resolved();
-                } else { // digest mismatch
-                    // Skip cross-DC repair optimization in the following cases:
-                    // 1. When read_timestamp is missing or negative
-                    // 2. When the latest non-matching replica's timestamp is missing or negative
-                    //
-                    // This avoids integer overflow (#5556 and #23314) that can occur when comparing timestamps
-                    // that are too far apart. We only need to perform this optimization for reads that
-                    // occur within write_timeout of a write, as these are the cases where repair is most
-                    // beneficial.
-                    if (is_datacenter_local(exec->_cl) && exec->_cmd->read_timestamp >= 0 && digest_resolver->last_modified() >= 0) {
-                        auto write_timeout = exec->_proxy->_timeout_config.write_timeout_in_ms() * 1000;
-                        auto delta = int64_t(digest_resolver->last_modified()) - int64_t(exec->_cmd->read_timestamp);
-                        if (std::abs(delta) <= write_timeout) {
-                            exec->_proxy->get_stats().global_read_repairs_canceled_due_to_concurrent_write++;
-                            // if CL is local and non matching data is modified less than write_timeout ms ago do only local repair
-                            auto local_dc_filter = exec->_effective_replication_map_ptr->get_topology().get_local_dc_filter();
-                            auto i = std::ranges::remove_if(exec->_targets, std::not_fn(std::cref(local_dc_filter))).begin();
-                            exec->_targets.erase(i, exec->_targets.end());
-                        }
-                    }
-                    tracing::trace(exec->_trace_state, "digest mismatch, starting read repair");
-                    exec->reconcile(exec->_cl, timeout);
-                    exec->_proxy->get_stats().read_repair_repaired_blocking++;
-                }
-                return bo::success();
-            },  utils::result_catch_dots([&] (auto&& handle) {
-                handle.forward_to_promise(exec->_result_promise);
-                exec->on_read_resolved();
-                return bo::success();
-            }));
-        });
-
+        if (_digest_resolver) {
+            on_internal_error(slogger, "abstract_read_executor::execute() called twice");
+        }
+        auto& digest_resolver = _digest_resolver.emplace(_schema, _cl, _block_for, _targets.size(), timeout,
+                [this, timeout] (result<digest_read_result>&& res) noexcept { on_digest_read_done(std::move(res), timeout); });
+        make_requests(&digest_resolver, timeout);
         return _result_promise.get_future();
     }
 
+private:
+    // Runs when the digest resolver reached CL or failed: from a request's callback, which may run
+    // within make_requests() if the request completed at once, or from the resolver's timer.
+    void on_digest_read_done(result<digest_read_result>&& res, storage_proxy::clock_type::time_point timeout) noexcept {
+        // All errors are handled, it's OK to discard the result.
+        (void)utils::result_try([&] () -> result<> {
+            got_cl();
+
+            if (!res) {
+                return std::move(res).as_failure();
+            }
+            auto&& [result, digests_match] = res.value();
+
+            if (digests_match) {
+                if (_proxy->features().empty_replica_pages && _digest_resolver->response_count() > 1) {
+                    auto& mp = _digest_resolver->min_position();
+                    auto& lp = result->last_position();
+                    if (!mp || bool(lp) < bool(mp) || full_position::cmp(*_schema, *mp, *lp) < 0) {
+                        result->set_last_position(mp);
+                    }
+                }
+                _result_promise.set_value(std::move(result));
+                on_read_resolved();
+            } else { // digest mismatch
+                // Not inline, for two reasons. A reply ready at once completes the read from within
+                // the request loops, which iterate over _targets, and the repair changes _targets.
+                // And the repair reads _used_targets, which the reply that brought CL joins only
+                // after the resolver returns.
+                // Waited on indirectly, through _result_promise.
+                (void)yield().then([this, timeout, exec = shared_from_this()] {
+                    repair_digest_mismatch(timeout);
+                }).handle_exception([this, exec = shared_from_this()] (std::exception_ptr ep) {
+                    _result_promise.set_exception(std::move(ep));
+                    on_read_resolved();
+                });
+            }
+            return bo::success();
+        },  utils::result_catch_dots([&] (auto&& handle) {
+            handle.forward_to_promise(_result_promise);
+            on_read_resolved();
+            return bo::success();
+        }));
+    }
+
+    void repair_digest_mismatch(storage_proxy::clock_type::time_point timeout) {
+        // Skip cross-DC repair optimization in the following cases:
+        // 1. When read_timestamp is missing or negative
+        // 2. When the latest non-matching replica's timestamp is missing or negative
+        //
+        // This avoids integer overflow (#5556 and #23314) that can occur when comparing timestamps
+        // that are too far apart. We only need to perform this optimization for reads that
+        // occur within write_timeout of a write, as these are the cases where repair is most
+        // beneficial.
+        if (is_datacenter_local(_cl) && _cmd->read_timestamp >= 0 && _digest_resolver->last_modified() >= 0) {
+            auto write_timeout = _proxy->_timeout_config.write_timeout_in_ms() * 1000;
+            auto delta = int64_t(_digest_resolver->last_modified()) - int64_t(_cmd->read_timestamp);
+            if (std::abs(delta) <= write_timeout) {
+                _proxy->get_stats().global_read_repairs_canceled_due_to_concurrent_write++;
+                // if CL is local and non matching data is modified less than write_timeout ms ago do only local repair
+                auto local_dc_filter = _effective_replication_map_ptr->get_topology().get_local_dc_filter();
+                auto i = std::ranges::remove_if(_targets, std::not_fn(std::cref(local_dc_filter))).begin();
+                _targets.erase(i, _targets.end());
+            }
+        }
+        tracing::trace(_trace_state, "digest mismatch, starting read repair");
+        reconcile(_cl, timeout);
+        _proxy->get_stats().read_repair_repaired_blocking++;
+    }
+
+public:
     lw_shared_ptr<replica::column_family>& get_cf() {
         return _cf;
     }
