@@ -49,6 +49,7 @@
 #include "sstables/types.hh"
 #include "sstables/version.hh"
 #include "sstables/sstable_position.hh"
+#include "sstables/read_demand.hh"
 #include "checksum_utils.hh"
 
 class reader_permit;
@@ -491,15 +492,16 @@ using stream_creator_fn = std::function<future<input_stream<char>>(uint64_t, uin
 // are open streams on it. This should happen naturally on a higher level -
 // as long as we have *sstables* work in progress, we need to keep the whole
 // sstable alive, and the compression metadata is only a part of it.
+// `demand`, if set, lets the parser ask for the rest of a value in one buffer.
 input_stream<char> make_compressed_file_k_l_format_input_stream(stream_creator_fn stream_creator,
                 sstables::compression* cm, sstable_version_types version, disk_read_range range,
                 class file_input_stream_options options, reader_permit permit,
-                std::optional<uint32_t> digest);
+                std::optional<uint32_t> digest, lw_shared_ptr<read_demand> demand = {});
 
 input_stream<char> make_compressed_file_m_format_input_stream(stream_creator_fn stream_creator,
                 sstables::compression* cm, sstable_version_types version, disk_read_range range,
                 class file_input_stream_options options, reader_permit permit,
-                std::optional<uint32_t> digest);
+                std::optional<uint32_t> digest, lw_shared_ptr<read_demand> demand = {});
 
 // Raw compressed data stream function that return compressed chunks without decompression
 // while still calculating digests and verifying checksums. Compatible with SSTables version 3.x and later.

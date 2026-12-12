@@ -3714,14 +3714,15 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         // checksums (and the whole-file digest when `digest` is set). The
         // resulting decompressed byte stream is a plain input_stream fed to the
         // parsers through the seastar-input-stream adapter.
+        auto demand = make_lw_shared<read_demand>();
         if (_version >= sstable_version_types::mc) {
             co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
                 make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
-                    range, std::move(options), permit, digest));
+                    range, std::move(options), permit, digest, demand), demand);
         }
         co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
             make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
-                range, std::move(options), permit, digest));
+                range, std::move(options), permit, digest, demand), demand);
     }
 
     uint64_t pos = range.start.to_logical();
@@ -3936,6 +3937,8 @@ future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t 
         // A physical stream can return data past range.end, up to the end of its
         // chunk, so clip the buffers at range.end.
         stream->init_stream_position(range.start);
+        // Ask the source for the rest of the range in as few buffers as possible.
+        stream->set_read_demand(want - filled);
         co_await stream->consume(range.end, [&] (temporary_buffer<char> data) -> consumption_result<char> {
             size_t take = std::min(data.size(), want - filled);
             std::copy_n(data.get(), take, result.get_write() + filled);
@@ -3943,6 +3946,7 @@ future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t 
             if (filled == want) {
                 return stop_consuming<char>{temporary_buffer<char>()};
             }
+            stream->set_read_demand(want - filled);
             return continue_consuming{};
         });
     } catch (...) {

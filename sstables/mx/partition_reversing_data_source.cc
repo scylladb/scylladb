@@ -398,6 +398,9 @@ public:
     future<> consume(std::optional<sstable_position> end_position, consumer_fn consumer) override {
         return _cursor.consume(end_position, std::move(consumer));
     }
+    void set_read_demand(uint64_t n) noexcept override {
+        _cursor.set_read_demand(n);
+    }
 };
 
 // Reversing cursor for logical positions. Each forward parser owns an

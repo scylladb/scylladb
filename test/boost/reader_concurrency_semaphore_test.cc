@@ -3351,4 +3351,22 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_signal_detects_negati
     BOOST_REQUIRE_EQUAL(semaphore.consumed_resources(), reader_resources{});
 }
 
+// Shrinking memory with an unchanged count must only release, never consume (which can throw at the kill limit).
+SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_reset_to_shrinks_memory_at_kill_limit) {
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, get_name(), 10, 1024,
+            std::numeric_limits<size_t>::max(), utils::updateable_value<uint32_t>(std::numeric_limits<uint32_t>::max()),
+            utils::updateable_value<uint32_t>(2));
+    auto stop_sem = deferred_stop(semaphore);
+
+    auto permit = semaphore.obtain_permit(nullptr, get_name(), 0, db::no_timeout, {}).get();
+    // Past the semaphore's memory, one step below the kill limit (2 * 1024).
+    auto units = permit.request_memory(2000).get();
+    BOOST_REQUIRE_EQUAL(units.resources().memory, 2000);
+
+    // consume(1000) would hit the kill limit and throw.
+    BOOST_REQUIRE_NO_THROW(units.reset_to(reader_resources::with_memory(1000)));
+    BOOST_REQUIRE_EQUAL(units.resources(), reader_resources::with_memory(1000));
+    BOOST_REQUIRE_EQUAL(semaphore.consumed_resources().memory, 1000);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
