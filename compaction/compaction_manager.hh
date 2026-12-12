@@ -466,7 +466,9 @@ public:
 
     // Maybe wait before adding more sstables
     // if there are too many sstables.
-    future<> maybe_wait_for_sstable_count_reduction(compaction::compaction_group_view& t);
+    // before_wait is called before waiting, if it waits, so the caller can
+    // release resources which it shouldn't hold while waiting.
+    future<> maybe_wait_for_sstable_count_reduction(compaction::compaction_group_view& t, noncopyable_function<void()> before_wait);
 
     // Submit a table to be off-strategy compacted.
     // Returns true iff off-strategy compaction was required and performed.

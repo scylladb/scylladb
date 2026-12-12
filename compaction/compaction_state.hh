@@ -109,8 +109,17 @@ public:
     // of the periodic timer.
     bool automatic_scrub_blocked = false;
 
-    // Signaled whenever a compaction task completes.
+    // Broadcast by notify_compaction_done() whenever a compaction task completes
+    // or compactions are stopped. A waiter waits until compaction_done_events
+    // changes from its value before it checked whether to wait, so it doesn't
+    // miss a notification while it checked.
     condition_variable compaction_done;
+    uint64_t compaction_done_events = 0;
+
+    void notify_compaction_done() noexcept {
+        ++compaction_done_events;
+        compaction_done.broadcast();
+    }
 
     // Cleanup tracking is used only with vnodes (never with tablets) and only
     // while a cleanup is in progress. To avoid paying for it on every
