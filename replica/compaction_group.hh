@@ -123,6 +123,12 @@ class compaction_group : public compaction::compaction_backlog_source {
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes_long{_rate_window, _rates_start};
     friend class table;
 private:
+    // Flushes the separator buffers of the group. It does not wait for the writes that are not in a
+    // separator buffer yet. The table must use logstor.
+    // A step that fails is tried again with the policy of the separator flush, also a flush that does
+    // not start, so the call fails only when the table stopped or logstor stops.
+    future<> flush_separator();
+
     std::unique_ptr<compaction_group_view> make_compacting_view();
     std::unique_ptr<compaction_group_view> make_non_compacting_view();
 
@@ -185,6 +191,10 @@ public:
 
     bool stopped() const noexcept;
 
+    bool uses_logstor() const noexcept {
+        return bool(_logstor_state);
+    }
+
     bool empty() const noexcept;
 
     // This removes all the storage belonging to the group. In order to avoid data
@@ -202,9 +212,9 @@ public:
     future<> clear_memtables();
 
     future<> flush_memtables(std::optional<db::replay_position> = {}) noexcept;
-    // Flushes the memtables of the group, or the separator buffers of the group when the table uses
-    // logstor. Unlike table::flush(), it does not first wait for the writes that are not in a
-    // separator buffer yet.
+    // Flushes the memtables of the group. When the table uses logstor, it instead waits until each
+    // write that logstor accepted before the call is in a separator buffer, and then it flushes the
+    // separator buffers of the group.
     future<> flush() noexcept;
     bool can_flush() const;
     bool needs_flush() const;
@@ -303,6 +313,8 @@ public:
     void trigger_logstor_compaction();
     // Returns true when the user turned off automatic compaction of the table.
     bool is_auto_compaction_disabled_by_user() const noexcept;
+    // Returns true after table::stop() of the table of the group started.
+    bool table_stopped() const noexcept;
     bool compaction_disabled() const;
     future<unsigned> estimate_pending_compactions() const;
 
@@ -362,6 +374,8 @@ public:
     compaction::compaction_manager& get_compaction_manager() noexcept;
     const compaction::compaction_manager& get_compaction_manager() const noexcept;
 
+    logstor::logstor& get_logstor() noexcept;
+
     logstor::segment_manager& get_logstor_segment_manager() noexcept;
     const logstor::segment_manager& get_logstor_segment_manager() const noexcept;
 
@@ -380,9 +394,6 @@ public:
     }
 
     future<> discard_logstor_segments();
-
-    // Flushes the separator buffers of the group. The table must use logstor.
-    future<> flush_separator();
 
     logstor::segment_set& logstor_segments() noexcept;
     const logstor::segment_set& logstor_segments() const noexcept;
@@ -433,6 +444,10 @@ public:
     // Closes storage group without stopping its compaction groups that might be referenced elsewhere.
     future<> close() noexcept {
         return _async_gate.close();
+    }
+
+    bool uses_logstor() const noexcept {
+        return _main_cg->uses_logstor();
     }
 
     const dht::token_range& token_range() const noexcept;
@@ -487,7 +502,7 @@ public:
     future<utils::chunked_vector<logstor::segment_snapshot>> take_logstor_snapshot() const;
 
     future<> flush_memtables() noexcept;
-    future<> flush_separator() noexcept;
+    future<> flush() noexcept;
     bool can_flush() const;
     bool needs_flush() const;
     api::timestamp_type min_memtable_timestamp() const;

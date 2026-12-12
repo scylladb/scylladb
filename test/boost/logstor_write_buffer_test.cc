@@ -257,7 +257,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_finish_returns_the_final_chu
 }
 
 // Checks that a finished chunk takes no more records, although the padding of finish() leaves room
-// in the buffer, and that an append to a finished chunk and a second seal are internal errors.
+// in the buffer, and that an append to a finished chunk is an internal error.
 SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_misuse_after_finish_is_an_internal_error) {
     const auto do_abort = set_abort_on_internal_error(false);
     auto reset_abort = defer([do_abort] noexcept {
@@ -272,9 +272,30 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_misuse_after_finish_is_an_in
 
     BOOST_REQUIRE(!wb.fits(writer));
     BOOST_REQUIRE_THROW(wb.append(writer), std::runtime_error);
+}
 
-    wb.seal(segment_sequence{3});
-    BOOST_REQUIRE_THROW(wb.seal(segment_sequence{3}), std::runtime_error);
+// Checks that a second seal of a full chunk builder changes only the chunk header, which gets the
+// new sequence and a valid CRC. A flush that failed seals its buffer again when it writes the chunk
+// to another segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_seals_again_for_another_segment) {
+    auto schema = make_kv_schema();
+
+    chunk_builder wb(32 * 1024, segment_kind::full);
+    wb.append(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(7))));
+    const auto first_view = wb.seal(segment_sequence{17}, schema->id());
+    const bytes first_chunk(first_view.begin(), first_view.end());
+
+    const auto chunk = wb.seal(segment_sequence{18}, schema->id());
+    const auto header_size = ondisk::chunk_header_size(segment_kind::full);
+    BOOST_REQUIRE_EQUAL(chunk.size(), first_chunk.size());
+    BOOST_REQUIRE(chunk.substr(header_size) == bytes_view(first_chunk).substr(header_size));
+
+    const auto first_header = read_chunk_header(copy_chunk(first_chunk)).value();
+    const auto header = read_chunk_header(copy_chunk(chunk)).value();
+    BOOST_REQUIRE_EQUAL(first_header.segment.segment_seq.value, 17u);
+    BOOST_REQUIRE_EQUAL(header.segment.segment_seq.value, 18u);
+    BOOST_REQUIRE_EQUAL(header.records_size, first_header.records_size);
+    BOOST_REQUIRE_EQUAL(header.body_crc, first_header.body_crc);
 }
 
 // Checks that a builder that is reset after a chunk of one table seals a chunk of another table with
@@ -399,6 +420,51 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_complete_writes_waits_for_rec
     }
     completed.get();
     BOOST_REQUIRE(wb.is_closed());
+}
+
+// Checks that complete_writes() can run again with the same position, and that the second call
+// does not complete the writes again. The publish of a full segment runs again from its first step
+// after a failure.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_complete_writes_can_run_again) {
+    auto schema = make_kv_schema();
+
+    full_write_buffer wb(32 * 1024);
+    auto written = wb.write(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
+
+    const segment_position chunk_position{.segment = log_segment_id{3}, .offset = 0};
+    auto completed = wb.complete_writes(chunk_position);
+    {
+        // The write gives the location with a holder of the buffer, and the buffer closes when the
+        // holder goes.
+        auto [location, holder] = written.get();
+        BOOST_REQUIRE(location.segment == chunk_position.segment);
+    }
+    completed.get();
+
+    wb.complete_writes(chunk_position).get();
+    BOOST_REQUIRE(wb.is_closed());
+}
+
+// Checks that a write buffer refuses a seal after its writes completed. The index then points at
+// the records in the segment of the last seal, so the chunk must keep the sequence of that segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_seal_after_its_writes_completed_is_an_internal_error) {
+    const auto do_abort = set_abort_on_internal_error(false);
+    auto restore_abort = defer([do_abort] noexcept {
+        set_abort_on_internal_error(do_abort);
+    });
+    auto schema = make_kv_schema();
+
+    full_write_buffer wb(32 * 1024);
+    auto written = wb.write(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
+    wb.seal(segment_sequence{17}, schema->id());
+    wb.seal(segment_sequence{18}, schema->id());
+
+    auto completed = wb.complete_writes(segment_position{.segment = log_segment_id{3}, .offset = 0});
+    {
+        auto [location, holder] = written.get();
+    }
+    completed.get();
+    BOOST_REQUIRE_THROW(wb.seal(segment_sequence{19}, schema->id()), std::exception);
 }
 
 // Checks that a mixed buffer gives the separator each record with its write target and its location,

@@ -49,7 +49,6 @@ void chunk_builder::reset() {
     _min_token = std::nullopt;
     _max_token = std::nullopt;
     _finished_body = std::nullopt;
-    _sealed = false;
 }
 
 template <log_record_writer_concept Writer>
@@ -134,9 +133,6 @@ bytes_view chunk_builder::seal(segment_sequence segment_seq, table_id table) {
 }
 
 bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<table_id> table) {
-    if (_sealed) {
-        on_internal_error(logstor_logger, "Cannot seal a chunk more than once");
-    }
     finish();
 
     ondisk::chunk_header ch {
@@ -158,10 +154,10 @@ bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<ta
         break;
     }
 
-    // The header goes into the room that reset() left ahead of the records.
+    // The header goes into the room that reset() left ahead of the records, so a second seal
+    // replaces the header of the first.
     ostream out(_buffer.get(), chunk_header_size());
     ondisk::write_chunk_header(out, ch);
-    _sealed = true;
     return bytes_view(reinterpret_cast<const int8_t*>(_buffer.get()), _finished_body->chunk_size);
 }
 
@@ -181,7 +177,11 @@ write_buffer::write_buffer(size_t buffer_size, segment_kind kind)
 {}
 
 future<> write_buffer::complete_writes(segment_position chunk_position) {
-    _written.set_value(chunk_position);
+    if (!_written.available()) {
+        _written.set_value(chunk_position);
+    } else if (_written.failed()) {
+        on_internal_error(logstor_logger, "Attempted to complete the writes of a write buffer after they aborted");
+    }
     co_await close();
 }
 
@@ -193,6 +193,14 @@ future<> write_buffer::close() {
 
 bool write_buffer::is_closed() const noexcept {
     return _write_gate.is_closed();
+}
+
+void write_buffer::validate_seal() const {
+    // After the writes complete, the index points at the records in a segment that has the
+    // sequence of the last seal, so the chunk must not get another sequence.
+    if (_written.available()) {
+        on_internal_error(logstor_logger, "Attempted to seal a write buffer after its writes completed or aborted");
+    }
 }
 
 future<record_location_with_holder> write_buffer::track(frame_extent frame) {

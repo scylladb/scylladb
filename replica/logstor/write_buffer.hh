@@ -194,6 +194,8 @@ public:
     // Finishes the chunk if finish() was not called, writes the chunk header and returns the chunk.
     // The first form seals a chunk of a mixed segment, and the second form seals a chunk of a full
     // segment, whose chunk header holds `table`.
+    // A sealed chunk can be sealed again, for the write of the chunk to another segment. Then only
+    // the chunk header changes.
     bytes_view seal(segment_sequence segment_seq);
     bytes_view seal(segment_sequence segment_seq, table_id table);
 
@@ -240,7 +242,6 @@ private:
         uint32_t body_crc;
     };
     std::optional<finished_body> _finished_body;
-    bool _sealed{false};
 
     // Fails with an internal error if the chunk is finished, or if a record frame header cannot
     // describe the record header of `writer`.
@@ -290,6 +291,7 @@ public:
 
     // Completes the tracked writes once the chunk of the buffer is written at `chunk_position`, and
     // waits for the holders of the written records.
+    // A call that failed can run again with the same position, and it completes the writes one time.
     future<> complete_writes(segment_position chunk_position);
 
     // Waits for the holders of the written records.
@@ -318,6 +320,9 @@ protected:
     // Fails the tracked writes with `ex`, for a chunk that is not written, and closes the buffer.
     future<> abort_writes(std::exception_ptr ex);
 
+    // Fails with an internal error after complete_writes() or abort_writes().
+    void validate_seal() const;
+
     // Empties the buffer for a new chunk.
     // The caller must close the buffer first.
     void reset();
@@ -338,6 +343,7 @@ public:
     future<record_location_with_holder> write(log_record_writer writer, write_target target = {});
 
     bytes_view seal(segment_sequence segment_seq) {
+        validate_seal();
         return builder().seal(segment_seq);
     }
 
@@ -363,6 +369,7 @@ public:
     }
 
     bytes_view seal(segment_sequence segment_seq, table_id table) {
+        validate_seal();
         return builder().seal(segment_seq, table);
     }
 

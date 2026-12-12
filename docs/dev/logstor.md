@@ -61,6 +61,8 @@ Only step 4 writes to the disk - all other steps only update in-memory metadata.
 1. When a record is written to the active segment, it is also written to its compaction group's separator buffer. The separator buffer holds a reference to the original segment.
 2. The separator buffer is flushed when it's full, or requested to flush for other reason. It is written into a new segment in the compaction group, and it updates the location of the records from the original mixed segments to the new segments in the compaction group.
 3. After the separator buffer is flushed and all records from the original segment are moved, it releases the reference of the segment. When there are no more reference to the segment it is freed.
+4. A flush that fails is tried again until it succeeds, with the policy of a memtable flush. The buffer keeps its records between the attempts, and the index still points at the records in the mixed segments.
+5. The copy of a record to the separator buffer of its group (step 1) has the same policy. A failed write to a group is tried again, for each compaction group by itself, so the records of the other groups of the same mixed chunk go on. When the table of a record stops or its group closes, the separator gives up the record and does not release the reference of the mixed segment, so that segment is not freed until the node restarts.
 
 **Compaction:**
 1. The amount of live data is tracked for each segment in its (in-memory) segment_descriptor. The segment descriptors are stored in a histogram by live data. This histogram is called a `segment_set` and each compaction group owns one.

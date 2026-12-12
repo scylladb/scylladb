@@ -212,6 +212,7 @@ future<> logstor::stop() {
     }
     logstor_logger.info("Stopping logstor");
 
+    _segment_manager.begin_stop();
     co_await _async_gate.close();
     co_await _flush_to_separator_action.join();
     co_await _write_buffer.stop();
@@ -247,6 +248,12 @@ std::unique_ptr<primary_index> logstor::make_primary_index(bool with_cache_track
 future<> logstor::flush_to_separator() {
     auto gate_holder = _async_gate.hold();
     co_await _flush_to_separator_action.trigger();
+}
+
+future<> logstor::flush_group(logstor_group& group) noexcept {
+    return get_compaction_manager().flush_group_separator(group, [this] {
+        return flush_to_separator();
+    });
 }
 
 future<> logstor::do_flush_to_separator() {
