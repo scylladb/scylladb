@@ -868,6 +868,9 @@ public:
     future<> drain_hints_for_left_nodes();
     future<> drain_all_hints();
     future<> abort_view_writes();
+    // Cancel the view writes whose effective_replication_map pins a token
+    // metadata version older than current_version, as if they timed out.
+    future<> cancel_stale_view_writes(locator::token_metadata::version_t current_version);
     future<> abort_batch_writes();
 
     future<> change_hints_host_filter(db::hints::host_filter new_filter);

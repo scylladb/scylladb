@@ -4916,7 +4916,22 @@ future<> storage_service::local_topology_barrier() {
                 abort_stale_repairs();
             });
             warn_timer.arm_periodic(std::chrono::minutes(5));
-            co_await ss._shared_token_metadata.stale_versions_in_use();
+            // A view write waits up to 5 minutes for a target that does not answer, and
+            // pins its version all that time. Cancel the view writes that outlive a write timeout.
+            seastar::gate view_writes_gate;
+            seastar::timer<lowres_clock> view_writes_timer([&ss, &view_writes_gate, current_version] {
+                if (view_writes_gate.get_count() == 0) {
+                    // Waited on by view_writes_gate.close() below.
+                    (void)with_gate(view_writes_gate, [&ss, current_version] {
+                        return ss._qp.proxy().cancel_stale_view_writes(current_version);
+                    });
+                }
+            });
+            view_writes_timer.arm_periodic(std::chrono::milliseconds(ss._db.local().get_config().write_request_timeout_in_ms()));
+            auto stale_versions_released = co_await coroutine::as_future(ss._shared_token_metadata.stale_versions_in_use());
+            view_writes_timer.cancel();
+            co_await view_writes_gate.close();
+            co_await std::move(stale_versions_released);
         }
         rtlogger.debug("raft_topology_cmd::barrier_and_drain version {}: stale versions released, draining closing sessions", version);
         co_await get_topology_session_manager().drain_closing_sessions();
