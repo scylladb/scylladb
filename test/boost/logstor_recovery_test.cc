@@ -571,19 +571,21 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_with_a_smaller_configuration) {
         BOOST_REQUIRE_EQUAL(summary.found_segments, 4 * segments_per_file);
         BOOST_REQUIRE_EQUAL(summary.used_segments, 1u);
         BOOST_REQUIRE_EQUAL(summary.free_segments, 2 * segments_per_file - 1);
+        BOOST_REQUIRE_EQUAL(summary.retired_segments, 2 * segments_per_file);
         BOOST_REQUIRE_EQUAL(disk_usage, smaller.disk_size);
         BOOST_REQUIRE(!file2_on_disk);
         BOOST_REQUIRE(!file3_on_disk);
     }
     {
         // The full segment with the live record is in file 3, so no file is removed. All the segments
-        // below the configured count are free, and the unused ones above it are neither used nor free.
+        // below the configured count are free, and the unused ones above it are retired.
         tmpdir dir;
         const auto last = write_versions(dir, 3 * segments_per_file);
         const auto [summary, disk_usage, file2_on_disk, file3_on_disk] = recover_smaller(dir, last);
         BOOST_REQUIRE_EQUAL(summary.found_segments, 4 * segments_per_file);
         BOOST_REQUIRE_EQUAL(summary.used_segments, 1u);
         BOOST_REQUIRE_EQUAL(summary.free_segments, 2 * segments_per_file);
+        BOOST_REQUIRE_EQUAL(summary.retired_segments, 2 * segments_per_file - 1);
         BOOST_REQUIRE_EQUAL(disk_usage, larger.disk_size);
         BOOST_REQUIRE(file2_on_disk);
         BOOST_REQUIRE(file3_on_disk);

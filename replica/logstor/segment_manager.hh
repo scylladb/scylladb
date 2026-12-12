@@ -84,6 +84,9 @@ struct recovery_summary {
     // The segments that recovery puts on the free list: the found segments below the configured
     // count that hold no record of an index.
     uint64_t free_segments{0};
+    // The found segments at or above the configured count that hold no record of an index. Recovery
+    // does not use them again.
+    uint64_t retired_segments{0};
     // The records of a tablet that is not on this shard, which recovery drops.
     uint64_t dropped_records{0};
     // The full segments that fit no single compaction group of this shard. start() separates their
@@ -185,9 +188,9 @@ public:
     uint64_t live_padded_record_bytes() const noexcept;
 
     // Returns the bytes that the live records of this shard can take: the configured segments less
-    // the segments that the segment pool keeps for compaction. The writes cannot take the kept
-    // segments, so the records that fill the store fill this capacity.
-    // Returns 0 when the disk holds no more segments than the compaction reserve.
+    // the segments that the segment pool keeps for compaction and for the separator. The writes
+    // cannot take the kept segments, so the records that fill the store fill this capacity.
+    // Returns 0 when the disk holds no more segments than the two reserves.
     uint64_t usable_capacity() const noexcept;
 
     // Returns live_padded_record_bytes() as a fraction of usable_capacity(), or 0 when the usable capacity
