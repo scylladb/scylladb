@@ -187,6 +187,8 @@ schema table:
 is no `LOCAL` value: a keyspace on local disk has a null `storage_type`, and not
 every keyspace has a row in this table, so it is not a list of all keyspaces.
 
+(prune-materialized-view-statements)=
+
 ## PRUNE MATERIALIZED VIEW statements
 
 A special statement is dedicated for pruning ghost rows from materialized views.
