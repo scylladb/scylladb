@@ -21,6 +21,7 @@
 
 #include "utils/assert.hh"
 #include "utils/disk-error-handler.hh"
+#include "utils/striped_semaphore.hh"
 #include "db_clock.hh"
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
@@ -291,6 +292,15 @@ private:
     reader_concurrency_semaphore _sstable_metadata_concurrency_sem;
     directory_semaphore& _dir_semaphore;
     std::unique_ptr<sstables::sstables_registry> _sstables_registry;
+    // Serializes operations like rewrite_statistics with linking or moving the
+    // sstable between directories. Keyed by address: the generation can change.
+    // Sstables share the stripes, so a holder must not lock another sstable.
+    // std::hash of a pointer is the address itself, and addresses of sstables
+    // differ mostly in their high bits: striped_semaphore mixes the hash
+    // (murmur_hash::fmix) before it takes the low bits as the stripe index.
+    using mutate_semaphore = utils::striped_semaphore<const sstable*>;
+    static constexpr size_t mutate_sem_stripes = 512;
+    mutate_semaphore _mutate_sem{1, mutate_sem_stripes};
     // This function is bound to token_metadata.get_my_id() in the database constructor,
     // it can return unset value (bool(host_id) == false) until host_id is loaded
     // after system_keyspace initialization.
@@ -514,6 +524,9 @@ private:
     }
     db::corrupt_data_handler& get_corrupt_data_handler() const {
         return _corrupt_data_handler;
+    }
+    future<semaphore_units<>> get_mutate_units(const sstable& sst) noexcept {
+        return _mutate_sem.get_units(&sst);
     }
     friend class sstable;
 

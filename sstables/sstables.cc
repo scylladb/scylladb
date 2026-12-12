@@ -1870,12 +1870,12 @@ future<shared_sstable> sstable::link_with_rewritten_component(std::function<shar
 
     return seastar::async([this, creator = std::move(sstable_creator), component, modifier = std::move(modifier), update_id] {
         // Serialize with the other on-disk mutations of this sstable (change_state(),
-        // snapshot(), pick_up_from_upload(), unlink()), which all take _mutate_sem too.
+        // snapshot(), pick_up_from_upload(), unlink()), which all take the mutate lock too.
         // Without this lock a concurrent change_state() -- e.g. the view update generator
         // moving a staging sstable to the base directory -- can relocate this sstable's
         // component files while we resolve their paths, hard-link them and read the Scylla
         // component below, causing a file-not-found abort. See SCYLLADB-3263.
-        auto lock = get_units(_mutate_sem, 1).get();
+        auto lock = _manager.get_mutate_units(*this).get();
 
         auto new_sst = creator(shared_from_this());
         auto generation = new_sst->generation();
@@ -3390,24 +3390,24 @@ std::vector<std::pair<component_type, sstring>> sstable::all_components() const 
 }
 
 future<> sstable::snapshot(const sstring& name) const {
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     co_await _storage->snapshot(*this, name, incremental_backup::no);
 }
 
 future<> sstable::finalize_snapshot(const sstring& name) const {
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     co_await _storage->finalize_snapshot(*this, name);
 }
 
 future<> sstable::change_state(sstable_state to, delayed_commit_changes* delay_commit) {
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     co_await _storage->change_state(*this, to, _generation, delay_commit);
     _state = to;
 }
 
 future<> sstable::pick_up_from_upload(sstable_state to, generation_type new_generation) {
     // just in case, not really needed as the sstable is not yet in use while in the upload dir
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     co_await _storage->change_state(*this, to, new_generation, nullptr);
     _generation = std::move(new_generation);
     _state = to;
@@ -3812,7 +3812,7 @@ future<temporary_buffer<char>> sstable::read_compression_offsets(file& f, uint64
 future<file> sstable::open_compression_info() const {
     // See read_digest(). The lock keeps change_state() from moving the file and
     // unlink() from removing it while we open it by name.
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     // FIXME: this assumes that unlinking removes the files of the sstable. If
     // the deletion rules change so that an unlinked sstable keeps its files
     // until it is released, fail only if the files may really be gone.
@@ -4098,7 +4098,7 @@ future<std::optional<uint32_t>> sstable::read_digest() {
     }
     // Serialize with change_state()/unlink(): the component is opened by name, so a concurrent
     // move would leave us with a stale path and a file-not-found abort (SCYLLADB-4526).
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     if (_components->digest) {
         co_return *_components->digest;
     }
@@ -4195,7 +4195,7 @@ future<lw_shared_ptr<checksum>> sstable::read_checksum() {
         co_return _components->checksum->shared_from_this();
     }
     // See read_digest().
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     if (_components->checksum) {
         co_return _components->checksum->shared_from_this();
     }
@@ -4709,7 +4709,7 @@ utils::hashed_key sstable::make_hashed_key(const schema& s, const partition_key&
 future<>
 sstable::unlink(const atomic_deletion* deletion) noexcept {
     // Serialize with other calls to unlink or potentially ongoing mutations.
-    auto lock = co_await get_units(_mutate_sem, 1);
+    auto lock = co_await _manager.get_mutate_units(*this);
     if (_unlinked_at) {
         co_return;
     }

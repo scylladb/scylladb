@@ -1827,6 +1827,7 @@ deps['test/boost/combined_tests'] += [
     'test/boost/index_with_paging_test.cc',
     'test/boost/initial_cluster_config_test.cc',
     'test/boost/json_cql_query_test.cc',
+    'test/boost/striped_semaphore_test.cc',
     'test/boost/large_data_guardrail_test.cc',
     'test/boost/large_paging_state_test.cc',
     'test/boost/largest_k_test.cc',
