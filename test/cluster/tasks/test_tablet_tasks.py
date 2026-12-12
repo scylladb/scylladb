@@ -499,14 +499,6 @@ async def prepare_split(manager: ScyllaClusterManager, server: ServerInfo, keysp
 
     await manager.api.flush_keyspace(server.ip_addr, keyspace)
 
-async def prepare_merge(manager: ScyllaClusterManager, server: ServerInfo, keyspace: str, table: str, keys: list[int]):
-    await manager.disable_tablet_balancing()
-
-    cql = manager.get_cql()
-    await asyncio.gather(*[cql.run_async(f"DELETE FROM {keyspace}.{table} WHERE pk={k};") for k in keys])
-
-    await manager.api.flush_keyspace(server.ip_addr, keyspace)
-
 async def enable_tablet_balancing_and_wait(manager: ScyllaClusterManager, server: ServerInfo, message: str):
     s1_log = await manager.server_open_log(server.server_id)
     s1_mark = await s1_log.mark()
@@ -524,7 +516,7 @@ cmdline.extend(extra_scylla_cmdline_options)
 async def test_tablet_resize_task(manager: ScyllaClusterManager):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
-    servers = [await manager.server_add(cmdline=cmdline, config={
+    servers = [await manager.server_add(cmdline=extra_scylla_cmdline_options, config={
         'tablet_load_stats_refresh_interval_in_seconds': 1
     })]
 
@@ -534,18 +526,16 @@ async def test_tablet_resize_task(manager: ScyllaClusterManager):
     table1 = "test1"
     table2 = "test2"
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as keyspace:
-        await cql.run_async(f"CREATE TABLE {keyspace}.{table1} (pk int PRIMARY KEY, c blob) WITH gc_grace_seconds=0 AND bloom_filter_fp_chance=1;")
-        await cql.run_async(f"CREATE TABLE {keyspace}.{table2} (pk int PRIMARY KEY, c blob) WITH gc_grace_seconds=0 AND bloom_filter_fp_chance=1;")
+        await cql.run_async(f"CREATE TABLE {keyspace}.{table1} (pk int PRIMARY KEY, c blob) WITH bloom_filter_fp_chance=1;")
+        await cql.run_async(f"CREATE TABLE {keyspace}.{table2} (pk int PRIMARY KEY, c blob) WITH bloom_filter_fp_chance=1;")
 
-        total_keys = 60
-        keys = range(total_keys)
-        await prepare_split(manager, servers[0], keyspace, table1, keys)
+        await cql.run_async(f"ALTER TABLE {keyspace}.{table1} WITH tablets = {{'min_tablet_count': 2}}")
         await enable_tablet_balancing_and_wait(manager, servers[0], "Detected tablet split for table")
         await wait_tasks_created(tm, servers[0], module_name, 0, "split", keyspace, table1)
 
-        await prepare_split(manager, servers[0], keyspace, table2, keys)
-        await prepare_merge(manager, servers[0], keyspace, table1, keys[:-1])
-        await manager.api.keyspace_compaction(servers[0].ip_addr, keyspace)
+        await manager.disable_tablet_balancing()
+        await cql.run_async(f"ALTER TABLE {keyspace}.{table2} WITH tablets = {{'min_tablet_count': 2}}")
+        await cql.run_async(f"ALTER TABLE {keyspace}.{table1} WITH tablets = {{'min_tablet_count': 1}}")
 
         injection = "tablet_split_finalization_postpone"
         await enable_injection(manager, servers, injection)
