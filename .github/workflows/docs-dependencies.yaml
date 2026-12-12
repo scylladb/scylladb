@@ -35,15 +35,19 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Update docs dependencies to latest compatible versions
         run: make -C docs FLAG="${{ env.FLAG }}" update
+
+      # A finding fails the run before an update PR can be opened.
+      - name: Audit dependencies for known vulnerabilities
+        run: make -C docs audit
 
       - name: Test docs
         run: make -C docs FLAG="${{ env.FLAG }}" test
@@ -157,6 +161,10 @@ jobs:
             Updates the Python dependencies used to build the docs to the latest
             versions allowed by the project's `pyproject.toml`.
 
+            PyPI files uploaded less than seven days ago are skipped, except for packages
+            exempted with `exclude-newer-package` in `pyproject.toml`.
+            The lockfile passed a vulnerability audit and the docs build.
+
             Review the updated dependencies in the lockfile before merging, including
             version changes, added or removed packages, and relevant release notes.
 
@@ -179,7 +187,7 @@ jobs:
           expected_head=$(git rev-parse --verify "refs/remotes/origin/$PR_BRANCH" 2>/dev/null || true)
           git switch -c "$PR_BRANCH"
           git add -- "$LOCKFILE"
-          git commit -m "chore(docs): update dependencies"
+          git commit -m "chore(docs): update dependencies" -m "$PR_BODY"
           git push --force-with-lease="refs/heads/$PR_BRANCH:$expected_head" \
             origin "HEAD:refs/heads/$PR_BRANCH"
 
