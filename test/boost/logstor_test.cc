@@ -410,18 +410,32 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_frame_round_trip) {
         // Writing what came back gives the same bytes.
         BOOST_REQUIRE(serialize_record_frame(read_back) == frame);
 
-        // The bytes overload, given the header and value slices of the frame as a scan hands them
-        // out, writes the same frame.
-        const auto* frame_bytes = reinterpret_cast<const int8_t*>(frame.data());
-        log_record_bytes_view record_view {
-            .header = bytes_view(frame_bytes + ondisk::record_frame_header_size, header_size),
-            .value = bytes_view(frame_bytes + ondisk::record_frame_header_size + header_size, value_size),
+        // The overload for bytes writes the same frame from the slices of the frame that a scan
+        // gives.
+        auto copy_frame = [&] (const std::vector<char>& frame) {
+            const auto* frame_bytes = reinterpret_cast<const int8_t*>(frame.data());
+            log_record_bytes_view record_view {
+                .frame_header = bytes_view(frame_bytes, ondisk::record_frame_header_size),
+                .header = bytes_view(frame_bytes + ondisk::record_frame_header_size, header_size),
+                .value = bytes_view(frame_bytes + ondisk::record_frame_header_size + header_size, value_size),
+            };
+            std::vector<char> copy(frame.size());
+            seastar::simple_memory_output_stream bytes_out(copy.data(), copy.size());
+            ondisk::write_record_frame(bytes_out, record_view);
+            BOOST_REQUIRE_EQUAL(bytes_out.size(), 0u);
+            return copy;
         };
-        std::vector<char> from_bytes(frame.size());
-        seastar::simple_memory_output_stream bytes_out(from_bytes.data(), from_bytes.size());
-        ondisk::write_record_frame(bytes_out, record_view);
-        BOOST_REQUIRE_EQUAL(bytes_out.size(), 0u);
-        BOOST_REQUIRE(from_bytes == frame);
+        BOOST_REQUIRE(copy_frame(frame) == frame);
+
+        // The copy keeps the flags of the frame header, which the sizes do not give.
+        auto flagged = frame;
+        seastar::simple_memory_output_stream flags_out(flagged.data(), ondisk::record_frame_header_size);
+        ser::serializer<ondisk::record_frame_header>::write(flags_out, ondisk::record_frame_header {
+            .key_size = uint16_t(record.header.key.key().representation().size()),
+            .flags = 0x8001,
+            .value_size = uint32_t(value_size),
+        });
+        BOOST_REQUIRE(copy_frame(flagged) == flagged);
     }
 }
 

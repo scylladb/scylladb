@@ -199,9 +199,7 @@ struct record_frame_header : fixed_layout {
     // key_size is the size of the partition key in the record_header that follows. 16 bits are
     // enough for max_key_size.
     uint16_t key_size;
-    // flags gives properties of the record. No flag is defined yet. When write_record_frame()
-    // copies a record as bytes, it writes the frame header again from the sizes, so it drops the
-    // flags. Before a flag is defined, the byte-copy path must also copy the flags.
+    // flags gives properties of the record. No flag is defined yet.
     uint16_t flags;
     uint32_t value_size; // size of the record value that follows the record_header
 
@@ -465,22 +463,18 @@ void write_record_frame(Output& out, const record_header& header, const record_v
     }
 }
 
-// The same frame for a record whose header and value are already serialized.
+// Writes again a record frame that parse_record_frame() read. The frame header is copied as it is,
+// so that the copy keeps its flags.
 template <typename Output>
 void write_record_frame(Output& out, log_record_bytes_view record_view) {
-    static_assert(known_record_flags == 0, "A copied record must carry its flags before a record flag is defined");
-    ser::serializer<record_frame_header>::write(out, record_frame_header {
-        .key_size = static_cast<uint16_t>(record_key_size(record_view.header.size())),
-        .flags = 0,
-        .value_size = static_cast<uint32_t>(record_view.value.size()),
-    });
+    out.write(reinterpret_cast<const char*>(record_view.frame_header.data()), record_view.frame_header.size());
     out.write(reinterpret_cast<const char*>(record_view.header.data()), record_view.header.size());
     out.write(reinterpret_cast<const char*>(record_view.value.data()), record_view.value.size());
 }
 
 // Reads the record frame at the start of `in`, without its padding, and returns the bytes of its
-// record header and record value, which point into `in`. Returns nullopt, and leaves `in` as it
-// was, if the frame does not fit in `in`.
+// frame header, record header and record value, which point into `in`. Returns nullopt, and leaves
+// `in` as it was, if the frame does not fit in `in`.
 //
 // This function checks the sizes in the frame header before it uses them, because the chunk CRC
 // shows only that the bytes did not change after the write, and not that the writer wrote correct
@@ -494,6 +488,7 @@ inline std::optional<log_record_bytes_view> parse_record_frame(seastar::simple_m
         return std::nullopt;
     }
     auto rest = in;
+    auto frame_header_bytes = rest;
     auto frame_header = ser::serializer<record_frame_header>::read(rest);
     const size_t header_size = record_header_size(frame_header);
     if (header_size + frame_header.value_size > rest.size()) {
@@ -506,6 +501,7 @@ inline std::optional<log_record_bytes_view> parse_record_frame(seastar::simple_m
     auto value = rest.read_substream(frame_header.value_size);
     in = rest;
     return log_record_bytes_view{
+        .frame_header = bytes_view(reinterpret_cast<const int8_t*>(frame_header_bytes.begin()), record_frame_header_size),
         .header = bytes_view(reinterpret_cast<const int8_t*>(header.begin()), header.size()),
         .value = bytes_view(reinterpret_cast<const int8_t*>(value.begin()), value.size()),
     };

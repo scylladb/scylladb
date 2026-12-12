@@ -76,27 +76,25 @@ public:
     void write_frame(seastar::simple_memory_output_stream& out) const;
 };
 
-// A record writer for a record whose header and value are already serialized. The writer copies the
-// bytes as they are, so that a rewrite of a record does not decode the record.
+// A record writer for a record whose frame is already serialized. The writer copies the bytes of the
+// frame as they are, so that a rewrite of a record does not decode the record.
 class log_record_bytes_writer {
     record_header _header;
-    bytes_view _header_bytes;
-    bytes_view _value_bytes;
+    log_record_bytes_view _bytes;
     const schema_mapping* _mapping;
 
 public:
     log_record_bytes_writer(record_header header, log_record_bytes_view record_view, const schema_mapping& mapping)
         : _header(std::move(header))
-        , _header_bytes(record_view.header)
-        , _value_bytes(record_view.value)
+        , _bytes(record_view)
         , _mapping(&mapping)
     {}
 
     const record_header& header() const { return _header; }
     const schema_mapping& mapping() const noexcept { return *_mapping; }
 
-    size_t header_size() const { return _header_bytes.size(); }
-    size_t value_size() const { return _value_bytes.size(); }
+    size_t header_size() const { return _bytes.header.size(); }
+    size_t value_size() const { return _bytes.value.size(); }
     size_t record_size() const { return header_size() + value_size(); }
 
     void write_frame(seastar::simple_memory_output_stream& out) const;

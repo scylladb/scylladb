@@ -97,7 +97,11 @@ struct log_record {
     record_value value;
 };
 
+// Holds views of the serialized parts of a record frame. The views point into the buffer of the
+// frame. A copy of the record writes the parts as they are, so that the copy keeps the fields of the
+// frame header that the sizes do not give, such as the flags.
 struct log_record_bytes_view {
+    bytes_view frame_header;
     bytes_view header;
     bytes_view value;
 };

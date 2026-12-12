@@ -28,7 +28,12 @@ void log_record_writer::write_frame(seastar::simple_memory_output_stream& out) c
 }
 
 void log_record_bytes_writer::write_frame(seastar::simple_memory_output_stream& out) const {
-    ondisk::write_record_frame(out, log_record_bytes_view{_header_bytes, _value_bytes});
+    // A copy of a view without the frame header would write a frame without its header, and the sizes
+    // in the chunk would not match the bytes of the chunk.
+    if (_bytes.frame_header.size() != ondisk::record_frame_header_size) [[unlikely]] {
+        on_internal_error(logstor_logger, fmt::format("Copy of a record with a frame header of {} bytes", _bytes.frame_header.size()));
+    }
+    ondisk::write_record_frame(out, _bytes);
 }
 
 // chunk_schema_table
