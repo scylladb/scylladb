@@ -92,6 +92,7 @@
 #include "cql3/query_processor.hh"
 #include "schema/schema_builder.hh"
 #include "cql3/selection/selection.hh"
+#include "db/commitlog/commitlog.hh"
 
 using namespace std::chrono_literals;
 

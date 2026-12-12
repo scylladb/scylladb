@@ -2582,8 +2582,14 @@ class scylla_memory(gdb.Command):
             return
         global_sp_stats, per_sg_sp_stats = scylla_memory.summarize_storage_proxy_coordinator_stats(sp)
 
-        hm = sp['_hints_manager']
-        view_hm = sp['_hints_for_views_manager']
+        def hints_manager(member):
+            # Older versions hold the hints managers by value.
+            if member.type.strip_typedefs().name.startswith('std::unique_ptr<'):
+                return std_unique_ptr(member).dereference()
+            return member
+
+        hm = hints_manager(sp['_hints_manager'])
+        view_hm = hints_manager(sp['_hints_for_views_manager'])
 
         gdb.write('Coordinator:\n'
                 '  bg write bytes: {bg_wr_bytes:>13} B\n'

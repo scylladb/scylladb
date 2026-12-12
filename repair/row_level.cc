@@ -79,6 +79,7 @@
 #include "utils/error_injection.hh"
 #include "locator/tablets.hh"
 #include "gms/feature_service.hh"
+#include "db/hints/sync_point.hh"
 
 using namespace std::chrono_literals;
 

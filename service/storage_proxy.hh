@@ -19,7 +19,8 @@
 #include <seastar/core/execution_stage.hh>
 #include <seastar/core/scheduling_specific.hh>
 #include "db/write_type.hh"
-#include "db/hints/manager.hh"
+#include "db/commitlog/commitlog_types.hh"
+#include "db/hints/directory_initializer.hh"
 #include "db/view/node_view_update_backlog.hh"
 #include "tracing/trace_state.hh"
 #include <seastar/rpc/rpc_types.hh>
@@ -79,6 +80,11 @@ class system_keyspace;
 struct snapshot_options;
 enum class large_data_violation_type : uint8_t;
 
+namespace hints {
+class manager;
+class resource_manager;
+struct sync_point;
+}
 namespace view {
 struct view_building_state_machine;
 }
@@ -300,10 +306,10 @@ private:
     // not remove request from the buffer), but this is fine since request ids are unique, so we
     // just skip an entry if request no longer exists.
     chunked_fifo<response_id_type> _throttled_writes;
-    db::hints::resource_manager _hints_resource_manager;
-    db::hints::manager _hints_manager;
+    std::unique_ptr<db::hints::resource_manager> _hints_resource_manager;
+    std::unique_ptr<db::hints::manager> _hints_manager;
     db::hints::directory_initializer _hints_directory_initializer;
-    db::hints::manager _hints_for_views_manager;
+    std::unique_ptr<db::hints::manager> _hints_for_views_manager;
     scheduling_group_key _stats_key;
     storage_proxy_stats::global_stats _global_stats;
     gms::feature_service& _features;
@@ -602,10 +608,10 @@ private:
 
     // Applies mutation on this node.
     // Resolves with timed_out_error when timeout is reached.
-    future<> mutate_locally(const mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout, smp_service_group smp_grp, db::per_partition_rate_limit::info rate_limit_info);
+    future<> mutate_locally(const mutation& m, tracing::trace_state_ptr tr_state, db::commitlog_force_sync sync, clock_type::time_point timeout, smp_service_group smp_grp, db::per_partition_rate_limit::info rate_limit_info);
     // Applies mutation on this node.
     // Resolves with timed_out_error when timeout is reached.
-    future<db::large_data_violation_type> mutate_locally(const schema_ptr&, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout,
+    future<db::large_data_violation_type> mutate_locally(const schema_ptr&, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog_force_sync sync, clock_type::time_point timeout,
             smp_service_group smp_grp, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails = false);
     // Applies mutations on this node.
     // Resolves with timed_out_error when timeout is reached.
@@ -709,17 +715,17 @@ public:
 
     // Applies mutation on this node.
     // Resolves with timed_out_error when timeout is reached.
-    future<> mutate_locally(const mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate()) {
+    future<> mutate_locally(const mutation& m, tracing::trace_state_ptr tr_state, db::commitlog_force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate()) {
         return mutate_locally(m, tr_state, sync, timeout, _write_smp_service_group, rate_limit_info);
     }
     // Applies mutation on this node.
     // Resolves with timed_out_error when timeout is reached.
-    future<db::large_data_violation_type> mutate_locally(const schema_ptr& s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate(), bool skip_large_data_guardrails = false) {
+    future<db::large_data_violation_type> mutate_locally(const schema_ptr& s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog_force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate(), bool skip_large_data_guardrails = false) {
         return mutate_locally(s, m, tr_state, sync, timeout, _write_smp_service_group, rate_limit_info, skip_large_data_guardrails);
     }
     // Applies materialized view mutation on this node.
     // Resolves with timed_out_error when timeout is reached.
-    future<> mutate_mv_locally(const schema_ptr& s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate()) {
+    future<> mutate_mv_locally(const schema_ptr& s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog_force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate()) {
         return mutate_locally(s, m, tr_state, sync, timeout, _write_mv_smp_service_group, rate_limit_info).discard_result();
     }
     // Applies mutations on this node.
@@ -727,7 +733,7 @@ public:
     future<> mutate_locally(utils::chunked_vector<mutation> mutation, tracing::trace_state_ptr tr_state, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate());
     // Applies a vector of frozen_mutation:s and their schemas on this node, in parallel.
     // Resolves with timed_out_error when timeout is reached.
-    future<> mutate_locally(utils::chunked_vector<frozen_mutation_and_schema> mutations, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate());
+    future<> mutate_locally(utils::chunked_vector<frozen_mutation_and_schema> mutations, tracing::trace_state_ptr tr_state, db::commitlog_force_sync sync, clock_type::time_point timeout = clock_type::time_point::max(), db::per_partition_rate_limit::info rate_limit_info = std::monostate());
 
     future<> mutate_hint(const schema_ptr&, const frozen_mutation& m, tracing::trace_state_ptr tr_state, clock_type::time_point timeout = clock_type::time_point::max());
 
