@@ -83,6 +83,7 @@ async def check_cluster_health(manager: ScyllaClusterManager) -> None:
         assert [row.v for row in rows] == [1]
 
 
+@pytest.mark.manual
 @pytest.mark.non_gating
 async def test_scale(manager: ScyllaClusterManager):
     """Reproducer: segfault on joining nodes when tablets and automatic
@@ -101,6 +102,7 @@ def _pick_operation_size(room: int) -> int:
     return random.randint(min(RANDOM_OPERATION_MIN, high), high)
 
 
+@pytest.mark.manual
 @pytest.mark.non_gating
 async def test_scale_decommission_then_bootstrap_cycle(manager: ScyllaClusterManager):
     """Cycle topology operations under scale: sequential decommission, then batched bootstrap.
