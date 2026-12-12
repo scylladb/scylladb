@@ -8,7 +8,7 @@ from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
 from cassandra.protocol import InvalidRequest, ConfigurationException
 
-from .util import new_test_table, unique_name, keyspace_has_tablets
+from .util import new_test_table, unique_name, keyspace_has_tablets, new_materialized_view
 from .nodetool import flush
 import pytest
 import time
@@ -99,6 +99,7 @@ def test_cdc_with_lwt_preimage(scylla_only, cql, test_keyspace):
 # use for its backing view, the CDC code doesn't do that, but creating the
 # table with CDC (or enabling CDC) should fail gracefully with a clear
 # error message, and this test verifies that.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
 def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
     name = test_keyspace + "." + unique_name()
     cql.execute(f"CREATE TABLE {name}_scylla_cdc_log (p int PRIMARY KEY)")
@@ -119,6 +120,17 @@ def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
             cql.execute(f"DROP TABLE {name}")
     finally:
         cql.execute(f"DROP TABLE {name}_scylla_cdc_log")
+
+# CDC cannot be enabled on a materialized view, neither on CREATE nor on ALTER.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_cdc_materialized_view_forbidden(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int") as table:
+        with pytest.raises(InvalidRequest, match="Cannot enable CDC for a materialized view"):
+            with new_materialized_view(cql, table, "p", "p", "p IS NOT NULL", extra="WITH cdc = {'enabled': true}"):
+                pass
+        with new_materialized_view(cql, table, "p", "p", "p IS NOT NULL") as mv:
+            with pytest.raises(InvalidRequest, match="Cannot enable CDC for a materialized view"):
+                cql.execute(f"ALTER MATERIALIZED VIEW {mv} WITH cdc = {{'enabled': true}}")
 
 # Secondary indexes are implemented as materialized views, and materialized
 # views cannot be created on CDC log tables, so creating a secondary index
