@@ -353,6 +353,7 @@ public:
     named_value<bool> strong_consistency_enable_leases;
     named_value<uint32_t> strong_consistency_lease_duration_in_ms;
     named_value<enum_option<lease_clock_source_t>> strong_consistency_lease_clock_source;
+    named_value<uint32_t> strongly_consistent_tables_no_leader_timeout_in_seconds;
     named_value<bool> cross_node_timeout;
     named_value<uint32_t> internode_send_buff_size_in_bytes;
     named_value<uint32_t> internode_recv_buff_size_in_bytes;

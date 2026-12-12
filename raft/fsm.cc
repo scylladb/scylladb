@@ -1163,6 +1163,12 @@ void fsm::tick() {
     if (is_follower() && !current_leader() && _ping_leader) {
         send_ping_messages();
     }
+
+    if (current_leader()) {
+        _no_leader_since.reset();
+    } else if (!_no_leader_since) {
+        _no_leader_since = _clock.now();
+    }
 }
 
 bool fsm::report_log_full() {

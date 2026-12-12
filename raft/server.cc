@@ -270,6 +270,7 @@ public:
     void elapse_election() override;
     bool is_leader() override;
     raft::server_id current_leader() const override;
+    logical_clock::duration no_leader_for() const override;
     void set_priority_members(std::vector<server_id> members) override;
     void decline_leadership() override;
     void tick() override;
@@ -2477,6 +2478,10 @@ bool server_impl::is_leader() {
 
 raft::server_id server_impl::current_leader() const {
     return _fsm->current_leader();
+}
+
+logical_clock::duration server_impl::no_leader_for() const {
+    return _fsm->no_leader_for();
 }
 
 void server_impl::set_priority_members(std::vector<server_id> members) {

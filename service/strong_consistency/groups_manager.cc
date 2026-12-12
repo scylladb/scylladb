@@ -233,6 +233,25 @@ auto raft_server::begin_read(abort_source& as) -> begin_read_result {
     return ok{};
 }
 
+auto raft_server::no_leader_for() const -> lowres_clock::duration {
+    return _state.server->no_leader_for().count() * get_tick_interval();
+}
+
+bool raft_server::has_live_quorum() const {
+    auto has_quorum = [this] (const raft::config_member_set& members) {
+        size_t alive = 0;
+        for (const auto& member : members) {
+            if (member.can_vote == raft::is_voter::yes && _state.failure_detector->is_alive(member.addr.id)) {
+                ++alive;
+            }
+        }
+        return alive >= raft::configuration::voter_count(members) / 2 + 1;
+    };
+
+    const auto config = _state.server->get_configuration();
+    return has_quorum(config.current) && (!config.is_joint() || has_quorum(config.previous));
+}
+
 // Renewal and the deferred commit are checked once per tick, so a lease under
 // this many ticks would be renewed on every tick.
 static constexpr int64_t min_lease_ticks = 3;
@@ -1322,6 +1341,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
                 std::move(apply_stats), state.effective_priority_members());
         state.server = &_raft_gr.get_server(id);
+        state.failure_detector = _raft_gr.failure_detector();
         state.metrics = std::move(m);
         if (state.metrics) {
             state.metrics->add_server(*state.server);

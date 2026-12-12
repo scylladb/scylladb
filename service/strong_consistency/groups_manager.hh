@@ -188,6 +188,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         condition_variable leader_info_cond = condition_variable();
         future<> leader_info_updater = make_ready_future<>();
 
+        // Raft's failure detector, the one the server uses. Set with `server`.
+        shared_ptr<raft::failure_detector> failure_detector;
+
         // Aborts the migration RPC running on the group. The next one aborts it: the
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
@@ -468,6 +471,13 @@ public:
     struct ok {};
     using begin_read_result = std::variant<ok, raft::not_a_leader, need_wait_for_leader>;
     begin_read_result begin_read(abort_source&);
+
+    // How long this replica has known no leader of the group, zero while it knows one.
+    lowres_clock::duration no_leader_for() const;
+
+    // Whether raft's failure detector sees a quorum of the group's voters alive, so that a
+    // leader can be elected. During a configuration change, a quorum of the old voters too.
+    bool has_live_quorum() const;
 };
 
 } // namespace service::strong_consistency

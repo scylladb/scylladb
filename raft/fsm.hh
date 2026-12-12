@@ -424,6 +424,8 @@ class fsm {
     // reset on each term change. For testing, it's necessary to have the value
     // at election_timeout without becoming a candidate.
     logical_clock::duration _randomized_election_timeout = ELECTION_TIMEOUT + logical_clock::duration{1};
+    // The tick on which this server found that it knows no leader. Unset while it knows one.
+    std::optional<logical_clock::time_point> _no_leader_since;
 
 private:
     // Holds all replies to AppendEntries RPC which are not
@@ -811,6 +813,15 @@ public:
     // time we heard from a valid leader.
     logical_clock::duration election_elapsed() const {
         return _clock.now() - _last_election_time;
+    }
+
+    // How long this server has known no leader, zero while it knows one. A tick checks
+    // for the leader, so the count may start up to a tick after the leader is lost.
+    logical_clock::duration no_leader_for() const {
+        if (current_leader() || !_no_leader_since) {
+            return logical_clock::duration{0};
+        }
+        return _clock.now() - *_no_leader_since;
     }
 
     // This call will update the log to point to the new snapshot

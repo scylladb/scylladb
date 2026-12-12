@@ -513,6 +513,44 @@ BOOST_AUTO_TEST_CASE(test_election_two_nodes) {
     BOOST_CHECK(!reply.vote_granted);
 }
 
+BOOST_AUTO_TEST_CASE(test_no_leader_for) {
+
+    discrete_failure_detector fd;
+
+    server_id id1 = id(), id2 = id(), id3 = id();
+
+    raft::configuration cfg = config_from_ids({id1, id2, id3});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+
+    auto fsm = create_follower(id1, std::move(log), fd);
+
+    // A follower that has heard from no leader counts from its first tick.
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 1);
+
+    // Becoming a candidate doesn't restart the count.
+    election_timeout(fsm);
+    BOOST_CHECK(fsm.is_candidate());
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 22);  // 2 + 21 ticks, counted from the first one
+
+    // A leader is known at once, before the next tick.
+    auto output = fsm.get_output();
+    fsm.step(id2, raft::vote_reply{output.term_and_vote->first, true});
+    BOOST_CHECK(fsm.is_leader());
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+
+    // A leader that loses its followers steps down, and the count starts again.
+    fd.mark_all_dead();
+    while (fsm.is_leader()) {
+        fsm.tick();
+    }
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 1);
+}
+
 BOOST_AUTO_TEST_CASE(test_election_four_nodes) {
 
     discrete_failure_detector fd;
