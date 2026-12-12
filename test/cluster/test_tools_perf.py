@@ -41,7 +41,9 @@ async def test_perf_simple_query(scylla_path, mode, tmp_path):
 
 
 @pytest.mark.parametrize("workload", ["read", "write"])
-async def test_perf_cql_raw(scylla_path, tmp_path, workload):
+# A large key outgrows the client's initial frame buffer, both prepared and not.
+@pytest.mark.parametrize("extra_args", [[], ["--key-size", "300"], ["--key-size", "300", "--use-prepared", "false"]])
+async def test_perf_cql_raw(scylla_path, tmp_path, workload, extra_args):
     hosts = HostRegistry()
     host = await hosts.lease_host()
     cmd = [
@@ -61,7 +63,8 @@ async def test_perf_cql_raw(scylla_path, tmp_path, workload):
         # A single node has no one to announce its shutdown to.
         "--shutdown-announce-in-ms", "0",
         "--partitions", "100",
-        "--continue-after-error", "true"
+        "--continue-after-error", "true",
+        *extra_args,
     ]
     try:
         await run(cmd)
