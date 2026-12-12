@@ -47,7 +47,7 @@ Launching ScyllaDB on GCP
       
         gcloud compute instances create scylla-node1 --image scylladb-2026-1-11 --image-project scylla-images --local-ssd interface=nvme --local-ssd interface=nvme --local-ssd interface=nvme --local-ssd interface=nvme --machine-type=n1-highmem-8
    
-   Z3 machine types (such as ``z3-highmem-8-highlssd``) and C4 machine types whose names end in
+   Z3 and Z4D machine types (such as ``z3-highmem-8-highlssd`` or ``z4d-highmem-16-highlssd``) and C4 machine types whose names end in
    ``-lssd`` come with local SSD attached automatically. For those, leave out the ``--local-ssd``
    options. For example:
 
@@ -138,7 +138,7 @@ The user data is a JSON or YAML document. The most commonly used options are:
    * - ``tier1_networking``
      - boolean
      - auto-detect
-     - **GCP only.** Override the network bandwidth tier ScyllaDB assumes when tuning streaming throughput. When omitted, it is auto-detected. Only has an effect on machine types that support Tier 1 networking (N2/N2D with 48 or more vCPUs, and Z3); it is ignored on all other types. See :ref:`GCP Tier 1 networking <launch-on-gcp-tier1-networking>`.
+     - **GCP only.** Override the network bandwidth tier ScyllaDB assumes when tuning streaming throughput. When omitted, it is auto-detected. Only has an effect on machine types that support Tier 1 networking (N2/N2D with 48 or more vCPUs, and Z3); it is ignored on all other types, including Z4D. See :ref:`GCP Tier 1 networking <launch-on-gcp-tier1-networking>`.
    * - ``device_wait_seconds``
      - integer
      - ``0``
@@ -204,6 +204,21 @@ other type — such as the ``n2-standard-8`` instance used in the examples above
    network interface, and
    ``--network-performance-configs=total-egress-bandwidth-tier=TIER_1``. See the
    `GCP high-bandwidth configuration documentation <https://cloud.google.com/compute/docs/networking/configure-vm-with-high-bandwidth-configuration>`_.
+
+.. _launch-on-gcp-z4d-networking:
+
+Z4D networking
+^^^^^^^^^^^^^^
+
+Z4D machine types do not use Tier 1 networking. Each Z4D machine type gets its
+full egress bandwidth by default, so you don't need to enable Tier 1 when you
+create the instance, and ScyllaDB ignores the ``tier1_networking`` option on Z4D.
+
+The 384 vCPU machine types (``z4d-highmem-384-standardlssd`` and
+``z4d-highmem-384-standardlssd-metal``) have two physical NICs. They reach up to
+400 Gbps only when the instance has at least two vNICs, each on a different
+physical NIC. With a single vNIC, they get up to 200 Gbps. See the
+`Z4D network documentation <https://cloud.google.com/compute/docs/storage-optimized-machines#z4d_network>`_.
 
 Next Steps
 ---------------
