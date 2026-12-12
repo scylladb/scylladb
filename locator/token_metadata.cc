@@ -247,9 +247,12 @@ public:
      */
     future<std::unique_ptr<token_metadata_impl>> clone_after_all_left() const noexcept {
         auto all_left_metadata = co_await clone_only_token_map();
-        for (auto endpoint : _leaving_endpoints) {
-            co_await all_left_metadata->remove_endpoint(endpoint);
-        }
+        co_await all_left_metadata->mutate([this] (mutator& m) {
+            for (auto endpoint : _leaving_endpoints) {
+                m.remove_endpoint(endpoint);
+            }
+            return make_ready_future<>();
+        });
 
         co_return all_left_metadata;
     }
@@ -780,22 +783,24 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
                 }
                 new_normal_tokens[it->second].insert(token);
             }
-            for (const auto& [replace_from, replace_to]: _replacing_endpoints) {
-                co_await target_token_metadata->remove_endpoint(replace_from);
-            }
         }
         for (const auto& [token, inet_address]: _bootstrap_tokens) {
             new_normal_tokens[inet_address].insert(token);
         }
-        // apply new_normal_tokens
-        for (auto& [endpoint, tokens]: new_normal_tokens) {
-            target_token_metadata->update_topology(endpoint, get_dc_rack(endpoint), node::state::normal);
-            co_await target_token_metadata->update_normal_tokens(std::move(tokens), endpoint);
-        }
-        // apply leaving endpoints
-        for (const auto& endpoint: _leaving_endpoints) {
-            co_await target_token_metadata->remove_endpoint(endpoint);
-        }
+        co_await target_token_metadata->mutate([&] (mutator& m) -> future<> {
+            for (const auto& [replace_from, replace_to]: _replacing_endpoints) {
+                m.remove_endpoint(replace_from);
+            }
+            // apply new_normal_tokens
+            for (auto& [endpoint, tokens]: new_normal_tokens) {
+                target_token_metadata->update_topology(endpoint, get_dc_rack(endpoint), node::state::normal);
+                co_await m.set_normal_tokens(endpoint, std::move(tokens));
+            }
+            // apply leaving endpoints
+            for (const auto& endpoint: _leaving_endpoints) {
+                m.remove_endpoint(endpoint);
+            }
+        });
     }
 
     // merge tokens from token_to_endpoint and bootstrap_tokens,
