@@ -1632,7 +1632,7 @@ public:
             auto nodes_by_load_dst = nodes | std::views::filter([&] (const auto& host_load) {
                 auto& [host, load] = host_load;
                 auto& node = *load.node;
-                return node.dc_rack() == dc_rack;
+                return node.dc_rack() == dc_rack && node.is_eligible_for_new_replicas();
             }) | std::views::keys | std::ranges::to<std::vector<host_id>>();
 
             if (nodes_by_load_dst.empty()) {
@@ -1935,7 +1935,7 @@ public:
         auto nodes_by_load_dst = nodes | std::views::filter([&] (const auto& host_load) {
             auto& [host, load] = host_load;
             auto& node = *load.node;
-            return node.dc_rack().dc == dc && node.dc_rack().rack == rack;
+            return node.dc_rack().dc == dc && node.dc_rack().rack == rack && node.is_eligible_for_new_replicas();
         }) | std::views::keys | std::ranges::to<std::vector<host_id>>();
 
         bool has_extending = std::ranges::any_of(actions, [] (const rf_change_action& a) {

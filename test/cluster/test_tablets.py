@@ -1521,6 +1521,35 @@ async def test_rack_list_colocation_livelock_no_target_nodes(request: pytest.Fix
         repl = await get_replication_options(ks, host=live_host)
         assert repl['dc1'] == '1'
 
+# Reproducer for SCYLLADB-6917.
+# An RF change extends a keyspace into a rack whose only node is excluded. Placement has no
+# other node in the rack, so the rebuild targets the excluded node and rolls back. The
+# topology coordinator must not retry it onto the same node over and over.
+async def test_rf_change_rebuild_not_retried_onto_excluded_node(manager: ScyllaClusterManager) -> None:
+    cmdline = ['--logger-log-level', 'raft_topology=debug']
+    servers = [await manager.server_add(cmdline=cmdline, property_file={'dc': 'dc1', 'rack': rack})
+               for rack in ['r1', 'r2', 'r3']]
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']} AND tablets = {'initial': 4}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+
+        excluded_id = await manager.get_host_id(servers[2].server_id)
+        await manager.server_stop(servers[2].server_id, convict=True)
+        await manager.others_not_see_server(servers[2].ip_addr)
+        await manager.api.exclude_node(servers[0].ip_addr, hosts=[excluded_id])
+
+        coord = await get_topology_coordinator(manager)
+        coord_serv = await manager.find_server_by_host_id(servers[:2], coord)
+        coord_log = await manager.server_open_log(coord_serv.server_id)
+        mark = await coord_log.mark()
+
+        await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2', 'r3']}}")
+
+        # The first rebuild rolls back. Afterwards, the coordinator must find nothing to retry.
+        mark, _ = await coord_log.wait_for(f"written-to {excluded_id}", from_mark=mark)
+        await coord_log.wait_for("No failed RF change rebuilds to retry", from_mark=mark)
+
 # Reproducer for https://github.com/scylladb/scylladb/issues/18110
 # Check that an existing cached read, will be cleaned up when the tablet it reads
 # from is migrated away.

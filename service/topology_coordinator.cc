@@ -6436,8 +6436,13 @@ future<bool> topology_coordinator::maybe_retry_failed_rf_change_tablet_rebuilds(
             replica::tablet_mutation_builder tablet_mutation_builder(guard.write_timestamp(), table_or_mv->id());
             co_await new_tablet_map.for_each_tablet([&](locator::tablet_id tablet_id, const locator::tablet_info& tablet_info) -> future<> {
                 auto& replicas = tablet_map.get_tablet_info(tablet_id).replicas;
+                // Placement picks an ineligible node if its rack has no eligible one. A rebuild onto
+                // such a node either cannot complete (excluded) or would be drained away again
+                // (draining), so don't retry it. The tablet waits for an eligible node, e.g. after
+                // the excluded node is replaced.
                 auto it = std::find_if(tablet_info.replicas.begin(), tablet_info.replicas.end(), [&](const auto& replica) {
-                    return std::find(replicas.begin(), replicas.end(), replica) == replicas.end();
+                    return std::find(replicas.begin(), replicas.end(), replica) == replicas.end()
+                            && tmptr->get_topology().get_node(replica.host).is_eligible_for_new_replicas();
                 });
                 if (it == tablet_info.replicas.end()) {
                     co_return;
