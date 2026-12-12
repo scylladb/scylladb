@@ -385,7 +385,6 @@ add_scylla_test(combined_tests
     cql_auth_query_test.cc
     cql_functions_test.cc
     cql_query_group_test.cc
-    cql_query_large_test.cc
     cql_query_like_test.cc
     cql_query_test.cc
     cql_ddl_test.cc
