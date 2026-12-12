@@ -219,7 +219,10 @@ public:
     /// The answer is positional: entry i belongs to documents[i], std::nullopt where the reply
     /// carried no fragment for it. Nothing in the reply pairs a fragment with its document -
     /// hence no schema - so we expect the index to answer in the order it was asked, and pass
-    /// the reply through unchanged.
+    /// the replies through unchanged.
+    ///
+    /// The documents may be sent in several requests, whose replies are joined in order. Any
+    /// failed one fails the call.
     auto highlight(keyspace_name keyspace, index_name name, query_string fts_query, documents documents, abort_source& as)
             -> future<std::expected<highlights, fts_error>>;
 
@@ -235,6 +238,7 @@ struct vector_store_client_tester {
     static void trigger_dns_resolver(vector_store_client& vsc);
     static auto resolve_hostname(vector_store_client& vsc, abort_source& as) -> future<std::vector<net::inet_address>>;
     static unsigned truststore_reload_count(vector_store_client& vsc);
+    static void set_highlight_request_budget(vector_store_client& vsc, std::size_t budget);
 };
 
 } // namespace vector_search

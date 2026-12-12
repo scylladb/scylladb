@@ -96,6 +96,17 @@ public:
         _next_search_response = std::move(r);
     }
 
+    /// In mode::highlight, answers every request with each document it carries as that document's
+    /// fragment, so the replies fit however the client splits the documents into requests.
+    void echo_highlight_documents() {
+        _echo_highlight_documents = true;
+    }
+
+    /// Answers a request whose body contains `marker` with `r`, whatever the other requests get.
+    void search_response_for(seastar::sstring marker, response r) {
+        _marked_response = std::pair{std::move(marker), std::move(r)};
+    }
+
     void search_response_delay(std::chrono::seconds delay) {
         _search_response_delay = delay;
     }
@@ -174,9 +185,24 @@ private:
             co_return rep;
         }
         request r{.path = INDEXES_PATH + "/" + full_path, .body = co_await util::read_entire_stream_contiguous(*req->content_stream)};
+        auto response = _next_search_response;
+        if (_mode == mode::highlight && _echo_highlight_documents) {
+            auto request_json = rjson::parse(r.body);
+            if (auto* documents = rjson::find(request_json, "documents")) {
+                auto reply = rjson::empty_object();
+                rjson::add(reply, "highlights", rjson::copy(*documents));
+                auto body = rjson::print(reply);
+                response = {seastar::http::reply::status_type::ok, seastar::sstring(body.data(), body.size())};
+            } else {
+                response = {seastar::http::reply::status_type::bad_request, R"("no documents")"};
+            }
+        }
+        if (_marked_response && r.body.find(_marked_response->first) != seastar::sstring::npos) {
+            response = _marked_response->second;
+        }
         _search_requests.push_back(std::move(r));
-        rep->set_status(_next_search_response.status);
-        rep->write_body("json", _next_search_response.body);
+        rep->set_status(response.status);
+        rep->write_body("json", response.body);
         if (_search_response_delay > 0s) {
             co_await seastar::sleep(_search_response_delay);
         }
@@ -234,6 +260,8 @@ private:
     std::vector<request> _index_status_requests;
     response _next_search_response = default_response(_mode);
     std::chrono::seconds _search_response_delay = std::chrono::seconds(0);
+    bool _echo_highlight_documents = false;
+    std::optional<std::pair<seastar::sstring, response>> _marked_response;
     response _next_status_response{seastar::http::reply::status_type::ok, rjson::quote_json_string("SERVING")};
     response _next_index_status_response{seastar::http::reply::status_type::ok, R"({"status":"SERVING","count":0,"build_progress":100.0})"};
     const seastar::sstring INDEXES_PATH = "/api/v1/indexes";

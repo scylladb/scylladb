@@ -29,7 +29,7 @@ logging::logger client_test_logger("client_test");
 
 const auto UNREACHABLE_NODE_DETECTION_WINDOW = utils::updateable_value<uint32_t>{std::chrono::milliseconds(test::vector_search::STANDARD_WAIT).count()};
 constexpr auto PATH = "/api/v1/indexes/ks/idx/ann";
-constexpr auto CONTENT = R"({"vector": [0.1, 0.2, 0.3], "limit": 10})";
+const auto CONTENT = sstring(R"({"vector": [0.1, 0.2, 0.3], "limit": 10})");
 
 template <typename Server>
 client::endpoint_type make_endpoint(const std::unique_ptr<Server>& server) {
@@ -328,4 +328,67 @@ SEASTAR_TEST_CASE(status_check_does_not_hang_when_server_accepts_tcp_but_does_no
     co_await server->stop();
     co_await server->shutdown_all_and_clear();
     co_await client.close();
+}
+
+namespace {
+
+// A body large enough to take many chunks, written in pieces of different sizes.
+struct written_body {
+    std::vector<sstring> pieces;
+    sstring expected;
+
+    written_body() {
+        for (int i = 0; expected.size() < 300 * 1024; ++i) {
+            pieces.push_back(seastar::format("{} ", i));
+            expected += pieces.back();
+        }
+    }
+
+    request_body body() const {
+        return request_body{[this](output_stream<char>& out) -> future<> {
+            for (auto const& piece : pieces) {
+                co_await out.write(piece);
+            }
+        }};
+    }
+};
+
+} // namespace
+
+SEASTAR_TEST_CASE(written_request_body_arrives_whole) {
+    abort_source_timeout as;
+    auto server = co_await make_vs_mock_server();
+    client client{client_test_logger, make_endpoint(server), UNREACHABLE_NODE_DETECTION_WINDOW, shared_ptr<seastar::tls::certificate_credentials>{}};
+    auto written = written_body{};
+
+    auto res = co_await client.request(operation_type::POST, PATH, written.body(), as.reset());
+
+    BOOST_REQUIRE(res);
+    BOOST_CHECK_EQUAL(res.value().status, seastar::http::reply::status_type::ok);
+    BOOST_REQUIRE_EQUAL(server->search_requests().size(), 1);
+    BOOST_CHECK(server->search_requests()[0].body == written.expected);
+
+    co_await client.close();
+    co_await server->stop();
+}
+
+// The client runs the writer once for every time the body is sent.
+SEASTAR_TEST_CASE(written_request_body_can_be_sent_again) {
+    abort_source_timeout as;
+    auto server = co_await make_vs_mock_server();
+    client client{client_test_logger, make_endpoint(server), UNREACHABLE_NODE_DETECTION_WINDOW, shared_ptr<seastar::tls::certificate_credentials>{}};
+    auto written = written_body{};
+    auto body = written.body();
+
+    auto first = co_await client.request(operation_type::POST, PATH, body, as.reset());
+    auto second = co_await client.request(operation_type::POST, PATH, body, as.reset());
+
+    BOOST_REQUIRE(first);
+    BOOST_REQUIRE(second);
+    BOOST_REQUIRE_EQUAL(server->search_requests().size(), 2);
+    BOOST_CHECK(server->search_requests()[0].body == written.expected);
+    BOOST_CHECK(server->search_requests()[1].body == written.expected);
+
+    co_await client.close();
+    co_await server->stop();
 }

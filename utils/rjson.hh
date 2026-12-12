@@ -40,6 +40,8 @@ namespace seastar {
     template<typename> class output_stream;
 }
 
+class bytes_ostream;
+
 namespace rjson {
 class error : public std::exception {
     std::string _msg;
@@ -413,6 +415,10 @@ rjson::value from_string_map(const std::map<sstring, sstring>& map);
 
 // The function operates on sstrings for historical reasons.
 sstring quote_json_string(const sstring& value);
+
+// Appends `value` to `out` escaped as quote_json_string() escapes it, without the quotes around it.
+// Escaping goes byte by byte, so a string can be escaped in slices that end anywhere.
+void escape_json_string(bytes_ostream& out, std::string_view value);
 
 inline bytes base64_decode(const value& v) {
     return ::base64_decode(to_string_view(v));

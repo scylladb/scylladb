@@ -7,6 +7,7 @@
  */
 
 #include "rjson.hh"
+#include "bytes_ostream.hh"
 #include <seastar/core/format.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/thread.hh>
@@ -543,47 +544,72 @@ static inline bool needs_escaping(const sstring& s) {
 }
 
 
-sstring quote_json_string(const sstring& value) {
-    if (!needs_escaping(value)) {
-        return format("\"{}\"", value);
-    }
-    std::ostringstream oss;
-    oss << std::hex << std::uppercase << std::setfill('0');
-    oss.put('"');
-    for (char c : value) {
-        switch (c) {
+// Passes `value` escaped for a JSON string to `write`, piece by piece: the runs that need no escape, as
+// they are in `value`, and the escape of each character that needs one.
+template <std::invocable<std::string_view> Write>
+static void escape_json_pieces(std::string_view value, Write&& write) {
+    constexpr std::string_view hex_digits = "0123456789ABCDEF";
+    size_t run_begin = 0;
+    auto escape = [&] (size_t i, std::string_view escaped) {
+        if (i > run_begin) {
+            write(value.substr(run_begin, i - run_begin));
+        }
+        write(escaped);
+        run_begin = i + 1;
+    };
+    for (size_t i = 0; i < value.size(); ++i) {
+        switch (value[i]) {
         case '"':
-            oss.put('\\').put('"');
+            escape(i, "\\\"");
             break;
         case '\\':
-            oss.put('\\').put('\\');
+            escape(i, "\\\\");
             break;
         case '\b':
-            oss.put('\\').put('b');
+            escape(i, "\\b");
             break;
         case '\f':
-            oss.put('\\').put('f');
+            escape(i, "\\f");
             break;
         case '\n':
-            oss.put('\\').put('n');
+            escape(i, "\\n");
             break;
         case '\r':
-            oss.put('\\').put('r');
+            escape(i, "\\r");
             break;
         case '\t':
-            oss.put('\\').put('t');
+            escape(i, "\\t");
             break;
         default:
-            if (is_control_char(c)) {
-                oss.put('\\').put('u') << std::setw(4) << static_cast<int>(c);
-            } else {
-                oss.put(c);
+            if (is_control_char(value[i])) {
+                auto byte = static_cast<unsigned char>(value[i]);
+                const char escaped[] = {'\\', 'u', '0', '0', hex_digits[byte >> 4], hex_digits[byte & 0xf]};
+                escape(i, std::string_view(escaped, sizeof(escaped)));
             }
             break;
         }
     }
-    oss.put('"');
-    return oss.str();
+    if (run_begin < value.size()) {
+        write(value.substr(run_begin));
+    }
+}
+
+sstring quote_json_string(const sstring& value) {
+    if (!needs_escaping(value)) {
+        return format("\"{}\"", value);
+    }
+    std::string quoted = "\"";
+    escape_json_pieces(value, [&quoted] (std::string_view piece) {
+        quoted += piece;
+    });
+    quoted += '"';
+    return sstring(quoted);
+}
+
+void escape_json_string(bytes_ostream& out, std::string_view value) {
+    escape_json_pieces(value, [&out] (std::string_view piece) {
+        out.write(piece.data(), piece.size());
+    });
 }
 
 static future<> destroy_gently_nonleaf(rjson::value&& value_in) {
