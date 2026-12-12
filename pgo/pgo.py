@@ -572,7 +572,7 @@ async def with_cluster(executable: PathLike, workdir: PathLike, cpusets: Optiona
 ################################################################################
 # cassandra-stress utilities
 
-def cs_command(cmd: list[str], n: int, node: str, cl: str, pop: Optional[str] = None, warmup: bool = False, rate: str = "threads=200", schema: Optional[str] = None) -> list[str]:
+def cs_command(cmd: list[str], n: int, node: str, cl: str, pop: Optional[str] = None, warmup: bool = False, rate: str = "threads=200", schema: Optional[str] = None, log: Optional[str] = None) -> list[str]:
     """Strings together a cassandra-stress command from given options."""
     return [
         "cassandra-stress",
@@ -585,6 +585,7 @@ def cs_command(cmd: list[str], n: int, node: str, cl: str, pop: Optional[str] = 
         "-node", node,
         "-rate", rate,
     ] + (["-schema", schema] if schema else []) + [
+    ] + (["-log", log] if log else []) + [
     ]
 
 async def cs(run_kwargs: dict[str, Any] = {}, **params: Any) -> Process:
@@ -882,6 +883,12 @@ LOGSTOR_NODE_OPTS = [
 # populated, leaving the run at about half a pool.
 LOGSTOR_ROWS = 150000
 
+# Before a "user" profile run, cassandra-stress prints its settings, and to print them it
+# generates a write statement for the table and prepares it - an UPDATE of all the regular
+# columns, even when the profile never uses it. A logstor table rejects UPDATE, since a
+# write to it must replace the entire row, so the logstor runs skip printing the settings.
+LOGSTOR_CS_LOG = "no-settings"
+
 # Operations of the training workload. The dataset leaves ~45% of the pool free, which the
 # workload has to overwrite before compaction starts at all - a tenth of this run - and
 # what is left of it then runs against a pool that compaction is holding at ~94% in use.
@@ -904,12 +911,12 @@ async def populate_logstor(executable: PathLike, workdir: PathLike) -> None:
         # Sequential seeds, so that the population covers the key range exactly once
         # instead of leaving a third of it unwritten the way random seeds would.
         await cs(cmd=["user", "profile=./conf/logstor.yaml", "ops(row-insert=1)"],
-                 n=LOGSTOR_ROWS, pop=f"seq=1..{LOGSTOR_ROWS}", cl="local_quorum", node=server)
+                 n=LOGSTOR_ROWS, pop=f"seq=1..{LOGSTOR_ROWS}", cl="local_quorum", node=server, log=LOGSTOR_CS_LOG)
 
 async def train_logstor(executable: PathLike, workdir: PathLike) -> None:
     async with with_cs_train(executable=executable, workdir=workdir, node_opts=LOGSTOR_NODE_OPTS) as server:
         await cs(cmd=["user", "profile=./conf/logstor.yaml", LOGSTOR_TRAIN_MIX],
-                 n=LOGSTOR_TRAIN_OPS, pop=f"dist=UNIFORM(1..{LOGSTOR_ROWS})", cl="local_quorum", node=server)
+                 n=LOGSTOR_TRAIN_OPS, pop=f"dist=UNIFORM(1..{LOGSTOR_ROWS})", cl="local_quorum", node=server, log=LOGSTOR_CS_LOG)
 
 trainers["logstor"] = ("logstor_dataset", train_logstor)
 populators["logstor_dataset"] = populate_logstor
