@@ -5546,7 +5546,7 @@ table::local_base_lock(
     // This will allow more parallelism in concurrent modifications to the
     // same row - probably not a very urgent case.
     _row_locker.upgrade(s);
-    if (rows.size() == 1 && rows[0].is_singular() && rows[0].start() && !rows[0].start()->value().is_empty(*s)) {
+    if (rows.size() == 1 && query::is_single_row(*s, rows[0]) && !rows[0].start()->value().is_empty(*s)) {
         // A single clustering row is involved.
         return _row_locker.lock_ck(pk, rows[0].start()->value(), true, timeout, _row_locker_stats);
     } else {
