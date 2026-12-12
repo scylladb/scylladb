@@ -247,6 +247,8 @@ class primary_index final {
     // for the guards that exist.
     mutable utils::phased_barrier _reads_phaser{"logstor_primary_index"};
 
+    // The current schema of the table.
+    schema_ptr _table_schema;
     // Non-owning pointer to the cache tracker, which is null when the cache is not set up.
     cache_tracker* _cache_tracker = nullptr;
     // The caching option of the table, which controls only lookups and populates. Evicts depend
@@ -299,11 +301,12 @@ class primary_index final {
     }
 
 public:
-    explicit primary_index(space_accounting_subscriber& space_accounting, cache_tracker* ct, bool cache_enabled)
+    primary_index(schema_ptr table_schema, space_accounting_subscriber& space_accounting, cache_tracker* ct, bool cache_enabled)
         : _insert_section(abstract_formatter([] (fmt::format_context& ctx) {
             fmt::format_to(ctx.out(), "logstor_index.insert");
         }))
         , _entries(dht::raw_token_less_comparator{})
+        , _table_schema(std::move(table_schema))
         , _cache_tracker(ct)
         , _cache_enabled(cache_enabled)
         , _space_accounting(space_accounting)
@@ -691,6 +694,16 @@ public:
 
     token_range_scan scan(const dht::token_range& tr = dht::token_range()) const {
         return token_range_scan(*this, tr);
+    }
+
+    const schema_ptr& table_schema() const noexcept {
+        return _table_schema;
+    }
+
+    // Makes `schema` the current schema of the table. The caller must not give a schema that is older
+    // than the current one.
+    void set_table_schema(schema_ptr schema) noexcept {
+        _table_schema = std::move(schema);
     }
 
     void set_cache_enabled(bool enabled) noexcept {
