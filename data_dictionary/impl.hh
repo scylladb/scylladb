@@ -31,6 +31,10 @@ public:
     virtual bool get_table_uses_tablets(table t) const = 0;
     virtual db_clock::time_point get_truncation_time(table t) const = 0;
     virtual lw_shared_ptr<keyspace_metadata> get_keyspace_metadata(keyspace ks) const = 0;
+    // Narrower than get_keyspace_metadata(), so a snapshot needn't depend on the
+    // keyspace's tables.
+    virtual const user_types_metadata& get_keyspace_user_types(keyspace ks) const;
+    virtual bool get_keyspace_uses_tablets(keyspace ks) const;
     virtual bool is_internal(keyspace ks) const = 0;
     virtual const locator::abstract_replication_strategy& get_replication_strategy(keyspace ks) const = 0;
     virtual const std::vector<view_ptr>& get_table_views(table t) const = 0;
@@ -44,6 +48,17 @@ public:
     virtual const gms::feature_service& get_features(database db) const = 0;
     virtual replica::database& real_database(database db) const = 0;
     virtual replica::database* real_database_ptr(database db) const = 0;
+    // Returns an implementation tracking changes since now, or nullptr if the
+    // backend doesn't support it (then snapshots read the live database).
+    virtual std::unique_ptr<impl> make_snapshot(database db) const;
+    // For snapshot implementations; see snapshot::validate().
+    virtual void validate_snapshot() const;
+    // Defaults to the node's function registry.
+    virtual std::vector<seastar::shared_ptr<db::functions::function>> find_functions(database db, const db::functions::function_name& name) const;
+    // For snapshot implementations: the database handle the snapshot returns.
+    database snapshot_database(database live_db) const {
+        return make_database(this, extract(live_db));
+    }
 protected:
     // Tools for type erasing an unerasing
     static database make_database(const impl* i, const void* db) {

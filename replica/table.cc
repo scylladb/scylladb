@@ -5415,6 +5415,7 @@ void table::set_schema(schema_ptr s) {
     }
     const bool large_data_guardrail_toggled = large_data_guardrail_enabled(*s) != large_data_guardrail_enabled(*_schema);
     _schema = std::move(s);
+    _schema_change_generation = next_schema_change_generation();
     if (_logstor_index) {
         _logstor_index->set_cache_enabled(_schema->caching_options().enabled());
     }
@@ -5454,6 +5455,7 @@ void table::add_or_update_view(view_ptr v) {
     } else {
         _views.push_back(std::move(v));
     }
+    _schema_change_generation = next_schema_change_generation();
 }
 
 void table::remove_view(view_ptr v) {
@@ -5461,10 +5463,12 @@ void table::remove_view(view_ptr v) {
     if (existing != _views.end()) {
         _views.erase(existing);
     }
+    _schema_change_generation = next_schema_change_generation();
 }
 
 void table::clear_views() {
     _views.clear();
+    _schema_change_generation = next_schema_change_generation();
 }
 
 const std::vector<view_ptr>& table::views() const {

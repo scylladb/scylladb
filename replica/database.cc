@@ -143,14 +143,22 @@ keyspace::as_data_dictionary() const {
 
 void keyspace::add_or_update_column_family(const schema_ptr& s) {
     _metadata->add_or_update_column_family(s);
+    _tables_change_generation = next_schema_change_generation();
+}
+
+void keyspace::remove_column_family(const schema_ptr& s) {
+    _metadata->remove_column_family(s);
+    _tables_change_generation = next_schema_change_generation();
 }
 
 void keyspace::add_user_type(const user_type ut) {
     _metadata->add_user_type(ut);
+    _schema_change_generation = next_schema_change_generation();
 }
 
 void keyspace::remove_user_type(const user_type ut) {
     _metadata->remove_user_type(ut);
+    _schema_change_generation = next_schema_change_generation();
 }
 
 bool string_pair_eq::operator()(spair lhs, spair rhs) const {
@@ -1244,6 +1252,7 @@ future<database::keyspace_change_per_shard> database::prepare_update_keyspace_on
 
 void database::drop_keyspace(const sstring& name) {
     _keyspaces.erase(name);
+    _keyspaces_change_generation = next_schema_change_generation();
 }
 
 static bool is_system_table(std::string_view ks_name) {
@@ -1493,7 +1502,7 @@ bool database::update_column_family(schema_ptr new_schema) {
     auto s = local_schema_registry().learn(new_schema);
     s->registry_entry()->mark_synced();
     cfm.set_schema(s);
-    find_keyspace(s->ks_name()).metadata()->add_or_update_column_family(s);
+    find_keyspace(s->ks_name()).add_or_update_column_family(s);
     if (s->is_view()) {
         // We already tested that the base table exists
         find_column_family(s->view_info()->base_id()).add_or_update_view(view_ptr(s));
@@ -1891,6 +1900,9 @@ void keyspace::apply(keyspace_change kc) {
     _metadata = std::move(kc.metadata);
     _replication_strategy = std::move(kc.strategy);
     _effective_replication_map = std::move(kc.erm);
+    _schema_change_generation = next_schema_change_generation();
+    // The new metadata carries its own copy of cf_meta_data().
+    _tables_change_generation = next_schema_change_generation();
 }
 
 column_family::config
@@ -2003,6 +2015,7 @@ void database::insert_keyspace(std::unique_ptr<keyspace> ks) {
         return;
     }
     _keyspaces.emplace(name, std::move(ks));
+    _keyspaces_change_generation = next_schema_change_generation();
 }
 
 future<database::created_keyspace_per_shard> database::prepare_create_keyspace_on_all_shards(sharded<database>& sharded_db, sharded<service::storage_proxy>& proxy, const keyspace_metadata& ks_metadata, const locator::pending_token_metadata& pending_token_metadata) {
@@ -3922,7 +3935,7 @@ void database::tables_metadata::add_table_helper(database& db, keyspace& ks, tab
     // A table needs to be added atomically.
     auto id = s->id();
     ks.add_or_update_column_family(s);
-    auto remove_cf1 = defer([&] () noexcept { ks.metadata()->remove_column_family(s); });
+    auto remove_cf1 = defer([&] () noexcept { ks.remove_column_family(s); });
     // A table will be removed via weak pointer and destructors.
     s->registry_entry()->set_table(cf.weak_from_this());
 
@@ -3959,13 +3972,15 @@ void database::tables_metadata::add_table_helper(database& db, keyspace& ks, tab
     remove_cf2.cancel();
     remove_cf3.cancel();
     remove_view.cancel();
+    _tables_change_generation = next_schema_change_generation();
 }
 
 void database::tables_metadata::remove_table_helper(database& db, keyspace& ks, table& cf, schema_ptr s) {
     // A table needs to be removed atomically.
     _column_families.erase(s->id());
     _ks_cf_to_uuid.erase(std::make_pair(s->ks_name(), s->cf_name()));
-    ks.metadata()->remove_column_family(s);
+    _tables_change_generation = next_schema_change_generation();
+    ks.remove_column_family(s);
     if (s->is_view()) {
         try {
             db.find_column_family(s->view_info()->base_id()).remove_view(view_ptr(s));

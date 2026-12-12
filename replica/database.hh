@@ -66,6 +66,7 @@
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "data_dictionary/schema_change_generation.hh"
 #include "absl-flat_hash_map.hh"
 #include "utils/cross-shard-barrier.hh"
 #include "sstables/generation_type.hh"
@@ -408,6 +409,10 @@ struct cf_stats {
     uint64_t total_view_updates_due_to_replica_count_mismatch = 0;
 };
 
+using data_dictionary::schema_change_generation;
+using data_dictionary::current_schema_change_generation;
+using data_dictionary::next_schema_change_generation;
+
 class table;
 using column_family = table;
 struct table_stats;
@@ -584,6 +589,8 @@ private:
     bool _tombstone_gc_enabled = true;
     utils::phased_barrier _flush_barrier;
     std::vector<view_ptr> _views;
+    // Advanced when the schema, the views or (through them) the indexes change.
+    schema_change_generation _schema_change_generation = next_schema_change_generation();
 
     std::unique_ptr<cell_locker> _counter_cell_locks; // Memory-intensive; allocate only when needed.
 
@@ -1461,6 +1468,9 @@ public:
     void remove_view(view_ptr v);
     void clear_views();
     const std::vector<view_ptr>& views() const;
+    schema_change_generation get_schema_change_generation() const noexcept {
+        return _schema_change_generation;
+    }
     future<row_locker::lock_holder> push_view_replica_updates(shared_ptr<db::view::view_update_generator> gen, const schema_ptr& s, const frozen_mutation& fm, db::timeout_clock::time_point timeout,
             tracing::trace_state_ptr tr_state, reader_concurrency_semaphore& sem) const;
     future<row_locker::lock_holder> push_view_replica_updates(shared_ptr<db::view::view_update_generator> gen, const schema_ptr& s, mutation&& m, db::timeout_clock::time_point timeout,
@@ -1673,6 +1683,12 @@ private:
     lw_shared_ptr<keyspace_metadata> _metadata;
     config _config;
     locator::effective_replication_map_factory& _erm_factory;
+    // Advanced when the keyspace's own definition (replication, options) or its
+    // user types change.
+    schema_change_generation _schema_change_generation = next_schema_change_generation();
+    // Advanced when a table of the keyspace is created, altered or dropped,
+    // which changes metadata()->cf_meta_data().
+    schema_change_generation _tables_change_generation = next_schema_change_generation();
 
 public:
     explicit keyspace(config cfg, locator::effective_replication_map_factory& erm_factory);
@@ -1720,8 +1736,16 @@ public:
 
     column_family::config make_column_family_config(const schema& s, const database& db) const;
     void add_or_update_column_family(const schema_ptr& s);
+    void remove_column_family(const schema_ptr& s);
     void add_user_type(const user_type ut);
     void remove_user_type(const user_type ut);
+
+    schema_change_generation get_schema_change_generation() const noexcept {
+        return _schema_change_generation;
+    }
+    schema_change_generation get_tables_change_generation() const noexcept {
+        return _tables_change_generation;
+    }
 
     // FIXME: incremental backups are deprecated; remove support for them in a future release (SCYLLADB-5498).
     bool incremental_backups_enabled() const {
@@ -1780,11 +1804,16 @@ public:
         rwlock _cf_lock;
         std::unordered_map<table_id, lw_shared_ptr<column_family>> _column_families;
         ks_cf_to_uuid_t _ks_cf_to_uuid;
+        // Advanced when a table is added or removed.
+        schema_change_generation _tables_change_generation = next_schema_change_generation();
     private:
         void add_table_helper(database& db, keyspace& ks, table& cf, schema_ptr s);
         void remove_table_helper(database& db, keyspace& ks, table& cf, schema_ptr s);
     public:
         size_t size() const noexcept;
+        schema_change_generation get_tables_change_generation() const noexcept {
+            return _tables_change_generation;
+        }
 
         // write lock is needed during adding or removing table
         future<rwlock::holder> hold_write_lock();
@@ -1897,6 +1926,8 @@ private:
 
     // By pointer, so that rehashing does not move keyspaces: tables link to theirs by address.
     flat_hash_map<sstring, std::unique_ptr<keyspace>> _keyspaces;
+    // Advanced when a keyspace is added or removed.
+    schema_change_generation _keyspaces_change_generation = next_schema_change_generation();
     tables_metadata _tables_metadata;
     std::unique_ptr<db::commitlog> _commitlog;
     std::unique_ptr<db::commitlog> _schema_commitlog;
@@ -2233,6 +2264,9 @@ public:
     future<std::optional<std::filesystem::path>> find_snapshot_dir(sstring ks_name, sstring table_name, sstring tag);
 
     friend std::ostream& operator<<(std::ostream& out, const database& db);
+    schema_change_generation get_keyspaces_change_generation() const noexcept {
+        return _keyspaces_change_generation;
+    }
     const flat_hash_map<sstring, std::unique_ptr<keyspace>>& get_keyspaces() const {
         return _keyspaces;
     }

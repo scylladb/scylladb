@@ -158,6 +158,7 @@ void functions::add_function(shared_ptr<function> func) {
         throw std::logic_error(format("duplicated function {}", func));
     }
     _declared.emplace(func->name(), func);
+    _changed_names.insert(func->name());
 }
 
 void functions::with_udf_iter(const function_name& name, const std::vector<data_type>& arg_types, std::function<void(declared_t::iterator)> f) {
@@ -168,6 +169,7 @@ void functions::with_udf_iter(const function_name& name, const std::vector<data_
     }
     // erase here is only to convert from const_iterator to iterator
     auto it = _declared.erase(cit, cit);
+    _changed_names.insert(name);
     f(it);
 }
 
@@ -190,6 +192,7 @@ void functions::replace_function(shared_ptr<function> func) {
             shared_ptr<scalar_function> finalfunc = same_signature(aggregate->finalfunc(), scalar_func) ? scalar_func : aggregate->finalfunc();
             shared_ptr<scalar_function> reducefunc = same_signature(aggregate->reducefunc(), scalar_func) ? scalar_func : aggregate->reducefunc();
             fit.second = ::make_shared<user_aggregate>(aggregate->name(), aggregate->initcond(), sfunc, reducefunc, finalfunc);
+            _changed_names.insert(aggregate->name());
         }
     }
 }
@@ -597,10 +600,9 @@ functions::try_get(data_dictionary::database db,
 
     std::vector<shared_ptr<function>> candidates;
     auto&& add_declared = [&] (function_name fn) {
-        auto&& fns = _declared.equal_range(fn);
-        for (auto i = fns.first; i != fns.second; ++i) {
-            candidates.push_back(i->second);
-        }
+        // Through db, so a data_dictionary snapshot sees which functions the
+        // resolution depended on.
+        std::ranges::move(db.find_functions(fn), std::back_inserter(candidates));
     };
     if (!name.has_keyspace()) {
         // add 'SYSTEM' (native) candidates
@@ -825,11 +827,22 @@ const functions& instance() {
     return f;
 }
 
+data_dictionary::schema_change_generation functions::get_change_generation(const function_name& name) const {
+    auto it = _change_generations.find(name);
+    return it != _change_generations.end() ? it->second : data_dictionary::schema_change_generation{};
+}
+
 void change_batch::commit() {
     if (_declared.empty()) {
         return;
     }
     f._declared = std::move(_declared);
+    if (!_changed_names.empty()) {
+        auto generation = data_dictionary::next_schema_change_generation();
+        for (auto& name : _changed_names) {
+            f._change_generations.insert_or_assign(name, generation);
+        }
+    }
 }
 
 void change_batch::clear_functions() noexcept {
