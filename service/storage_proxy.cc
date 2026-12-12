@@ -5849,7 +5849,7 @@ public:
     ///
     /// Only filled after the request is finished, call only after
     /// execute()'s future is ready.
-    host_id_vector_replica_set used_targets() const {
+    const host_id_vector_replica_set& used_targets() const {
         return _used_targets;
     }
 
@@ -6359,7 +6359,7 @@ public:
     }
 };
 
-result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd,
+result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd, replica::table& table,
         locator::effective_replication_map_ptr erm,
         schema_ptr schema,
         dht::partition_range partition_range,
@@ -6380,7 +6380,7 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
     // orders the list by proximity to the local endpoint.
     is_read_non_local |= !all_replicas.empty() && all_replicas.front() != erm->get_topology().my_host_id();
 
-    auto cf = _db.local().find_column_family(schema).shared_from_this();
+    auto cf = table.shared_from_this();
     host_id_vector_replica_set target_replicas = filter_replicas_for_read(cl, *erm, all_replicas, preferred_endpoints,
             retry_type == speculative_retry::type::NONE ? nullptr : &extra_replica,
             _db.local().get_config().cache_hit_rate_read_balancing() ? &*cf : nullptr);
@@ -6444,19 +6444,39 @@ storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr 
     });
 }
 
+// query_result_local() on the shard that owns the range: what invoke_on() would
+// run, without the wrappers that carry the call to another shard.
+// Keep in step with the invoke_on() lambda in query_result_local(); it can't call this,
+// which would drop the coordinator's cmd on the replica's shard.
+static future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
+query_result_on_this_shard(replica::database& db, schema_ptr s, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr,
+        query::result_options opts, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout,
+        db::per_partition_rate_limit::info rate_limit_info) {
+    tracing::trace(trace_state, "Start querying singular range {}", pr);
+    auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, pr, trace_state, timeout, rate_limit_info));
+    tracing::trace(trace_state, "Querying is done");
+    co_return rpc::tuple(make_foreign(std::move(f)), ht);
+}
+
 future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
 storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, query::result_options opts,
                                   tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
     cmd->slice.options.set_if<query::partition_slice::option::with_digest>(opts.request != query::result_request::only_result);
     if (auto shard_opt = dht::is_single_shard(erm->get_sharder(*query_schema), *query_schema, pr)) {
         auto shard = *shard_opt;
+        // global_schema_ptr would hand db.query() this very schema, once registered.
+        if (shard == this_shard_id() && query_schema->registry_entry()) {
+            return query_result_on_this_shard(_db.local(), std::move(query_schema), std::move(cmd), pr,
+                    opts, std::move(trace_state), timeout, rate_limit_info);
+        }
         get_stats().replica_cross_shard_ops += shard != this_shard_id();
-        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
+        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), pr = dht::partition_range(pr), cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
                 -> future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> {
+            // Keep in step with query_result_on_this_shard().
             auto trace_state = gt.get();
-            tracing::trace(trace_state, "Start querying singular range {}", prv.front());
+            tracing::trace(trace_state, "Start querying singular range {}", pr);
             auto s = co_await coroutine::try_future(gs.get(timeout));
-            auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info));
+            auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, pr, trace_state, timeout, rate_limit_info));
             tracing::trace(trace_state, "Querying is done");
             co_return rpc::tuple(make_foreign(std::move(f)), ht);
         });
@@ -6503,14 +6523,24 @@ void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_excep
 }
 
 future<result<storage_proxy::coordinator_query_result>>
-storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
+storage_proxy::query_singular(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd,
         dht::partition_range_vector&& partition_ranges,
         db::consistency_level cl,
         storage_proxy::coordinator_query_options query_options) {
+    // keeps sp alive for the co-routine lifetime
+    auto p = shared_from_this();
+    utils::latency_counter lc;
+    lc.start();
+    auto mark_latency = defer([this, &lc] () noexcept {
+        get_stats().read.mark(lc.stop().latency());
+    });
+
     utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1> exec;
     exec.reserve(partition_ranges.size());
 
-    schema_ptr schema = local_schema_registry().get(cmd->schema_version);
+    // The caller's schema is normally the command's, registered: spare the registry lookup.
+    schema_ptr schema = query_schema->version() == cmd->schema_version && query_schema->registry_entry()
+            ? std::move(query_schema) : local_schema_registry().get(cmd->schema_version);
 
     replica::table& table = _db.local().find_column_family(schema->id());
     auto erm = table.get_effective_replication_map();
@@ -6525,11 +6555,15 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         }
 
         auto token_range = dht::token_range::make_singular(pr.start()->value().token());
-        auto it = query_options.preferred_replicas.find(token_range);
-        const auto replicas = it == query_options.preferred_replicas.end()
-            ? host_id_vector_replica_set{} : (it->second | std::ranges::to<host_id_vector_replica_set>());
+        host_id_vector_replica_set replicas;
+        if (!query_options.preferred_replicas.empty()) {
+            auto it = query_options.preferred_replicas.find(token_range);
+            if (it != query_options.preferred_replicas.end()) {
+                replicas = it->second | std::ranges::to<host_id_vector_replica_set>();
+            }
+        }
 
-        auto r_read_executor = get_read_executor(cmd, erm, schema, std::move(pr), cl,
+        auto r_read_executor = get_read_executor(cmd, table, erm, schema, std::move(pr), cl,
                                                  query_options.trace_state, replicas, is_read_non_local,
                                                  query_options.permit,
                                                  query_options.node_local_only);
@@ -6545,9 +6579,6 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
 
     replicas_per_token_range used_replicas;
 
-    // keeps sp alive for the co-routine lifetime
-    auto p = shared_from_this();
-
     ::result<foreign_ptr<lw_shared_ptr<query::result>>> result = nullptr;
 
     // The following try..catch chain could be converted to an equivalent
@@ -6559,7 +6590,9 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         auto timeout = query_options.timeout(*this);
         auto handle_completion = [&] (std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) {
                 auto& [rex, token_range] = executor_and_token_range;
-                used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+                if (query_options.want_last_replicas) {
+                    used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+                }
                 auto latency = rex->max_request_latency();
                 if (latency) {
                     rex->get_cf()->add_coordinator_read_latency(*latency);
@@ -7022,24 +7055,17 @@ storage_proxy::do_query(schema_ptr s,
         auto f = do_query_with_paxos(std::move(s), std::move(cmd), std::move(partition_ranges), cl, std::move(query_options), std::move(*cas_shard));
         return utils::then_ok_result<result<storage_proxy::coordinator_query_result>>(std::move(f));
     } else {
+        if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
+            // Accounts its own latency.
+            return query_singular(std::move(s), std::move(cmd),
+                    std::move(partition_ranges),
+                    cl,
+                    std::move(query_options));
+        }
+
         utils::latency_counter lc;
         lc.start();
         auto p = shared_from_this();
-
-        if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
-            try {
-                return query_singular(cmd,
-                        std::move(partition_ranges),
-                        cl,
-                        std::move(query_options)).finally([lc, p] () mutable {
-                    p->get_stats().read.mark(lc.stop().latency());
-                });
-            } catch (const replica::no_such_column_family&) {
-                get_stats().read.mark(lc.stop().latency());
-                return make_empty();
-            }
-        }
-
         return query_partition_key_range(cmd,
                 std::move(partition_ranges),
                 cl,

@@ -127,6 +127,10 @@ using is_cancellable = bool_class<struct cancellable_tag>;
 
 using storage_proxy_clock_type = lowres_clock;
 
+// Whether the caller needs storage_proxy_coordinator_query_result::last_replicas.
+// Only a pager does, to prefer the same replicas for the next page.
+using want_last_replicas = bool_class<struct want_last_replicas_tag>;
+
 class storage_proxy_coordinator_query_options {
     storage_proxy_clock_type::time_point _timeout;
 
@@ -136,19 +140,23 @@ public:
     tracing::trace_state_ptr trace_state = nullptr;
     replicas_per_token_range preferred_replicas;
     node_local_only node_local_only;
+    // If no, the result's last_replicas may be left empty.
+    want_last_replicas want_last_replicas;
 
     storage_proxy_coordinator_query_options(storage_proxy_clock_type::time_point timeout,
             service_permit permit_,
             client_state& client_state_,
             tracing::trace_state_ptr trace_state = nullptr,
             replicas_per_token_range preferred_replicas = { },
-            service::node_local_only node_local_only_ = service::node_local_only::no)
+            service::node_local_only node_local_only_ = service::node_local_only::no,
+            service::want_last_replicas want_last_replicas_ = service::want_last_replicas::no)
         : _timeout(timeout)
         , permit(std::move(permit_))
         , cstate(client_state_)
         , trace_state(std::move(trace_state))
         , preferred_replicas(std::move(preferred_replicas))
-        , node_local_only(node_local_only_) {
+        , node_local_only(node_local_only_)
+        , want_last_replicas(want_last_replicas_) {
     }
 
     storage_proxy_clock_type::time_point timeout(storage_proxy& sp) const {
@@ -360,7 +368,7 @@ private:
     std::map<locator::token_metadata::version_t, lw_shared_ptr<gate>> _pending_fenceable_writes;
     shared_future<> _stale_pending_writes{make_ready_future<>()};
 private:
-    future<result<coordinator_query_result>> query_singular(lw_shared_ptr<query::read_command> cmd,
+    future<result<coordinator_query_result>> query_singular(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd,
             dht::partition_range_vector&& partition_ranges,
             db::consistency_level cl,
             coordinator_query_options optional_params);
@@ -419,7 +427,7 @@ private:
     host_id_vector_replica_set filter_replicas_for_read(db::consistency_level, const locator::effective_replication_map&, host_id_vector_replica_set live_endpoints, const host_id_vector_replica_set& preferred_endpoints, std::optional<locator::host_id>* extra, replica::column_family*) const;
     // As above with extra=nullptr.
     host_id_vector_replica_set filter_replicas_for_read(db::consistency_level, const locator::effective_replication_map&, const host_id_vector_replica_set& live_endpoints, const host_id_vector_replica_set& preferred_endpoints, replica::column_family*) const;
-    result<::shared_ptr<abstract_read_executor>> get_read_executor(lw_shared_ptr<query::read_command> cmd,
+    result<::shared_ptr<abstract_read_executor>> get_read_executor(lw_shared_ptr<query::read_command> cmd, replica::table& table,
             locator::effective_replication_map_ptr ermp,
             schema_ptr schema,
             dht::partition_range pr,
@@ -429,6 +437,7 @@ private:
             bool& is_bounced_read,
             service_permit permit,
             node_local_only node_local_only);
+    // The caller keeps pr alive until the returned future resolves (a read on this shard references it).
     future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> query_result_local(
             locator::effective_replication_map_ptr,
             schema_ptr,
@@ -437,6 +446,7 @@ private:
             tracing::trace_state_ptr trace_state,
             clock_type::time_point timeout,
             db::per_partition_rate_limit::info rate_limit_info);
+    // As query_result_local(), the caller keeps pr alive until the returned future resolves.
     future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>> query_result_local_digest(
             locator::effective_replication_map_ptr,
             schema_ptr,

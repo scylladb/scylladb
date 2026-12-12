@@ -2096,7 +2096,7 @@ std::optional<db::rate_limiter::can_proceed> database::account_coordinator_opera
 
 static db::rate_limiter::can_proceed account_singular_ranges_to_rate_limit(
         db::rate_limiter& limiter, column_family& cf,
-        const dht::partition_range_vector& ranges,
+        dht::partition_ranges_view ranges,
         const database_config& dbcfg,
         db::per_partition_rate_limit::info rate_limit_info) {
     using can_proceed = db::rate_limiter::can_proceed;
@@ -2125,7 +2125,7 @@ static db::rate_limiter::can_proceed account_singular_ranges_to_rate_limit(
 }
 
 future<std::tuple<lw_shared_ptr<query::result>, cache_temperature>>
-database::query(schema_ptr query_schema, const query::read_command& cmd, query::result_options opts, const dht::partition_range_vector& ranges,
+database::query(schema_ptr query_schema, const query::read_command& cmd, query::result_options opts, dht::partition_ranges_view ranges,
                 tracing::trace_state_ptr trace_state, db::timeout_clock::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
     column_family& cf = find_column_family(cmd.cf_id);
 
