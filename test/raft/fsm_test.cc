@@ -3047,6 +3047,37 @@ BOOST_AUTO_TEST_CASE(test_leaseguard_deferred_commit) {
     BOOST_CHECK(output.messages.empty());
 }
 
+// A snapshot that keeps the previous leader's last entry as a trailing one
+// leaves its recorded interval available, so the new leader commits once that
+// entry is more than delta old, not only delta after its own election.
+// Reproduces SCYLLADB-6498.
+BOOST_AUTO_TEST_CASE(test_leaseguard_deferred_commit_after_snapshot_with_trailing_entries) {
+    raft::bounded_clock_mock clock;
+    clock.set(lease_t0, lease_err);
+
+    server_id id1 = id();
+    raft::configuration cfg = config_from_ids({id1});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+    log.emplace_back(seastar::make_lw_shared<raft::log_entry>(
+            raft::log_entry{term_t{1}, index_t{1}, raft::log_entry::dummy{}, make_bounds(lease_t0)}));
+    log.stable_to(log.last_idx());
+    log.apply_snapshot(raft::snapshot_descriptor{.idx = index_t{1}, .term = term_t{1}, .config = cfg},
+            1, std::numeric_limits<size_t>::max());
+    BOOST_REQUIRE_EQUAL(log.in_memory_size(), 1u);
+
+    // Elected half a delta after the deposed leader's entry was created.
+    clock.set(lease_t0 + lease_delta / 2, lease_err);
+    fsm_debug fsm(id1, term_t{1}, server_id{}, std::move(log), trivial_failure_detector, make_lease_cfg(clock));
+    BOOST_REQUIRE(fsm.is_leader());
+    (void)fsm.get_output();
+    BOOST_CHECK(fsm.get_output().committed.ids.empty());
+
+    // The entry is now more than delta old, the election less than delta ago.
+    clock.set(lease_t0 + lease_delta + 1s, lease_err);
+    fsm.tick();
+    BOOST_CHECK(!fsm.get_output().committed.ids.empty());
+}
+
 // When the clock is unsynchronized the age of the deposed leader's lease cannot
 // be bounded from the recorded interval, so the commit stays deferred until
 // either the clock recovers or enough elapsed time has been measured. This
@@ -3130,6 +3161,50 @@ BOOST_AUTO_TEST_CASE(test_leaseguard_local_lease_read) {
     output = fsm1.get_output();
     BOOST_CHECK(!output.max_read_id_with_quorum);
     BOOST_CHECK(has_read_quorum(output));
+}
+
+// A snapshot at the commit index that keeps trailing entries leaves the newest
+// committed entry in the log, so the leader keeps its lease: it serves reads
+// locally and does not renew the lease with a no-op. Reproduces SCYLLADB-6498.
+BOOST_AUTO_TEST_CASE(test_leaseguard_lease_read_after_snapshot_with_trailing_entries) {
+    raft::bounded_clock_mock clock;
+    clock.set(lease_t0, lease_err);
+
+    server_id id1 = id(), id2 = id();
+    raft::configuration cfg = config_from_ids({id1, id2});
+    fsm_debug fsm1(id1, term_t{}, server_id{}, raft::log{raft::snapshot_descriptor{.config = cfg}},
+            trivial_failure_detector, make_lease_cfg(clock));
+    fsm_debug fsm2(id2, term_t{}, server_id{}, raft::log{raft::snapshot_descriptor{.config = cfg}},
+            trivial_failure_detector, make_lease_cfg(clock));
+
+    // Elect fsm1 and commit its dummy entry, establishing a lease.
+    election_timeout(fsm1);
+    communicate(fsm1, fsm2);
+    BOOST_REQUIRE(fsm1.is_leader());
+    (void)fsm1.get_output();
+
+    // Snapshot at the commit index, keeping the newest entry as a trailing one.
+    const auto last_idx = fsm1.log_last_idx();
+    BOOST_REQUIRE_EQUAL(fsm1.commit_idx(), last_idx);
+    raft::snapshot_descriptor snp{.idx = last_idx, .term = fsm1.log_last_term(), .config = cfg};
+    BOOST_REQUIRE(fsm1.apply_snapshot(snp, 1, std::numeric_limits<size_t>::max(), true));
+    (void)fsm1.get_output();
+    BOOST_REQUIRE_EQUAL(fsm1.get_log().get_snapshot().idx, last_idx);
+    BOOST_REQUIRE_EQUAL(fsm1.get_log().in_memory_size(), 1u);
+
+    // The read is served from the lease, with no read_quorum round-trip.
+    auto rid = fsm1.start_read_barrier(id1);
+    BOOST_REQUIRE(rid);
+    auto output = fsm1.get_output();
+    BOOST_REQUIRE(output.max_read_id_with_quorum);
+    BOOST_CHECK_EQUAL(*output.max_read_id_with_quorum, rid->first);
+    BOOST_CHECK(std::ranges::none_of(output.messages, [](const auto& m) {
+        return std::holds_alternative<raft::read_quorum>(m.second);
+    }));
+
+    // The lease is fresh, so the read does not make the next tick renew it.
+    fsm1.tick();
+    BOOST_CHECK_EQUAL(fsm1.log_last_idx(), last_idx);
 }
 
 // A leader whose clock never synchronizes still commits. It cannot bound the
