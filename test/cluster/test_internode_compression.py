@@ -5,14 +5,104 @@
 #
 import logging
 import asyncio
+import time
+
+import pytest
 
 from test.pylib.host_registry import HostRegistry
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import IPAddress
+from test.pylib.rest_client import HTTPError
+from test.pylib.util import wait_for
 from test.cluster.util import new_test_keyspace, new_test_table
 from cassandra.cluster import ConsistencyLevel
 
 logger = logging.getLogger(__name__)
+
+
+class Stats:
+    def __init__(self):
+        self.bytes_written = 0
+        self.max_packet_size = 0
+
+    def add(self, n: int):
+        self.bytes_written = self.bytes_written + n;
+        self.max_packet_size = max(self.max_packet_size, n)
+
+# Simple python async io proxy type
+class Proxy:
+    def __init__(self, listen_addr: str, dest_addr: str, port:int = 7000):
+        self.list_addr = listen_addr
+        self.dest_addr = dest_addr
+        self.port = port
+        self.server = None
+        self.stats = Stats()
+        self.conn_id = 0
+
+    def reset(self):
+        self.stats = Stats()
+
+    async def start(self):
+        # IO worker per direction
+        async def pipe(reader, writer, src, dst, cid):
+            logger.debug("pipe %s %s -> %s:%s", cid, src, dst, self.port)
+            try:
+                written = 0
+                while not reader.at_eof():
+                    buf = await reader.read(64*1024)
+                    n = len(buf)
+                    if n == 0:
+                        break
+                    self.stats.add(n)
+                    written = written + n
+                    writer.write(buf)
+                    await writer.drain()
+                    #logger.debug("pipe wrote %s %s -> %s:%s, %s", cid, src, dst, self.port, n)
+
+                if writer.can_write_eof():
+                    writer.write_eof()
+            except Exception as e:
+                logger.debug("pipe error %s %s -> %s:%s, %s (%s)", cid, src, dst, self.port, e, e.__class__)
+            finally:
+                logger.debug("end pipe %s %s -> %s:%s", cid, src, dst, self.port)
+                writer.close()
+                await writer.wait_closed()
+
+        # Invoked by asyncio.start_server accept
+        async def handle_client(local_reader, local_writer):
+            cid = self.conn_id
+            self.conn_id += 1
+            logger.debug("Connection %s %s -> %s %s", cid, self.list_addr, self.dest_addr, self.port)
+            while True:
+                try:
+                    # Connect can/will fail repeatedly during startup. Since we
+                    # need to emulate being a scylla connected to, and we've already
+                    # been accepted, we can't really return "nope". So just keep trying...
+                    remote_reader, remote_writer = await asyncio.open_connection(self.dest_addr, self.port)
+                    pipe1 = pipe(local_reader, remote_writer, self.list_addr, self.dest_addr, cid)
+                    pipe2 = pipe(remote_reader, local_writer, self.dest_addr, self.list_addr, cid)
+                    await asyncio.gather(pipe1, pipe2)
+                except ConnectionRefusedError as e:
+                    # retry!
+                    logger.debug("Connection refused %s %s -> %s:%s (%s)", cid, self.list_addr, self.dest_addr, self.port, e)
+                    continue
+                except Exception as e:
+                    logger.debug("Connection error %s %s -> %s:%s, %s (%s)", cid, self.list_addr, self.dest_addr, self.port, e, e.__class__)
+                finally:
+                    local_writer.close()
+                    await local_writer.wait_closed()
+                break
+        # creates an accepting server
+        self.server = await asyncio.start_server(handle_client,self.list_addr, self.port, keep_alive=True)
+
+    async def run(self):
+        async with self.server:
+            await self.server.serve_forever()
+
+    async def stop(self):
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
 
 # Refs #27429
 # Transposed/adapted from dtest with same name
@@ -21,90 +111,6 @@ async def do_test_internode_compression_between_datacenters(manager: ScyllaClust
     Verify that compression between datacenters is compressed if internode_compression is set to dc and
     not compressed for intra-dc communication.
     """
-
-    class Stats:
-        def __init__(self):
-            self.bytes_written = 0
-            self.max_packet_size = 0
-
-        def add(self, n: int):
-            self.bytes_written = self.bytes_written + n;
-            self.max_packet_size = max(self.max_packet_size, n)
-
-    # Simple python async io proxy type
-    class Proxy:
-        def __init__(self, listen_addr: str, dest_addr: str, port:int = 7000):
-            self.list_addr = listen_addr
-            self.dest_addr = dest_addr
-            self.port = port
-            self.server = None
-            self.stats = Stats()
-            self.conn_id = 0
-
-        def reset(self):
-            self.stats = Stats()
-
-        async def start(self):
-            # IO worker per direction
-            async def pipe(reader, writer, src, dst, cid):
-                logger.debug("pipe %s %s -> %s:%s", cid, src, dst, self.port)
-                try:
-                    written = 0
-                    while not reader.at_eof():
-                        buf = await reader.read(64*1024)
-                        n = len(buf)
-                        if n == 0:
-                            break
-                        self.stats.add(n)
-                        written = written + n
-                        writer.write(buf)
-                        await writer.drain()
-                        #logger.debug("pipe wrote %s %s -> %s:%s, %s", cid, src, dst, self.port, n)
-
-                    if writer.can_write_eof():
-                        writer.write_eof()
-                except Exception as e:
-                    logger.debug("pipe error %s %s -> %s:%s, %s (%s)", cid, src, dst, self.port, e, e.__class__)
-                finally:
-                    logger.debug("end pipe %s %s -> %s:%s", cid, src, dst, self.port)
-                    writer.close()
-                    await writer.wait_closed()
-
-            # Invoked by asyncio.start_server accept
-            async def handle_client(local_reader, local_writer):
-                cid = self.conn_id
-                self.conn_id += 1
-                logger.debug("Connection %s %s -> %s %s", cid, self.list_addr, self.dest_addr, self.port)
-                while True:
-                    try:
-                        # Connect can/will fail repeatedly during startup. Since we 
-                        # need to emulate being a scylla connected to, and we've already
-                        # been accepted, we can't really return "nope". So just keep trying...
-                        remote_reader, remote_writer = await asyncio.open_connection(self.dest_addr, self.port)
-                        pipe1 = pipe(local_reader, remote_writer, self.list_addr, self.dest_addr, cid)
-                        pipe2 = pipe(remote_reader, local_writer, self.dest_addr, self.list_addr, cid)
-                        await asyncio.gather(pipe1, pipe2)
-                    except ConnectionRefusedError as e:
-                        # retry!
-                        logger.debug("Connection refused %s %s -> %s:%s (%s)", cid, self.list_addr, self.dest_addr, self.port, e)
-                        continue
-                    except Exception as e:
-                        logger.debug("Connection error %s %s -> %s:%s, %s (%s)", cid, self.list_addr, self.dest_addr, self.port, e, e.__class__)
-                    finally:
-                        local_writer.close()
-                        await local_writer.wait_closed()
-                    break
-            # creates an accepting server
-            self.server = await asyncio.start_server(handle_client,self.list_addr, self.port, keep_alive=True)
-
-        async def run(self):
-            async with self.server:
-                await self.server.serve_forever()
-
-        async def stop(self):
-            if self.server is not None:
-                self.server.close()
-                await self.server.wait_closed()
 
     logger.info("Creating a new cluster of 2 nodes in 1st DC and 1 node in 2nd DC")
 
@@ -195,4 +201,55 @@ async def test_internode_compression_between_datacenters(request, manager: Scyll
         assert max_intra_pkg > msg_size
 
     await do_test_internode_compression_between_datacenters(manager, "dc", check_expected)
+
+
+class SchemaVersionsFailed(AssertionError):
+    pass
+
+# Reproduces SCYLLADB-7183
+@pytest.mark.xfail(reason="SCYLLADB-7183", raises=SchemaVersionsFailed)
+async def test_internode_compression_rack_with_unresolved_listen_address(manager: ScyllaClusterManager) -> None:
+    """
+    Verify that a node with internode_compression: rack can send a topology-dependent
+    RPC when its listen_address is neither its broadcast_address nor its CQL address.
+    The node cannot map such a listen_address to a host_id, so the RPC client must
+    not look up its location in the topology.
+    """
+    broadcast_addr = await HostRegistry().lease_host()
+    config = {"internode_compression": "rack", "ssl_storage_port": 0,
+              "broadcast_address": broadcast_addr, "broadcast_rpc_address": broadcast_addr}
+    server = await manager.server_add(config=config, start=False)
+    # Forward the broadcast address to the listen address, so the node can reach itself.
+    proxy = Proxy(broadcast_addr, server.ip_addr)
+    proxy_fut = None
+    try:
+        await proxy.start()
+        proxy_fut = asyncio.ensure_future(proxy.run())
+        # The driver would see the node at broadcast_rpc_address, so wait on the REST API instead.
+        await manager.server_start(server.server_id, seeds=[broadcast_addr], connect_driver=False)
+
+        async def node_is_normal():
+            mode = await manager.api.client.get_json("/storage_service/operation_mode", host=server.ip_addr)
+            return True if mode == "NORMAL" else None
+        await wait_for(node_is_normal, time.time() + 60)
+
+        # describe_schema_versions sends SCHEMA_CHECK, a topology-dependent verb, to each live node.
+        try:
+            versions = await manager.api.client.get_json("/storage_proxy/schema_versions", host=server.ip_addr)
+        except HTTPError as e:
+            raise SchemaVersionsFailed(f"GET /storage_proxy/schema_versions failed: {e}") from e
+        logger.info("Schema versions: %s", versions)
+        assert len(versions) == 1
+        assert versions[0]["key"] != "UNREACHABLE"
+
+        await manager.server_stop(server.server_id, convict=False)
+    finally:
+        await proxy.stop()
+        if proxy_fut is not None:
+            proxy_fut.cancel()
+            try:
+                await proxy_fut
+            except BaseException:
+                pass
+        await HostRegistry().release_host(broadcast_addr)
 
