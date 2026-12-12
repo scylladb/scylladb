@@ -102,10 +102,10 @@ private:
 
     struct shallow_copy {};
 public:
-    token_metadata_impl(shallow_copy, const token_metadata_impl& o) noexcept
+    token_metadata_impl(shallow_copy, const token_metadata_impl& o)
         : _topology(topology::shallow_copy{}, topology::config{})
     {}
-    token_metadata_impl(token_metadata::config cfg) noexcept : _topology(std::move(cfg.topo_cfg)) {};
+    token_metadata_impl(token_metadata::config cfg) : _topology(std::move(cfg.topo_cfg)) {};
     token_metadata_impl(const token_metadata_impl&) = delete; // it's too huge for direct copy, use clone_async()
     token_metadata_impl(token_metadata_impl&&) noexcept = default;
     const utils::chunked_vector<token>& sorted_tokens() const;
