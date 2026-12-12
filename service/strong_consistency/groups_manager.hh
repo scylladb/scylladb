@@ -292,6 +292,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // or (re)started. Unlike acquire_server(), doesn't wait for a start.
     static std::optional<raft_server> try_acquire_server(raft_group_state& state);
 
+    // Returns false if the group didn't catch up. A group whose server stopped, e.g.
+    // because it's being deleted, needs no catch-up, so it returns true.
+    future<bool> catch_up_with_leader(raft::group_id group_id, const raft_server& srv, abort_source& as);
+
     // The shard hosting the raft group `expected_gid` of `tablet`,
     // nullopt if this node holds no replica of the tablet or the table is gone.
     std::optional<shard_id> find_shard_for_tablet(locator::global_tablet_id tablet, raft::group_id expected_gid) const;
@@ -399,6 +403,10 @@ public:
     future<> stepdown_leaders();
 
     future<> wait_for_groups_to_start(lowres_clock::time_point timeout);
+
+    // Runs a read barrier in each started group in which this replica is a voting follower.
+    // Logs a failure instead of returning it.
+    future<> catch_up_with_leaders(abort_source& as);
 
     // Called by tablet cleanup, the point at which a replica has definitively left the
     // group, before the tablet's storage is removed.
