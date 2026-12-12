@@ -31,6 +31,9 @@
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/async_utils.hh"
+#include "compaction/compaction_garbage_collector.hh"
+#include "keys/clustering_key_filter.hh"
+#include "tombstone_gc.hh"
 #include "query/query_result_merger.hh"
 #include <seastar/core/do_with.hh>
 #include "message/messaging_service.hh"
@@ -5363,7 +5366,7 @@ private:
         auto rows_left = row_limit;
         auto pv = versions.rbegin();
         for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
+            auto row_count = std::min(m_a_rc.live_row_count, per_partition_limit);
             if (row_count < rows_left && partitions_left) {
                 rows_left -= row_count;
                 partitions_left -= !!row_count;
@@ -5418,10 +5421,13 @@ private:
         return ck;
     }
 
-    static bool got_incomplete_information_in_partition(const schema& s, const primary_key& last_reconciled_row, const std::vector<version>& versions) {
+    // Replicas for which skip(replica index) is true are not checked.
+    static bool got_incomplete_information_in_partition(const schema& s, const primary_key& last_reconciled_row, const std::vector<version>& versions,
+                                                        std::invocable<uint32_t> auto skip) {
         primary_key::less_compare_clustering ck_cmp(s);
-        for (auto&& v : versions) {
-            if (!v.par || v.reached_partition_end) {
+        for (uint32_t i = 0; i < versions.size(); ++i) {
+            const auto& v = versions[i];
+            if (!v.par || v.reached_partition_end || skip(i)) {
                 continue;
             }
             auto replica_last_row = get_last_row(s, *v.par);
@@ -5506,19 +5512,31 @@ private:
         auto partitions_left = original_partition_limit;
         auto pv = versions.rbegin();
         for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
+            // The client gets at most the per-partition limit of the partition's rows.
+            auto row_count = std::min(m_a_rc.live_row_count, original_per_partition_limit);
             if (row_count < rows_left && partitions_left > !!row_count) {
                 rows_left -= row_count;
                 partitions_left -= !!row_count;
                 if (original_per_partition_limit < query:: max_rows_if_set) {
                     auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, original_per_partition_limit);
-                    if (got_incomplete_information_in_partition(s, last_row, *pv)) {
+                    if (got_incomplete_information_in_partition(s, last_row, *pv, [] (uint32_t) { return false; })) {
                         _increase_per_partition_limit = true;
                         return true;
                     }
                 }
             } else {
-                auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, rows_left);
+                auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, std::min(rows_left, original_per_partition_limit));
+                // The check across partitions misses a replica which stopped this partition at the
+                // per-partition limit if the replica reached its end, or replied with rows of later
+                // partitions. A replica whose reply ends in this partition is left to that check,
+                // which allows a short read.
+                auto reply_ends_here = [&] (uint32_t replica) {
+                    return !(*pv)[replica].reached_end && get_last_row(s, versions, replica).partition.equal(s, m_a_rc.mut.decorated_key());
+                };
+                if (original_per_partition_limit < query::max_rows_if_set && got_incomplete_information_in_partition(s, last_row, *pv, reply_ends_here)) {
+                    _increase_per_partition_limit = true;
+                    return true;
+                }
                 return got_incomplete_information_across_partitions(s, cmd, last_row, rp, versions);
             }
             ++pv;
@@ -5690,48 +5708,75 @@ public:
         // the replica reports its first (= highest) partition. Indexed like the version
         // vectors, which hold one entry per target in the same order for every partition.
         utils::small_vector<bool, 3> reported_higher_partition;
-        if (whole_partition_repair && !versions.empty()) {
+        if (!versions.empty()) {
             reported_higher_partition.resize(versions.front().size());
         }
 
+        // A replica which stopped its reply, or a partition, before reaching the end may hold
+        // tombstones past its last row there, which it didn't send. Data they shadow mustn't
+        // be sent to it (SCYLLADB-6092), so the replica's diff is clipped to its last row.
+        // got_incomplete_information() keeps the rows returned within every replica's reply,
+        // so the clipped rows are never ones the client gets.
+        auto clip_to_last_row = [&schema] (mutation_partition&& diff, const partition& p) {
+            query::clustering_row_ranges ranges;
+            if (auto last = p.mut().partition().last_row_key()) {
+                ranges.push_back(query::clustering_range::make_ending_with({std::move(*last), true}));
+            }
+            return mutation_partition(std::move(diff), schema, std::move(ranges));
+        };
+
         // Сalculate differences: iterate over the versions from all the nodes and calculate the difference with the reconciled result.
         for (auto z : std::views::zip(versions, reconciled_partitions)) {
-            const mutation& m = std::get<1>(z).mut;
+            // Diff against the reconciled mutation compacted without tombstone GC,
+            // so that a diff never carries data shadowed by a tombstone in it. Otherwise
+            // a replica holding a tombstone would get the shadowed data without it,
+            // which can outlive the tombstone once the tombstone is purged
+            // (SCYLLADB-6092).
+            mutation m = std::get<1>(z).mut;
+            m.partition().compact_for_compaction(schema, never_gc, m.decorated_key(), cmd.timestamp, tombstone_gc_state::no_gc());
             size_t replica = 0;
             for (const version& v : std::get<0>(z)) {
                 const auto replica_index = replica++;
-                auto diff = v.par
-                          ? m.partition().difference(schema, (co_await unfreeze_gently(v.par->mut(), _schema)).partition())
-                          : mutation_partition(schema, m.partition());
+                // The replica's reply covers this partition when the replica returned everything
+                // it has for the range, or when it reported a higher partition - a reply is
+                // truncated at its high end, never in the middle.
+                const bool covered_by_reply = v.reached_end || reported_higher_partition[replica_index];
                 std::optional<mutation> mdiff;
-                if (!diff.empty()) {
-                    has_diff = true;
+                if (!v.par && !covered_by_reply) {
+                    // The replica's reply stops before this partition, so the replica can hold a
+                    // version of it this reconciliation never saw: tombstones shadowing data a
+                    // diff would carry, or cells a whole-partition write would drop. It gets
+                    // nothing. The partition is outside the result the client gets, so this
+                    // doesn't weaken the read. The incomplete information check below still
+                    // needs to know whether there is a diff.
+                    has_diff = has_diff || !m.partition().empty();
+                } else {
+                    auto diff = v.par
+                              ? m.partition().difference(schema, (co_await unfreeze_gently(v.par->mut(), _schema)).partition())
+                              : mutation_partition(schema, m.partition());
+                    // Decides about the incomplete information check below, so it
+                    // doesn't depend on the clipping.
+                    has_diff = has_diff || !diff.empty();
                     if (whole_partition_repair) {
-                        // The replica's result covers this partition when the replica returned
-                        // everything it has for the range, or when it reported a higher
-                        // partition - a result is truncated at its high end, never in the
-                        // middle. Only then does a missing version mean a missing record.
-                        const bool covered_by_result = v.reached_end || reported_higher_partition[replica_index];
-
                         // Send the full reconciled partition. It replaces the stored record
                         // on every divergent replica, converging them on the reconciled value.
-                        //
-                        // Not, however, to a replica whose result stops before this partition:
-                        // it can hold a version this reconciliation never saw, and replacing
-                        // its record would drop the cells only it has. Such a partition is
-                        // always outside the reconciled result the client gets, which
-                        // got_incomplete_information() keeps within what every replica
-                        // reported, so skipping it does not weaken the read.
-                        if (v.par || covered_by_result) {
+                        if (!diff.empty()) {
                             mdiff = m;
                         }
                     } else {
-                        mdiff = mutation(_schema, m.decorated_key(), std::move(diff));
+                        // The replica's reply stops in this partition, or the replica stopped
+                        // the partition at the per-partition limit.
+                        if (v.par && (!covered_by_reply || !v.reached_partition_end)) {
+                            diff = clip_to_last_row(std::move(diff), *v.par);
+                        }
+                        if (!diff.empty()) {
+                            mdiff = mutation(_schema, m.decorated_key(), std::move(diff));
+                        }
                     }
                 }
                 // The next partitions are lower than this one, so from now on this replica
                 // has reported a higher partition.
-                if (whole_partition_repair && v.par) {
+                if (v.par) {
                     reported_higher_partition[replica_index] = true;
                 }
                 if (auto [it, added] = _diffs[m.key()].try_emplace(v.from, std::move(mdiff)); !added) {
@@ -6110,9 +6155,11 @@ protected:
                     // From that, we can estimate that on this row, for x requested
                     // columns, only l/t end up live after reconciliation. So for next
                     // round we want to ask x column so that x * (l/t) == t, i.e. x = t^2/l.
+                    // l can exceed t, when the replicas returned different rows, or rows the per-partition
+                    // limit leaves out. Ask for at least t + 1 then, or the retry would get the same result.
                     auto x = [](uint64_t t, uint64_t l) -> uint64_t {
                         using uint128_t = unsigned __int128;
-                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 ? t + 1 : (uint128_t) t * t / l + 1);
+                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 || l >= t ? t + 1 : (uint128_t) t * t / l + 1);
                         return static_cast<uint64_t>(ret);
                     };
                     auto all_partitions_x = [](uint64_t x, uint32_t partitions) -> uint64_t {
