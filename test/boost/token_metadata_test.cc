@@ -422,7 +422,7 @@ SEASTAR_THREAD_TEST_CASE(test_datacenter_token_owners_track_mutations) {
     BOOST_REQUIRE(clone.get_datacenter_racks_token_owners() == tm.get_datacenter_racks_token_owners());
 
     // Removing a token owner.
-    tm.remove_endpoint(e3_id);
+    tm.remove_endpoint(e3_id).get();
     BOOST_REQUIRE(tm.get_datacenter_token_owners() == (dc_owners_map{{"dc2", {e1_id, e2_id}}}));
     BOOST_REQUIRE(tm.get_datacenter_racks_token_owners() == (dc_racks_owners_map{
             {"dc2", {{"rack1", {e1_id}}, {"rack2", {e2_id}}}}}));

@@ -171,7 +171,7 @@ public:
     void add_leaving_endpoint(host_id endpoint);
     void del_leaving_endpoint(host_id endpoint);
 public:
-    void remove_endpoint(host_id endpoint);
+    future<> remove_endpoint(host_id endpoint);
 
     bool is_normal_token_owner(host_id endpoint) const;
 
@@ -210,14 +210,13 @@ public:
      * @return new token metadata
      */
     future<std::unique_ptr<token_metadata_impl>> clone_after_all_left() const noexcept {
-        return clone_only_token_map(false).then([this] (std::unique_ptr<token_metadata_impl> all_left_metadata) {
-            for (auto endpoint : _leaving_endpoints) {
-                all_left_metadata->remove_endpoint(endpoint);
-            }
-            all_left_metadata->sort_tokens();
+        auto all_left_metadata = co_await clone_only_token_map(false);
+        for (auto endpoint : _leaving_endpoints) {
+            co_await all_left_metadata->remove_endpoint(endpoint);
+        }
+        all_left_metadata->sort_tokens();
 
-            return all_left_metadata;
-        });
+        co_return all_left_metadata;
     }
 
     /**
@@ -599,7 +598,7 @@ bool token_metadata_impl::is_any_node_being_replaced() const {
     return !_replacing_endpoints.empty();
 }
 
-void token_metadata_impl::remove_endpoint(host_id endpoint) {
+future<> token_metadata_impl::remove_endpoint(host_id endpoint) {
     remove_by_value(_bootstrap_tokens, endpoint);
     remove_by_value(_token_to_endpoint_map, endpoint);
     _normal_token_owners.erase(endpoint);
@@ -608,6 +607,7 @@ void token_metadata_impl::remove_endpoint(host_id endpoint) {
     _leaving_endpoints.erase(endpoint);
     del_replacing_endpoint(endpoint);
     invalidate_cached_rings();
+    return make_ready_future<>();
 }
 
 token token_metadata_impl::get_predecessor(token t) const {
@@ -715,7 +715,7 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
                 new_normal_tokens[it->second].insert(token);
             }
             for (const auto& [replace_from, replace_to]: _replacing_endpoints) {
-                target_token_metadata->remove_endpoint(replace_from);
+                co_await target_token_metadata->remove_endpoint(replace_from);
             }
         }
         for (const auto& [token, inet_address]: _bootstrap_tokens) {
@@ -728,7 +728,7 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
         }
         // apply leaving endpoints
         for (const auto& endpoint: _leaving_endpoints) {
-            target_token_metadata->remove_endpoint(endpoint);
+            co_await target_token_metadata->remove_endpoint(endpoint);
         }
         target_token_metadata->sort_tokens();
     }
@@ -1052,9 +1052,9 @@ token_metadata::del_leaving_endpoint(host_id endpoint) {
     _impl->del_leaving_endpoint(endpoint);
 }
 
-void
+future<>
 token_metadata::remove_endpoint(host_id endpoint) {
-    _impl->remove_endpoint(endpoint);
+    co_await _impl->remove_endpoint(endpoint);
     _impl->sort_tokens();
 }
 
