@@ -679,7 +679,6 @@ async def test_tablet_split(manager: ScyllaClusterManager, injection_error: str)
     cmdline = [
         '--logger-log-level', 'storage_service=debug',
         '--logger-log-level', 'table=debug',
-        '--target-tablet-size-in-bytes', '1024',
     ]
     servers = [await manager.server_add(config={
         'tablet_load_stats_refresh_interval_in_seconds': 1
@@ -691,7 +690,6 @@ async def test_tablet_split(manager: ScyllaClusterManager, injection_error: str)
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int);")
 
-        # enough to trigger multiple splits with max size of 1024 bytes.
         keys = range(256)
         await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k});") for k in keys])
 
@@ -719,6 +717,8 @@ async def test_tablet_split(manager: ScyllaClusterManager, injection_error: str)
 
         s1_log = await manager.server_open_log(servers[0].server_id)
         s1_mark = await s1_log.mark()
+
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 4}}")
 
         await manager.api.enable_injection(servers[0].ip_addr, injection_error, one_shot=True)
         compaction_task = asyncio.create_task(manager.api.keyspace_compaction(servers[0].ip_addr, ks))
