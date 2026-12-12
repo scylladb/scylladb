@@ -1425,7 +1425,6 @@ async def test_tombstone_gc_correctness_during_tablet_split(manager: ScyllaClust
     cmdline = [
         '--logger-log-level', 'storage_service=debug',
         '--logger-log-level', 'table=debug',
-        '--target-tablet-size-in-bytes', '5000',
     ]
     servers = [await manager.server_add(config={
         'tablet_load_stats_refresh_interval_in_seconds': 1
@@ -1472,6 +1471,8 @@ async def test_tombstone_gc_correctness_during_tablet_split(manager: ScyllaClust
 
         await manager.api.enable_injection(servers[0].ip_addr, "split_sstable_rewrite", one_shot=False)
 
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+
         logger.info("Enable balancing so split will be emitted")
         await manager.enable_tablet_balancing()
 
@@ -1486,13 +1487,6 @@ async def test_tombstone_gc_correctness_during_tablet_split(manager: ScyllaClust
         s1_mark = await s1_log.mark()
 
         logger.info("Force compaction of split sstable containing expired tombstone")
-        # The forced compaction can empty the tablet (gc_grace_seconds=0 purges the
-        # co-located inserts and their tombstones) while the split is in flight. An empty
-        # tablet drives avg_tablet_size to 0, which would otherwise make the load balancer
-        # revoke the already split-ready split instead of finalizing it. Suppress that
-        # cancellation so the split finalizes.
-        await manager.api.enable_injection(servers[0].ip_addr, "resize_cancellation", one_shot=False, parameters={"value": "skip"})
-
         await manager.api.stop_compaction(servers[0].ip_addr, "SPLIT")
         compaction_task = asyncio.create_task(manager.api.keyspace_compaction(servers[0].ip_addr, ks))
 
