@@ -42,6 +42,8 @@ namespace {
 // version) and without the table id and the column mapping, which the schema table of the chunk
 // holds. The rest is the IDL-serialized mutation_partition, as mutation_partition_serializer writes
 // it.
+// A reader ignores the bytes of a value after the mutation_partition, so that a later release can
+// add data there that an earlier release does not read.
 //
 // Both overloads write the same bytes: the first encodes a partition from memory, the second
 // copies one that is already encoded.

@@ -48,6 +48,11 @@ static constexpr uint8_t min_read_version = 1;
 static constexpr uint16_t known_chunk_flags = 0;
 // known_record_flags holds the record frame header flags that this code defines.
 static constexpr uint16_t known_record_flags = 0;
+// required_flags holds the flag bits of the chunk header and of the record frame header that a reader
+// must know, so a reader fails on a chunk or a record with such a flag that it does not know.
+// A flag of bits 8 to 15 gives information that a reader can do without, so a reader ignores such a
+// flag that it does not know, and a later release can add such a flag with no new format version.
+static constexpr uint16_t required_flags = 0x00ff;
 static constexpr uint32_t chunk_header_magic = 0x4c475342;
 
 // max_key_size is the size of the largest partition key that a record can hold. CQL limits the
@@ -138,6 +143,7 @@ struct chunk_header_common : fixed_layout {
     uint8_t version;
     segment_kind kind;
     // The flags give properties that a chunk can have in a format version. No flag is defined yet.
+    // required_flags gives the bits that a reader must know.
     uint16_t flags;
     segment_sequence segment_seq;
     uint32_t records_size; // size of the record frames following the header, padding included
@@ -199,7 +205,8 @@ struct record_frame_header : fixed_layout {
     // key_size is the size of the partition key in the record_header that follows. 16 bits are
     // enough for max_key_size.
     uint16_t key_size;
-    // flags gives properties of the record. No flag is defined yet.
+    // flags gives properties of the record. No flag is defined yet. required_flags gives the bits
+    // that a reader must know.
     uint16_t flags;
     uint32_t value_size; // size of the record value that follows the record_header
 
@@ -343,11 +350,11 @@ std::optional<chunk_header> parse_chunk_header(const chunk_header_common& common
 // zero reserved bytes and the CRC.
 void write_chunk_header(seastar::simple_memory_output_stream& out, const chunk_header& ch);
 
-// Returns the flags of `ch` that are not in known_chunk_flags. A chunk with such a flag is from a
-// release that this code cannot read, and it does not mark the end of the segment, so recovery must
-// fail and not handle the segment as empty.
-inline uint16_t unknown_chunk_flags(const chunk_header& ch) noexcept {
-    return ch.flags & ~known_chunk_flags;
+// Returns the required flags of `ch` that are not in known_chunk_flags (see required_flags). A chunk
+// with such a flag is from a release that this code cannot read, and it does not mark the end of the
+// segment, so recovery must fail and not handle the segment as empty.
+inline uint16_t unknown_required_chunk_flags(const chunk_header& ch) noexcept {
+    return ch.flags & required_flags & ~known_chunk_flags;
 }
 
 // The CRC a chunk header carries in body_crc, over the chunk's body.
@@ -359,12 +366,12 @@ inline bool validate_chunk_body(const chunk_header& ch, std::span<const char> bo
     return calculate_body_crc(body) == ch.body_crc;
 }
 
-// Returns the flags of `frame_header` that are not in known_record_flags. A record with such a flag
-// is from a release that this code cannot read, so a read or a scan must fail. A scan must not stop
-// at that record as at the end of the chunk's frames, because the scan would then lose the records
-// after that record.
-inline uint16_t unknown_record_flags(const record_frame_header& frame_header) noexcept {
-    return frame_header.flags & ~known_record_flags;
+// Returns the required flags of `frame_header` that are not in known_record_flags (see
+// required_flags). A record with such a flag is from a release that this code cannot read, so a read
+// or a scan must fail. A scan must not stop at that record as at the end of the chunk's frames,
+// because the scan would then lose the records after that record.
+inline uint16_t unknown_required_record_flags(const record_frame_header& frame_header) noexcept {
+    return frame_header.flags & required_flags & ~known_record_flags;
 }
 
 // These functions are out of line, so that the formatting and the throw are not in the inlined read
@@ -480,9 +487,9 @@ void write_record_frame(Output& out, log_record_bytes_view record_view) {
 // shows only that the bytes did not change after the write, and not that the writer wrote correct
 // sizes.
 //
-// Throws std::runtime_error at a frame with an unknown flag (see unknown_record_flags()). The
-// function checks the flags after the sizes, so that bytes that are not a frame do not cause the
-// unknown-flag error.
+// Throws std::runtime_error at a frame with an unknown required flag (see
+// unknown_required_record_flags()). The function checks the flags after the sizes, so that bytes that
+// are not a frame do not cause the unknown-flag error.
 inline std::optional<log_record_bytes_view> parse_record_frame(seastar::simple_memory_input_stream& in) {
     if (in.size() < min_record_frame_size) {
         return std::nullopt;
@@ -494,7 +501,7 @@ inline std::optional<log_record_bytes_view> parse_record_frame(seastar::simple_m
     if (header_size + frame_header.value_size > rest.size()) {
         return std::nullopt;
     }
-    if (const auto unknown = unknown_record_flags(frame_header)) [[unlikely]] {
+    if (const auto unknown = unknown_required_record_flags(frame_header)) [[unlikely]] {
         throw_unknown_record_flags(unknown);
     }
     auto header = rest.read_substream(header_size);

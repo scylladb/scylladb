@@ -183,7 +183,7 @@ size_t stream_chunk_assembler::read_chunk_size() const {
     if (!ondisk::validate_chunk_header_fields(common) || common.kind != segment_kind::full) {
         throw record_stream_error("Record stream has a chunk header that is not valid");
     }
-    if (const uint16_t unknown = common.flags & ~ondisk::known_chunk_flags) {
+    if (const uint16_t unknown = common.flags & ondisk::required_flags & ~ondisk::known_chunk_flags) {
         throw record_stream_error(fmt::format("Record stream has a chunk with flags {:#x} that this release does not define", unknown));
     }
     const size_t chunk_size = ondisk::unpadded_chunk_size(common);
