@@ -632,9 +632,22 @@ future<> distributed_loader::init_non_system_keyspaces(sharded<replica::database
             dblog.info("Using intended storage mode '{}' recorded in system.topology", recorded_mode);
         }
 
-        db.invoke_on_all([&proxy, &sys_ks, &storage_mode] (replica::database& db) {
-            return db.parse_system_tables(proxy, sys_ks, storage_mode);
-        }).get();
+        // Keyspaces (and their maps) on shard 0 first, under the token_metadata lock: the other shards must
+        // find and clone its maps, since only shard 0's token_metadata has the topology change info.
+        SCYLLA_ASSERT(this_shard_id() == 0);
+        {
+            auto tmlock = db.local().get_shared_token_metadata().get_lock().get();
+            auto parse_keyspaces = [&proxy, &storage_mode] (replica::database& db) {
+                return db.parse_keyspaces(proxy, storage_mode);
+            };
+            parse_keyspaces(db.local()).get();
+            db.invoke_on_others(parse_keyspaces).get();
+            // Keep the lock through the table parse: a schema merge in between would create tables that get parsed again.
+            db.invoke_on_all([&proxy, &sys_ks, &storage_mode] (replica::database& db) {
+                return db.parse_system_tables(proxy, sys_ks, storage_mode);
+            }).get();
+            tmlock.return_all();
+        }
 
         for (bool prio_only : { true, false}) {
             std::vector<future<>> futures;

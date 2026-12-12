@@ -382,8 +382,11 @@ private:
     // Prepares token metadata change without making it visible. Combined with commit function
     // and appropriate lock it does exactly the same as mutate_token_metadata.
     // Note: prepare_token_metadata_change must be called on shard 0.
+    // With vnode_ring_unchanged::yes the vnode replication maps of the current
+    // token_metadata may be reused for tmptr, if its vnode ring turns out to be the same.
+    using vnode_ring_unchanged = bool_class<struct vnode_ring_unchanged_tag>;
     future<token_metadata_change> prepare_token_metadata_change(mutable_token_metadata_ptr tmptr,
-            const schema_getter& loader);
+            const schema_getter& loader, vnode_ring_unchanged ring_unchanged = vnode_ring_unchanged::no);
 
     // Commits prepared token metadata changes. Must be called under token_metadata_lock
     // and on all shards.
@@ -393,7 +396,6 @@ private:
     // Should be serialized under token_metadata_lock.
     // Must be called on shard 0.
     future<> update_topology_change_info(mutable_token_metadata_ptr tmptr, sstring reason);
-    future<> update_topology_change_info(sstring reason, acquire_merge_lock aml = acquire_merge_lock::yes);
     future<> keyspace_changed(const sstring& ks_name);
     void register_metrics();
     future<> snitch_reconfigured();
@@ -679,7 +681,7 @@ private:
     std::optional<locator::endpoint_dc_rack> get_dc_rack_for(locator::host_id endpoint);
 private:
     // Should be serialized under token_metadata_lock.
-    future<> replicate_to_all_cores(mutable_token_metadata_ptr tmptr) noexcept;
+    future<> replicate_to_all_cores(mutable_token_metadata_ptr tmptr, vnode_ring_unchanged ring_unchanged = vnode_ring_unchanged::no) noexcept;
     sharded<db::system_keyspace>& _sys_ks;
     sharded<db::system_distributed_keyspace>& _sys_dist_ks;
     locator::snitch_signal_slot_t _snitch_reconfigure;

@@ -1551,6 +1551,61 @@ SEASTAR_TEST_CASE(test_topology_state_load_tablets_only_reload_with_left_nodes_r
     }, tablet_cql_test_config());
 }
 
+// A reload of a command which changed at most the versions in system.topology reuses
+// the vnode replicas instead of calculating them, unless the vnode ring did change anyway.
+SEASTAR_TEST_CASE(test_topology_state_load_reuses_vnode_replicas) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE KEYSPACE vnode_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                " AND tablets = {'enabled': false}").get();
+
+        auto& ss = e.get_storage_service().local();
+        auto& stats = ss.get_erm_factory().get_stats();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        abort_source as;
+        auto holder = e.get_raft_group0_client().hold_read_apply_mutex(as).get();
+
+        auto vnode_erm = [&] {
+            return e.local_db().find_keyspace("vnode_ks").get_static_effective_replication_map();
+        };
+        auto reload = [&] (topology_change_hint::scope scope) {
+            service::topology_state_load_test_access::reload(ss, scope).get();
+        };
+
+        for (auto scope : {topology_change_hint::scope::versions_only, topology_change_hint::scope::tablets_only}) {
+            auto old_erm = vnode_erm();
+            auto before = stats;
+            reload(scope);
+            auto new_erm = vnode_erm();
+            BOOST_REQUIRE_GT(stats.vnode_maps_reused, before.vnode_maps_reused);
+            BOOST_REQUIRE_EQUAL(stats.vnode_maps_calculated, before.vnode_maps_calculated);
+            // A new map over the new token_metadata, not the old one.
+            BOOST_REQUIRE_NE(new_erm.get(), old_erm.get());
+            BOOST_REQUIRE_GT(new_erm->get_token_metadata().get_ring_version(), old_erm->get_token_metadata().get_ring_version());
+            BOOST_REQUIRE(new_erm->maybe_as_vnode_effective_replication_map()->has_same_replicas(
+                    *old_erm->maybe_as_vnode_effective_replication_map()).get());
+        }
+
+        auto before = stats;
+        reload(topology_change_hint::scope::full);
+        BOOST_REQUIRE_EQUAL(stats.vnode_maps_reused, before.vnode_maps_reused);
+        BOOST_REQUIRE_GT(stats.vnode_maps_calculated, before.vnode_maps_calculated);
+
+        // The rack of the node changes although the command claims it didn't change
+        // system.topology: the guard sees a different ring, so the replicas are calculated.
+        BOOST_REQUIRE_EQUAL(topology.normal_nodes.size(), 1);
+        auto& rs = topology.normal_nodes.begin()->second;
+        auto saved_rack = rs.rack;
+        rs.rack = saved_rack + "_moved";
+        before = stats;
+        reload(topology_change_hint::scope::tablets_only);
+        BOOST_REQUIRE_EQUAL(stats.vnode_maps_reused, before.vnode_maps_reused);
+        BOOST_REQUIRE_GT(stats.vnode_maps_calculated, before.vnode_maps_calculated);
+
+        rs.rack = saved_rack;
+        reload(topology_change_hint::scope::full);
+    }, tablet_cql_test_config());
+}
+
 // Regression test: when a partition tombstone or static row is in the first
 // split mutation, subsequent split mutations (rows-only) must not re-add tokens
 // to the hint, undoing the full-partition-read decision.

@@ -511,6 +511,10 @@ public:
 
     virtual future<mutable_static_effective_replication_map_ptr> clone_gently(replication_strategy_ptr rs, token_metadata_ptr tmptr) const override;
 
+    // Whether both maps place the natural, pending and read replicas the same.
+    // The order of natural replicas matters only if they depend on the token.
+    future<bool> has_same_replicas(const vnode_effective_replication_map& o) const;
+
     // get_primary_ranges() returns the list of "primary ranges" for the given
     // endpoint. "Primary ranges" are the ranges that the node is responsible
     // for storing replica primarily, which means this is the first node
@@ -660,9 +664,16 @@ struct hash<locator::static_effective_replication_map::factory_key> {
 namespace locator {
 
 class effective_replication_map_factory : public peering_sharded_service<effective_replication_map_factory> {
+public:
+    struct stats {
+        uint64_t vnode_maps_calculated = 0;
+        uint64_t vnode_maps_reused = 0;
+    };
+private:
     std::unordered_map<static_effective_replication_map::factory_key, static_effective_replication_map*> _effective_replication_maps;
     future<> _background_work = make_ready_future<>();
     bool _stopped = false;
+    stats _stats;
 
 public:
     // looks up the static_effective_replication_map on the local shard.
@@ -671,7 +682,16 @@ public:
     // static_effective_replication_map for the local shard.
     //
     // Therefore create should be called first on shard 0, then on all other shards.
-    future<static_erm_ptr> create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr);
+    //
+    // On shard 0, `reuse_from` may name a map of an earlier token_metadata version.
+    // Its replicas are cloned instead of calculated if it has the same replication
+    // strategy and its token_metadata has the same vnode ring as `tmptr`.
+    future<static_erm_ptr> create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
+            static_erm_ptr reuse_from = {});
+
+    const stats& get_stats() const noexcept {
+        return _stats;
+    }
 
     future<> stop() noexcept;
 

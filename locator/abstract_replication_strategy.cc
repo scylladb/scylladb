@@ -443,6 +443,21 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
     ring_mapping read_endpoints;
     std::unordered_set<locator::host_id> dirty_endpoints;
 
+    // Only shard 0's token_metadata has the info; other shards clone its maps, made first under the token_metadata lock.
+    // A replacing node enters the topology with its ring and the info; before that it needs none.
+    auto replacing_with_ring = [&] {
+        return std::ranges::any_of(tmptr->get_replacing_endpoints() | std::views::values, [&] (host_id replacing) {
+            const auto* n = tmptr->get_topology().find_node(replacing);
+            return n && n->get_state() == node::state::replacing;
+        });
+    };
+    if (!tmptr->get_topology_change_info() && (!tmptr->get_bootstrap_tokens().empty() || !tmptr->get_leaving_endpoints().empty()
+            || replacing_with_ring())) {
+        on_internal_error_noexcept(rslogger,
+                format("calculate_vnode_effective_replication_map: token_metadata of ring version {} on shard {} has a topology change but no topology change info",
+                        tmptr->get_ring_version(), this_shard_id()));
+    }
+
     const auto depend_on_token = rs->natural_endpoints_depend_on_token();
     const auto& sorted_tokens = tmptr->sorted_tokens();
     replication_map.reserve(depend_on_token ? sorted_tokens.size() : 1);
@@ -616,7 +631,80 @@ static_effective_replication_map::factory_key static_effective_replication_map::
     return factory_key(rs->get_type(), rs->get_config_options(), tmptr->get_ring_version());
 }
 
-future<static_effective_replication_map_ptr> effective_replication_map_factory::create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr) {
+future<bool> vnode_effective_replication_map::has_same_replicas(const vnode_effective_replication_map& o) const {
+    if (_replication_factor != o._replication_factor
+            || _dirty_endpoints != o._dirty_endpoints
+            || _replication_map.size() != o._replication_map.size()
+            || *_pending_endpoints != *o._pending_endpoints
+            || *_read_endpoints != *o._read_endpoints) {
+        co_return false;
+    }
+    const bool ordered = _rs->natural_endpoints_depend_on_token();
+    for (const auto& [token, replicas] : _replication_map) {
+        auto it = o._replication_map.find(token);
+        if (it == o._replication_map.end()
+                || (ordered ? !std::ranges::equal(replicas, it->second) : !std::ranges::is_permutation(replicas, it->second))) {
+            co_return false;
+        }
+        co_await coroutine::maybe_yield();
+    }
+    co_return true;
+}
+
+// Whether a vnode replication map calculated over `a` is valid for `b`: the same
+// ring, the same pending topology change, and the same location of every node
+// that owns, gains or gives up tokens, in the current ring and in the target ring
+// of the change. These are all the inputs of calculate_vnode_effective_replication_map()
+// and of the vnode strategies.
+static future<bool> have_same_vnode_ring(const token_metadata& a, const token_metadata& b) {
+    if (a.get_my_id() != b.get_my_id()
+            || a.sorted_tokens().size() != b.sorted_tokens().size()
+            || a.get_normal_token_owners() != b.get_normal_token_owners()
+            || a.get_bootstrap_tokens() != b.get_bootstrap_tokens()
+            || a.get_leaving_endpoints() != b.get_leaving_endpoints()
+            || a.get_replacing_endpoints() != b.get_replacing_endpoints()) {
+        co_return false;
+    }
+    const auto& a_change = a.get_topology_change_info();
+    const auto& b_change = b.get_topology_change_info();
+    if (a_change.has_value() != b_change.has_value() || (a_change && a_change->read_new != b_change->read_new)) {
+        co_return false;
+    }
+    const auto& a_tokens = a.sorted_tokens();
+    const auto& b_tokens = b.sorted_tokens();
+    for (size_t i = 0; i < a_tokens.size(); ++i) {
+        if (a_tokens[i] != b_tokens[i] || a.get_endpoint(a_tokens[i]) != b.get_endpoint(b_tokens[i])) {
+            co_return false;
+        }
+        co_await coroutine::maybe_yield();
+    }
+    auto same_location_in = [] (const topology& a_topo, const topology& b_topo) {
+        return [&a_topo, &b_topo] (host_id id) {
+            const auto* a_node = a_topo.find_node(id);
+            const auto* b_node = b_topo.find_node(id);
+            // A replacing node joins the topology only with its ring.
+            return a_node ? b_node && a_node->dc_rack() == b_node->dc_rack() : !b_node;
+        };
+    };
+    auto same_location = same_location_in(a.get_topology(), b.get_topology());
+    if (!std::ranges::all_of(a.get_normal_token_owners(), same_location)
+            || !std::ranges::all_of(a.get_bootstrap_tokens() | std::views::values, same_location)
+            || !std::ranges::all_of(a.get_replacing_endpoints() | std::views::values, same_location)) {
+        co_return false;
+    }
+    if (a_change) {
+        // The pending and read replicas are calculated over the target ring, where
+        // the joining and replacing nodes get their location from the change.
+        auto same_target_location = same_location_in(a_change->target_token_metadata->get_topology(),
+                b_change->target_token_metadata->get_topology());
+        co_return std::ranges::all_of(a.get_bootstrap_tokens() | std::views::values, same_target_location)
+            && std::ranges::all_of(a.get_replacing_endpoints() | std::views::values, same_target_location);
+    }
+    co_return true;
+}
+
+future<static_effective_replication_map_ptr> effective_replication_map_factory::create_static_effective_replication_map(replication_strategy_ptr rs, const token_metadata_ptr& tmptr,
+        static_effective_replication_map_ptr reuse_from) {
     // lookup key on local shard
     auto key = static_effective_replication_map::make_factory_key(rs, tmptr);
     auto erm = find_effective_replication_map(key);
@@ -626,6 +714,18 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
     }
 
     mutable_static_effective_replication_map_ptr new_erm;
+
+    const vnode_effective_replication_map* reuse_vnode = reuse_from ? reuse_from->maybe_as_vnode_effective_replication_map() : nullptr;
+    if (reuse_vnode && this_shard_id() == 0 && !rs->is_local()
+            && reuse_vnode->get_replication_strategy().get_type() == rs->get_type()
+            && reuse_vnode->get_replication_strategy().get_config_options() == rs->get_config_options()
+            && co_await have_same_vnode_ring(*reuse_vnode->get_token_metadata_ptr(), *tmptr)) {
+        rslogger.debug("create_static_effective_replication_map: reusing the replicas of ring version {} for {}",
+                reuse_vnode->get_token_metadata_ptr()->get_ring_version(), key);
+        new_erm = co_await reuse_vnode->clone_gently(rs, tmptr);
+        ++_stats.vnode_maps_reused;
+        co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
+    }
 
     if (rs->is_local()) {
         // Local replication strategy does not benefit from cloning across shards
@@ -644,6 +744,7 @@ future<static_effective_replication_map_ptr> effective_replication_map_factory::
             new_erm = co_await ref_erm->clone_gently(std::move(rs), std::move(tmptr));
         } else {
             new_erm = co_await calculate_vnode_effective_replication_map(std::move(rs), std::move(tmptr));
+            ++_stats.vnode_maps_calculated;
         }
     }
     co_return insert_effective_replication_map(std::move(new_erm), std::move(key));
