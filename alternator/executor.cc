@@ -886,6 +886,25 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     co_return rjson::print(std::move(response));
 }
 
+// "Auto-grant": give the role which sent the request all applicable
+// permissions on a table, index or stream which the request created. CQL
+// does the same for a table created with CREATE TABLE. AllowAllAuthorizer,
+// which doesn't need permissions, refuses to grant them, so like CQL we
+// ignore its refusal - otherwise, with this authorizer, such a request would
+// fail.
+static future<> auto_grant(const service::client_state& cs, const auth::resource& resource, service::group0_batch& mc) {
+    try {
+        co_await auth::grant_applicable_permissions(*cs.get_auth_service(), *cs.user(), resource, mc);
+    } catch (const auth::unsupported_authorization_operation&) {
+    }
+}
+
+// The auth resource of the stream of the given table, i.e., of its CDC log
+// table.
+static auth::resource cdc_log_resource(const schema& s) {
+    return auth::make_data_resource(s.ks_name(), cdc::log_name(s.cf_name()));
+}
+
 future<executor::request_return_type> executor::delete_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.delete_table++;
     elogger.trace("Deleting table {}", request);
@@ -945,6 +964,11 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
                 resource = auth::make_data_resource(v->ks_name(), v->cf_name());
                 co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
             }
+            // Also remove all permissions on the table's stream (its CDC log
+            // table). Do this even if the CDC log table doesn't exist: on a
+            // tablets table, UpdateTable grants these permissions when it
+            // requests the stream, before the CDC log table is created.
+            co_await auth::revoke_all(*cs.get().get_auth_service(), cdc_log_resource(*schema), mc);
             std::tie(m, group0_guard) = co_await std::move(mc).extract();
 
             try {
@@ -2527,6 +2551,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
         std::move(table_name),
         std::move(tags_map),
         vector_indexes && vector_indexes->Size() > 0,
+        stream_enabled,
     };
 }
 
@@ -2681,13 +2706,14 @@ future<executor::request_return_type> executor::commit_table_creation(
         service::group0_batch mc(std::move(group0_guard));
         mc.add_mutations(std::move(schema_mutations));
         if (client_state.user()) {
-            auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
-            co_await auth::grant_applicable_permissions(
-                *client_state.get_auth_service(), *client_state.user(), resource, mc);
+            co_await auto_grant(client_state, auth::make_data_resource(schema->ks_name(), schema->cf_name()), mc);
             for (const schema_builder& view_builder : view_builders) {
-                resource = auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name());
-                co_await auth::grant_applicable_permissions(
-                    *client_state.get_auth_service(), *client_state.user(), resource, mc);
+                co_await auto_grant(client_state, auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name()), mc);
+            }
+            // The role also needs permissions to read the stream - the CDC
+            // log table - with GetRecords.
+            if (validated.stream_enabled) {
+                co_await auto_grant(client_state, cdc_log_resource(*schema), mc);
             }
         }
         std::tie(schema_mutations, group0_guard) = co_await std::move(mc).extract();
@@ -2933,9 +2959,11 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                     co_return api_error::validation("You cannot create or delete index while changing stream status");
                 }
             }
+            bool enabling_stream = false;
             if (stream_specification && stream_specification->IsObject()) {
                 empty_request = false;
                 if (add_stream_options(*stream_specification, builder, tab->cdc_options())) {
+                    enabling_stream = true;
                     validate_cdc_log_name_length(builder.cf_name());
                     // If the table already has a vector index, ensure CDC uses
                     // delta_mode=full so the vector store can read full column
@@ -3418,16 +3446,21 @@ future<executor::request_return_type> executor::update_table(client_state& clien
             }
             // If a role is allowed to create a GSI, we should give it permissions
             // to read the GSI it just created. This is known as "auto-grant".
+            // Similarly, a role enabling a stream should be able to read it.
+            // When a stream is enabled again, the new CDC log table has the
+            // old one's name, so the permissions on it stay - as they stay on
+            // a disabled stream - since it is the stream of the same table.
             // Also, when we delete a GSI we should revoke any permissions set on
             // it - so if it's ever created again the old permissions wouldn't be
             // remembered for the new GSI. This is known as "auto-revoke"
-            if (local_client_state.user() && (!new_views.empty() || !dropped_views.empty())) {
+            if (local_client_state.user() && (!new_views.empty() || !dropped_views.empty() || enabling_stream)) {
                 service::group0_batch mc(std::move(group0_guard));
                 mc.add_mutations(std::move(m));
                 for (view_ptr view : new_views) {
-                    auto resource = auth::make_data_resource(view->ks_name(), view->cf_name());
-                    co_await auth::grant_applicable_permissions(
-                        *local_client_state.get_auth_service(), *local_client_state.user(), resource, mc);
+                    co_await auto_grant(local_client_state, auth::make_data_resource(view->ks_name(), view->cf_name()), mc);
+                }
+                if (enabling_stream) {
+                    co_await auto_grant(local_client_state, cdc_log_resource(*schema), mc);
                 }
                 for (const auto& view_name : dropped_views) {
                     auto resource = auth::make_data_resource(schema->ks_name(), view_name);

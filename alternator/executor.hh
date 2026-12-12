@@ -96,6 +96,7 @@ struct create_table_params {
     std::string table_name;
     std::map<sstring, sstring> tags_map;
     bool has_vector_indexes;
+    bool stream_enabled;
 };
 
 class executor : public peering_sharded_service<executor> {
