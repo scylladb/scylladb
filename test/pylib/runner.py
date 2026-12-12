@@ -153,7 +153,7 @@ CLUSTER_KEY = pytest.StashKey[ScyllaCluster | None]()
 # then deletes their files.
 RECYCLED_CLUSTERS_KEY = pytest.StashKey[list[ScyllaCluster]]()
 
-# Set by the `manager` fixture from after_test()'s result: this test's seastar
+# Set by the `manager` fixture after each test: this test's seastar
 # IO counter totals, keyed by metric name (SeastarIOMetricName).
 # Picked up by pytest_runtest_protocol to store with the per-test metrics.
 SEASTAR_IO_KEY = pytest.StashKey[dict[str, int]]()

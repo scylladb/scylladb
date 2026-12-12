@@ -72,28 +72,30 @@ class EmptyCluster(ClusterSpec):
             except Exception:
                 logger.warning("Failed to gather logs for failed test %s", test_case_name, exc_info=True)
 
-        # Close the driver before after_test(): nothing in after_test() needs
-        # it.  after_test() runs even if closing fails: it reports what the
-        # test left behind.
+        # Close the driver first: nothing below needs it.  The rest runs even
+        # if closing fails: it reports what the test left behind.
         try:
             cluster.driver_close()
         finally:
-            # Tear down (after test): notify the cluster that the test finished.
-            logger.debug("after_test for %s (success: %s)", test_case_name, not failed)
-            cluster_status = await cluster.after_test(
-                success=not failed,
-                gather_io=bool(request.config.getoption("--gather-metrics")),
-            )
-            logger.info("Cluster after test %s (success: %s): %s", test_case_name, not failed, cluster_status)
-            request.node.stash[SEASTAR_IO_KEY] = cluster_status.get("seastar_io")
+            # The verdict is in already and the leftovers of a failed test are
+            # not judged, so there is nothing to wait for: an operation the
+            # test left running can be waiting for a server which is paused on
+            # an error injection the test never released.  The cluster's
+            # thread cancels what is still running before it kills the servers
+            # (see ScyllaCluster.run_in_thread()).
+            tasks_leaked = "" if failed else await cluster.drain_operations()
+            cluster.logger.info("Test %s %s, cluster: %s", cluster.test_name, "FAILED" if failed else "SUCCEEDED", cluster)
+
+            # Scrape before the fixture tears the cluster down: stopped servers
+            # take their counters with them.  Skipped under --no-gather-metrics,
+            # which is there to keep measurement off the test's critical path.
+            request.node.stash[SEASTAR_IO_KEY] = await cluster.seastar_io() if request.config.getoption("--gather-metrics") else None
 
         # Collect the teardown-detected failures and report them all at once,
         # so leaked tasks don't hide the found-errors report or vice versa.
         teardown_failures = []
-        if cluster_status is not None and cluster_status["tasks_leaked"]:
-            teardown_failures.append(
-                f"test case {test_case_name} left unfinished tasks on the cluster manager: {cluster_status["message"]}"
-            )
+        if tasks_leaked:
+            teardown_failures.append(f"test case {test_case_name} left unfinished tasks on the cluster manager: {tasks_leaked}")
         if found_errors:
             full_message = []
             for server, data in found_errors.items():

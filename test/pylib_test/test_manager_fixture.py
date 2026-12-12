@@ -65,7 +65,7 @@ def test_passing_test(run: HarnessRun) -> None:
         "cluster1 servers_add(2)",
         "cluster1 check_all_errors(all_errors=False)",
         "cluster1 driver_close",
-        "cluster1 after_test(success=True, gather_io=False)",
+        "cluster1 drain_operations",
         "cluster1 thread stopped",
         "cluster1 recycled",
         "seastar_io: None",
@@ -74,7 +74,7 @@ def test_passing_test(run: HarnessRun) -> None:
 
 
 def test_failed_test(run: HarnessRun) -> None:
-    """A failed test's server logs are gathered while the cluster still runs, and after_test() hears of the failure."""
+    """A failed test's server logs are gathered while the cluster still runs, and what it left running is not drained."""
 
     assert run.outcomes("test_fails") == ["FAILED"]
     assert run.events("test_fails") == [
@@ -84,7 +84,6 @@ def test_failed_test(run: HarnessRun) -> None:
         "cluster2 check_all_errors(all_errors=False)",
         "cluster2 gather_related_logs(test_fails)",
         "cluster2 driver_close",
-        "cluster2 after_test(success=False, gather_io=False)",
         "cluster2 thread stopped",
         "cluster2 recycled",
         "seastar_io: None",
@@ -104,7 +103,7 @@ def test_errors_found_in_the_logs_fail_a_passing_test(run: HarnessRun) -> None:
         "cluster3 check_all_errors(all_errors=False)",
         "cluster3 gather_related_logs(test_found_errors)",
         "cluster3 driver_close",
-        "cluster3 after_test(success=True, gather_io=False)",
+        "cluster3 drain_operations",
         "cluster3 thread stopped",
         "cluster3 recycled",
         "seastar_io: None",
@@ -137,7 +136,7 @@ def test_leaked_operations_fail_a_passing_test(run: HarnessRun) -> None:
         "cluster4 servers_add(1)",
         "cluster4 check_all_errors(all_errors=False)",
         "cluster4 driver_close",
-        "cluster4 after_test(success=True, gather_io=False)",
+        "cluster4 drain_operations",
         "cluster4 gather_related_logs(test_leak)",
         "cluster4 thread stopped",
         "cluster4 recycled",
@@ -159,7 +158,6 @@ def test_errors_found_in_the_logs_of_a_failed_test(run: HarnessRun) -> None:
         "cluster5 check_all_errors(all_errors=False)",
         "cluster5 gather_related_logs(test_fails_with_errors)",
         "cluster5 driver_close",
-        "cluster5 after_test(success=False, gather_io=False)",
         "cluster5 thread stopped",
         "cluster5 recycled",
         "seastar_io: None",
@@ -171,8 +169,8 @@ def test_errors_found_in_the_logs_of_a_failed_test(run: HarnessRun) -> None:
     ]
 
 
-def test_failing_driver_close_does_not_skip_after_test(run: HarnessRun) -> None:
-    """after_test() drains the cluster even when closing the driver fails, which then fails the teardown."""
+def test_failing_driver_close_does_not_skip_the_drain(run: HarnessRun) -> None:
+    """The cluster is drained even when closing the driver fails, which then fails the teardown."""
 
     assert run.outcomes("test_driver_close_fails") == ["PASSED", "ERROR"]
     assert run.events("test_driver_close_fails") == [
@@ -180,7 +178,7 @@ def test_failing_driver_close_does_not_skip_after_test(run: HarnessRun) -> None:
         "cluster6 thread started",
         "cluster6 check_all_errors(all_errors=False)",
         "cluster6 driver_close",
-        "cluster6 after_test(success=True, gather_io=False)",
+        "cluster6 drain_operations",
         "cluster6 thread stopped",
         "cluster6 recycled",
         "seastar_io: None",
@@ -221,7 +219,7 @@ def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFacto
         "cluster1 driver_connect(port=9999, ssl=True, auth=tester)",
         "cluster1 check_all_errors(all_errors=True)",
         "cluster1 driver_close",
-        "cluster1 after_test(success=True, gather_io=True)",
+        "cluster1 drain_operations",
         "cluster1 thread stopped",
         "cluster1 recycled",
         "seastar_io: {'io_queue_total_operations': 3}",

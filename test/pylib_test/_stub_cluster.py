@@ -6,6 +6,7 @@
 
 """A stand-in for ScyllaCluster, for tests of the fixtures and hooks around a cluster."""
 
+import logging
 import pathlib
 import shutil
 from collections.abc import AsyncIterator
@@ -33,9 +34,10 @@ class StubCluster:
 
     save_log_on_success = False
 
-    def __init__(self, test_name: str, vardir: pathlib.Path, mode: str, **kwargs: Any) -> None:
+    def __init__(self, test_name: str, logger: logging.Logger, vardir: pathlib.Path, mode: str, **kwargs: Any) -> None:
         self.name = f"cluster{sum(' created for ' in event for event in recorded_events()) + 1}"
         self.test_name = test_name
+        self.logger = logger
         self.vardir = vardir
         self.mode = mode
         self.servers: dict[ServerNum, SimpleNamespace] = {}
@@ -102,14 +104,12 @@ class StubCluster:
         for server in self.servers.values():
             shutil.copyfile(server.log_filename, failed_test_path_dir / server.log_filename.name)
 
-    async def after_test(self, success: bool, gather_io: bool = True) -> dict[str, Any]:
-        self.record(f"after_test(success={success}, gather_io={gather_io})")
-        return {
-            "cluster_str": self.name,
-            "tasks_leaked": bool(self.leak),
-            "message": self.leak,
-            "seastar_io": {"io_queue_total_operations": len(self.servers)} if gather_io else None,
-        }
+    async def drain_operations(self) -> str:
+        self.record("drain_operations")
+        return self.leak
+
+    async def seastar_io(self) -> dict[str, int]:
+        return {"io_queue_total_operations": len(self.servers)}
 
     async def stop(self) -> None:
         self.record("stopped")
