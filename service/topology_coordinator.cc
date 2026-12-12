@@ -2589,19 +2589,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
     // This function must not release and reacquire the guard, callers rely
     // on the fact that the block which calls this is atomic.
-    std::variant<group0_guard, node_to_work_on> get_bootstrap_to_preempt_tablet_migration(group0_guard guard) {
+    std::variant<group0_guard, cancel_requests, node_to_work_on> get_bootstrap_to_preempt_tablet_migration(group0_guard guard) {
         auto work = get_next_task(std::move(guard));
         return std::visit(overloaded_functor{
-            [] (group0_guard&& guard) -> std::variant<group0_guard, node_to_work_on> {
+            [] (group0_guard&& guard) -> std::variant<group0_guard, cancel_requests, node_to_work_on> {
                 return std::move(guard);
             },
-            [] (cancel_requests&& cancel) -> std::variant<group0_guard, node_to_work_on> {
-                return std::move(cancel.guard);
+            [] (cancel_requests&& cancel) -> std::variant<group0_guard, cancel_requests, node_to_work_on> {
+                return std::move(cancel);
             },
-            [] (start_vnodes_cleanup&& cleanup) -> std::variant<group0_guard, node_to_work_on> {
+            [] (start_vnodes_cleanup&& cleanup) -> std::variant<group0_guard, cancel_requests, node_to_work_on> {
                 return std::move(cleanup.guard);
             },
-            [] (node_to_work_on&& node) -> std::variant<group0_guard, node_to_work_on> {
+            [] (node_to_work_on&& node) -> std::variant<group0_guard, cancel_requests, node_to_work_on> {
                 if (node.request && *node.request == topology_request::join) {
                     return std::move(node);
                 }
@@ -2610,7 +2610,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }, std::move(work));
     }
 
-    // Returns std::nullopt if preemption consumed the guard and started a node transition.
+    // Returns std::nullopt if preemption consumed the guard, either by starting a node transition
+    // or by cancelling the request queue.
     future<std::optional<group0_guard>> maybe_preempt_now(group0_guard guard) {
         auto ts = guard.write_timestamp();
         auto work = get_bootstrap_to_preempt_tablet_migration(std::move(guard));
@@ -2621,6 +2622,15 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 on_internal_error(rtlogger, "get_bootstrap_to_preempt_tablet_migration() retook the guard");
             }
             co_await handle_node_transition(std::move(*node));
+            co_return std::nullopt;
+        }
+        if (auto* cancel = std::get_if<cancel_requests>(&work)) {
+            if (ts != cancel->guard.write_timestamp()) {
+                // We rely on the fact that get_bootstrap_to_preempt_tablet_migration() does not release the guard
+                // so that tablet metadata reading and updates are atomic.
+                on_internal_error(rtlogger, "get_bootstrap_to_preempt_tablet_migration() retook the guard");
+            }
+            co_await cancel_all_requests(std::move(cancel->guard), std::move(cancel->dead_nodes));
             co_return std::nullopt;
         }
         guard = std::get<group0_guard>(std::move(work));
