@@ -487,7 +487,8 @@ utils::coroutine partition_entry::apply_to_incomplete(const schema& s,
     cache_tracker& tracker,
     partition_snapshot::phase_type phase,
     real_dirty_memory_accounter& acc,
-    preemption_source& preempt_src)
+    preemption_source& preempt_src,
+    bool mark_inserted_rows)
 {
     // This flag controls whether this operation may defer. It is more
     // expensive to apply with deferring due to construction of snapshots and
@@ -523,7 +524,7 @@ utils::coroutine partition_entry::apply_to_incomplete(const schema& s,
     // runs outside allocating section.
     auto& src_snp_ref = *src_snp;
     auto& dst_snp_ref = *dst_snp;
-    return utils::coroutine([&tracker, &s, &alloc, &reg, &acc, can_move, preemptible, &preempt_src,
+    return utils::coroutine([&tracker, &s, &alloc, &reg, &acc, can_move, preemptible, mark_inserted_rows, &preempt_src,
             cur = partition_snapshot_row_cursor(s, dst_snp_ref),
             src_cur = partition_snapshot_row_cursor(s, src_snp_ref, can_move),
             dst_snp = std::move(dst_snp),
@@ -610,6 +611,10 @@ utils::coroutine partition_entry::apply_to_incomplete(const schema& s,
                             tracker.on_row_merged_from_memtable();
                         }
                         rows_entry& e = ropt->row;
+                        if (mark_inserted_rows && ropt->inserted && !src_cur.dummy()) {
+                            e.set_flush_unread(true);
+                            tracker.on_row_inserted_into_new_partition_from_memtable();
+                        }
                         if (!src_cur.dummy()) {
                             src_cur.consume_row([&](deletable_row&& row) {
                                 e.row().apply_monotonically(s, std::move(row));
