@@ -13,6 +13,7 @@
 #include <ranges>
 
 #include <fmt/ranges.h>
+#include <seastar/core/reactor.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/later.hh>
@@ -7792,7 +7793,9 @@ future<> storage_proxy::cancel_write_handlers(noncopyable_function<bool(const ab
     // (threshold: 16384 entries = 128 KB).  need_preempt() is time-based and doesn't
     // track queue depth, so we yield unconditionally every max_cancellations_per_yield
     // to let the reactor drain — 256 entries is well below the 16384-entry threshold.
-    // See SCYLLADB-2068.
+    // The woken tasks run in the scheduling group of the writer, not in ours. Without
+    // force_poll(), the reactor runs our next batch at once, before the writer group.
+    // See SCYLLADB-2068 and SCYLLADB-4643.
     constexpr size_t max_cancellations_per_yield = 256;
     size_t since_yield = 0;
     auto it = _cancellable_write_handlers_list->begin();
@@ -7820,6 +7823,8 @@ future<> storage_proxy::cancel_write_handlers(noncopyable_function<bool(const ab
             // iterator_guard handles safe iterator updates while allowing prompt
             // handler destruction and client response.
             cancellable_write_handlers_list::iterator_guard ig{*_cancellable_write_handlers_list, it};
+            // Preempt, so that the reactor can run the queues of other scheduling groups.
+            engine().force_poll();
             co_await seastar::yield();
             since_yield = 0;
         }
