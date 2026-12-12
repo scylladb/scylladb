@@ -162,6 +162,8 @@ public:
 //
 // Adding two mutation sources gives a mutation source which contains
 // the sum of writes contained in the addends.
+//
+// A single addend is returned as is.
 mutation_source make_combined_mutation_source(std::vector<mutation_source>);
 
 // Represent mutation_source which can be snapshotted.

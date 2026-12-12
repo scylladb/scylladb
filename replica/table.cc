@@ -651,30 +651,6 @@ void compaction_group::backlog_tracker_adjust_charges(const std::vector<sstables
     tracker.replace_sstables(old_sstables, new_sstables);
 }
 
-lw_shared_ptr<sstables::sstable_set>
-compaction_group::do_add_sstable(lw_shared_ptr<sstables::sstable_set> sstables, sstables::shared_sstable sstable,
-        enable_backlog_tracker backlog_tracker) {
-    if (belongs_to_other_shard(sstable->get_shards_for_this_sstable())) {
-        on_internal_error(tlogger, format("Attempted to load the shared SSTable {} at table", sstable->get_filename()));
-    }
-    if (sstable->unlinked_at()) {
-        on_internal_error(tlogger, fmt::format("Attempted to add already-unlinked SSTable {} (origin: \"{}\", unlinked_at: {}) to table",
-                sstable->get_filename(), sstable->get_origin(), *sstable->unlinked_at()));
-    }
-    // allow in-progress reads to continue using old list
-    auto new_sstables = make_lw_shared<sstables::sstable_set>(*sstables);
-    new_sstables->insert(sstable);
-    if (backlog_tracker) {
-        table::add_sstable_to_backlog_tracker(get_backlog_tracker(), sstable);
-    }
-    _max_seen_timestamp = std::max(_max_seen_timestamp, sstable->get_stats_metadata().max_timestamp);
-    return new_sstables;
-}
-
-void compaction_group::add_sstable(sstables::shared_sstable sstable) {
-    _main_sstables = do_add_sstable(_main_sstables, std::move(sstable), enable_backlog_tracker::yes);
-}
-
 const lw_shared_ptr<sstables::sstable_set>& compaction_group::main_sstables() const noexcept {
     return _main_sstables;
 }
@@ -689,26 +665,12 @@ void compaction_group::set_main_sstables(lw_shared_ptr<sstables::sstable_set> ne
     _main_sstables = std::move(new_main_sstables);
 }
 
-void compaction_group::add_maintenance_sstable(sstables::shared_sstable sst) {
-    _maintenance_sstables = do_add_sstable(_maintenance_sstables, std::move(sst), enable_backlog_tracker::no);
-}
-
 const lw_shared_ptr<sstables::sstable_set>& compaction_group::maintenance_sstables() const noexcept {
     return _maintenance_sstables;
 }
 
 void compaction_group::set_maintenance_sstables(lw_shared_ptr<sstables::sstable_set> new_maintenance_sstables) {
     _maintenance_sstables = std::move(new_maintenance_sstables);
-}
-
-void table::add_sstable(compaction_group& cg, sstables::shared_sstable sstable) {
-    cg.add_sstable(std::move(sstable));
-    refresh_compound_sstable_set();
-}
-
-void table::add_maintenance_sstable(compaction_group& cg, sstables::shared_sstable sst) {
-    cg.add_maintenance_sstable(std::move(sst));
-    refresh_compound_sstable_set();
 }
 
 void table::do_update_off_strategy_trigger() {
@@ -1963,26 +1925,99 @@ void table::update_stats_for_new_sstable(const sstables::shared_sstable& sst) no
     _stats.live_sstable_count++;
 }
 
+// Adds new sstables to the main or to the maintenance sstable set of a compaction group.
+// The cache must be synchronized atomically with that, otherwise write atomicity
+// may not be respected, hence this is the external updater of a row cache update.
+//
+// The new sstable set is built in prepare(), where a failure leaves the table as it
+// was and is propagated to the caller of the cache update. execute(), where any
+// failure is fatal, publishes it.
+//
+// The sstable set mustn't change between prepare() and execute(), so the caller
+// must hold _sstable_set_mutation_sem. The sstables and the compaction group are
+// referenced, and the caller must keep them alive until the cache update is done.
+class table::sstables_adder : public row_cache::external_updater_impl {
+public:
+    using is_main = bool_class<struct is_main_tag>;
+private:
+    table& _t;
+    compaction_group& _cg;
+    std::span<const sstables::shared_sstable> _sstables;
+    is_main _is_main;
+    // Called at the end of execute(), once the sstables were added.
+    noncopyable_function<void()> _on_added;
+    lw_shared_ptr<sstables::sstable_set> _new_sstables;
+public:
+    sstables_adder(table& t, compaction_group& cg, std::span<const sstables::shared_sstable> sstables, is_main main, noncopyable_function<void()> on_added)
+        : _t(t)
+        , _cg(cg)
+        , _sstables(sstables)
+        , _is_main(main)
+        , _on_added(std::move(on_added))
+    {}
+
+    virtual future<> prepare() override {
+        // Simulates a failure to prepare, once, for the table named by the injection's "table" parameter.
+        if (utils::get_local_injector().inject_parameter<std::string_view>("table_sstables_adder_prepare_fail", "table") == std::string_view(_t.schema()->cf_name())) [[unlikely]] {
+            utils::get_local_injector().disable("table_sstables_adder_prepare_fail");
+            throw std::runtime_error("table_sstables_adder_prepare_fail injected");
+        }
+        for (const auto& sst : _sstables) {
+            if (belongs_to_other_shard(sst->get_shards_for_this_sstable())) {
+                on_internal_error(tlogger, format("Attempted to load the shared SSTable {} at table", sst->get_filename()));
+            }
+            if (sst->unlinked_at()) {
+                on_internal_error(tlogger, fmt::format("Attempted to add already-unlinked SSTable {} (origin: \"{}\", unlinked_at: {}) to table",
+                        sst->get_filename(), sst->get_origin(), *sst->unlinked_at()));
+            }
+            if (sst->marked_for_deletion()) {
+                on_internal_error(tlogger, fmt::format("Attempted to add SSTable {} (origin: \"{}\"), which is marked for deletion, to table",
+                        sst->get_filename(), sst->get_origin()));
+            }
+        }
+        // allow in-progress reads to continue using old list
+        _new_sstables = make_lw_shared<sstables::sstable_set>(_is_main ? *_cg.main_sstables() : *_cg.maintenance_sstables());
+        for (const auto& sst : _sstables) {
+            _new_sstables->insert(sst);
+        }
+        return make_ready_future<>();
+    }
+
+    virtual void execute() override {
+        if (_is_main) {
+            _cg.set_main_sstables(std::move(_new_sstables));
+        } else {
+            _cg.set_maintenance_sstables(std::move(_new_sstables));
+        }
+        for (const auto& sst : _sstables) {
+            if (_is_main) {
+                table::add_sstable_to_backlog_tracker(_cg.get_backlog_tracker(), sst);
+            }
+            _cg._max_seen_timestamp = std::max(_cg._max_seen_timestamp, sst->get_stats_metadata().max_timestamp);
+        }
+        // FIXME: the following isn't exception safe.
+        _t.refresh_compound_sstable_set();
+        for (const auto& sst : _sstables) {
+            _t.update_stats_for_new_sstable(sst);
+            _t._large_data_guardrail->register_sstable(sst);
+        }
+        _on_added();
+    }
+};
+
 future<>
 table::do_add_sstable_and_update_cache(compaction_group& cg, sstables::shared_sstable& sst, sstables::offstrategy offstrategy,
                                        bool trigger_compaction) {
     auto permit = co_await seastar::get_units(_sstable_set_mutation_sem, 1);
-    co_return co_await get_row_cache().invalidate(row_cache::external_updater([&] () mutable noexcept {
-        // FIXME: this is not really noexcept, but we need to provide strong exception guarantees.
-        // atomically load all opened sstables into column family.
-        if (!offstrategy) {
-            add_sstable(cg, sst);
-        } else {
-            add_maintenance_sstable(cg, sst);
-        }
-        update_stats_for_new_sstable(sst);
-        _large_data_guardrail->register_sstable(sst);
+    // atomically load all opened sstables into column family.
+    auto adder = std::make_unique<sstables_adder>(*this, cg, std::span<const sstables::shared_sstable>(&sst, 1), sstables_adder::is_main(!bool(offstrategy)), [&] {
         if (trigger_compaction) {
             try_trigger_compaction(cg);
         }
         // Resetting sstable ptr to inform the caller the sstable has been loaded successfully.
         sst = nullptr;
-    }), dht::partition_range::make({sst->get_first_decorated_key(), true}, {sst->get_last_decorated_key(), true}), [sst, schema = _schema] (const dht::decorated_key& key) {
+    });
+    co_return co_await get_row_cache().invalidate(row_cache::external_updater(std::move(adder)), dht::partition_range::make({sst->get_first_decorated_key(), true}, {sst->get_last_decorated_key(), true}), [sst, schema = _schema] (const dht::decorated_key& key) {
         return sst->filter_has_key(sstables::key::from_partition_key(*schema, key.key()));
     });
 }
@@ -2100,33 +2135,23 @@ table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> n
 future<>
 table::update_cache(compaction_group& cg, lw_shared_ptr<memtable> m, std::vector<sstables::shared_sstable> ssts) {
     auto permit = co_await seastar::get_units(_sstable_set_mutation_sem, 1);
-    mutation_source_opt ms_opt;
-    if (ssts.size() == 1) {
-        ms_opt = ssts.front()->as_mutation_source();
-    } else {
-        std::vector<mutation_source> sources;
-        sources.reserve(ssts.size());
-        for (auto& sst : ssts) {
-            sources.push_back(sst->as_mutation_source());
-        }
-        ms_opt = make_combined_mutation_source(std::move(sources));
+    std::vector<mutation_source> sources;
+    sources.reserve(ssts.size());
+    for (auto& sst : ssts) {
+        sources.push_back(sst->as_mutation_source());
     }
+    mutation_source_opt ms_opt = make_combined_mutation_source(std::move(sources));
     // The adder captures its state by reference from this coroutine frame
     // so that a fresh one can be made for the invalidate() fallback below
     // if update() fails; the one passed to update() is consumed by it.
     auto make_adder = [&] {
-        return row_cache::external_updater([this, m, &ssts, &ms_opt, &cg] () mutable {
+        return row_cache::external_updater(std::make_unique<sstables_adder>(*this, cg, ssts, sstables_adder::is_main::yes, [this, m, &ssts, &ms_opt, &cg] () mutable {
             // FIXME: the following isn't exception safe.
-            for (auto& sst : ssts) {
-                add_sstable(cg, sst);
-                update_stats_for_new_sstable(sst);
-                _large_data_guardrail->register_sstable(sst);
-            }
             // A compaction of this group that is running now took its snapshot of the
             // sstables before these ones existed, and looks for data that its tombstones
             // delete in the memtable, which is about to lose this data. Have it look in
             // these sstables instead, so it doesn't purge such tombstones (SCYLLADB-4747).
-            // This must happen here, with add_sstable() and before the memtable loses the
+            // This must happen here, with adding the sstables and before the memtable loses the
             // data: a compaction that starts later already has these sstables in its
             // snapshot, and one that started earlier gets them only from here.
             for (auto* view : cg.all_views()) {
@@ -2134,7 +2159,7 @@ table::update_cache(compaction_group& cg, lw_shared_ptr<memtable> m, std::vector
             }
             m->mark_flushed(std::move(*ms_opt));
             try_trigger_compaction(cg);
-        });
+        }));
     };
     if (cache_enabled()) {
         try {
@@ -3045,6 +3070,10 @@ compaction_group::do_update_sstable_sets_on_compaction_completion(compaction::co
                 if (sst->unlinked_at()) {
                     on_internal_error(tlogger, fmt::format("Compaction output SSTable {} (origin: \"{}\", unlinked_at: {}) was already unlinked before being added to table",
                             sst->get_filename(), sst->get_origin(), *sst->unlinked_at()));
+                }
+                if (sst->marked_for_deletion()) {
+                    on_internal_error(tlogger, fmt::format("Compaction output SSTable {} (origin: \"{}\") was marked for deletion before being added to table",
+                            sst->get_filename(), sst->get_origin()));
                 }
                 auto& cg = _t.compaction_group_for_sstable(sst);
                 _cg_desc[&cg].desc.new_sstables.push_back(sst);
@@ -5265,36 +5294,88 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
 
     auto permit = co_await get_sstable_list_permit();
 
-    co_await _cache.invalidate(row_cache::external_updater([this, &rp, &per_cg_remove, truncated_at] {
-        // FIXME: the following isn't exception safe.
-        for_each_compaction_group([&] (compaction_group& cg) {
+    // The pruned sstable sets are built in prepare(), where a failure leaves the table
+    // as it was and fails the truncation. execute(), where any failure is fatal, publishes them.
+    // The sstable sets can't change in between: the sstable list permit is held and compaction is disabled.
+    class sstables_pruner : public row_cache::external_updater_impl {
+        table& _t;
+        db_clock::time_point _truncated_at;
+        db::replay_position& _rp;
+        std::unordered_map<size_t, std::vector<removed_sstable>>& _per_cg_remove;
+        // A sstable set is null if no sstable was pruned from it.
+        struct pruned_sets {
+            compaction_group& cg;
+            lw_shared_ptr<sstables::sstable_set> main;
+            lw_shared_ptr<sstables::sstable_set> maintenance;
+        };
+        std::vector<pruned_sets> _pruned;
+    public:
+        sstables_pruner(table& t, db_clock::time_point truncated_at, db::replay_position& rp, std::unordered_map<size_t, std::vector<removed_sstable>>& per_cg_remove)
+            : _t(t)
+            , _truncated_at(truncated_at)
+            , _rp(rp)
+            , _per_cg_remove(per_cg_remove)
+        {}
 
-            auto pruned = make_lw_shared<sstables::sstable_set>(cg.make_main_sstable_set());
-            auto maintenance_pruned = cg.make_maintenance_sstable_set();
+        virtual future<> prepare() override {
+            _t.for_each_compaction_group([&] (compaction_group& cg) {
 
-            auto prune = [&] (lw_shared_ptr<sstables::sstable_set>& pruned,
-                                            const lw_shared_ptr<sstables::sstable_set>& pruning,
-                                            replica::enable_backlog_tracker enable_backlog_tracker) mutable {
-                pruning->for_each_sstable([&] (const sstables::shared_sstable& p) mutable {
-                    if (p->max_data_age() <= truncated_at) {
-                        if (p->originated_on_this_node().value_or(false) && p->get_stats_metadata().position.shard_id() == this_shard_id()) {
-                            rp = std::max(p->get_stats_metadata().position, rp);
+                auto pruned = make_lw_shared<sstables::sstable_set>(cg.make_main_sstable_set());
+                auto maintenance_pruned = cg.make_maintenance_sstable_set();
+
+                auto prune = [&] (lw_shared_ptr<sstables::sstable_set>& pruned,
+                                                const lw_shared_ptr<sstables::sstable_set>& pruning,
+                                                replica::enable_backlog_tracker enable_backlog_tracker) mutable {
+                    bool any_pruned = false;
+                    pruning->for_each_sstable([&] (const sstables::shared_sstable& p) mutable {
+                        if (p->max_data_age() <= _truncated_at) {
+                            if (p->originated_on_this_node().value_or(false) && p->get_stats_metadata().position.shard_id() == this_shard_id()) {
+                                _rp = std::max(p->get_stats_metadata().position, _rp);
+                            }
+                            _per_cg_remove[cg.group_id()].emplace_back(removed_sstable{cg, p, enable_backlog_tracker});
+                            any_pruned = true;
+                            return;
                         }
-                        per_cg_remove[cg.group_id()].emplace_back(removed_sstable{cg, p, enable_backlog_tracker});
-                        return;
+                        pruned->insert(p);
+                    });
+                    if (!any_pruned) {
+                        pruned = nullptr;
                     }
-                    pruned->insert(p);
-                });
-            };
-            prune(pruned, cg.main_sstables(), enable_backlog_tracker::yes);
-            prune(maintenance_pruned, cg.maintenance_sstables(), enable_backlog_tracker::no);
+                };
+                prune(pruned, cg.main_sstables(), enable_backlog_tracker::yes);
+                prune(maintenance_pruned, cg.maintenance_sstables(), enable_backlog_tracker::no);
 
-            cg.set_main_sstables(std::move(pruned));
-            cg.set_maintenance_sstables(std::move(maintenance_pruned));
-        });
-        refresh_compound_sstable_set();
-        tlogger.debug("cleaning out row cache");
-    }));
+                if (pruned || maintenance_pruned) {
+                    _pruned.emplace_back(cg, std::move(pruned), std::move(maintenance_pruned));
+                }
+            });
+            return make_ready_future<>();
+        }
+
+        virtual void execute() override {
+            for (auto& p : _pruned) {
+                if (p.main) {
+                    p.cg.set_main_sstables(std::move(p.main));
+                }
+                if (p.maintenance) {
+                    p.cg.set_maintenance_sstables(std::move(p.maintenance));
+                }
+            }
+            // Keep the backlog trackers in sync with the main sstable sets.
+            for (auto& [_, removed] : _per_cg_remove) {
+                for (auto& r : removed) {
+                    if (r.enable_backlog_tracker) {
+                        remove_sstable_from_backlog_tracker(r.cg.get_backlog_tracker(), r.sst);
+                    }
+                }
+            }
+            // FIXME: the following isn't exception safe.
+            _t.refresh_compound_sstable_set();
+            tlogger.debug("cleaning out row cache");
+        }
+    };
+
+    co_await _cache.invalidate(row_cache::external_updater(std::make_unique<sstables_pruner>(*this, truncated_at, rp, per_cg_remove)));
     rebuild_statistics();
 
     co_await coroutine::parallel_for_each(per_cg_remove, [&] (auto& entry) -> future<> {
@@ -5302,9 +5383,6 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
         std::vector<sstables::shared_sstable> del;
         del.reserve(removed.size());
         for (auto& r : removed) {
-            if (r.enable_backlog_tracker) {
-                remove_sstable_from_backlog_tracker(r.cg.get_backlog_tracker(), r.sst);
-            }
             erase_sstable_cleanup_state(r.sst);
             del.emplace_back(std::move(r.sst));
         }

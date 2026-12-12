@@ -3467,7 +3467,7 @@ SEASTAR_TEST_CASE(test_update_cache_error_handling) {
             }).get();
         };
         auto disarm = defer([&] () noexcept {
-            for (auto name : {"row_cache_update_fail", "row_cache_invalidate_prepare_fail", "row_cache_invalidate_updater_fail"}) {
+            for (auto name : {"row_cache_update_fail", "row_cache_invalidate_prepare_fail", "row_cache_invalidate_updater_fail", "table_sstables_adder_prepare_fail"}) {
                 set_injection(name, false);
             }
         });
@@ -3517,6 +3517,17 @@ SEASTAR_TEST_CASE(test_update_cache_error_handling) {
         // do_update() clears the whole cache.
         set_injection("row_cache_invalidate_updater_fail", true);
         insert_and_flush(5);
+        BOOST_REQUIRE(cache_empty());
+        check_rows();
+        BOOST_REQUIRE(!cache_empty());
+        set_injection("row_cache_invalidate_updater_fail", false);
+        set_injection("row_cache_update_fail", false);
+
+        // update() fails since the adder of the sstables fails to prepare,
+        // which it does once: no sstable was added, and update_cache()
+        // falls back to invalidating the cache, with a new adder.
+        set_injection("table_sstables_adder_prepare_fail", true);
+        insert_and_flush(6);
         BOOST_REQUIRE(cache_empty());
         check_rows();
     });

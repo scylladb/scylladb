@@ -861,9 +861,8 @@ private:
     // added, the sstable ptr @sst will be set to nullptr. Allowing caller to optionally discard the sstable.
     future<> do_add_sstable_and_update_cache(compaction_group& cg, sstables::shared_sstable& sst, sstables::offstrategy, bool trigger_compaction);
     future<> do_add_sstable_and_update_cache(sstables::shared_sstable sst, sstables::offstrategy offstrategy, bool trigger_compaction);
-    // Helpers which add sstable on behalf of a compaction group and refreshes compound set.
-    void add_sstable(compaction_group& cg, sstables::shared_sstable sstable);
-    void add_maintenance_sstable(compaction_group& cg, sstables::shared_sstable sst);
+    // Adds sstables to a sstable set of a compaction group, as the external updater of a row cache update.
+    class sstables_adder;
     static void add_sstable_to_backlog_tracker(compaction::compaction_backlog_tracker& tracker, sstables::shared_sstable sstable);
     static void remove_sstable_from_backlog_tracker(compaction::compaction_backlog_tracker& tracker, sstables::shared_sstable sstable);
     lw_shared_ptr<memtable> new_memtable();

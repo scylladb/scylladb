@@ -126,15 +126,6 @@ private:
     std::unique_ptr<compaction_group_view> make_compacting_view();
     std::unique_ptr<compaction_group_view> make_non_compacting_view();
 
-    // Adds new sstable to the set of sstables
-    // Doesn't update the cache. The cache must be synchronized in order for reads to see
-    // the writes contained in this sstable.
-    // Cache must be synchronized atomically with this, otherwise write atomicity may not be respected.
-    // Doesn't trigger compaction.
-    // Strong exception guarantees.
-    lw_shared_ptr<sstables::sstable_set>
-    do_add_sstable(lw_shared_ptr<sstables::sstable_set> sstables, sstables::shared_sstable sstable,
-                   enable_backlog_tracker backlog_tracker);
     // Update compaction backlog tracker with the same changes applied to the underlying sstable set.
     void backlog_tracker_adjust_charges(const std::vector<sstables::shared_sstable>& old_sstables, const std::vector<sstables::shared_sstable>& new_sstables);
 
@@ -254,10 +245,6 @@ public:
     api::timestamp_type min_memtable_live_row_marker_timestamp() const;
     // Returns true if memtable(s) contains key.
     bool memtable_has_key(const dht::decorated_key& key) const;
-    // Add sstable to main set
-    void add_sstable(sstables::shared_sstable sstable);
-    // Add sstable to maintenance set
-    void add_maintenance_sstable(sstables::shared_sstable sst);
     api::timestamp_type max_seen_timestamp() const { return _max_seen_timestamp; }
 
     // Update main and/or maintenance sstable sets based in info in completion descriptor,
