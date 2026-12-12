@@ -112,18 +112,32 @@ def _get_version_url(major: Optional[int] = None, minor: Optional[int] = None,
     bucket_url = DOWNLOADS_BUCKET
     prefix_url = "downloads/scylla/relocatable"
 
-    if major is None:
-        ver = _get_latest_ver(_list_scylla_release_entries(bucket_url, prefix_url))
-    elif minor is None:
-        ver = _get_latest_ver(_list_scylla_release_entries(bucket_url, prefix_url), f"{major}")
-    else:
-        ver = f"{major}.{minor}"
+    if minor is not None and major is not None:
+        return _get_branch_version_url(f"{major}.{minor}", patch, rc, arch, pack)
+    # The first archive of a new branch may be visible for one architecture
+    # before the other, so if the latest branch has no matching archive for
+    # `arch`, try the branches before it.
+    branches = [_version_key(e) for e in _list_scylla_release_entries(bucket_url, prefix_url)]
+    if major is not None:
+        branches = [b for b in branches if _version_matches(b, f"{major}")]
+    for branch in sorted(branches, key=Version, reverse=True):
+        if url := _get_branch_version_url(branch, patch, rc, arch, pack):
+            return url
+    return None
 
-    if ver is None:
-        return None
 
-    prefix_url = f"{prefix_url}/scylladb-{ver}/"
-    objs = _list_scylla_release_entries(bucket_url, prefix_url, pack)
+def _get_branch_version_url(ver: str, patch: Optional[int], rc: Optional[int],
+                            arch: str, pack: str) -> Optional[str]:
+    """
+    Like _get_version_url(), but for a given release branch `ver`, e.g., "2026.1".
+    """
+    bucket_url = DOWNLOADS_BUCKET
+    prefix_url = f"downloads/scylla/relocatable/scylladb-{ver}/"
+    # Drop archives of other architectures *before* picking the latest version:
+    # while a new release is being uploaded, its archive for one architecture
+    # may already be visible while the one for `arch` isn't yet, and then we
+    # want the previous release rather than fail.
+    objs = [o for o in _list_scylla_release_entries(bucket_url, prefix_url, pack) if f".{arch}." in o]
     if patch is None:
         ver = _get_latest_ver(objs, ver, pack)
     elif rc is None:
@@ -134,7 +148,7 @@ def _get_version_url(major: Optional[int] = None, minor: Optional[int] = None,
     if ver is None:
         return None
 
-    filtered = [o for o in objs if _version_key(o, pack) == ver and f".{arch}." in o]
+    filtered = [o for o in objs if _version_key(o, pack) == ver]
 
     return f"https://{bucket_url}/{prefix_url}{filtered[0]}" if filtered else None
 
