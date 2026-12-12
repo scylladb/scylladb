@@ -986,9 +986,6 @@ async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manag
     await cql.run_async("create materialized view ks1.tv as select * from ks1.t where pk is not null and v is not null primary key (v, pk)")
     await asyncio.gather(*[cql.run_async(f"INSERT INTO ks1.t (pk, v) VALUES ({k}, {k});", host=dc1_host) for k in range(10)])
 
-    coord = await get_topology_coordinator(manager)
-    coord_serv = await manager.find_server_by_host_id(servers, coord)
-
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
 
@@ -998,7 +995,7 @@ async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manag
 
     alter_task = asyncio.create_task(alter_keyspace())
 
-    await manager.api.wait_for_injection_enter(coord_serv.ip_addr, injection, deadline=time.time() + scale_timeout(60))
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + scale_timeout(60))
     await check_system_schema_keyspaces(manager, "ks1", {'dc1': ['rack1a', 'rack1b', 'rack1c']}, {'dc1': ['rack1a', 'rack1b', 'rack1c'], 'dc2': ['rack2a', 'rack2b', 'rack2c']})
 
     task_manager_client = TaskManagerClient(manager.api)
@@ -1059,9 +1056,6 @@ async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manag
     await cql.run_async("create materialized view ks1.tv as select * from ks1.t where pk is not null and v is not null primary key (v, pk)")
     await asyncio.gather(*[cql.run_async(f"INSERT INTO ks1.t (pk, v) VALUES ({k}, {k});") for k in range(10)])
 
-    coord = await get_topology_coordinator(manager)
-    coord_serv = await manager.find_server_by_host_id(servers, coord)
-
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
 
@@ -1071,7 +1065,7 @@ async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manag
 
     alter_task = asyncio.create_task(alter_keyspace())
 
-    await manager.api.wait_for_injection_enter(coord_serv.ip_addr, injection, deadline=time.time() + scale_timeout(60))
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + scale_timeout(60))
     await check_system_schema_keyspaces(manager, "ks1", {'dc1': ['rack1a', 'rack1b', 'rack1c'], 'dc2': ['rack2a', 'rack2b', 'rack2c']}, {'dc1': ['rack1a', 'rack1b', 'rack1c']})
 
     task_manager_client = TaskManagerClient(manager.api)
@@ -1133,9 +1127,6 @@ async def test_multi_rf_of_many_keyspaces_0_N(request: pytest.FixtureRequest, ma
     await cql.run_async("create materialized view ks2.tv as select * from ks2.t where pk is not null and v is not null primary key (v, pk)")
     await asyncio.gather(*[cql.run_async(f"INSERT INTO ks2.t (pk, v) VALUES ({k}, {k});", host=dc1_host) for k in range(10)])
 
-    coord = await get_topology_coordinator(manager)
-    coord_serv = await manager.find_server_by_host_id(servers, coord)
-
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
 
@@ -1149,7 +1140,7 @@ async def test_multi_rf_of_many_keyspaces_0_N(request: pytest.FixtureRequest, ma
     alter_task2 = asyncio.create_task(alter_keyspace2())
 
     # Wait for every keyspace to reach the barrier.
-    await manager.api.wait_for_injection_enter(coord_serv.ip_addr, injection, threshold=2, deadline=time.time() + scale_timeout(60))
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, threshold=2, deadline=time.time() + scale_timeout(60))
 
     for s in servers:
         await manager.api.message_injection(s.ip_addr, injection)
@@ -1203,9 +1194,6 @@ async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequ
     await cql.run_async("create materialized view ks1.tv as select * from ks1.t where pk is not null and v is not null primary key (v, pk)")
     await asyncio.gather(*[cql.run_async(f"INSERT INTO ks1.t (pk, v) VALUES ({k}, {k});", host=dc1_host) for k in range(10)])
 
-    coord = await get_topology_coordinator(manager)
-    coord_serv = await manager.find_server_by_host_id(servers, coord)
-
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
 
@@ -1215,7 +1203,7 @@ async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequ
 
     alter_task = asyncio.create_task(alter_keyspace())
 
-    await manager.api.wait_for_injection_enter(coord_serv.ip_addr, injection, deadline=time.time() + scale_timeout(60))
+    await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + scale_timeout(60))
 
     dc1_host_ids = set(host_ids[0:3])
     replicas_mid = await get_all_tablet_replicas(manager, servers[0], "ks1", "t")

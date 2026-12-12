@@ -22,6 +22,7 @@ from cassandra.pool import Host                          # type: ignore # pylint
 from multidict import MultiDict
 
 from test.pylib.internal_types import IPAddress, HostID
+from test.pylib.util import wait_for
 
 
 logger = logging.getLogger(__name__)
@@ -423,13 +424,32 @@ class ScyllaRESTAPIClient:
         """Poll until the injection's enter count reaches the threshold.
            Default threshold=1 waits for at least one enter.
         """
-        from test.pylib.util import wait_for
         if deadline is None:
             deadline = time.time() + 60.0
 
         async def _check():
             count = await self.get_injection_enter_count(node_ip, injection)
             return count if count >= threshold else None
+
+        await wait_for(_check, deadline, label=f"injection_enter({injection})")
+
+    async def wait_for_injection_enter_on_any(self, node_ips: list[str], injection: str, threshold: int = 1, deadline: float | None = None) -> None:
+        """Poll until the injection's enter count, summed over the given nodes, reaches the threshold.
+           Use it for an injection on a code path whose node can change, e.g. the topology
+           coordinator, which moves to another node when group0 elects a new leader.
+        """
+        if deadline is None:
+            deadline = time.time() + 60.0
+
+        async def _check():
+            # Stop as soon as the threshold is reached, so an unresponsive node
+            # (e.g. the stalled old coordinator) doesn't fail the check.
+            count = 0
+            for ip in node_ips:
+                count += await self.get_injection_enter_count(ip, injection)
+                if count >= threshold:
+                    return count
+            return None
 
         await wait_for(_check, deadline, label=f"injection_enter({injection})")
 
