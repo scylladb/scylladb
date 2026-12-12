@@ -4116,6 +4116,7 @@ static executor::request_return_type rmw_operation_return(rjson::value&& attribu
 static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previous_item(
             service::storage_proxy& proxy,
             service::client_state& client_state,
+            tracing::trace_state_ptr trace_state,
             schema_ptr schema,
             const partition_key& pk,
             const clustering_key& ck,
@@ -4129,7 +4130,7 @@ static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previo
         service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr = 
                 co_await proxy.query_result(
                     schema, command, to_partition_ranges(*schema, pk), cl,
-                    service::storage_proxy::coordinator_query_options(executor::default_timeout(), std::move(permit), client_state));
+                    service::storage_proxy::coordinator_query_options(executor::default_timeout(), std::move(permit), client_state, std::move(trace_state)));
         if (!rqr) {
             co_return create_api_error_from_coordinators_exception(std::move(rqr).assume_error());
         }
@@ -4144,6 +4145,7 @@ static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previo
 static future<std::variant<uint64_t, api_error>> get_previous_item_size(
             service::storage_proxy& proxy,
             service::client_state& client_state,
+            tracing::trace_state_ptr trace_state,
             schema_ptr schema,
             const partition_key& pk,
             const clustering_key& ck,
@@ -4151,11 +4153,26 @@ static future<std::variant<uint64_t, api_error>> get_previous_item_size(
     uint64_t item_length = 0;
     // The use of get_previous_item here is for DynamoDB calculation compatibility mode,
     // and the actual value is ignored. For performance reasons, we use CL_LOCAL_ONE.
-    auto res = co_await get_previous_item(proxy, client_state, schema, pk, ck, permit, db::consistency_level::LOCAL_ONE, item_length);
+    auto res = co_await get_previous_item(proxy, client_state, std::move(trace_state), schema, pk, ck, permit, db::consistency_level::LOCAL_ONE, item_length);
     if (auto error = std::get_if<api_error>(&res)) {
         co_return std::move(*error);
     }
     co_return item_length;
+}
+
+future<std::optional<api_error>> rmw_operation::read_previous_item_size(service::storage_proxy& proxy,
+        service::client_state& client_state, tracing::trace_state_ptr trace_state,
+        service_permit permit, stats& global_stats, stats& per_table_stats) {
+    global_stats.reads_before_write++;
+    per_table_stats.reads_before_write++;
+    auto res = co_await get_previous_item_size(proxy, client_state, std::move(trace_state), _schema, _pk, _ck, std::move(permit));
+    if (auto error = std::get_if<api_error>(&res)) {
+        co_return std::move(*error);
+    }
+    // As apply() does with the item read by LWT: the WCU is based on the
+    // larger of the old item's size and the size calculated so far.
+    _consumed_capacity._total_bytes = std::max(_consumed_capacity._total_bytes, std::get<uint64_t>(res));
+    co_return std::nullopt;
 }
 
 future<executor::request_return_type> rmw_operation::execute(service::storage_proxy& proxy,
@@ -4180,7 +4197,7 @@ future<executor::request_return_type> rmw_operation::execute(service::storage_pr
         if (_write_isolation == write_isolation::UNSAFE_RMW) {
             // This is the old, unsafe, read before write which does first
             // a read, then a write. TODO: remove this mode entirely.
-            return get_previous_item(proxy, client_state, schema(), _pk, _ck, permit, db::consistency_level::LOCAL_QUORUM, _consumed_capacity._total_bytes).then(
+            return get_previous_item(proxy, client_state, trace_state, schema(), _pk, _ck, permit, db::consistency_level::LOCAL_QUORUM, _consumed_capacity._total_bytes).then(
                     [this, &proxy, &wcu_total, &global_stats, &per_table_stats, trace_state, permit = std::move(permit), cdc_opts = std::move(cdc_opts)] (std::variant<std::unique_ptr<rjson::value>, api_error> previous_item_result) mutable {
                 if (auto error = std::get_if<api_error>(&previous_item_result)) {
                     return make_ready_future<executor::request_return_type>(std::move(*error));
@@ -4332,7 +4349,11 @@ future<executor::request_return_type> executor::put_item(client_state& client_st
     }
 
     tracing::add_alternator_table_name(trace_state, op->schema()->cf_name());
-    const bool needs_read_before_write = op->needs_read_before_write();
+    // With alternator_force_read_before_write, the WCU depends on the old
+    // item's size. In always_use_lwt mode, the LWT reads the old item for it.
+    // In the other modes, read_previous_item_size() below reads its size.
+    const bool force_read = _proxy.data_dictionary().get_config().alternator_force_read_before_write();
+    const bool needs_read_before_write = op->needs_read_before_write() || (force_read && op->always_uses_lwt());
 
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, op->schema(), auth::permission::MODIFY, _stats);
 
@@ -4354,6 +4375,11 @@ future<executor::request_return_type> executor::put_item(client_state& client_st
                 return e.put_item(client_state, std::move(trace_state), empty_service_permit(), std::move(request), audit_info);
             });
         });
+    }
+    if (force_read && !needs_read_before_write) {
+        if (auto error = co_await op->read_previous_item_size(_proxy, client_state, trace_state, permit, _stats, *per_table_stats)) {
+            co_return std::move(*error);
+        }
     }
     uint64_t wcu_total = 0;
     auto res = co_await op->execute(_proxy, std::move(cas_shard), client_state, trace_state, std::move(permit), needs_read_before_write, _stats, *per_table_stats, wcu_total);
@@ -4447,7 +4473,11 @@ future<executor::request_return_type> executor::delete_item(client_state& client
     lw_shared_ptr<stats> per_table_stats = get_stats_from_schema(_proxy, *(op->schema()));
     per_table_stats->api_operations.delete_item++;
     tracing::add_alternator_table_name(trace_state, op->schema()->cf_name());
-    const bool needs_read_before_write = _proxy.data_dictionary().get_config().alternator_force_read_before_write() || op->needs_read_before_write();
+    // With alternator_force_read_before_write, the WCU depends on the old
+    // item's size. In always_use_lwt mode, the LWT reads the old item for it.
+    // In the other modes, read_previous_item_size() below reads its size.
+    const bool force_read = _proxy.data_dictionary().get_config().alternator_force_read_before_write();
+    const bool needs_read_before_write = op->needs_read_before_write() || (force_read && op->always_uses_lwt());
 
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, op->schema(), auth::permission::MODIFY, _stats);
 
@@ -4469,6 +4499,11 @@ future<executor::request_return_type> executor::delete_item(client_state& client
                 return e.delete_item(client_state, std::move(trace_state), empty_service_permit(), std::move(request), audit_info);
             });
         });
+    }
+    if (force_read && !needs_read_before_write) {
+        if (auto error = co_await op->read_previous_item_size(_proxy, client_state, trace_state, permit, _stats, *per_table_stats)) {
+            co_return std::move(*error);
+        }
     }
     uint64_t wcu_total = 0;
     auto res = co_await op->execute(_proxy, std::move(cas_shard), client_state, trace_state, std::move(permit), needs_read_before_write, _stats, *per_table_stats, wcu_total);
@@ -4796,6 +4831,7 @@ future<executor::request_return_type> executor::batch_write_item(client_state& c
             previous_items_sizes.emplace_back(futurize_invoke(get_previous_item_size,
                 _proxy,
                 client_state,
+                trace_state,
                 b.first,
                 b.second.pk(),
                 b.second.ck(),
@@ -5648,7 +5684,11 @@ future<executor::request_return_type> executor::update_item(client_state& client
     }
 
     tracing::add_alternator_table_name(trace_state, op->schema()->cf_name());
-    const bool needs_read_before_write = _proxy.data_dictionary().get_config().alternator_force_read_before_write() || op->needs_read_before_write();
+    // With alternator_force_read_before_write, the WCU depends on the old
+    // item's size. In always_use_lwt mode, the LWT reads the old item for it.
+    // In the other modes, read_previous_item_size() below reads its size.
+    const bool force_read = _proxy.data_dictionary().get_config().alternator_force_read_before_write();
+    const bool needs_read_before_write = op->needs_read_before_write() || (force_read && op->always_uses_lwt());
 
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, op->schema(), auth::permission::MODIFY, _stats);
 
@@ -5670,6 +5710,11 @@ future<executor::request_return_type> executor::update_item(client_state& client
                 return e.update_item(client_state, std::move(trace_state), empty_service_permit(), std::move(request), audit_info);
             });
         });
+    }
+    if (force_read && !needs_read_before_write) {
+        if (auto error = co_await op->read_previous_item_size(_proxy, client_state, trace_state, permit, _stats, *per_table_stats)) {
+            co_return std::move(*error);
+        }
     }
     uint64_t wcu_total = 0;
     auto res = co_await op->execute(_proxy, std::move(cas_shard), client_state, trace_state, std::move(permit), needs_read_before_write, _stats, *per_table_stats, wcu_total);

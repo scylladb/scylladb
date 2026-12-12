@@ -127,6 +127,19 @@ public:
             stats& per_table_stats,
             uint64_t& wcu_total);
     std::optional<service::cas_shard> shard_for_execute(bool needs_read_before_write);
+    bool always_uses_lwt() const { return _write_isolation == write_isolation::LWT_ALWAYS; }
+    // When the alternator_force_read_before_write option is enabled, an
+    // operation which doesn't need to read the item still needs the size of
+    // the old item, only to calculate its WCU. In always_use_lwt mode, the
+    // LWT reads the old item for this. In the other modes, this function
+    // reads its size, with a separate plain LOCAL_ONE read, as BatchWriteItem
+    // does, so the size can be stale. The operation remains a write-only
+    // operation for its write isolation policy. Call this function after the
+    // LWT shard bounce, just before execute(). It counts the read in the
+    // reads_before_write metric. Returns an error if the read failed.
+    future<std::optional<api_error>> read_previous_item_size(service::storage_proxy& proxy,
+            service::client_state& client_state, tracing::trace_state_ptr trace_state,
+            service_permit permit, stats& global_stats, stats& per_table_stats);
 
 private:
     inline bool should_fill_preimage() const { return _schema->cdc_options().enabled(); }
