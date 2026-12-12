@@ -612,6 +612,7 @@ large_collection_elements_fail_threshold: 20000
 #   - "none": auditing is disabled
 #   - "table": save audited events in audit.audit_log column family (default)
 #   - "syslog": send audited events via syslog (depends on OS, but usually to /dev/log)
+#   - "rfc5424": send audited events to a syslog server over TCP, in the format of RFC 5424 (see audit_rfc5424_address)
 audit: "table"
 #
 # List of statement categories that should be audited.
@@ -626,7 +627,7 @@ audit_categories: "DCL,DDL,AUTH,ADMIN"
 #
 # Granular audit rules for fine-grained, role-aware auditing.
 # Each rule is an object with four required fields:
-#   sinks: list of output targets ("table", "syslog")
+#   sinks: list of output targets ("table", "syslog", "rfc5424")
 #   categories: list of statement categories to audit (QUERY, DML, DDL, DCL, AUTH, ADMIN)
 #   qualified_table_names: list of "keyspace.table" glob patterns (fnmatch with extended globs)
 #   roles: list of role name glob patterns (fnmatch with extended globs)
@@ -645,7 +646,7 @@ audit_categories: "DCL,DDL,AUTH,ADMIN"
 # Each rule's sinks must be a subset of the global 'audit' config; a rule that
 # references a sink not enabled globally will log an error and events for that
 # sink will be silently dropped.
-# Requires 'audit' to be set to "table" or "syslog" (rules are ignored when audit="none").
+# Requires 'audit' to be set to "table", "syslog" or "rfc5424" (rules are ignored when audit="none").
 # Example:
 # audit_rules:
 #   - sinks: [table]
@@ -660,6 +661,19 @@ audit_categories: "DCL,DDL,AUTH,ADMIN"
 # Overrides the Unix socket path used to connect to syslog. If left unset, it'll
 # use the default on the build system, which is usually "/dev/log"
 # audit_unix_socket_path: "/dev/log"
+#
+# The syslog server or log collector that the rfc5424 sink sends audit messages to,
+# one message per line, or over TLS each preceded by its length. Required when 'audit' includes "rfc5424".
+# audit_rfc5424_address: "<host>:<port>"
+#
+# TLS for the connections of the rfc5424 sink. The certificate and keyfile are needed only
+# for a server that requires a client certificate. The files are read when the node starts.
+# audit_rfc5424_encryption_options:
+#    enabled: false
+#    truststore: <not set, use system trust>
+#    certificate: <not set>
+#    keyfile: <not set>
+#    priority_string: <not set, use default>
 
 # Distribution of data among cores (shards) within a node
 #

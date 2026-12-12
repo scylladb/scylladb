@@ -20,7 +20,10 @@ You can set the following options:
 * ``none`` - Audit is disabled.
 * ``table`` - Audit is enabled, and messages are stored in a ScyllaDB table (default).
 * ``syslog`` - Audit is enabled, and messages are sent to Syslog.
+* ``rfc5424`` - Audit is enabled, and messages are sent to a syslog server over TCP, in the format of RFC 5424.
 * ``syslog,table`` - Audit is enabled, and messages are stored in a ScyllaDB table and sent to Syslog.
+
+Any of ``table``, ``syslog`` and ``rfc5424`` can be combined in the same way, separated by commas, for example ``table,rfc5424``.
 
 Configuring any other value results in an error at ScyllaDB startup.
 
@@ -214,7 +217,7 @@ matching options, including table patterns and role patterns.
 
 Each rule contains the following fields:
 
-- **sinks** — target sinks for matched events (e.g. ``table``, ``syslog``).
+- **sinks** — target sinks for matched events (``table``, ``syslog`` or ``rfc5424``).
   Must be a subset of the global ``audit`` setting; a rule referencing a sink
   not enabled globally will log an error and events for that sink will not be
   written.
@@ -261,7 +264,8 @@ Example ``scylla.yaml`` configuration:
 Configuring Audit Storage
 ---------------------------
 
-Auditing messages can be sent to :ref:`Syslog <auditing-syslog-storage>` or stored in a ScyllaDB :ref:`table <auditing-table-storage>` or both.
+Auditing messages can be sent to :ref:`Syslog <auditing-syslog-storage>`, sent to a :ref:`syslog server in the format of RFC 5424 <auditing-rfc5424-storage>`,
+or stored in a ScyllaDB :ref:`table <auditing-table-storage>`, and any of these can be combined.
 
 .. _auditing-syslog-storage:
 
@@ -308,6 +312,104 @@ To redirect the Syslog output to a file, follow the steps below (available only 
 #. Edit ``/etc/rsyslog.conf`` and append the following to the file: ``if $programname contains 'scylla-audit' then /var/log/scylla-audit.log``.
 #. Start rsyslog ``systemctl start rsyslog``.
 #. Enable rsyslog ``systemctl enable rsyslog``.
+
+.. _auditing-rfc5424-storage:
+
+Sending RFC 5424 Audit Messages to a Syslog Server
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``rfc5424`` backend sends audit messages over TCP, or :ref:`over TLS <auditing-rfc5424-tls>`, to a syslog server or a log collector,
+for example where no syslog daemon runs next to ScyllaDB, as in a container.
+To use it, set ``audit`` to ``rfc5424`` and ``audit_rfc5424_address`` to the address of the server, and restart the node:
+
+.. code-block:: yaml
+
+   audit: "rfc5424"
+   audit_rfc5424_address: "syslog.example.com:514"
+
+The host can be a name or an IP address, with an IPv6 address in brackets, for example ``[2001:db8::1]:514``.
+A name is resolved again each time the node connects, and each address it resolves to is tried in turn.
+A node whose ``audit`` includes ``rfc5424`` does not start if ``audit_rfc5424_address`` is not set or cannot be parsed.
+Before you downgrade to a version without the ``rfc5424`` sink, remove ``rfc5424`` from ``audit`` and from the sinks of every audit rule.
+Such a version does not start while ``audit`` includes ``rfc5424``, and if any audit rule names it, it ignores all audit rules and logs an error.
+
+Each shard of the node opens its own connection to the server when it first has a message to send,
+so the server must accept as many connections as all the nodes have shards in total.
+By default, syslog-ng accepts 10 connections on a source (``max-connections()``), and rsyslog 200 (``MaxSessions``).
+A server that closes its side of a connection is taken to have closed the connection.
+When a connection is lost after it has been open for at least a second, and not because a write to it stalled,
+the shard opens a new one within 0.1 seconds, and its messages wait for it.
+Otherwise, while the shard has no connection, it tries again after a random delay that grows to at most 10 seconds,
+and its messages are not sent but written to the ScyllaDB log, as described in :ref:`Handling Audit Failures <auditing-failures>`.
+A message that is not handed to the connection within 5 seconds, or that would take its shard over 4 MiB of waiting messages,
+is written to the ScyllaDB log too, and so is one that comes while a write to the connection has taken longer than 5 seconds.
+An audited request waits up to 5 seconds for its message to be handed to the connection, so a slow server delays audited requests.
+A prepared statement or a batch waits before it runs, and any other request waits before it is answered.
+A single message longer than 4 MiB is taken only while no other message of its shard waits.
+A message that took longer than 5 seconds can still reach the server afterwards, and so can other messages of a batch that fails.
+A connection that carries less than about 64 KiB of the waiting messages in 5 seconds is closed. The server can then get the part of
+the batch that the connection took, which can end in the middle of a message.
+A connection is also closed when the messages sent on it stay unacknowledged for 90 seconds, or stay unsent for 90 seconds
+because the server has stopped reading and its receive buffer is full, or when it stays idle for a minute and then answers
+none of three keepalive probes, as when a firewall on the way has dropped it.
+Without TLS, the messages are separated by line breaks, which is the non-transparent framing of RFC 6587, and the server must expect that framing.
+It must also accept long messages. A message holds the whole audited operation, escaped, together with a header
+and the other fields, and a server that limits the length of messages cuts longer ones short or splits them.
+rsyslog, for example, splits a message longer than its ``maxMessageSize``, 8 KiB by default, and by default takes the rest
+as a message of its own. Since the rest comes from the audited operation, a client could shape it like a message from another
+host. So set the limit above the longest message, which holds the escaped operation together with a header and the other fields,
+or have the server discard the rest (``discardTruncatedMsg`` in rsyslog), which keeps only the first part of a long message.
+Each message is in the format of RFC 5424, with the time in UTC to the microsecond, the host name of the node as its operating system
+reports it, and no process ID, message ID or structured data:
+
+.. code-block:: none
+
+   <13>1 2026-03-18T09:53:52.204512Z ip-10-143-2-108 scylla-audit - - - node="10.143.2.108:0", category="DDL", cl="ONE", error="false", keyspace="nba", query="DROP TABLE nba.team_roster ;", client_ip="127.0.0.1:0", table="team_roster", username="anonymous"
+
+In the field values, double quotes, backslashes, control characters such as line breaks, and bytes that are not valid UTF-8
+are escaped, for example as ``\"``, ``\n`` or ``\xff``, so that each message is one line.
+
+.. note::
+
+   Unless TLS is enabled, the connection is neither encrypted nor authenticated. Messages that the node has handed to the connection
+   are lost if the connection breaks before the server reads them, and they are not written to the ScyllaDB log either.
+
+.. _auditing-rfc5424-tls:
+
+Sending RFC 5424 Audit Messages over TLS
+""""""""""""""""""""""""""""""""""""""""
+
+To encrypt the connections and verify the server, set ``audit_rfc5424_encryption_options`` and restart the node:
+
+.. code-block:: yaml
+
+   audit_rfc5424_encryption_options:
+     enabled: true
+     truststore: /etc/scylla/syslog-ca.pem
+
+The certificate of the server must be signed by a certificate in ``truststore``, a PEM file,
+or by one that the operating system trusts if ``truststore`` is not set.
+It must also name the host of ``audit_rfc5424_address``, and an IP address must be in a subject alternative name of the IP address type.
+``priority_string`` sets the TLS versions and ciphers that the node allows, as a GnuTLS priority string.
+
+For a server that requires a client certificate (mutual TLS), also set ``certificate`` and ``keyfile``
+to the certificate that the node presents and its private key, both PEM files:
+
+.. code-block:: yaml
+
+   audit_rfc5424_encryption_options:
+     enabled: true
+     truststore: /etc/scylla/syslog-ca.pem
+     certificate: /etc/scylla/audit.crt
+     keyfile: /etc/scylla/audit.key
+
+Over TLS, each message is preceded by its length and a space, which is the octet-counting framing of RFC 5425,
+and the server must expect that framing.
+The node reads the files when it starts, so a renewed certificate takes effect only after a restart.
+A node does not start if it cannot read or load a file that the options name, if only one of ``certificate`` and ``keyfile`` is set,
+or if ``priority_string`` is invalid.
+Under TLS 1.3, a server that rejects the client certificate of the node, or that requires one the node does not present,
+can do so after the node has handed messages to the connection. Those messages are lost, and they are not written to the ScyllaDB log.
 
 .. _auditing-table-storage:
 
@@ -397,6 +499,8 @@ Storing Audit Messages in a Table and Syslog Simultaneously
 
 
 
+.. _auditing-failures:
+
 Handling Audit Failures
 ---------------------------
 
@@ -404,8 +508,10 @@ In some cases, auditing may not be possible, for example, when:
 
 * A table is used as the audit’s backend, and the partitions where the audit rows are saved are unavailable because the nodes holding those partitions are down or unreachable due to network issues.
 * Syslog is used as the audit’s backend, and the Syslog sink (a regular Unix socket) is unresponsive or unavailable.
+* The ``rfc5424`` backend is used, and the syslog server is unreachable or does not take the messages within 5 seconds.
 
 If the audit fails and audit messages are not stored in the configured audit’s backend, you can still review the audit log in the regular ScyllaDB logs.
+With the ``rfc5424`` backend, this does not cover messages lost after the connection took them.
 
 The following example shows audit information in the regular ScyllaDB logs in the case when the Syslog backend is broken (for example, because the socket was closed) and you tried to connect to a node with incorrect credentials:
 

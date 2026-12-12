@@ -549,6 +549,7 @@ int scylla_simple_query_main(int argc, char** argv) {
         ("audit-tables", bpo::value<std::string>(), "value for audit_tables config entry")
         ("audit-categories", bpo::value<std::string>(), "value for audit_categories config entry")
         ("audit-unix-socket-path", bpo::value<std::string>(), "value for audit_unix_socket_path config entry")
+        ("audit-rfc5424-address", bpo::value<std::string>(), "value for audit_rfc5424_address config entry")
         ("audit-rules", bpo::value<std::string>(), "JSON value for audit_rules config entry")
         ;
 
@@ -608,6 +609,7 @@ int scylla_simple_query_main(int argc, char** argv) {
             set_from_cli("audit-tables", app, cfg.db_config->audit_tables);
             set_from_cli("audit-categories", app, cfg.db_config->audit_categories);
             set_from_cli("audit-unix-socket-path", app, cfg.db_config->audit_unix_socket_path);
+            set_from_cli("audit-rfc5424-address", app, cfg.db_config->audit_rfc5424_address);
             if (app.configuration().contains("audit-rules")) {
                 cfg.db_config->audit_rules(audit::parse_audit_rules_from_json(app.configuration()["audit-rules"].as<std::string>()));
             }
@@ -654,7 +656,7 @@ int scylla_simple_query_main(int argc, char** argv) {
                     ? app.configuration()["auto-compaction"].as<bool>()
                     : cfg.logstor;
             cfg.consistency_level = db::consistency_level_from_string(app.configuration()["consistency-level"].as<std::string>());
-            audit::audit::start_audit(env.local_db().get_config(), env.shared_token_metadata(), env.qp(), env.migration_manager()).handle_exception([&] (auto&& e) {
+            audit::audit::start_audit(env.local_db().get_config(), env.shared_token_metadata(), env.qp(), env.migration_manager(), default_scheduling_group()).handle_exception([&] (auto&& e) {
                 fmt::print("audit start failed: {}", e);
             }).get();
             audit::audit::start_storage(env.local_db().get_config()).get();

@@ -10,6 +10,7 @@
 #include <seastar/net/api.hh>
 
 #include "audit/audit.hh"
+#include "bytes_ostream.hh"
 #include "storage_helper.hh"
 #include "db/config.hh"
 
@@ -25,6 +26,8 @@ class audit_syslog_storage_helper : public storage_helper {
     socket_address _syslog_address;
     net::datagram_channel _sender;
     seastar::semaphore _semaphore;
+    // reused for each message
+    bytes_ostream _message;
 
     future<> syslog_send_helper(seastar::temporary_buffer<char> msg);
 public:

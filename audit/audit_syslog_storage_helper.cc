@@ -20,6 +20,7 @@
 
 #include <fmt/chrono.h>
 
+#include "audit/syslog_message.hh"
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
 
@@ -50,6 +51,23 @@ static std::string json_escape(std::string_view str) {
         result.push_back(c);
     }
     return result;
+}
+
+static void put_unescaped(bytes_ostream& out, std::string_view value) {
+    out.write(value.data(), value.size());
+}
+
+static temporary_buffer<char> copy_message(bytes_ostream& message) {
+    // The chunk that clear() keeps for the next messages grows to fit this one, unless the message is larger than the largest chunk.
+    if (message.size() <= bytes_ostream::max_chunk_size()) {
+        message.linearize();
+    }
+    temporary_buffer<char> copy(message.size());
+    auto out = copy.get_write();
+    for (bytes_view fragment : message.fragments()) {
+        out = std::ranges::copy(fragment, out).out;
+    }
+    return copy;
 }
 
 }
@@ -112,21 +130,14 @@ future<> audit_syslog_storage_helper::write(audit_sink_set sinks,
     auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     tm time;
     localtime_r(&now, &time);
-    auto cl_str = cl ? format("{}", *cl) : sstring("");
-    sstring msg = seastar::format(R"(<{}>{:%h %e %T} scylla-audit: node="{}", category="{}", cl="{}", error="{}", keyspace="{}", query="{}", client_ip="{}", table="{}", username="{}")",
-                                    LOG_NOTICE | LOG_USER,
-                                    time,
-                                    node_ip,
-                                    audit_info->category_string(),
-                                    cl_str,
-                                    (error ? "true" : "false"),
-                                    audit_info->keyspace(),
-                                    json_escape(audit_info->query()),
-                                    client_ip,
-                                    audit_info->table(),
-                                    username);
+    _message.clear();
+    fmt::memory_buffer header;
+    fmt::format_to(std::back_inserter(header), "<{}>{:%h %e %T} scylla-audit: ", LOG_NOTICE | LOG_USER, time);
+    _message.write(header.data(), header.size());
+    put_audit_fields(_message, put_unescaped, node_ip, audit_info->category_string(), cl, error, audit_info->keyspace(),
+                     json_escape(audit_info->query()), client_ip, audit_info->table(), username);
 
-    co_await syslog_send_helper(std::move(msg).release());
+    co_await syslog_send_helper(copy_message(_message));
 }
 
 future<> audit_syslog_storage_helper::write_login(audit_sink_set sinks,
@@ -141,15 +152,13 @@ future<> audit_syslog_storage_helper::write_login(audit_sink_set sinks,
     auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     tm time;
     localtime_r(&now, &time);
-    sstring msg = seastar::format(R"(<{}>{:%h %e %T} scylla-audit: node="{}", category="AUTH", cl="", error="{}", keyspace="", query="", client_ip="{}", table="", username="{}")",
-                                    LOG_NOTICE | LOG_USER,
-                                    time,
-                                    node_ip,
-                                    (error ? "true" : "false"),
-                                    client_ip,
-                                    username);
+    _message.clear();
+    fmt::memory_buffer header;
+    fmt::format_to(std::back_inserter(header), "<{}>{:%h %e %T} scylla-audit: ", LOG_NOTICE | LOG_USER, time);
+    _message.write(header.data(), header.size());
+    put_audit_fields(_message, put_unescaped, node_ip, "AUTH", std::nullopt, error, "", "", client_ip, "", username);
 
-    co_await syslog_send_helper(std::move(msg).release());
+    co_await syslog_send_helper(copy_message(_message));
 }
 
 }
