@@ -19,6 +19,7 @@
 #include "topology_mutation.hh"
 #include "raft/raft_group0_client.hh"
 #include "raft/raft_group0.hh"
+#include "service/features.hh"
 
 namespace service {
 
@@ -87,7 +88,7 @@ future<> topology::update_tablet_dependent_state(const locator::tablet_metadata&
     for (const auto& [id, _] : left_nodes_rs) {
         wanted.insert(locator::host_id(id.uuid()));
     }
-    if (features.parallel_tablet_draining) {
+    if (features[features::parallel_tablet_draining]) {
         for (const auto& [id, req] : requests) {
             if (req == topology_request::leave || req == topology_request::remove) {
                 wanted.insert(locator::host_id(id.uuid()));
@@ -106,7 +107,7 @@ future<> topology::update_tablet_dependent_state(const locator::tablet_metadata&
         excluded_tablet_nodes.insert(id);
     }
 
-    if (features.parallel_tablet_draining) {
+    if (features[features::parallel_tablet_draining]) {
         // paused_requests is fully derived from requests + tablet placement,
         // so rebuild it from scratch rather than only ever adding to it.
         paused_requests.clear();

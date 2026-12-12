@@ -49,6 +49,7 @@
 #include "utils/labels.hh"
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
+#include "cdc/features.hh"
 
 namespace std {
 
@@ -206,7 +207,7 @@ public:
             check_that_cdc_log_table_does_not_exist(db, schema, logname);
             ensure_that_table_has_no_counter_columns(schema);
             ensure_that_keyspace_is_not_strongly_consistent(ksm, schema);
-            if (!db.features().cdc_with_tablets) {
+            if (!db.features()[cdc::features::cdc_with_tablets]) {
                 ensure_that_table_uses_vnodes(ksm, schema, db.get_token_metadata().get_topology());
             }
 
@@ -251,7 +252,7 @@ public:
             check_for_attempt_to_create_nested_cdc_log(db, new_schema);
             ensure_that_table_has_no_counter_columns(new_schema);
             ensure_that_keyspace_is_not_strongly_consistent(*keyspace.metadata(), new_schema);
-            if (!db.features().cdc_with_tablets) {
+            if (!db.features()[cdc::features::cdc_with_tablets]) {
                 ensure_that_table_uses_vnodes(*keyspace.metadata(), new_schema, db.get_token_metadata().get_topology());
             }
 

@@ -41,7 +41,7 @@ public:
     tablet_mutation_builder& del_transition(dht::token last_token, const gms::feature_service& features);
     // Clears the session, which aborts the replicas' work for the stage, and marks the transition
     // cancelled: a repair by clearing repair_task_info, as del_repair_tablet_request() does,
-    // anything else by the cancel flag, which needs features.tablet_transition_cancel.
+    // anything else by the cancel flag, which needs the tablet_transition_cancel feature.
     tablet_mutation_builder& cancel_transition(dht::token last_token, const locator::tablet_transition_info&,
                                                const gms::feature_service&);
     tablet_mutation_builder& set_resize_decision(locator::resize_decision, const gms::feature_service&);

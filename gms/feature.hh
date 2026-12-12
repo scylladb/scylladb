@@ -17,6 +17,7 @@
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
+#include <string_view>
 
 using namespace seastar;
 
@@ -24,18 +25,18 @@ namespace bs2 = boost::signals2;
 
 namespace gms {
 
-class feature_service;
-
 /**
- * A gossip feature tracks whether all the nodes the current one is
- * aware of support the specified feature.
+ * The value of one cluster feature in one feature_service: whether the
+ * feature is enabled - which happens once all the nodes in the cluster
+ * support it - and the listeners waiting for it to be enabled.
  *
- * A feature should only be created once the gossiper is available.
+ * A feature_service holds one such value for each feature_definition, and
+ * one for each feature it creates at run time (see
+ * feature_service::add_feature()).
  */
 class feature final {
     using signal_type = bs2::signal_type<void (), bs2::keywords::mutex_type<bs2::dummy_mutex>>::type;
 
-    feature_service* _service = nullptr;
     sstring _name;
     bool _enabled = false;
     mutable signal_type _s;
@@ -62,13 +63,10 @@ public:
         // Has to run inside seastar::async context
         virtual void on_enabled() = 0;
     };
-    explicit feature(feature_service& service, std::string_view name, bool enabled = false);
+    explicit feature(std::string_view name, bool enabled = false);
     feature() = default;
-    ~feature();
-    feature(const feature& other) = delete;
     // Has to run inside seastar::async context
     void enable();
-    feature& operator=(feature&& other);
     const sstring& name() const {
         return _name;
     }

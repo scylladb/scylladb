@@ -8,6 +8,7 @@
 #pragma once
 
 #include <any>
+#include <span>
 
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future.hh>
@@ -26,6 +27,7 @@ class config;
 
 namespace gms {
 class inet_address;
+class feature_definition;
 }
 
 extern logging::logger startlog;
@@ -36,6 +38,9 @@ class bad_configuration_error : public std::exception {};
                                                                    gms::inet_address broadcast_address,
                                                                    bool fail_on_lookup_error);
 [[nodiscard]] std::set<sstring> get_disabled_features_from_db_config(const db::config& cfg, std::set<sstring> disabled = {});
+// All the cluster features, collected from the features.hh of every component,
+// for constructing a gms::feature_service.
+[[nodiscard]] std::span<gms::feature_definition* const> all_cluster_features();
 
 class service_set {
 public:

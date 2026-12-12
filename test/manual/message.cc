@@ -18,6 +18,7 @@
 #include <seastar/util/closeable.hh>
 #include "db/config.hh"
 #include "gms/feature_service.hh"
+#include "init.hh"
 #include "message/messaging_service.hh"
 #include "gms/gossip_digest_syn.hh"
 #include "gms/gossip_digest_ack.hh"
@@ -206,7 +207,7 @@ int main(int ac, char ** av) {
             auto stop_compressor_tracker = deferred_stop(compressor_tracker);
             seastar::sharded<gms::feature_service> feature_service;
             gms::feature_config cfg;
-            feature_service.start(cfg).get();
+            feature_service.start(cfg, all_cluster_features()).get();
             seastar::sharded<gms::gossip_address_map> gossip_address_map;
             gossip_address_map.start().get();
             seastar::sharded<netw::messaging_service> messaging;

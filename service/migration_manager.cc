@@ -53,6 +53,7 @@
 #include "unimplemented.hh"
 #include "idl/migration_manager.dist.hh"
 #include "db/commitlog/commitlog.hh"
+#include "service/features.hh"
 
 namespace service {
 
@@ -131,7 +132,7 @@ void migration_manager::init_messaging_service()
                     "canonical mutations not supported by {}", src));
             }
 
-            auto features = self._feat.cluster_schema_features();
+            auto features = db::schema_tables::cluster_schema_features(self._feat);
             auto& proxy = self._storage_proxy.container();
             auto& db = proxy.local().get_db();
             semaphore_units<> guard;
@@ -563,13 +564,13 @@ static void validate_not_last_table(storage_proxy& sp, const keyspace_metadata& 
 utils::chunked_vector<mutation> prepare_keyspace_update_announcement(replica::database& db, lw_shared_ptr<keyspace_metadata> ksm, api::timestamp_type ts) {
     db.validate_keyspace_update(*ksm);
     mlogger.info("Update Keyspace: {}", ksm);
-    return db::schema_tables::make_create_keyspace_mutations(db.features().cluster_schema_features(), ksm, ts);
+    return db::schema_tables::make_create_keyspace_mutations(db::schema_tables::cluster_schema_features(db.features()), ksm, ts);
 }
 
 utils::chunked_vector<mutation> prepare_new_keyspace_announcement(replica::database& db, lw_shared_ptr<keyspace_metadata> ksm, api::timestamp_type timestamp) {
     db.validate_new_keyspace(*ksm);
     mlogger.info("Create new Keyspace: {}", ksm);
-    return db::schema_tables::make_create_keyspace_mutations(db.features().cluster_schema_features(), ksm, timestamp);
+    return db::schema_tables::make_create_keyspace_mutations(db::schema_tables::cluster_schema_features(db.features()), ksm, timestamp);
 }
 
 static
@@ -736,14 +737,14 @@ future<utils::chunked_vector<mutation>> prepare_function_drop_announcement(stora
 future<utils::chunked_vector<mutation>> prepare_new_aggregate_announcement(storage_proxy& sp, shared_ptr<cql3::functions::user_aggregate> aggregate, api::timestamp_type ts) {
     auto& db = sp.local_db();
     auto&& keyspace = db.find_keyspace(aggregate->name().keyspace);
-    auto mutations = db::schema_tables::make_create_aggregate_mutations(db.features().cluster_schema_features(), aggregate, ts);
+    auto mutations = db::schema_tables::make_create_aggregate_mutations(db::schema_tables::cluster_schema_features(db.features()), aggregate, ts);
     return include_keyspace(sp, *keyspace.metadata(), std::move(mutations));
 }
 
 future<utils::chunked_vector<mutation>> prepare_aggregate_drop_announcement(storage_proxy& sp, shared_ptr<cql3::functions::user_aggregate> aggregate, api::timestamp_type ts) {
     auto& db = sp.local_db();
     auto&& keyspace = db.find_keyspace(aggregate->name().keyspace);
-    auto mutations = db::schema_tables::make_drop_aggregate_mutations(db.features().cluster_schema_features(), aggregate, ts);
+    auto mutations = db::schema_tables::make_drop_aggregate_mutations(db::schema_tables::cluster_schema_features(db.features()), aggregate, ts);
     return include_keyspace(sp, *keyspace.metadata(), std::move(mutations));
 }
 
@@ -784,8 +785,8 @@ future<utils::chunked_vector<mutation>> prepare_keyspace_drop_announcement(stora
     mlogger.info("Drop Keyspace '{}'", ks_name);
     return seastar::async([&sp, &keyspace, ts, ks_name] {
         auto& db = sp.local_db();
-        auto mutations = db::schema_tables::make_drop_keyspace_mutations(db.features().cluster_schema_features(), keyspace.metadata(), ts);
-        if (sp.features().view_building_coordinator && keyspace.uses_tablets()) {
+        auto mutations = db::schema_tables::make_drop_keyspace_mutations(db::schema_tables::cluster_schema_features(db.features()), keyspace.metadata(), ts);
+        if (sp.features()[features::view_building_coordinator] && keyspace.uses_tablets()) {
             add_cleanup_view_building_state_drop_keyspace_mutations(sp, keyspace.metadata(), mutations, ts).get();
         }
         db.get_notifier().before_drop_keyspace(ks_name, mutations, ts);
@@ -834,7 +835,7 @@ future<utils::chunked_vector<mutation>> prepare_column_family_drop_announcement(
                 mutations.insert(mutations.end(), std::make_move_iterator(m.begin()), std::make_move_iterator(m.end()));
             }
         }
-        if (sp.features().view_building_coordinator && keyspace->uses_tablets()) {
+        if (sp.features()[features::view_building_coordinator] && keyspace->uses_tablets()) {
             // Also deletes the table's PROCESS_STAGING tasks, which no view drop removes.
             db::view::view_building_task_mutation_builder builder(ts);
             co_await add_cleanup_view_building_state_drop_table_mutations(sp, schema->id(), views, builder, mutations, ts);
@@ -915,7 +916,7 @@ future<utils::chunked_vector<mutation>> prepare_new_view_announcement(storage_pr
         mlogger.info("Create new view: {}", view);
         co_return co_await seastar::async([&db, keyspace = std::move(keyspace), &sp, view = std::move(view), ts] {
             auto mutations = db::schema_tables::make_create_view_mutations(keyspace, view, ts);
-            if (sp.features().view_building_coordinator && keyspace->uses_tablets()) {
+            if (sp.features()[features::view_building_coordinator] && keyspace->uses_tablets()) {
                 add_view_building_tasks_mutations(sp, view, mutations, ts).get();
             }
             // We don't have a separate on_before_create_view() listener to
@@ -994,7 +995,7 @@ future<utils::chunked_vector<mutation>> prepare_view_drop_announcement(storage_p
         auto keyspace = db.find_keyspace(ks_name).metadata();
         mlogger.info("Drop view '{}.{}'", view->ks_name(), view->cf_name());
         auto mutations = db::schema_tables::make_drop_view_mutations(keyspace, view_ptr(std::move(view)), ts);
-        if (sp.features().view_building_coordinator && keyspace->uses_tablets()) {
+        if (sp.features()[features::view_building_coordinator] && keyspace->uses_tablets()) {
             co_await add_cleanup_view_building_state_drop_view_mutations(sp, view, mutations, ts);
         }
         // notifiers must run in seastar thread
@@ -1011,7 +1012,7 @@ future<utils::chunked_vector<mutation>> prepare_view_drop_announcement(storage_p
 template<typename mutation_type>
 future<> migration_manager::announce_with_raft(utils::chunked_vector<mutation> schema, group0_guard guard, std::string_view description, std::optional<raft_timeout> timeout, abort_source* as) {
     SCYLLA_ASSERT(this_shard_id() == 0);
-    auto schema_features = _feat.cluster_schema_features();
+    auto schema_features = db::schema_tables::cluster_schema_features(_feat);
     auto adjusted_schema = db::schema_tables::adjust_schema_for_schema_features(std::move(schema), schema_features);
 
     auto group0_cmd = _group0_client.prepare_command(
@@ -1282,7 +1283,7 @@ future<> migration_manager::fetch_column_mappings(table_id cf_id,
         bool ignore_down_replicas,
         abort_source& as)
 {
-    if (!_feat.fetch_column_mappings_on_tablet_migration) {
+    if (!_feat[features::fetch_column_mappings_on_tablet_migration]) {
         co_return;
     }
 

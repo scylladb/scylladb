@@ -14,6 +14,22 @@
 #include <seastar/core/coroutine.hh>
 #include "sstables/sstable_compressor_factory.hh"
 #include "gms/feature_service.hh"
+#include "gms/features.hh"
+#ifdef __cpp_impl_reflection
+#include <meta>
+#endif
+#include "alternator/features.hh"
+#include "auth/features.hh"
+#include "cdc/features.hh"
+#include "cql3/features.hh"
+#include "db/features.hh"
+#include "index/features.hh"
+#include "locator/features.hh"
+#include "message/features.hh"
+#include "repair/features.hh"
+#include "replica/features.hh"
+#include "service/features.hh"
+#include "sstables/features.hh"
 
 logging::logger startlog("init");
 
@@ -62,6 +78,53 @@ std::set<gms::inet_address> get_seeds_from_db_config(const db::config& cfg,
     }
 
     return seeds;
+}
+
+#ifdef __cpp_impl_reflection
+// Adds all the gms::feature_definition variables of the namespace `ns`.
+template <std::meta::info ns>
+static void add_features_of(std::vector<gms::feature_definition*>& v) {
+    template for (constexpr auto m : std::define_static_array(std::meta::members_of(ns, std::meta::access_context::unchecked()))) {
+        if constexpr (std::meta::is_variable(m) && std::meta::type_of(m) == ^^gms::feature_definition) {
+            v.push_back(&[:m:]);
+        }
+    }
+}
+#endif
+
+std::span<gms::feature_definition* const> all_cluster_features() {
+    static const auto all = [] {
+        std::vector<gms::feature_definition*> v;
+#ifdef __cpp_impl_reflection
+        // With C++26 reflection, the components' "all" lists aren't needed.
+        // Our compiler (clang) doesn't support reflection yet; once it does,
+        // remove these lists and the #else branch.
+        add_features_of<^^gms::features>(v);
+        add_features_of<^^alternator::features>(v);
+        add_features_of<^^auth::features>(v);
+        add_features_of<^^cdc::features>(v);
+        add_features_of<^^cql3::features>(v);
+        add_features_of<^^db::features>(v);
+        add_features_of<^^secondary_index::features>(v);
+        add_features_of<^^locator::features>(v);
+        add_features_of<^^netw::features>(v);
+        add_features_of<^^repair::features>(v);
+        add_features_of<^^replica::features>(v);
+        add_features_of<^^service::features>(v);
+        add_features_of<^^sstables::features>(v);
+#else
+        using list = std::span<gms::feature_definition* const>;
+        for (list l : {list(gms::features::all), list(alternator::features::all), list(auth::features::all),
+                list(cdc::features::all), list(cql3::features::all), list(db::features::all),
+                list(secondary_index::features::all), list(locator::features::all), list(netw::features::all),
+                list(repair::features::all), list(replica::features::all), list(service::features::all),
+                list(sstables::features::all)}) {
+            v.insert(v.end(), l.begin(), l.end());
+        }
+#endif
+        return v;
+    }();
+    return all;
 }
 
 std::set<sstring> get_disabled_features_from_db_config(const db::config& cfg, std::set<sstring> disabled) {

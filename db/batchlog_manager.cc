@@ -43,6 +43,7 @@
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "db/commitlog/commitlog.hh"
+#include "db/features.hh"
 
 static logging::logger blogger("batchlog_manager");
 
@@ -661,7 +662,7 @@ future<db::all_batches_replayed> db::batchlog_manager::replay_all_failed_batches
 }
 
 future<db::all_batches_replayed> db::batchlog_manager::replay_all_failed_batches(post_replay_cleanup cleanup, db::timeout_clock::time_point deadline) {
-    if (_fs.batchlog_v2) {
+    if (_fs[db::features::batchlog_v2]) {
         return replay_all_failed_batches_v2(cleanup, deadline);
     }
     return replay_all_failed_batches_v1(cleanup, deadline);

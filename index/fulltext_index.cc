@@ -17,6 +17,7 @@
 #include <seastar/core/sstring.hh>
 #include <boost/algorithm/string.hpp>
 #include "cql3/statements/index_prop_defs.hh"
+#include "index/features.hh"
 
 namespace secondary_index {
 
@@ -69,7 +70,7 @@ void fulltext_index::check_target(const schema& schema, const std::vector<::shar
     }
 
     if (is_local) {
-        if (!features.local_fulltext_index) {
+        if (!features[features::local_fulltext_index]) {
             throw exceptions::invalid_request_exception("Local fulltext indexes are not supported by some older nodes in this cluster."
                     " Upgrade the whole cluster first in order to be able to create them");
         }

@@ -96,6 +96,7 @@
 #include "transport/messages/result_message.hh"
 
 #include <sys/time.h>
+#include "sstables/features.hh"
 
 using namespace std::chrono_literals;
 
@@ -653,7 +654,7 @@ private:
 
             auto schema_initializer_checkpoint = schema_builder::capture_schema_initializers_checkpoint();
             register_compression_initializer(*cfg, [this] {
-                return bool(_feature_service.local().sstable_compression_dicts);
+                return bool(_feature_service.local()[sstables::features::sstable_compression_dicts]);
             });
             register_speculative_retry_initializer(*cfg);
 
@@ -670,7 +671,7 @@ private:
 
             gms::feature_config fcfg;
             fcfg.disabled_features = get_disabled_features_from_db_config(*cfg, cfg_in.disabled_features);
-            _feature_service.start(fcfg).get();
+            _feature_service.start(fcfg, all_cluster_features()).get();
             auto stop_feature_service = defer_verbose_shutdown("feature service", [this] { _feature_service.stop().get(); });
 
             auto my_address = cfg_in.broadcast_address;

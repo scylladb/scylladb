@@ -46,6 +46,7 @@
 #include <seastar/core/abort_source.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/util/defer.hh>
+#include "service/features.hh"
 
 namespace service::strong_consistency {
 
@@ -1354,7 +1355,7 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
 }
 
 void groups_manager::update(token_metadata_ptr new_tm) {
-    if (!_features.strongly_consistent_tables) {
+    if (!_features[features::strongly_consistent_tables]) {
         return;
     }
     if (_as.abort_requested()) {
@@ -1453,7 +1454,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
 }
 
 future<raft_server> groups_manager::acquire_server(table_id table_id, raft::group_id group_id, abort_source& as) {
-    if (!_features.strongly_consistent_tables) {
+    if (!_features[features::strongly_consistent_tables]) {
         on_internal_error(logger, "strongly consistent tables are not enabled on this shard");
     }
 
@@ -1689,7 +1690,7 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
 }
 
 future<> groups_manager::stepdown_leaders() {
-    if (!_started || !_features.strongly_consistent_tables) {
+    if (!_started || !_features[features::strongly_consistent_tables]) {
         co_return;
     }
     if (_raft_groups.size() == 0) {

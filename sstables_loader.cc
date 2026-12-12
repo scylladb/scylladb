@@ -49,6 +49,7 @@
 #include <algorithm>
 #include <set>
 #include "utils/assert.hh"
+#include "sstables/features.hh"
 
 static logging::logger llog("sstables_loader");
 
@@ -1482,7 +1483,7 @@ static void check_endpoints(const replica::table& t, const std::unordered_map<ss
 
 future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring keyspace, sstring table, sstring snap_name, std::unordered_map<sstring, tablet_restore_location> locations,
         service::restore_repair repair) {
-    if (!_db.local().features().tablet_aware_restore) {
+    if (!_db.local().features()[sstables::features::tablet_aware_restore]) {
         throw std::runtime_error("Cannot restore tablets. Feature 'TABLET_AWARE_RESTORE' is not available in cluster");
     }
 

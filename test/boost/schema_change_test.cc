@@ -1041,7 +1041,7 @@ SEASTAR_TEST_CASE(test_save_system_schema_skips_topology_config_tables) {
 SEASTAR_TEST_CASE(test_drop_keyspace_does_not_mutate_config_tables) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
         auto keyspace = e.db().local().find_keyspace("ks").metadata();
-        auto features = e.db().local().features().cluster_schema_features();
+        auto features = db::schema_tables::cluster_schema_features(e.db().local().features());
         auto mutations = db::schema_tables::make_drop_keyspace_mutations(
             features, keyspace, api::new_timestamp());
 

@@ -72,6 +72,7 @@
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
+#include "sstables/features.hh"
 
 using namespace seastar;
 using namespace sstables;
@@ -3625,7 +3626,7 @@ $ scylla sstable validate /path/to/md-123456-big-Data.db /path/to/md-123457-big-
             return 1;
         }
 
-        gms::feature_service feature_service({get_disabled_features_from_db_config(dbcfg)});
+        gms::feature_service feature_service({get_disabled_features_from_db_config(dbcfg)}, all_cluster_features());
         auto scf = make_sstable_compressor_factory_for_tests_in_thread();
         cache_tracker tracker;
         sstables::directory_semaphore dir_sem(1);
@@ -3660,9 +3661,9 @@ $ scylla sstable validate /path/to/md-123456-big-Data.db /path/to/md-123457-big-
         // it, so resolve it here, while still in a seastar thread.
         const auto local_host_id = resolve_local_host_id(app_config, dbcfg, permit);
 
-        feature_service.ms_sstable.enable();
-        feature_service.mt_sstable.enable();
-        feature_service.mu_sstable.enable();
+        feature_service.enable(sstables::features::ms_sstable);
+        feature_service.enable(sstables::features::mt_sstable);
+        feature_service.enable(sstables::features::mu_sstable);
         sstables::sstables_manager sst_man(
             "scylla_sstable",
             large_data_handler,
