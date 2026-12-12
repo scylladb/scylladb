@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
 
+from test import TOP_SRC_DIR
 from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, reconnect_driver, wait_for_config_map_value_on_hosts
 from test.pylib.rest_client import HTTPError, inject_error_one_shot
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -24,6 +25,8 @@ YAML_TRUE = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": True}
 RACK1 = {"dc": "dc1", "rack": "rack1"}
 THREE_RACKS = [{"dc": "dc1", "rack": f"rack{i}"} for i in (1, 2, 3)]
 FEATURE = "CLUSTER_CONFIG_ENFORCE_RACK_LIST"
+# The initial cluster config that the installed scylla.yaml names.
+SHIPPED_INITIAL_CONFIG = {"initial_cluster_config_file": str(TOP_SRC_DIR / "conf" / "initial-cluster-config.cql")}
 
 
 def create_keyspace(name: str, rf: int) -> str:
@@ -51,6 +54,25 @@ async def finish_upgrade(manager: ScyllaClusterManager, servers):
     for host in hosts:
         await wait_for_feature(FEATURE, cql, host, deadline)
     return cql, hosts
+
+
+async def test_new_cluster_enforces_rack_lists(manager: ScyllaClusterManager) -> None:
+    """A cluster created with the shipped initial cluster config enforces rack lists from the
+    start. CREATE KEYSPACE turns a numeric replication factor into a rack list, so a cluster with
+    one rack allows only replication factor 1, and a keyspace cannot move from vnodes to tablets."""
+    server = await manager.server_add(config=YAML_FALSE | SHIPPED_INITIAL_CONFIG | {"num_tokens": 16}, property_file=RACK1)
+    cql, _ = await manager.get_ready_cql([server])
+
+    await cql.run_async(create_keyspace("ks", 1))
+    assert get_replication(cql, "ks")["dc1"] == ["rack1"]
+    with pytest.raises(ConfigurationException, match=r"Replication factor 2 exceeds the number of racks \(1\) in dc dc1"):
+        await cql.run_async(create_keyspace("ks_rf2", 2))
+
+    await cql.run_async("CREATE KEYSPACE ks_vnodes WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                        " AND tablets = {'enabled': false}")
+    await cql.run_async("CREATE TABLE ks_vnodes.t (pk int PRIMARY KEY)")
+    with pytest.raises(HTTPError, match="Cannot migrate keyspace ks_vnodes to tablets: the enforce_rack_list option is enabled"):
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, "ks_vnodes")
 
 
 async def test_alter_cluster_enforce_rack_list(manager: ScyllaClusterManager) -> None:
