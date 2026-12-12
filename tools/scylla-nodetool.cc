@@ -686,7 +686,9 @@ void cluster_repair_operation(scylla_rest_client& client, const bpo::variables_m
         fmt::print("[{:%F %T},{:03d}] {}\n", localtime(t), ms, msg);
     };
 
-    int exit_code = EXIT_SUCCESS;
+    // Failures are logged to stdout as they happen and listed again on stderr
+    // at the end, so a caller that keeps only stderr sees which tables failed.
+    std::vector<std::string> errors;
     if (!keyspaces.empty()) {
         auto ks_to_cfs = tables.empty() ? get_ks_to_cfs(client) : std::map<sstring, std::vector<sstring>>{};
         for (const auto& keyspace : keyspaces) {
@@ -703,8 +705,8 @@ void cluster_repair_operation(scylla_rest_client& client, const bpo::variables_m
                     const auto status = res.GetObject();
 
                     if (status["state"] == "failed") {
-                        exit_code = EXIT_FAILURE;
                         log("ERROR: Repair with task_id={} failed", task_id);
+                        errors.push_back(fmt::format("Repair with task_id={} keyspace={} table={} failed", task_id, keyspace, table));
                     } else {
                         log("Repair with task_id={} finished", task_id);
                     }
@@ -720,13 +722,16 @@ void cluster_repair_operation(scylla_rest_client& client, const bpo::variables_m
                         continue;
                     }
                     log("ERROR: Repair request for keyspace={} table={} failed with {}", keyspace, table, ex);
-                    exit_code = EXIT_FAILURE;
+                    errors.push_back(fmt::format("Repair request for keyspace={} table={} failed with {}", keyspace, table, ex));
                 }
             }
         }
     }
-    if (exit_code != EXIT_SUCCESS) {
-        throw operation_failed_with_status{exit_code};
+    if (!errors.empty()) {
+        for (const auto& e : errors) {
+            fmt::print(std::cerr, "error: {}\n", e);
+        }
+        throw operation_failed_with_status{EXIT_FAILURE};
     }
 }
 
