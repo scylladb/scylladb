@@ -3588,6 +3588,8 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_on_draining_node) {
 
         abort_source as;
         auto guard = e.get_raft_group0_client().start_operation(as).get();
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        size_t migrations = 0;
         rebalance_tablets_as_in_progress(e, topo.get_shared_load_stats(), [&] (const migration_plan& plan) {
             // Verify no intra-node migrations on the draining host.
             for (auto&& mig : plan.migrations()) {
@@ -3595,9 +3597,11 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_on_draining_node) {
                 if (mig.src->host == host1) {
                     BOOST_REQUIRE_NE(mig.dst->host, host1);
                 }
+                ++migrations;
             }
             return false;
         });
+        BOOST_REQUIRE_GT(migrations, 0);
 
         // Restore consistency between stm and system tables before releasing group0 guard.
         save_tablet_metadata(e.local_db(), stm.get()->tablets(), guard.write_timestamp()).get();
@@ -4377,6 +4381,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_skiplist) {
         BOOST_REQUIRE_EQUAL(load.get_avg_tablet_count(host3), 0);
     }
 
+    topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
     rebalance_tablets(e, &topo.get_shared_load_stats(), {host3});
 
     {
@@ -4384,6 +4389,15 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_skiplist) {
         load.populate().get();
         BOOST_REQUIRE_EQUAL(load.get_load(host3), 0);
         BOOST_REQUIRE_EQUAL(load.get_avg_tablet_count(host3), 0);
+    }
+
+    // Check that the skiplist is what keeps host3 empty.
+    rebalance_tablets(e, &topo.get_shared_load_stats());
+
+    {
+        load_sketch load(stm.get());
+        load.populate().get();
+        BOOST_REQUIRE_GT(load.get_avg_tablet_count(host3), 0);
     }
   }).get();
 }
@@ -5265,8 +5279,10 @@ SEASTAR_THREAD_TEST_CASE(test_drained_node_is_not_balanced_internally) {
             co_return;
         });
 
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
         migration_plan plan = e.get_tablet_allocator().local().balance_tablets(stm.get(), nullptr, nullptr, topo.get_load_stats()).get();
         BOOST_REQUIRE(plan.has_nodes_to_drain());
+        BOOST_REQUIRE(!plan.migrations().empty());
         for (auto&& mig : plan.migrations()) {
             BOOST_REQUIRE(mig.kind != tablet_transition_kind::intranode_migration);
         }
@@ -5412,6 +5428,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
         for (int i = 0; i < n_hosts; ++i) {
             auto rack = racks[(i + 1) % racks.size()];
             auto h = topo.add_node(node_state::normal, shard_count, rack);
+            hosts.push_back(h);
             if (i) {
                 // Leave the first host empty by making it invisible to allocation algorithm.
                 hosts_by_rack[rack.rack].push_back(h);
@@ -5453,7 +5470,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
 
         check_tablet_invariants(stm.get()->tablets());
 
-        rebalance_tablets(e);
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        rebalance_tablets(e, &topo.get_shared_load_stats());
 
         check_tablet_invariants(stm.get()->tablets());
 
@@ -8410,7 +8428,9 @@ SEASTAR_THREAD_TEST_CASE(test_ensure_node_for_load_sketch) {
         topo.set_node_state(host1, node_state::removing);
 
         auto& talloc = e.get_tablet_allocator().local();
-        talloc.balance_tablets(e.local_token_metadata_ptr(), nullptr, nullptr, topo.get_shared_load_stats().get()).get();
+        topo.get_shared_load_stats().set_default_tablet_sizes(e.local_token_metadata_ptr());
+        auto plan = talloc.balance_tablets(e.local_token_metadata_ptr(), nullptr, nullptr, topo.get_shared_load_stats().get()).get();
+        BOOST_REQUIRE(!plan.migrations().empty());
     }).get();
 }
 
