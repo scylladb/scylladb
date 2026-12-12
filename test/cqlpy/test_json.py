@@ -818,6 +818,23 @@ def test_select_json_short_tuple(cql, table1, scylla_only):
     cql.execute(f"INSERT INTO {table1} JSON '{json.dumps({'p': p2, 'tup': json.loads(j)['tup']})}'")
     assert list(cql.execute(f"SELECT tup FROM {table1} WHERE p = {p2}")) == [(('a', None),)]
 
+# A JSON value for a tuple column may have fewer items than the tuple type,
+# and the missing components are then null - both in INSERT JSON and in
+# fromJson(). This is the same as for a tuple literal: ('hi') is accepted for
+# a tuple<text, int> column. Cassandra rejects such a JSON array ("Tuple is
+# missing items"), but Scylla accepts it deliberately: Scylla allows
+# ALTER TABLE to add components to a tuple column's type (Cassandra doesn't
+# allow changing a column's type at all), and an application that still
+# writes the old, shorter tuple, as a literal or in JSON, should keep
+# working. This is why this test is scylla_only. See SCYLLADB-5260.
+def test_json_tuple_missing_components(cql, table1, scylla_only):
+    p = unique_key_int()
+    cql.execute(f"""INSERT INTO {table1} JSON '{{"p": {p}, "tup": ["hi"]}}'""")
+    assert cql.execute(f'SELECT tup FROM {table1} WHERE p = {p}').one().tup == ('hi', None)
+    p = unique_key_int()
+    cql.execute(f"""INSERT INTO {table1} (p, tup) VALUES ({p}, fromJson('["hi"]'))""")
+    assert cql.execute(f'SELECT tup FROM {table1} WHERE p = {p}').one().tup == ('hi', None)
+
 # Test that the field names of a user-defined type in JSON follow the same
 # case-sensitivity rules as column names: In INSERT JSON and fromJson(), a
 # field name in quotes (e.g., "\"Foo\"") is case-sensitive, and other field

@@ -602,9 +602,17 @@ def testFromJsonFct(cql, test_keyspace):
                 "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
                 0, "[1, \"foobar\", \"6bddc89a-5644-11e4-97fc-56847afe9799\", 1, 2, 3]")
 
-            assert_invalid_throw(cql, table, FunctionFailure,
-                "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
-                0, "[1, \"foobar\"]")
+            # Cassandra rejects a JSON array with fewer items than the tuple,
+            # but Scylla accepts it deliberately, and sets the missing
+            # components to null, as it does for a short tuple literal:
+            # Scylla allows ALTER TABLE to add components to a tuple column's
+            # type (Cassandra doesn't allow changing a column's type at all),
+            # and an application that still writes the old, shorter tuple
+            # should keep working. See SCYLLADB-5260.
+            if not is_scylla(cql):
+                assert_invalid_throw(cql, table, FunctionFailure,
+                    "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
+                    0, "[1, \"foobar\"]")
 
             assert_invalid_throw(cql, table, FunctionFailure,
                 "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
