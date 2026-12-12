@@ -6,7 +6,9 @@ target_sources(vector_search
     dns.cc
     client.cc
     clients.cc
-    truststore.cc)
+    truststore.cc
+    cspann.cc
+    cspann_quantizer.cc)
 target_link_libraries(vector_search
   PUBLIC
     Seastar::seastar

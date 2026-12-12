@@ -1480,7 +1480,9 @@ scylla_core = (['message/messaging_service.cc',
                 'vector_search/dns.cc',
                 'vector_search/client.cc',
                 'vector_search/clients.cc',
-                'vector_search/truststore.cc'
+                'vector_search/truststore.cc',
+                'vector_search/cspann.cc',
+                'vector_search/cspann_quantizer.cc'
                 ] + [Antlr3Grammar('cql3/Cql.g')] \
                   + scylla_raft_core
                )

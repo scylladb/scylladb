@@ -65,6 +65,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/qos/service_level_controller.hh"
+#include "vector_search/cspann.hh"
 
 static logging::logger dlogger("describe");
 
@@ -866,7 +867,8 @@ future<utils::chunked_vector<description>> table(config_snapshot& snapshot, cons
 future<utils::chunked_vector<description>> tables(config_snapshot& snapshot, const data_dictionary::database& db, const lw_shared_ptr<keyspace_metadata>& ks, std::optional<bool> with_internals = std::nullopt, bool config_rows = false) {
     auto& replica_db = db.real_database();
     auto tables = ks->tables() | std::views::filter([&replica_db] (const schema_ptr& s) {
-        return !cdc::is_log_for_some_table(replica_db, s->ks_name(), s->cf_name()) && !service::paxos::paxos_store::try_get_base_table(s->cf_name());
+        return !cdc::is_log_for_some_table(replica_db, s->ks_name(), s->cf_name()) && !service::paxos::paxos_store::try_get_base_table(s->cf_name())
+                && !vector_search::cspann::is_tree_table(*s);
     }) | std::ranges::to<std::vector<schema_ptr>>();
     std::ranges::sort(tables, std::ranges::less(), std::mem_fn(&schema::cf_name));
 
