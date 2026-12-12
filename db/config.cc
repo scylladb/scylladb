@@ -1549,9 +1549,9 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , alternator_force_read_before_write(this, "alternator_force_read_before_write", liveness::LiveUpdate, value_status::Used, false, "Forces Alternator to perform Read Before Write. Used for better DynamoDB compatibility in WCU calculation")
     , ssl_storage_port(this, "ssl_storage_port", value_status::Used, 7001,
         "The SSL port for encrypted communication. Unused unless enabled in encryption_options.")
-    , enable_in_memory_data_store(this, "enable_in_memory_data_store", value_status::Used, false, "Enable in memory mode (system tables are always persisted).")
+    , enable_in_memory_data_store(this, "enable_in_memory_data_store", value_status::Used, false, "Enable in memory mode (system tables and strongly consistent keyspaces are always persisted).")
     , enable_cache(this, "enable_cache", value_status::Used, true, "Enable cache.")
-    , enable_commitlog(this, "enable_commitlog", value_status::Used, true, "Enable commitlog.")
+    , enable_commitlog(this, "enable_commitlog", value_status::Used, true, "Enable commitlog. Strongly consistent keyspaces always use the commitlog.")
     , volatile_system_keyspace_for_testing(this, "volatile_system_keyspace_for_testing", value_status::Used, false, "Don't persist system keyspace - testing only!")
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
     , test_clocks_offset_seconds(this, "test_clocks_offset_seconds", liveness::LiveUpdate, value_status::Used, 0, "Number of seconds to add to this node's clocks - db_clock, gc_clock, and the timestamps generated for writes. For tests only! It lets a test make a TTL expire, or data become expired or collectable, without really waiting for that long. Because it is live-updatable, a test can set it and then reset it back to 0 when it is done. This option only exists in builds which enable error injection (dev, debug, sanitize), not in release builds - so a test which needs it should check whether it exists, and skip itself if it doesn't.")

@@ -1147,7 +1147,7 @@ private:
 
     future<> clear_inactive_reads_for_tablet(database& db, storage_group& sg);
     future<> stop_compaction_groups(storage_group& sg);
-    future<> cleanup_compaction_groups(database& db, db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg);
+    future<> cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg);
 public:
     future<> cleanup_tablet(database&, db::system_keyspace&, locator::tablet_id);
     // For tests only.
@@ -1159,8 +1159,9 @@ public:
     //
     // Meant for truncating a strongly consistent tablet from its Raft state machine,
     // where the position of the truncate in the Raft log decides which writes survive.
-    // Hence no truncation or commitlog cleanup record is written:
-    // the commitlog is filtered by Raft index during replay, not by replay position
+    // Hence no truncation or commitlog cleanup record is written: commitlog replay
+    // applies the group's entries in Raft log order, the truncate among them, so the
+    // truncate drops again what replay applied ahead of it
     future<> truncate_tablet_locally(database& db, locator::tablet_id tid);
     future<const_mutation_partition_ptr> find_partition(schema_ptr, reader_permit permit, const dht::decorated_key& key) const;
     future<const_row_ptr> find_row(schema_ptr, reader_permit permit, const dht::decorated_key& partition_key, clustering_key clustering_key) const;

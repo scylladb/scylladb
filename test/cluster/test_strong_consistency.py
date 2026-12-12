@@ -550,17 +550,12 @@ async def test_sc_multishard_metadata_reads(manager: ScyllaClusterManager):
                 raft_partition_keys.append((shard, row.raft_group_id))
             assert len(raft_partition_keys) == 8, f"Expected 8 tablets, got {len(raft_partition_keys)}"
 
-            # system.raft_groups has a collection column, and a Row holding a list
-            # cannot go in a set, so compare normalized tuples instead.
-            def hashable(row):
-                return tuple(tuple(v) if isinstance(v, list) else v for v in row)
-
             # Collect raft metadata for all tablets using single-shard queries
             raft_data = {}
             for (shard, group_id) in raft_partition_keys:
-                raft_data[(shard, group_id)] = {hashable(r) for r in await cql.run_async(f"SELECT * FROM system.raft_groups WHERE shard = {shard} AND group_id = {group_id}")}
+                raft_data[(shard, group_id)] = set(await cql.run_async(f"SELECT * FROM system.raft_groups WHERE shard = {shard} AND group_id = {group_id}"))
                 # Verify that we can also obtain the same data without knowing the shard using ALLOW FILTERING
-                filtered_data = {hashable(r) for r in await cql.run_async(f"SELECT * FROM system.raft_groups WHERE group_id = {group_id} ALLOW FILTERING")}
+                filtered_data = set(await cql.run_async(f"SELECT * FROM system.raft_groups WHERE group_id = {group_id} ALLOW FILTERING"))
                 assert raft_data[(shard, group_id)] == filtered_data, f"Data mismatch for group {group_id} when read by shard vs ALLOW FILTERING: {raft_data[(shard, group_id)]} vs {filtered_data}"
 
             # Now read raft metadata using multi-shard queries and verify correctness
@@ -573,19 +568,19 @@ async def test_sc_multishard_metadata_reads(manager: ScyllaClusterManager):
                 # Instead, we read using a product of all involved shards and group_ids. This should return the same rows because every group_id
                 # is only assigned to one shard.
                 rows = await cql.run_async(f"SELECT * FROM system.raft_groups WHERE shard IN {shards} AND group_id IN ({group_ids})")
-                read_rows = {hashable(r) for r in rows}
+                read_rows = set(rows)
                 for key in sample_keys:
                     for row_data in raft_data[key]:
                         assert row_data in read_rows, f"Missing data for raft group {key} in multi-shard read: {row_data}"
                 for row in rows:
-                    assert hashable(row) in raft_data[(row.shard, row.group_id)], f"Unexpected data for raft group {(row.shard, row.group_id)} in multi-shard read: {row}"
+                    assert row in raft_data[(row.shard, row.group_id)], f"Unexpected data for raft group {(row.shard, row.group_id)} in multi-shard read: {row}"
 
             # Read ranges of partitions using TOKEN()
             for (boundary_shard, boundary_group_id) in raft_partition_keys:
                 ith_token = await cql.run_async(f"SELECT TOKEN(shard, group_id) as t FROM system.raft_groups WHERE shard = {boundary_shard} AND group_id = {boundary_group_id} LIMIT 1")
                 token_value = ith_token[0].t
-                range_below = {hashable(r) for r in await cql.run_async(f"SELECT * FROM system.raft_groups WHERE TOKEN(shard, group_id) <= {token_value}")}
-                range_above = {hashable(r) for r in await cql.run_async(f"SELECT * FROM system.raft_groups WHERE TOKEN(shard, group_id) > {token_value}")}
+                range_below = set(await cql.run_async(f"SELECT * FROM system.raft_groups WHERE TOKEN(shard, group_id) <= {token_value}"))
+                range_above = set(await cql.run_async(f"SELECT * FROM system.raft_groups WHERE TOKEN(shard, group_id) > {token_value}"))
                 assert range_below & range_above == set(), f"Overlapping data in range reads up to and above token {token_value}"
                 for (shard, group_id) in raft_partition_keys:
                     for row_data in raft_data[(shard, group_id)]:
@@ -730,6 +725,26 @@ async def test_sc_persistence_after_crash(manager: ScyllaClusterManager):
             await assert_no_cross_shard_routing(manager, server)
 
     await manager.server_stop_gracefully(server.server_id)
+
+async def test_sc_keyspace_ignores_enable_commitlog(manager: ScyllaClusterManager):
+    """
+    A strongly consistent keyspace ignores enable_commitlog: false. Its tables use the
+    commitlog, without which the raft groups of their tablets refuse to start.
+    """
+    server = await manager.server_add(config={'enable_commitlog': False}, cmdline=DEFAULT_CMDLINE)
+    (cql, _) = await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2} AND consistency = 'global'") as ks:
+        async with new_test_table(manager, ks, "pk int PRIMARY KEY, c int") as table:
+            for pk in range(20):
+                await cql.run_async(f"INSERT INTO {table} (pk, c) VALUES ({pk}, {pk})")
+
+            await manager.server_restart(server.server_id)
+            (cql, _) = await manager.get_ready_cql([server])
+
+            for pk in range(20):
+                rows = await cql.run_async(f"SELECT c FROM {table} WHERE pk = {pk}")
+                assert [r.c for r in rows] == [pk]
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
@@ -4024,10 +4039,10 @@ async def test_no_raft_replay_into_a_tablet_that_moved_away(manager: ScyllaClust
             skipped = await log.grep(
                 rf"commitlog_replayer - raft batch at .*: group {group_id} is not hosted by this shard",
                 from_mark=mark)
-            # resolve_group() logs the recovered floor for a group it accepts, so its
-            # absence is what says the entries were not replayed.
+            # Replay logs the row of every group it processes a batch of, so the absence
+            # of that line says that no entry of the group was replayed.
             entries_replayed = await log.grep(
-                rf"raft_commitlog_replay - group {group_id}: recovered floor", from_mark=mark)
+                rf"raft_commitlog_replay - group {group_id}: row at", from_mark=mark)
             assert not entries_replayed, \
                 f"Replay processed entries of group {group_id} on a node that left it: {entries_replayed}"
             assert skipped, f"Expected replay to skip the batches of group {group_id}"
@@ -4848,11 +4863,23 @@ async def kill_and_restart(manager: ScyllaClusterManager, servers):
 
 
 @pytest.mark.parametrize("flush_table", [True, False])
-async def test_truncate_record_survives_replay(manager: ScyllaClusterManager, flush_table: bool):
-    """The node is killed while the commitlog still holds the writes the truncate dropped. The
-    record is durable by the time the truncate returns, so the replay drops the entries at or
-    below the recorded truncate index and keeps the writes after it, whether they are still in
-    the commitlog or already in an sstable the replayed truncate would otherwise delete."""
+@pytest.mark.parametrize("record_flushed", [True, False])
+async def test_truncate_survives_replay(manager: ScyllaClusterManager, flush_table: bool, record_flushed: bool):
+    """The node is killed while the commitlog still holds the writes the truncate dropped, the
+    truncate entry and the writes made after it. All of them are applied again in log order:
+    the old writes, then the truncate, which drops them again, then the later writes. The
+    truncate entry is applied again whatever the group's row says about it:
+
+    - record_flushed=False: the truncate record was only in the system.raft_groups memtable and
+      is lost in the kill, so nothing says that the entry was ever applied.
+    - record_flushed=True: the record is in an sstable. It names the request and the index of
+      this very entry, which means "this entry was applied" and not "skip this request": a retry
+      of the request would be at another index. Skipping the entry would leave the old writes,
+      which the replay has just applied again, in the tablet.
+
+    With flush_table the writes made after the truncate are in an sstable, and the truncate
+    applied again deletes it. They are not lost: they follow the truncate in the commitlog and
+    are applied again after it."""
     server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
     (cql, hosts) = await manager.get_ready_cql([server])
 
@@ -4868,6 +4895,10 @@ async def test_truncate_record_survives_replay(manager: ScyllaClusterManager, fl
         table_id = await manager.get_table_id(ks, 'test')
         group_ids = {r.raft_group_id for r in await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")}
         await wait_for_truncate_records(cql, group_ids)
+        if record_flushed:
+            # The entries stay in the commitlog: each group still holds a reference of its own
+            # to the segment, which a flush does not drop.
+            await manager.api.keyspace_flush(server.ip_addr, 'system', 'raft_groups')
         if flush_table:
             await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
 
@@ -4879,9 +4910,11 @@ async def test_truncate_record_survives_replay(manager: ScyllaClusterManager, fl
 
 @pytest.mark.parametrize("flush_table", [True, False])
 async def test_truncate_twice_survives_replay(manager: ScyllaClusterManager, flush_table: bool):
-    """Two truncates with writes between them, then a kill. The replay has to tell the second
-    truncate from a retry of the first and drop the writes between them too, keeping only the
-    writes after the second one, in the commitlog or already flushed."""
+    """Two truncates with writes between them, then a kill. Both truncate entries are applied
+    again, in log order with the writes around them. The second one carries another request id,
+    so it is not a retry of the first and drops the writes between them too. Only the writes
+    after the second one stay. With flush_table they are in an sstable, which the truncates
+    applied again delete, and they are applied again from the commitlog after that."""
     server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
     (cql, hosts) = await manager.get_ready_cql([server])
 
@@ -4911,8 +4944,8 @@ async def test_truncate_twice_survives_replay(manager: ScyllaClusterManager, flu
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_truncate_replays_entry_when_record_not_flushed(manager: ScyllaClusterManager):
     """The node is killed after the tablet was emptied but before the truncate record was
-    written. The entry is still in the commitlog: the replay applies the writes it finds
-    below the entry and then the entry itself, which drops them again."""
+    written. The entry is still in the commitlog. After the restart the writes below the entry
+    are applied again and then the entry itself, which drops them again and writes the record."""
     server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
     (cql, hosts) = await manager.get_ready_cql([server])
     log = await manager.server_open_log(server.server_id)
@@ -4941,9 +4974,16 @@ async def test_truncate_replays_entry_when_record_not_flushed(manager: ScyllaClu
 async def test_truncate_in_one_batch_with_writes_survives_replay(manager: ScyllaClusterManager):
     """The followers are cut off while writes and the truncate are appended on the leader, so
     once reconnected they get all of it in one batch whose header commit_idx is below the
-    writes. Nothing is written after it and every node is killed: the replay floor from the
-    batch headers is below the truncate, and the record alone has to keep the writes from
-    going back to raft and being applied again."""
+    writes. Nothing is written after it, so nothing in the commitlog says that the batch was
+    committed. The truncate record is flushed to an sstable and every node is killed.
+
+    The replay cannot tell that the batch was committed, so the writes and the truncate go
+    back to raft as uncommitted entries. Raft commits and applies them again in log order: the
+    writes, then the truncate. The record in the group's row names the request of the truncate
+    and the index of this very entry. That means the entry itself is being applied again, not
+    a retry of its request, which would be at another index, so it must truncate again. If it
+    were skipped as already applied, the writes applied again before it would be back in the
+    tablet."""
     servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     (cql, hosts) = await manager.get_ready_cql(servers)
     host_ids = {await manager.get_host_id(s.server_id): s for s in servers}
@@ -4988,6 +5028,10 @@ async def test_truncate_in_one_batch_with_writes_survives_replay(manager: Scylla
             return True
         await wait_for(recorded_everywhere, time.time() + 60)
         assert await count_rows_by_key(cql, ks, 'test', keys) == 0
+
+        # The record reaches an sstable. The batch stays in the commitlog: the group still holds
+        # a reference of its own to the segment, which a flush does not drop.
+        await asyncio.gather(*[manager.api.keyspace_flush(s.ip_addr, 'system', 'raft_groups') for s in servers])
 
         (cql, hosts) = await kill_and_restart(manager, servers)
         assert await count_rows_by_key(cql, ks, 'test', keys) == 0
@@ -5039,7 +5083,10 @@ async def test_truncate_coordinator_crash_dedup(manager: ScyllaClusterManager):
         assert [r.c for r in rows] == [9999]
 
         # The same two entries and the write between them are now replayed from the commitlog
-        # on every replica. The second entry must be a no-op there as well.
+        # on every replica. The second entry must be a no-op there as well. A truncate record
+        # that was only in a memtable is lost in the kill, but then the first entry is still in
+        # the commitlog: it is applied again before the second one and records its request and
+        # index again, so the second entry is still seen as the same request at another index.
         (cql, hosts) = await kill_and_restart(manager, servers)
         assert await count_rows_by_key(cql, ks, 'test', keys) == 0
         rows = await select_rows(cql, f"SELECT c FROM {ks}.test WHERE pk = 9999")

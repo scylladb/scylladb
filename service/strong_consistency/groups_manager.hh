@@ -16,7 +16,7 @@
 #include "raft/bounded_clock.hh"
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
-#include "db/commitlog/raft_commitlog_replay_buffer.hh"
+#include "service/strong_consistency/raft_commitlog.hh"
 #include "utils/hash.hh"
 
 #include <seastar/core/lowres_clock.hh>
@@ -32,7 +32,6 @@ class query_processor;
 
 namespace db {
 class system_keyspace;
-class raft_commitlog_replay_buffer;
 }
 
 namespace gms {
@@ -202,8 +201,12 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     db::system_keyspace& _sys_ks;
     gms::feature_service& _features;
     gms::gossiper& _gossiper;
-    db::raft_commitlog_replay_buffer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    // The logs commitlog replay recovered on this shard, by group, during start():
+    // update_raft_group() hands a group its own when it queues the group's start, and
+    // start() releases those of the groups this shard does not host. Empty once start()
+    // is done.
+    recovered_raft_logs _recovered_logs;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -218,12 +221,14 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     tablet_group_leader_cache _leader_cache;
 
     // Keeps the flush handler registered. The handler forwards each round's
-    // position to every group; see raft_commitlog::closed_up_to().
+    // position to every group; see raft_commitlog::mark_segment_closed().
     std::optional<db::commitlog::flush_handler_anchor> _flush_handler;
 
-    // Ask table `id` to flush, in the background. `pos` only decides whether the
-    // table skips the request.
-    void request_flush(db::cf_id_type id, db::replay_position pos);
+    // The log bounds of every group's raft server. A test lowers them with the
+    // sc_raft_max_log_size injection, so that a small commitlog can hold a batch.
+    size_t _raft_max_log_size = raft_max_log_size;
+    size_t _raft_snapshot_trailing_size = raft_snapshot_trailing_size;
+
     // LeaseGuard clock backend, shared by all raft groups on this shard. Reads
     // bounded-uncertainty time from the selected source (kernel NTP state via
     // adjtimex, or the AWS ClockBound daemon), chosen once at construction from
@@ -238,14 +243,17 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // lease_duration() in the .cc.
     std::chrono::milliseconds _lease_duration{};
 
-    // Should be called on the shard that hosts the Raft group
-    future<> start_raft_group(locator::global_tablet_id tablet,
+    // Should be called on the shard that hosts the Raft group. Returns the group's
+    // server and its persistence, which the server owns.
+    future<std::pair<raft::server*, raft_groups_storage*>> start_raft_group(locator::global_tablet_id tablet,
         raft::group_id group_id,
         locator::token_metadata_ptr tm,
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members);
+        std::vector<raft::server_id> priority_members,
+        lw_shared_ptr<replica::table> table,
+        recovered_raft_log recovered);
 
     // Creates them if the table does not have any yet.
     table_metrics& get_table_metrics(const schema& s);
@@ -258,7 +266,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // its raft::server behind the previous control operation, unless the server is started or
     // starting already and not being deleted.
     const raft_group_state& update_raft_group(locator::global_tablet_id tablet, raft::group_id group_id,
-        std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm, const schema& s);
+        std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm,
+        lw_shared_ptr<replica::table> table);
 
     // Waits until a just started server knows a leader, so that it is ready to serve
     // requests once wait_for_groups_to_start() reports it.
@@ -364,8 +373,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 public:
     groups_manager(netw::messaging_service& ms, raft_group_registry& raft_gr,
         cql3::query_processor& qp, replica::database& _db, service::migration_manager& mm, db::system_keyspace& sys_ks,
-        gms::feature_service& features, gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer,
-        sharded<raft_resize_tracker>& resize_tracker);
+        gms::feature_service& features, gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker);
 
     // Called whenever a new token_metadata is published on this shard.
     // Starts raft::server instances for all strongly consistent tablets now
@@ -380,8 +388,9 @@ public:
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
     // Called during node boot. Starts all raft::server instances corresponding
-    // to the latest group0 state in the background.
-    future<> start();
+    // to the latest group0 state in the background. `recovered_logs` is what
+    // commitlog replay recovered on this shard, empty if there was no replay.
+    future<> start(recovered_raft_logs recovered_logs);
 
     // Stops the groups of every shard, from any shard: unregisters the RPC handlers
     // on every shard, waiting for those still running, and then stops every shard.

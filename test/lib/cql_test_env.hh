@@ -36,7 +36,6 @@ class database;
 
 namespace db {
 class batchlog_manager;
-class raft_commitlog_replay_buffer;
 class cluster_config_manager;
 class system_distributed_keyspace;
 }
@@ -273,8 +272,6 @@ public:
     virtual sharded<vector_search::vector_store_client>& vector_store_client() = 0;
 
     virtual sharded<auth::cache>& auth_cache() = 0;
-
-    virtual sharded<db::raft_commitlog_replay_buffer>& raft_replay_buffer() = 0;
 };
 
 future<> do_with_cql_env(std::function<future<>(cql_test_env&)> func, cql_test_config = {}, std::optional<cql_test_init_configurables> = {});

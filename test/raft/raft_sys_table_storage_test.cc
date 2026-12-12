@@ -8,8 +8,7 @@
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-#include <unordered_set>
-#include <ranges>
+#include <deque>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/smp.hh>
 
@@ -21,8 +20,9 @@
 #include "test/lib/log.hh"
 
 #include "service/raft/raft_sys_table_storage.hh"
+#include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
-#include "db/commitlog/raft_commitlog_replay_buffer.hh"
+#include "db/commitlog/commitlog.hh"
 #include "dht/fixed_shard.hh"
 
 #include "test/lib/cql_test_env.hh"
@@ -34,6 +34,7 @@
 #include "gms/inet_address_serializer.hh"
 
 #include "locator/tablets.hh"
+#include "locator/token_metadata.hh"
 #include "mutation/mutation.hh"
 #include "service/migration_manager.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
@@ -189,20 +190,6 @@ static future<> do_with_cql_env_small_segments(std::function<future<>(cql_test_e
     return do_with_cql_env(std::move(func), std::move(db_cfg_ptr));
 }
 
-// Same, with a small disk budget: a few megabytes of held references push the
-// commitlog over its limit, so allocate_segment() runs a flush round of its own.
-static future<> do_with_cql_env_small_commitlog(std::function<future<>(cql_test_env&)> func) {
-    auto db_cfg_ptr = make_shared<db::config>();
-    auto& db_cfg = *db_cfg_ptr;
-    db_cfg.experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
-    db_cfg.commitlog_segment_size_in_mb(1);
-    // The commitlog gives each shard commitlog_total_space_in_mb / this_smp_shard_count()
-    // (max_disk_size). Scale the total so every shard gets 16MB at any shard count;
-    // a 1MB share stalls add_mutation() under a held filler segment.
-    db_cfg.commitlog_total_space_in_mb(16 * seastar::this_smp_shard_count());
-    return do_with_cql_env(std::move(func), std::move(db_cfg_ptr));
-}
-
 // A command entry padded to `payload` bytes, for filling commitlog segments.
 static raft::log_entry_ptr make_command_entry_sized(raft::term_t term, raft::index_t idx, size_t payload) {
     raft::command cmd;
@@ -217,6 +204,30 @@ static raft::log_entry_ptr make_command_entry(raft::term_t term, raft::index_t i
     ser::serialize(cmd, int32_t(idx.value()));
     return make_lw_shared<raft::log_entry>(
             raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
+}
+
+static raft::log_entry_ptr make_config_entry(raft::term_t term, raft::index_t idx, raft::configuration config) {
+    return make_lw_shared<raft::log_entry>(
+            raft::log_entry{.term = term, .idx = idx, .data = std::move(config)});
+}
+
+static raft::log_entry_ptr make_dummy_entry(raft::term_t term, raft::index_t idx) {
+    return make_lw_shared<raft::log_entry>(
+            raft::log_entry{.term = term, .idx = idx, .data = raft::log_entry::dummy{}});
+}
+
+// A configuration of one voter with a random id, so that two of them never compare equal.
+static raft::configuration make_single_voter_config() {
+    raft::config_member srv{raft::server_address{
+            raft::server_id::create_random_id(), {}
+        }, raft::is_voter::yes};
+    return raft::configuration({std::move(srv)});
+}
+
+// A flush-round position naming every segment, for tests where the round is not the subject.
+static db::replay_position round_past_every_segment() {
+    return db::replay_position(
+            std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max());
 }
 
 // The vote and the bootstrap row reach disk through CQL, and raft acts on a vote
@@ -258,6 +269,29 @@ static future<> release_everything(raft_groups_storage& storage,
     co_await storage.store_commit_idx(entries.back()->idx);
     storage.mark_segment_closed(db::replay_position(
             std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
+}
+
+// Store command batches from index 1 on, committing and applying nothing, until two
+// more segments are dirty than before the call, and return the entries. Only a closed
+// segment is counted dirty, and the count covers every table of the shard, which is
+// why the bound is relative. Needs the 1MB segments of do_with_cql_env_small_segments().
+static future<std::vector<raft::log_entry_ptr>> store_until_two_more_dirty_segments(
+        db::commitlog& cl, raft_groups_storage& storage) {
+    const auto dirty_before = cl.get_num_dirty_segments();
+    std::vector<raft::log_entry_ptr> entries;
+    raft::index_t next_idx{1};
+    do {
+        std::vector<raft::log_entry_ptr> batch;
+        for (int i = 0; i < 4; ++i) {
+            batch.push_back(make_command_entry_sized(raft::term_t(1), next_idx, 64 * 1024));
+            next_idx = next_idx + raft::index_t{1};
+        }
+        co_await storage.store_log_entries(batch);
+        entries.insert(entries.end(), batch.begin(), batch.end());
+        // A 1MB segment holds far fewer than this many 64KB entries.
+        BOOST_REQUIRE_LT(next_idx.value(), 4096u);
+    } while (cl.get_num_dirty_segments() < dirty_before + 2);
+    co_return entries;
 }
 
 //
@@ -487,13 +521,15 @@ SEASTAR_TEST_CASE(test_groups_load_log_from_replayed_data) {
         auto& cl = *env.local_db().commitlog();
         auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
 
-        std::vector<raft::log_entry_ptr> entries = create_test_log();
+        std::vector<raft::log_entry_ptr> entries = create_test_log(1, 20);
 
-        // Simulate a commitlog replay by populating replayed_data_per_group
-        replayed_data_per_group replayed_data;
-        for (auto& e : entries) {
-            replayed_data.entries.push_back(e);
-        }
+        // What a commitlog replay hands over: the entries, and the reference of the
+        // batch it rewrote them as.
+        recovered_raft_log replayed_data{
+            .ref = rp_holder(
+                    co_await write_raft_batch(cl, db::system_keyspace::raft_groups()->id(), gid, raft::index_t(0), entries)),
+            .entries = entries,
+        };
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
                 cl, dummy_table, std::move(replayed_data));
@@ -507,9 +543,11 @@ SEASTAR_TEST_CASE(test_groups_load_log_from_replayed_data) {
     });
 }
 
-// truncate_log() drops the indexes at or above the cut: the survivors still have
-// a record holding them, the truncated indexes do not.
-SEASTAR_TEST_CASE(test_groups_truncate_log) {
+// truncate_log() leaves the log alone. Raft calls it only right before it stores the
+// entries that take the place of the truncated ones, and until those are on disk the
+// truncated entries are the only copy of that part of the log. So every index is still
+// held by its record afterwards.
+SEASTAR_TEST_CASE(test_groups_truncate_log_is_a_noop) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
@@ -521,22 +559,11 @@ SEASTAR_TEST_CASE(test_groups_truncate_log) {
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
 
-        co_await storage.truncate_log(entries.back()->idx);
+        co_await storage.truncate_log(entries[1]->idx);
 
-        for (size_t i = 0; i + 1 < entries.size(); ++i) {
-            auto pin = storage.pin_target_table_for_apply(entries[i]->idx);
+        for (const auto& entry : entries) {
+            auto pin = storage.pin_target_table_for_apply(entry->idx);
             BOOST_CHECK(bool(pin));
-        }
-
-        // The truncated index is not held by any record.
-        {
-            seastar::testing::scoped_no_abort_on_internal_error no_abort;
-            try {
-                storage.pin_target_table_for_apply(entries.back()->idx);
-                BOOST_FAIL("Expected on_internal_error for a truncated index");
-            } catch (...) {
-                // Expected.
-            }
         }
     });
 }
@@ -563,7 +590,7 @@ SEASTAR_TEST_CASE(test_groups_descriptor_unmoved_by_log_writes) {
         // Nothing released yet, so the persisted index is still bootstrap's.
         const auto loaded = co_await storage.load_snapshot_descriptor();
         BOOST_CHECK_EQUAL(loaded.idx, raft::index_t(0));
-        BOOST_CHECK_EQUAL(co_await raft_groups_storage::load_commit_idx(qp, gid, test_shard), raft::index_t(0));
+        BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), raft::index_t(0));
     });
 }
 
@@ -601,10 +628,11 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
         // Simulate replayed entries for shard 0 only. At least one entry, since
         // the release below needs an index to commit to.
         std::vector<raft::log_entry_ptr> entries = create_test_log(1, 20);
-        replayed_data_per_group replayed_data0;
-        for (auto& e : entries) {
-            replayed_data0.entries.push_back(e);
-        }
+        recovered_raft_log replayed_data0{
+            .ref = rp_holder(
+                    co_await write_raft_batch(cl, db::system_keyspace::raft_groups()->id(), iso_gid, raft::index_t(0), entries)),
+            .entries = entries,
+        };
 
         raft_groups_storage storage0(qp, env.local_db(), iso_gid, raft::server_id::create_random_id(), 0, cl, dummy_table, std::move(replayed_data0));
         raft_groups_storage storage1(qp, env.local_db(), iso_gid, raft::server_id::create_random_id(), 1, cl, dummy_table, {});
@@ -631,9 +659,8 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
         BOOST_CHECK_EQUAL(raft::index_t(0), co_await storage1.load_commit_idx());
 
         // The two shards are separate partitions of system.raft_groups, so
-        // releasing shard 0's record must leave shard 1's row alone. Replayed
-        // entries are not a record, so store them to get one.
-        co_await storage0.store_log_entries(entries);
+        // releasing shard 0's record, the one of the replayed entries, must leave
+        // shard 1's row alone.
         for (const auto& entry : entries) {
             if (std::holds_alternative<raft::command>(entry->data)) {
                 storage0.note_applied(entry->idx);
@@ -647,8 +674,9 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
     });
 }
 
-// Test store_descriptor: advances the persisted descriptor,
-// and refuses to go backwards (guard against repeated replays).
+// Test store_descriptor: writes the descriptor it is given, and load_descriptor reads
+// it back whole. Commitlog replay calls store_descriptor at its end, and only for an
+// index above the row's: the function itself does not compare with the row.
 SEASTAR_TEST_CASE(test_groups_store_descriptor) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
@@ -659,79 +687,41 @@ SEASTAR_TEST_CASE(test_groups_store_descriptor) {
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
                 cl, dummy_table, {});
 
-        // Initially no snapshot
+        // Initially no snapshot, and no row at all.
         auto snp0 = co_await storage.load_snapshot_descriptor();
         BOOST_CHECK(!snp0.id);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
 
-        // Advance snapshot index to 10
+        const auto cfg = make_single_voter_config();
         co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(10), raft::term_t(3), raft::configuration{}, {});
+                raft::index_t(10), raft::term_t(3), cfg);
 
         auto snp1 = co_await storage.load_snapshot_descriptor();
         BOOST_CHECK_EQUAL(snp1.idx, raft::index_t(10));
         BOOST_CHECK_EQUAL(snp1.term, raft::term_t(3));
+        BOOST_CHECK(snp1.config == cfg);
+        const auto row1 = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK(row1.has_value());
+        BOOST_CHECK_EQUAL(row1->idx, raft::index_t(10));
+        BOOST_CHECK_EQUAL(row1->term, raft::term_t(3));
+        BOOST_CHECK(row1->config == cfg);
 
         // Advance further to 20
         co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(20), raft::term_t(4), raft::configuration{}, {});
+                raft::index_t(20), raft::term_t(4), raft::configuration{});
 
         auto snp2 = co_await storage.load_snapshot_descriptor();
         BOOST_CHECK_EQUAL(snp2.idx, raft::index_t(20));
         BOOST_CHECK_EQUAL(snp2.term, raft::term_t(4));
+        BOOST_CHECK(snp2.config.current.empty());
 
-        // Attempt to go backwards to 15 — should be a no-op
+        // A lower index is written like any other: skipping it is the caller's decision.
         co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(15), raft::term_t(3), raft::configuration{}, {});
+                raft::index_t(15), raft::term_t(3), raft::configuration{});
 
         auto snp3 = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(snp3.idx, raft::index_t(20));
-        BOOST_CHECK_EQUAL(snp3.term, raft::term_t(4));
-
-        // Same index — should also be a no-op
-        co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
-                raft::index_t(20), raft::term_t(5), raft::configuration{}, {});
-
-        auto snp4 = co_await storage.load_snapshot_descriptor();
-        BOOST_CHECK_EQUAL(snp4.idx, raft::index_t(20));
-        BOOST_CHECK_EQUAL(snp4.term, raft::term_t(4));
-    });
-}
-
-// Test load_commit_idx_if_persisted: separates "this shard persists nothing about the
-// group" from "persisted, but nothing committed yet". Both read as commit index 0
-// through load_commit_idx(), and replay has to tell them apart.
-SEASTAR_TEST_CASE(test_groups_load_commit_idx_if_persisted) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        // Nothing was ever written for this group.
-        BOOST_CHECK(!(co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid, test_shard)));
-        BOOST_CHECK_EQUAL(co_await raft_groups_storage::load_commit_idx(qp, gid, test_shard), raft::index_t(0));
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard, cl, dummy_table, {});
-
-        // Bootstrapped, nothing committed yet: state exists, commit index is still 0.
-        co_await storage.bootstrap(raft::configuration{}, false);
-        auto persisted = co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid, test_shard);
-        BOOST_REQUIRE(persisted.has_value());
-        BOOST_CHECK_EQUAL(*persisted, raft::index_t(0));
-
-        // store_commit_idx() is in-memory, so the row moves only when a record is
-        // released. Release one, and the persisted index is that record's last.
-        std::vector<raft::log_entry_ptr> entries = create_test_command_log(3);
-        co_await storage.store_log_entries(entries);
-        for (const auto& entry : entries) {
-            storage.note_applied(entry->idx);
-        }
-        co_await storage.store_commit_idx(entries.back()->idx);
-        storage.mark_segment_closed(db::replay_position(
-                std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
-        persisted = co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid, test_shard);
-        BOOST_REQUIRE(persisted.has_value());
-        BOOST_CHECK_EQUAL(*persisted, entries.back()->idx);
+        BOOST_CHECK_EQUAL(snp3.idx, raft::index_t(15));
+        BOOST_CHECK_EQUAL(snp3.term, raft::term_t(3));
     });
 }
 
@@ -773,7 +763,7 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state) {
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
 
-        BOOST_CHECK(!(co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid, test_shard)));
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
         BOOST_CHECK_EQUAL((co_await storage.load_term_and_vote()).first, raft::term_t{});
         BOOST_CHECK_EQUAL(co_await storage.load_commit_idx(), raft::index_t(0));
         // No snapshot id is what start_raft_group() reads as "never bootstrapped".
@@ -817,68 +807,240 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state_isolation) {
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid0, 0);
 
-        BOOST_CHECK(!(co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid0, 0)));
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid0, 0)).has_value());
         BOOST_CHECK(!(co_await storage_g0_s0.load_snapshot_descriptor()).id);
 
-        BOOST_CHECK(co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid0, 1));
+        BOOST_CHECK((co_await raft_groups_storage::load_descriptor(qp, gid0, 1)).has_value());
         BOOST_CHECK((co_await storage_g0_s1.load_snapshot_descriptor()).id);
 
-        BOOST_CHECK(co_await raft_groups_storage::load_commit_idx_if_persisted(qp, gid1, 0));
+        BOOST_CHECK((co_await raft_groups_storage::load_descriptor(qp, gid1, 0)).has_value());
         BOOST_CHECK((co_await storage_g1_s0.load_snapshot_descriptor()).id);
     });
 }
 
-// Test that erase_persisted_state() deletes a resize marker stamped by a clock ahead of this
-// node's once it is given the marker's timestamp, and only then.
-SEASTAR_TEST_CASE(test_groups_erase_persisted_state_above_markers) {
+// A resize marker and a truncate record carry a timestamp of the group's leader, whose
+// clock can be ahead of this node's by any amount. The row keeps that timestamp as a
+// value and writes the cells at this shard's own timestamp, like every other cell of
+// the row. So the erase removes them with the rest of the row, and the same entries
+// applied after the erase write them again.
+SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto& raft_groups_table = env.local_db().find_column_family(db::system_keyspace::raft_groups()->id());
         const auto ahead = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
 
-        co_await qp.execute_internal(
-                "INSERT INTO system.raft_groups (shard, group_id, end_resize) VALUES (?, ?, true) USING TIMESTAMP ?",
-                {int16_t(test_shard), gid.id, ahead}, cql3::query_processor::cache_internal::no);
-        const auto marker_present = [&] () -> future<bool> {
+        const resize_marker end_marker{.kind = resize_marker_kind::end_resize, .timestamp = ahead};
+        const truncate_record record{.truncated_at = ahead, .last_truncate_request_id = utils::make_random_uuid(),
+                .truncate_index = raft::index_t(3)};
+        // What bootstrap() writes. Only a bootstrapped group applies entries, and a row
+        // without a descriptor reads as no row at all.
+        const auto bootstrap_row = [&] {
+            return raft_groups_storage::store_descriptor(qp, gid, test_shard, raft::index_t(0), raft::term_t(0),
+                    raft::configuration{});
+        };
+        // What applying a marker entry and a truncate entry writes to the row. The
+        // segment reference they carry in a running group plays no part here.
+        const auto apply_both = [&] {
+            raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard, end_marker));
+            raft_groups_table.apply(raft_groups_storage::make_truncate_record_mutation(gid, test_shard, record));
+        };
+        const auto load_end_resize = [&] () -> future<std::optional<api::timestamp_type>> {
             auto rs = co_await qp.execute_internal(
                     "SELECT end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
                     {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
-            co_return !rs->empty() && rs->one().has("end_resize");
+            if (rs->empty()) {
+                co_return std::nullopt;
+            }
+            co_return rs->one().get_opt<api::timestamp_type>("end_resize");
         };
 
-        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK(co_await marker_present());
+        co_await bootstrap_row();
+        apply_both();
+        BOOST_CHECK(co_await load_end_resize() == ahead);
+        const auto loaded = co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(loaded.truncated_at, ahead);
+        BOOST_CHECK(loaded.last_truncate_request_id == record.last_truncate_request_id);
+        BOOST_CHECK_EQUAL(loaded.truncate_index, record.truncate_index);
 
-        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard, ahead);
-        BOOST_CHECK(!co_await marker_present());
+        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+        BOOST_CHECK(!(co_await load_end_resize()).has_value());
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncated_at,
+                api::min_timestamp);
+
+        // The tombstone is at the local time of the erase, below any later write, so
+        // a new bootstrap and cells holding the same values as before are live again.
+        co_await bootstrap_row();
+        apply_both();
+        BOOST_CHECK(co_await load_end_resize() == ahead);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncate_index,
+                record.truncate_index);
     });
 }
 
-// The truncate record is stamped by this node's clock, not by the leader's truncated_at, so a
-// plain erase takes it with the row, and a record written after another is stamped above it.
-SEASTAR_TEST_CASE(test_groups_erase_persisted_state_takes_truncate_record) {
+// The row as a restart finds it after the node's clock was set back: its cells were
+// written at timestamps above the clock. seed_raft_groups_row_timestamp() runs at
+// startup so that the writes of the new run are above them.
+SEASTAR_TEST_CASE(test_groups_row_writes_follow_cells_written_under_a_clock_ahead) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto schema = db::system_keyspace::raft_groups();
+        auto& raft_groups_table = env.local_db().find_column_family(schema->id());
         const auto ahead = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
-        truncate_record record{.truncated_at = ahead, .last_truncate_request_id = utils::make_random_uuid(),
-                .truncate_index = raft::index_t(3)};
-        co_await raft_groups_storage::store_truncate_record(env.local_db(), gid, test_shard, record);
-        const auto loaded = co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(loaded.truncated_at, ahead);
-        BOOST_CHECK_EQUAL(loaded.written_at, record.written_at);
-        BOOST_CHECK_LT(loaded.written_at, ahead);
 
-        truncate_record next{.truncated_at = ahead + 1, .last_truncate_request_id = utils::make_random_uuid(),
-                .truncate_index = raft::index_t(5), .written_at = loaded.written_at};
-        co_await raft_groups_storage::store_truncate_record(env.local_db(), gid, test_shard, next);
-        BOOST_CHECK_GT(next.written_at, loaded.written_at);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncate_index, raft::index_t(5));
+        mutation m(schema, partition_key::from_exploded(*schema,
+                {short_type->decompose(int16_t(test_shard)), timeuuid_type->decompose(gid.id)}));
+        m.set_clustered_cell(clustering_key::make_empty(), "snapshot_idx", data_value(int64_t(5)), ahead);
+        raft_groups_table.apply(m);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).value().idx, raft::index_t(5));
+
+        seed_raft_groups_row_timestamp(env.local_db());
+        BOOST_CHECK_GT(next_raft_groups_row_timestamp(), ahead);
+
+        co_await raft_groups_storage::store_descriptor(qp, gid, test_shard, raft::index_t(7), raft::term_t(1),
+                raft::configuration{});
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).value().idx, raft::index_t(7));
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncated_at, api::min_timestamp);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+    });
+}
+
+// The markers of a resize as the row holds them: start_resize is a flag, and end_resize
+// is the timestamp its marker entry carried, a number every replica has to read back
+// unchanged whatever its own clock says. groups_manager::start() reads the same two
+// cells, with load_group_boot_states(), when a replica restarts in the middle of a
+// resize.
+SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto& raft_groups_table = env.local_db().find_column_family(db::system_keyspace::raft_groups()->id());
+        // An hour ahead of this node's clock, so that no write time of a cell equals it.
+        const auto leader_timestamp = api::new_timestamp()
+                + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
+
+        const auto load_markers = [&] () -> future<::shared_ptr<cql3::untyped_result_set>> {
+            co_return co_await qp.execute_internal(
+                    "SELECT start_resize, end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
+                    {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
+        };
+
+        raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard,
+                resize_marker{.kind = resize_marker_kind::start_resize, .timestamp = leader_timestamp - 1}));
+        {
+            const auto rs = co_await load_markers();
+            BOOST_REQUIRE(!rs->empty());
+            BOOST_CHECK(rs->one().get_as<bool>("start_resize"));
+            BOOST_CHECK(!rs->one().has("end_resize"));
+        }
+
+        raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard,
+                resize_marker{.kind = resize_marker_kind::end_resize, .timestamp = leader_timestamp}));
+        {
+            const auto rs = co_await load_markers();
+            BOOST_REQUIRE(!rs->empty());
+            BOOST_CHECK(rs->one().get_as<bool>("start_resize"));
+            BOOST_CHECK_EQUAL(rs->one().get_as<api::timestamp_type>("end_resize"), leader_timestamp);
+        }
+
+        // Reads end_resize as a timestamp: a mismatch with the type the cell is written
+        // with fails here.
+        const auto states = co_await raft_groups_storage::load_group_boot_states(qp, test_shard);
+        const auto it = std::ranges::find(states, gid, &raft_groups_storage::group_boot_state::group_id);
+        BOOST_REQUIRE(it != states.end());
+        BOOST_CHECK(it->start_resize);
+        BOOST_CHECK(it->end_resize_timestamp == leader_timestamp);
+    });
+}
+
+// Every write to a group's row takes its timestamp from one counter of the hosting
+// shard, so the writes take effect in the order they were made, whether they go
+// through CQL (bootstrap, the descriptor written at the end of commitlog replay, the
+// erase) or straight into the memtable (a release). An older descriptor that won would
+// point the log's start below segments that are already deleted, and a tombstone that
+// won over a later write would swallow the group's next bootstrap.
+SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        {
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, dummy_table, {});
+            const auto cfg = make_single_voter_config();
+            co_await storage.bootstrap(cfg, false);
+
+            // Two records, each in a segment of its own, released one right after the
+            // other.
+            std::vector<raft::log_entry_ptr> entries;
+            for (int i = 1; i <= 3; ++i) {
+                entries.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
+            }
+            co_await storage.store_log_entries(entries);
+            co_await cl.force_new_active_segment();
+            std::vector<raft::log_entry_ptr> second;
+            for (int i = 4; i <= 6; ++i) {
+                second.push_back(make_command_entry(raft::term_t(2), raft::index_t(i)));
+            }
+            co_await storage.store_log_entries(second);
+            entries.insert(entries.end(), second.begin(), second.end());
+            co_await release_everything(storage, entries);
+
+            auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            BOOST_CHECK_EQUAL(row->idx, raft::index_t(6));
+            BOOST_CHECK_EQUAL(row->term, raft::term_t(2));
+            // Neither record carried a configuration, so both wrote bootstrap's again.
+            BOOST_CHECK(row->config == cfg);
+
+            // A descriptor written by CQL after the releases, then a release after it.
+            co_await raft_groups_storage::store_descriptor(qp, gid, test_shard,
+                    raft::index_t(10), raft::term_t(3), cfg);
+            row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            BOOST_CHECK_EQUAL(row->idx, raft::index_t(10));
+            BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
+
+            std::vector<raft::log_entry_ptr> third = {
+                make_command_entry(raft::term_t(4), raft::index_t(11)),
+                make_command_entry(raft::term_t(4), raft::index_t(12)),
+            };
+            co_await storage.store_log_entries(third);
+            co_await release_everything(storage, third);
+            row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            BOOST_CHECK_EQUAL(row->idx, raft::index_t(12));
+            BOOST_CHECK_EQUAL(row->term, raft::term_t(4));
+        }
+
+        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+
+        // The tablet returns to this shard: the group is bootstrapped, votes and
+        // releases again, and none of it is hidden by the tombstone.
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        const auto cfg = make_single_voter_config();
+        co_await storage.bootstrap(cfg, false);
+        auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_REQUIRE(row.has_value());
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(0));
+        BOOST_CHECK(row->config == cfg);
+
+        co_await storage.store_term_and_vote(raft::term_t(5), raft::server_id::create_random_id());
+        BOOST_CHECK_EQUAL((co_await storage.load_term_and_vote()).first, raft::term_t(5));
+
+        std::vector<raft::log_entry_ptr> entries = create_test_command_log(2);
+        co_await storage.store_log_entries(entries);
+        co_await release_everything(storage, entries);
+        row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(row->idx, entries.back()->idx);
+        BOOST_CHECK_EQUAL(row->term, entries.back()->term);
+        BOOST_CHECK(row->config == cfg);
     });
 }
 
@@ -974,9 +1136,11 @@ SEASTAR_TEST_CASE(test_groups_acquire_handles_skips_non_command_entries) {
     });
 }
 
-// Test truncate_log at an index inside the record's range: the record is clamped,
-// so the indexes below the cut are still held and the indexes at or above it are not.
-SEASTAR_TEST_CASE(test_groups_truncate_log_then_get_handles_for_remaining) {
+// The entries stored after a truncation replace everything from their first index on.
+// Here they land inside the only record: it is cut down to the indexes below the
+// replacement and then extended over it, so the indexes above the replacement's last
+// are held by no record.
+SEASTAR_TEST_CASE(test_groups_replacement_batch_truncates_the_log) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
@@ -988,14 +1152,22 @@ SEASTAR_TEST_CASE(test_groups_truncate_log_then_get_handles_for_remaining) {
         std::vector<raft::log_entry_ptr> entries = create_test_log(3, 20);
         co_await storage.store_log_entries(entries);
 
-        co_await storage.truncate_log(entries[1]->idx);
+        // A new leader overwrites the log from the second entry on with one entry of its own.
+        const auto cut = entries[1]->idx;
+        co_await storage.truncate_log(cut);
+        std::vector<raft::log_entry_ptr> replacement = {
+            make_command_entry(entries.back()->term + raft::term_t(1), cut),
+        };
+        co_await storage.store_log_entries(replacement);
 
-        auto pin = storage.pin_target_table_for_apply(entries[0]->idx);
-        BOOST_CHECK(bool(pin));
+        {
+            auto pin = storage.pin_target_table_for_apply(entries[0]->idx);
+            BOOST_CHECK(bool(pin));
+        }
 
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
-            for (size_t i = 1; i < entries.size(); ++i) {
+            for (size_t i = 2; i < entries.size(); ++i) {
                 try {
                     storage.pin_target_table_for_apply(entries[i]->idx);
                     BOOST_FAIL("Expected on_internal_error for a truncated index");
@@ -1004,6 +1176,160 @@ SEASTAR_TEST_CASE(test_groups_truncate_log_then_get_handles_for_remaining) {
                 }
             }
         }
+
+        // What is left of the log ends with the replacement: releasing it persists the
+        // replacement's index and term.
+        std::vector<raft::log_entry_ptr> remaining = {entries[0], replacement[0]};
+        co_await release_everything(storage, remaining);
+        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(persisted->idx, cut);
+        BOOST_CHECK_EQUAL(persisted->term, replacement[0]->term);
+    });
+}
+
+// A truncation takes effect when the replacement batch is stored, not when raft
+// announces it. Until then the record holding the old end of the log keeps its range,
+// which is above the commit index, so no release can take it and drop its reference.
+// A crash before the replacement is on disk then still finds the old end of the log.
+SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
+
+        // 1..8 in term 1, of which 1..6 are committed and applied.
+        std::vector<raft::log_entry_ptr> old_leader;
+        for (int i = 1; i <= 8; ++i) {
+            old_leader.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
+        }
+        co_await storage.store_log_entries(old_leader);
+        for (int i = 1; i <= 6; ++i) {
+            storage.note_applied(raft::index_t(i));
+        }
+        co_await storage.store_commit_idx(raft::index_t(6));
+
+        // A new leader is about to overwrite the log from 7.
+        co_await storage.truncate_log(raft::index_t(7));
+        storage.mark_segment_closed(round_past_every_segment());
+
+        // The record still spans 1..8. Cut down to 1..6 it would have been released
+        // just now: its segment is closed and 1..6 are committed and applied.
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+        {
+            auto pin = storage.pin_target_table_for_apply(raft::index_t(8));
+            BOOST_CHECK(bool(pin));
+        }
+
+        // The replacement goes to a new segment, so it starts a record of its own.
+        co_await cl.force_new_active_segment();
+        std::vector<raft::log_entry_ptr> new_leader;
+        for (int i = 7; i <= 9; ++i) {
+            new_leader.push_back(make_command_entry(raft::term_t(2), raft::index_t(i)));
+        }
+        co_await storage.store_log_entries(new_leader);
+
+        // Now the old record is 1..6, and the next look at the release gate takes it.
+        co_await storage.store_commit_idx(raft::index_t(6));
+        auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(6));
+        BOOST_CHECK_EQUAL(persisted->term, raft::term_t(1));
+
+        // 7..9 are held by the new leader's record, with its term.
+        co_await release_everything(storage, new_leader);
+        persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(9));
+        BOOST_CHECK_EQUAL(persisted->term, raft::term_t(2));
+    });
+}
+
+// account_batch() is where a truncation happens. A batch starting at or below the
+// newest index held replaces everything from its first index on: the records made up
+// only of replaced entries go, with their references, and the record the batch's first
+// index falls inside is cut down, together with the term changes, configurations and
+// non-command indexes it remembered at or above the cut.
+SEASTAR_TEST_CASE(test_account_batch_replaces_the_truncated_records) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        auto& cl = *env.local_db().commitlog();
+        const auto raft_groups_table = db::system_keyspace::raft_groups()->id();
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        std::deque<segment_record> queue;
+        // Each batch goes to a segment of its own, so each starts a record.
+        const auto write_in_new_segment = [&] (std::vector<raft::log_entry_ptr> entries) -> future<> {
+            co_await cl.force_new_active_segment();
+            auto handle = co_await write_raft_batch(cl, raft_groups_table, gid, raft::index_t(0), entries);
+            account_batch(queue, std::move(handle), entries);
+        };
+
+        const auto kept_config = make_single_voter_config();
+        co_await write_in_new_segment({
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_command_entry(raft::term_t(1), raft::index_t(2)),
+            make_config_entry(raft::term_t(1), raft::index_t(3), kept_config),
+            make_command_entry(raft::term_t(1), raft::index_t(4)),
+        });
+        co_await write_in_new_segment({
+            make_command_entry(raft::term_t(1), raft::index_t(5)),
+            make_command_entry(raft::term_t(1), raft::index_t(6)),
+            make_config_entry(raft::term_t(2), raft::index_t(7), make_single_voter_config()),
+            make_dummy_entry(raft::term_t(2), raft::index_t(8)),
+        });
+        co_await write_in_new_segment({
+            make_command_entry(raft::term_t(2), raft::index_t(9)),
+            make_command_entry(raft::term_t(2), raft::index_t(10)),
+        });
+        BOOST_REQUIRE_EQUAL(queue.size(), 3u);
+        BOOST_REQUIRE_EQUAL(queue[1].max_index, raft::index_t(8));
+        BOOST_REQUIRE_EQUAL(queue[1].max_term(), raft::term_t(2));
+        BOOST_REQUIRE(queue[1].last_conf() != nullptr);
+        BOOST_REQUIRE_EQUAL(queue[1].noncmd_indexes.size(), 2u);
+        const auto straddled_segment = queue[1].segment();
+
+        // A leader of term 3 overwrites the log from 7.
+        co_await write_in_new_segment({
+            make_command_entry(raft::term_t(3), raft::index_t(7)),
+            make_command_entry(raft::term_t(3), raft::index_t(8)),
+        });
+        BOOST_REQUIRE_EQUAL(queue.size(), 3u);
+
+        // 1..4 is below the replacement and untouched.
+        BOOST_CHECK_EQUAL(queue[0].first_index, raft::index_t(1));
+        BOOST_CHECK_EQUAL(queue[0].max_index, raft::index_t(4));
+        BOOST_REQUIRE(queue[0].last_conf() != nullptr);
+        BOOST_CHECK(*queue[0].last_conf() == kept_config);
+
+        // 5..8 is cut down to 5..6: it keeps its segment, and forgets the term change
+        // at 7, the configuration at 7 and the two non-commands.
+        BOOST_CHECK(bool(queue[1].ref));
+        BOOST_CHECK_EQUAL(queue[1].segment(), straddled_segment);
+        BOOST_CHECK_EQUAL(queue[1].first_index, raft::index_t(5));
+        BOOST_CHECK_EQUAL(queue[1].max_index, raft::index_t(6));
+        BOOST_CHECK_EQUAL(queue[1].max_term(), raft::term_t(1));
+        BOOST_CHECK(queue[1].last_conf() == nullptr);
+        BOOST_CHECK(queue[1].noncmd_indexes.empty());
+        BOOST_CHECK(queue[1].last_cmd() == raft::index_t(6));
+
+        // 9..10 is gone, and the replacement has a record in a newer segment.
+        BOOST_CHECK_EQUAL(queue[2].first_index, raft::index_t(7));
+        BOOST_CHECK_EQUAL(queue[2].max_index, raft::index_t(8));
+        BOOST_CHECK_EQUAL(queue[2].max_term(), raft::term_t(3));
+        BOOST_CHECK_GT(queue[2].segment(), straddled_segment);
+
+        // A batch starting exactly at a record's first index replaces that record whole.
+        co_await write_in_new_segment({
+            make_command_entry(raft::term_t(4), raft::index_t(5)),
+        });
+        BOOST_REQUIRE_EQUAL(queue.size(), 2u);
+        BOOST_CHECK_EQUAL(queue[0].max_index, raft::index_t(4));
+        BOOST_CHECK_EQUAL(queue[1].first_index, raft::index_t(5));
+        BOOST_CHECK_EQUAL(queue[1].max_index, raft::index_t(5));
+        BOOST_CHECK_EQUAL(queue[1].max_term(), raft::term_t(4));
+        BOOST_CHECK_GT(queue[1].segment(), straddled_segment);
     });
 }
 
@@ -1045,12 +1371,12 @@ SEASTAR_TEST_CASE(test_groups_release_waits_for_the_commit_index) {
             BOOST_CHECK(bool(pin));
         }
         const auto held = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(held.idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL(held->idx, raft::index_t(0));
 
         // Committing the rest releases the record.
         co_await storage.store_commit_idx(entries.back()->idx);
         const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(released.idx, entries.back()->idx);
+        BOOST_CHECK_EQUAL(released->idx, entries.back()->idx);
     });
 }
 
@@ -1099,7 +1425,7 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
             }
         }
 
-        const auto persisted = co_await raft_groups_storage::load_commit_idx(qp, gid, test_shard);
+        const auto persisted = co_await storage.load_commit_idx();
         BOOST_CHECK_EQUAL(persisted, entries.back()->idx);
         const auto snap = co_await storage.load_snapshot_descriptor();
         BOOST_CHECK_EQUAL(snap.idx, entries.back()->idx);
@@ -1120,10 +1446,13 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
     });
 }
 
-// truncate_log() clamps the record it lands inside and adds a truncation record,
-// which the next release persists. The commitlog is append-only, so the discarded
-// entries stay on disk and the truncation record is all replay has to spot them.
-SEASTAR_TEST_CASE(test_groups_truncate_persists_the_truncation_record) {
+// What a release writes for a record that does not end with a command. snapshot_idx
+// is the record's last index, not its last command: the entries after the last command
+// are committed too, and raft's log starts right after snapshot_idx. snapshot_term is
+// the term of the entry at that index. snapshot_config is the last configuration the
+// record carried, and a later record carrying none writes the same one again, so the
+// row always holds a whole descriptor.
+SEASTAR_TEST_CASE(test_groups_release_writes_the_records_last_index_term_and_config) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
@@ -1132,222 +1461,55 @@ SEASTAR_TEST_CASE(test_groups_truncate_persists_the_truncation_record) {
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
                 cl, dummy_table, {});
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        co_await storage.bootstrap(make_single_voter_config(), false);
 
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 10; ++i) {
-            entries.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
+        const auto new_config = make_single_voter_config();
+        std::vector<raft::log_entry_ptr> entries = {
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_config_entry(raft::term_t(1), raft::index_t(2), new_config),
+            make_command_entry(raft::term_t(2), raft::index_t(3)),
+            make_dummy_entry(raft::term_t(3), raft::index_t(4)),
+        };
         co_await storage.store_log_entries(entries);
+        co_await storage.store_commit_idx(raft::index_t(4));
+        storage.mark_segment_closed(round_past_every_segment());
 
-        // A new leader overwrites from 6.
-        co_await storage.truncate_log(raft::index_t(6));
+        // Committed and closed, but the last command, at 3, is not applied yet.
+        storage.note_applied(raft::index_t(1));
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
 
-        // 1..5 survive, so the record is still there and still holds them.
-        {
-            auto pin = storage.pin_target_table_for_apply(raft::index_t(5));
-            BOOST_CHECK(bool(pin));
-        }
+        storage.note_applied(raft::index_t(3));
+        auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(4));
+        BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
+        BOOST_CHECK(row->config == new_config);
 
-        // The release writes both the clamped index and the truncation record.
-        std::vector<raft::log_entry_ptr> survivors(entries.begin(), entries.begin() + 5);
-        co_await release_everything(storage, survivors);
-
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK(persisted.exists);
-        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(5));
-        BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 1);
-        BOOST_CHECK_EQUAL(persisted.truncations[0].from, raft::index_t(6));
-        BOOST_CHECK_EQUAL(persisted.truncations[0].to, raft::index_t(10));
-        BOOST_CHECK_GT(persisted.truncations[0].segment, 0u);
-    });
-}
-
-// A truncation reaching back past the newest segment pops those records whole,
-// one truncation record each, and clamps the one it lands inside. All of them
-// reach the row.
-SEASTAR_TEST_CASE(test_groups_truncate_pops_whole_records) {
-    return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        // Fill more than one 1MB segment, so the group ends up with several records.
-        std::vector<raft::log_entry_ptr> all;
-        raft::index_t next{1};
-        for (int batch = 0; batch < 8; ++batch) {
-            std::vector<raft::log_entry_ptr> entries;
-            for (int i = 0; i < 4; ++i) {
-                entries.push_back(make_command_entry_sized(raft::term_t(1), next, 64 * 1024));
-                next = next + raft::index_t{1};
-            }
-            co_await storage.store_log_entries(entries);
-            all.insert(all.end(), entries.begin(), entries.end());
-        }
-
-        // Index 6 is in the second batch, near the start of the log, so several later
-        // records go too.
-        const auto cut = raft::index_t(6);
-        co_await storage.truncate_log(cut);
-
-        // Everything from the cut on is gone from the log...
+        // The record went with the release: nothing holds its indexes any more.
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             try {
-                storage.pin_target_table_for_apply(cut);
-                BOOST_FAIL("Expected no record to hold a truncated index");
+                storage.pin_target_table_for_apply(raft::index_t(3));
+                BOOST_FAIL("Expected the record to have been released");
             } catch (...) {
+                // Expected.
             }
         }
-        // ...and 1..5 are still held.
-        {
-            auto pin = storage.pin_target_table_for_apply(raft::index_t(5));
-            BOOST_CHECK(bool(pin));
-        }
 
-        std::vector<raft::log_entry_ptr> survivors(all.begin(), all.begin() + 5);
-        co_await release_everything(storage, survivors);
-
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(5));
-        // The records tile exactly what was discarded. Their order in the row is
-        // not part of the contract: replay keys a cursor on each record's own
-        // segment.
-        BOOST_REQUIRE_GT(persisted.truncations.size(), 1);
-        auto sorted = persisted.truncations;
-        std::ranges::sort(sorted, {}, &service::strong_consistency::truncation_record::from);
-        BOOST_CHECK_EQUAL(sorted.front().from, cut);
-        BOOST_CHECK_EQUAL(sorted.back().to, all.back()->idx);
-        raft::index_t expected_next = cut;
-        std::unordered_set<db::segment_id_type> segments;
-        for (const auto& truncation : sorted) {
-            BOOST_CHECK_EQUAL(truncation.from, expected_next);
-            BOOST_CHECK_LE(truncation.from, truncation.to);
-            BOOST_CHECK_GT(truncation.segment, 0u);
-            // One record per segment: a segment's live tail is one range.
-            BOOST_CHECK(segments.insert(truncation.segment).second);
-            expected_next = truncation.to + raft::index_t{1};
-        }
-        // Later entries went to later segments, so ranges ascend with segment ids.
-        for (size_t i = 0; i + 1 < sorted.size(); ++i) {
-            BOOST_CHECK_LT(sorted[i].segment, sorted[i + 1].segment);
-        }
-    });
-}
-
-// Truncating everything leaves no record to release, so the truncation records
-// wait in memory for the next release. Losing them lets stale copies replay.
-SEASTAR_TEST_CASE(test_groups_truncations_survive_until_the_next_release) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        std::vector<raft::log_entry_ptr> first;
-        for (int i = 1; i <= 4; ++i) {
-            first.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(first);
-
-        // Nothing is left to release, so the row is untouched for now.
-        co_await storage.truncate_log(raft::index_t(1));
-        auto after_truncate = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(after_truncate.idx, raft::index_t(0));
-        BOOST_CHECK(after_truncate.truncations.empty());
-
-        std::vector<raft::log_entry_ptr> second;
-        for (int i = 1; i <= 3; ++i) {
-            second.push_back(make_command_entry(raft::term_t(2), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(second);
-        co_await release_everything(storage, second);
-
-        // The release carries the earlier truncation to disk.
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(3));
-        BOOST_CHECK_EQUAL(persisted.term, raft::term_t(2));
-        BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 1);
-        BOOST_CHECK_EQUAL(persisted.truncations[0].from, raft::index_t(1));
-        BOOST_CHECK_EQUAL(persisted.truncations[0].to, raft::index_t(4));
-    });
-}
-
-// A release leaves the truncations cell alone when the history has not moved. A
-// release rewrites the whole list, and the list grows with every leader change.
-// The cell is independent of the other cells, so skipping it keeps the last value.
-SEASTAR_TEST_CASE(test_groups_unchanged_truncations_are_not_rewritten) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, dummy_table, {});
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        // A truncation, then a release that carries it to the row.
-        std::vector<raft::log_entry_ptr> first;
-        for (int i = 1; i <= 4; ++i) {
-            first.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(first);
-        co_await storage.truncate_log(raft::index_t(1));
-
-        std::vector<raft::log_entry_ptr> second;
-        for (int i = 1; i <= 3; ++i) {
-            second.push_back(make_command_entry(raft::term_t(2), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(second);
-        co_await release_everything(storage, second);
-
-        const auto writetime_of_truncations = [&] () -> future<int64_t> {
-            const auto cql = format("SELECT WRITETIME(truncations) AS wt FROM system.{} "
-                    "WHERE shard = ? AND group_id = ?", db::system_keyspace::RAFT_GROUPS);
-            auto rs = co_await qp.execute_internal(cql, {int16_t(test_shard), gid.id},
-                    cql3::query_processor::cache_internal::no);
-            BOOST_REQUIRE(!rs->empty());
-            co_return rs->one().get_as<api::timestamp_type>("wt");
+        std::vector<raft::log_entry_ptr> next = {
+            make_command_entry(raft::term_t(3), raft::index_t(5)),
         };
-
-        const auto after_first = co_await writetime_of_truncations();
-
-        // A second release, with no truncation in between.
-        std::vector<raft::log_entry_ptr> third;
-        for (int i = 4; i <= 6; ++i) {
-            third.push_back(make_command_entry(raft::term_t(2), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(third);
-        co_await release_everything(storage, third);
-
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(6));
-        // The history is still there, read back intact...
-        BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 1);
-        BOOST_CHECK_EQUAL(persisted.truncations[0].from, raft::index_t(1));
-        BOOST_CHECK_EQUAL(persisted.truncations[0].to, raft::index_t(4));
-        // ...but the cell was not written again.
-        BOOST_CHECK_EQUAL(co_await writetime_of_truncations(), after_first);
+        co_await storage.store_log_entries(next);
+        co_await release_everything(storage, next);
+        row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(5));
+        BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
+        BOOST_CHECK(row->config == new_config);
     });
 }
 
 // A group that stops writing releases its last record on the flush-round signal
-// alone; raft_commitlog::closed_up_to() describes that signal. The queue is left
-// at a single record, so the queue.size() > 1 arm cannot release it.
+// alone; see raft_commitlog::mark_segment_closed(). The queue is left at a single
+// record, so no newer record tells that its segment is closed.
 SEASTAR_TEST_CASE(test_groups_quiescent_group_releases_on_flush_round) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
@@ -1372,399 +1534,168 @@ SEASTAR_TEST_CASE(test_groups_quiescent_group_releases_on_flush_round) {
 
         // Nothing has said the segment is closed, and no later record implies it.
         const auto before = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(before.idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL(before->idx, raft::index_t(0));
 
         // What groups_manager's flush handler does on a (raft_groups, pos) round.
         storage.mark_segment_closed(db::replay_position(
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
 
         const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_REQUIRE(persisted.exists);
-        BOOST_CHECK_EQUAL(persisted.idx, entries.back()->idx);
+        BOOST_REQUIRE(persisted.has_value());
+        BOOST_CHECK_EQUAL(persisted->idx, entries.back()->idx);
     });
 }
 
-// Records the flush requests a release makes, in place of groups_manager's.
-struct flush_request_log {
-    std::vector<std::pair<db::cf_id_type, db::replay_position>> requests;
+// The other way a record learns that its segment is closed: a newer record follows it.
+// A later batch landed in a newer segment, and a segment never reopens. Under steady
+// writes this releases every record but the newest, with no flush round involved.
+SEASTAR_TEST_CASE(test_groups_newer_record_closes_the_front_one) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-    service::strong_consistency::flush_request_fn recorder() {
-        return [this](db::cf_id_type id, db::replay_position pos) {
-            requests.emplace_back(id, pos);
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
+
+        std::vector<raft::log_entry_ptr> first;
+        for (int i = 1; i <= 3; ++i) {
+            first.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
+        }
+        co_await storage.store_log_entries(first);
+        for (const auto& entry : first) {
+            storage.note_applied(entry->idx);
+        }
+        co_await storage.store_commit_idx(first.back()->idx);
+
+        // Committed and applied, but nothing says that the segment is closed.
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+
+        co_await cl.force_new_active_segment();
+        std::vector<raft::log_entry_ptr> second = {
+            make_command_entry(raft::term_t(1), raft::index_t(4)),
+            make_command_entry(raft::term_t(1), raft::index_t(5)),
         };
-    }
-
-    bool asked_for(db::cf_id_type id, db::replay_position pos) const {
-        return std::ranges::find(requests, std::pair(id, pos)) != requests.end();
-    }
-};
-
-// Giving up a group's segments asks the tablet table to flush what apply() left
-// in them. release_all() is the teardown path, a tablet migrating away or its
-// table dropped, and it writes no descriptor, so the records' raft_groups
-// references just go. The per-command references apply() put in the tablet
-// table's memtable belong to the memtable, and a segment's flush round happens
-// once, so once the round is past nothing else asks for them.
-SEASTAR_TEST_CASE(test_groups_giving_up_the_segments_asks_the_table_to_flush) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        flush_request_log flushes;
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 4; ++i) {
-            entries.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(entries);
-        const auto segment = storage.pin_target_table_for_apply(entries.back()->idx).rp().id;
-
-        // Applied 2 of 4: the gate still waits for the last command, but two
-        // per-command references are already in the tablet table's memtable.
-        storage.note_applied(raft::index_t(2));
-        co_await storage.store_commit_idx(entries.back()->idx);
-        storage.mark_segment_closed(db::replay_position(
-                std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
-        BOOST_REQUIRE_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).idx,
-                raft::index_t(0));
-        BOOST_REQUIRE(flushes.requests.empty());
-
-        storage.release_all();
-
-        // Only the tablet table: no descriptor was written, so raft_groups holds nothing.
-        const auto expected = db::replay_position(segment + 1, 0);
-        BOOST_CHECK(flushes.asked_for(target_table, expected));
-        BOOST_CHECK(!flushes.asked_for(db::system_keyspace::raft_groups()->id(), expected));
-        BOOST_CHECK_EQUAL(flushes.requests.size(), 1u);
-    });
-}
-
-// Test: giving up segments whose flush round is still ahead asks for nothing.
-// The flush round names the tablet table by itself, so asking as well is pure cost.
-SEASTAR_TEST_CASE(test_groups_giving_up_before_the_round_asks_for_nothing) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        flush_request_log flushes;
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 4; ++i) {
-            entries.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(entries);
-        storage.note_applied(raft::index_t(2));
-
-        // Deliberately no mark_segment_closed(), and the commitlog's own flush
-        // position is still below this segment, so the round is ahead.
-        storage.release_all();
-
-        BOOST_CHECK(flushes.requests.empty());
-    });
-}
-
-// Test: a record with no command asks for nothing when the segments are given
-// up, because apply() never put a reference into the tablet table for it.
-SEASTAR_TEST_CASE(test_groups_giving_up_a_command_free_segment_asks_for_nothing) {
-    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        flush_request_log flushes;
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 3; ++i) {
-            entries.push_back(make_lw_shared<raft::log_entry>(raft::log_entry{
-                    .term = raft::term_t(1), .idx = raft::index_t(i), .data = raft::log_entry::dummy{}}));
-        }
-        co_await storage.store_log_entries(entries);
-
-        // Past its round, so only the missing command keeps it from asking.
-        storage.mark_segment_closed(db::replay_position(
-                std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
-        flushes.requests.clear();
-
-        storage.release_all();
-
-        BOOST_CHECK(flushes.requests.empty());
-    });
-}
-
-// A flush round nobody told the group about still counts. A round can happen
-// with no groups_manager handler registered, since commitlog replay writes a
-// group's recovered tail long before groups_manager::start() registers one, and
-// a round never repeats for the same segment. So the release gate also reads the
-// commitlog's own flush position; without that half of closed_up_to() a record
-// in this state is never releasable.
-SEASTAR_TEST_CASE(test_groups_release_reads_the_commitlogs_flush_position) {
-    return do_with_cql_env_small_commitlog([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        flush_request_log flushes;
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 3; ++i) {
-            entries.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
-        co_await storage.store_log_entries(entries);
-        // pin_target_table_for_apply() returns a reference at the segment start: only its id is the record's.
-        const auto record_segment = storage.pin_target_table_for_apply(entries.back()->idx).rp().id;
-
-        // Unrelated writes under a table of their own, until the commitlog runs
-        // a round covering the group's segment. The references are held: a filler
-        // segment that goes clean is recycled without ever costing disk space, and
-        // the disk limit makes the commitlog flush.
-        const auto filler_table = table_id(utils::UUID_gen::get_time_UUID());
-        const auto payload = bytes(64 * 1024, int8_t('x'));
-        std::vector<db::rp_handle> filler_held;
-        for (int written = 0; cl.flush_position().id <= record_segment; ++written) {
-            filler_held.push_back(co_await cl.add_mutation(filler_table, payload.size(),
-                    db::commitlog::force_sync::no, [&payload](db::commitlog::output& dst) {
-                dst.write(reinterpret_cast<const char*>(payload.data()), payload.size());
-            }));
-            // 64KB a time against a 16MB budget: a round is due long before this.
-            BOOST_REQUIRE_LT(written, 2048);
-        }
-
-        // Committed and applied, with the closure known only to the commitlog.
-        for (const auto& entry : entries) {
+        co_await storage.store_log_entries(second);
+        for (const auto& entry : second) {
             storage.note_applied(entry->idx);
         }
-        co_await storage.store_commit_idx(entries.back()->idx);
+        co_await storage.store_commit_idx(second.back()->idx);
 
-        const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(persisted.idx, entries.back()->idx);
-        // And the release knew its round was past, so it asked for the flush.
-        BOOST_CHECK(flushes.asked_for(db::system_keyspace::raft_groups()->id(),
-                db::replay_position(record_segment + 1, 0)));
+        // The first record went. The second is committed and applied as well, but it
+        // is the newest and no round has named its segment, so it stays.
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, first.back()->idx);
+        {
+            auto pin = storage.pin_target_table_for_apply(second.back()->idx);
+            BOOST_CHECK(bool(pin));
+        }
     });
 }
 
-// A record released after its segment's flush round asks both of its tables to
-// flush, one position past the segment. The commitlog names a closed segment's
-// dirty tables exactly once (segment_manager::_flush_position), and this
-// record's descriptor enters the raft_groups memtable after that round, so
-// without the release's own request the segment stays on disk for good.
-SEASTAR_TEST_CASE(test_groups_release_after_the_round_asks_for_the_flush) {
+// A batch is written under system.raft_groups, not under the tablet's table. The
+// tablet's table gets a count on the segment only when a command is applied, with the
+// reference the mutation takes to its memtable. So the commitlog asks the tablet's
+// table to flush a segment only for commands that were applied, as for any write.
+SEASTAR_TEST_CASE(test_groups_batch_is_accounted_to_raft_groups) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
+        // Nothing else writes under this id, so whatever the commitlog has for it comes
+        // from this group.
         auto target_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-        flush_request_log flushes;
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+                cl, target_table, {});
 
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 4; ++i) {
-            entries.push_back(make_command_entry(raft::term_t(1), raft::index_t(i)));
-        }
+        // A segment notes the time of a table's first write there when the table gets
+        // its first count on it, so the commitlog has such a time for a table once a
+        // segment was dirty for it.
+        const auto has_been_dirty_for = [&cl] (table_id id) {
+            return cl.min_gc_time(id) != gc_clock::time_point::max();
+        };
+
+        std::vector<raft::log_entry_ptr> entries = create_test_command_log(3);
         co_await storage.store_log_entries(entries);
-        // The segment the record holds.
-        const auto segment = storage.pin_target_table_for_apply(entries.back()->idx).rp().id;
+        BOOST_CHECK(has_been_dirty_for(db::system_keyspace::raft_groups()->id()));
+        BOOST_CHECK(!has_been_dirty_for(target_table));
 
-        for (const auto& entry : entries) {
-            storage.note_applied(entry->idx);
-        }
-        co_await storage.store_commit_idx(entries.back()->idx);
-        // Nothing has said the segment is closed, so nothing was released yet.
-        BOOST_REQUIRE(flushes.requests.empty());
-
-        // The round, as groups_manager's flush handler reports it.
-        storage.mark_segment_closed(db::replay_position(
-                std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
-
-        // One past the segment, above every position in it, so the request covers
-        // the whole segment.
-        const auto expected = db::replay_position(segment + 1, 0);
-        BOOST_CHECK(flushes.asked_for(target_table, expected));
-        BOOST_CHECK(flushes.asked_for(db::system_keyspace::raft_groups()->id(), expected));
-        // Exactly those two: one record released, one request per table.
-        BOOST_CHECK_EQUAL(flushes.requests.size(), 2u);
+        auto pin = storage.pin_target_table_for_apply(entries.front()->idx);
+        BOOST_CHECK(has_been_dirty_for(target_table));
     });
 }
 
-// A record released before its segment's flush round asks for nothing. The
-// record goes because a newer one exists in the queue, so the round is still
-// ahead, and that round covers everything the record put in the segment: both
-// tables are dirty there already. Asking as well is pure cost.
-SEASTAR_TEST_CASE(test_groups_release_before_the_round_asks_for_nothing) {
-    return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        flush_request_log flushes;
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        // Write, commit and apply until a release happens. With no mark_segment_closed()
-        // and no flush round this early, only a newer record makes the front releasable,
-        // which means the group rolling to a new segment. A non-zero index is the signal,
-        // since bootstrap() above already wrote a descriptor at index 0.
-        raft::index_t next_idx{1};
-        while (true) {
-            std::vector<raft::log_entry_ptr> batch;
-            for (int i = 0; i < 4; ++i) {
-                batch.push_back(make_command_entry_sized(raft::term_t(1), next_idx, 64 * 1024));
-                next_idx = next_idx + raft::index_t{1};
-            }
-            co_await storage.store_log_entries(batch);
-            for (const auto& entry : batch) {
-                storage.note_applied(entry->idx);
-            }
-            co_await storage.store_commit_idx(batch.back()->idx);
-            if ((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).idx > raft::index_t(0)) {
-                break;
-            }
-            // A 1MB segment holds far fewer than this many 64KB entries.
-            BOOST_REQUIRE_LT(next_idx.value(), 4096u);
-        }
-
-        BOOST_CHECK(flushes.requests.empty());
-    });
-}
-
-// A record holding no command asks only system.raft_groups to flush. apply()
-// never sees dummies or configurations, so the tablet table got no per-command
-// reference into this segment, and the batch's own reference goes with the pop.
-// Nothing of this group's is left there for the tablet table to flush.
-SEASTAR_TEST_CASE(test_groups_record_without_commands_asks_only_for_raft_groups) {
+// The reference a command is applied with comes from the front record: commands are
+// applied in index order, and a record is released as soon as its last command is
+// applied, so the command being applied is always there. The reference is one more
+// count on that record's segment, at the segment start, whichever table it is
+// accounted to. An index held by a later record is an internal error.
+SEASTAR_TEST_CASE(test_groups_pin_for_apply_takes_the_front_records_segment) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-        flush_request_log flushes;
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+                cl, dummy_table, {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
 
-        std::vector<raft::log_entry_ptr> entries;
-        for (int i = 1; i <= 3; ++i) {
-            entries.push_back(make_lw_shared<raft::log_entry>(raft::log_entry{
-                    .term = raft::term_t(1), .idx = raft::index_t(i), .data = raft::log_entry::dummy{}}));
+        // Two records: the second batch goes to a segment of its own.
+        std::vector<raft::log_entry_ptr> front_batch = {
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_command_entry(raft::term_t(1), raft::index_t(2)),
+        };
+        co_await storage.store_log_entries(front_batch);
+        co_await cl.force_new_active_segment();
+        std::vector<raft::log_entry_ptr> next_batch = {
+            make_command_entry(raft::term_t(1), raft::index_t(3)),
+            make_command_entry(raft::term_t(1), raft::index_t(4)),
+        };
+        co_await storage.store_log_entries(next_batch);
+        co_await storage.store_commit_idx(next_batch.back()->idx);
+
+        db::segment_id_type front_segment = 0;
+        {
+            auto table_pin = storage.pin_target_table_for_apply(raft::index_t(1));
+            auto raft_groups_pin = storage.pin_raft_groups_for_apply(raft::index_t(2));
+            BOOST_REQUIRE(bool(table_pin));
+            BOOST_REQUIRE(bool(raft_groups_pin));
+            front_segment = table_pin.rp().id;
+            BOOST_CHECK_EQUAL(raft_groups_pin.rp().id, front_segment);
+            BOOST_CHECK_EQUAL(table_pin.rp().pos, 0u);
+            BOOST_CHECK_EQUAL(raft_groups_pin.rp().pos, 0u);
         }
-        co_await storage.store_log_entries(entries);
-        const auto segment = storage.pin_target_table_for_apply(entries.back()->idx).rp().id;
 
-        // last_cmd() is disengaged, so committing and closing is all it waits for.
-        co_await storage.store_commit_idx(entries.back()->idx);
-        storage.mark_segment_closed(db::replay_position(
-                std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
-
-        const auto expected = db::replay_position(segment + 1, 0);
-        BOOST_CHECK(flushes.asked_for(db::system_keyspace::raft_groups()->id(), expected));
-        BOOST_CHECK(!flushes.asked_for(target_table, expected));
-        BOOST_CHECK_EQUAL(flushes.requests.size(), 1u);
-    });
-}
-
-// The flush requests a release makes are enough to reclaim the segment. The
-// tests above check which requests are made; this test performs the requests as
-// groups_manager does and requires segments to go clean. Without the requests
-// nothing is freed: pin_raft_groups moved into the descriptor mutation and the round is past.
-SEASTAR_TEST_CASE(test_groups_requested_flushes_reclaim_the_segment) {
-    return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
-        cql3::query_processor& qp = env.local_qp();
-        auto& cl = *env.local_db().commitlog();
-        auto target_table = table_id(utils::UUID_gen::get_time_UUID());
-        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
-
-        flush_request_log flushes;
-        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                cl, target_table, {}, flushes.recorder());
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
-
-        // Fill until two more segments are dirty than the environment already
-        // had. Only closed segments are counted dirty and only they can be
-        // reclaimed; the count is shard-global, so the bound is relative.
-        const auto dirty_before = cl.get_num_dirty_segments();
-        raft::index_t next_idx{1};
-        std::vector<raft::log_entry_ptr> entries;
-        do {
-            std::vector<raft::log_entry_ptr> batch;
-            for (int i = 0; i < 4; ++i) {
-                batch.push_back(make_command_entry_sized(raft::term_t(1), next_idx, 64 * 1024));
-                next_idx = next_idx + raft::index_t{1};
+        {
+            seastar::testing::scoped_no_abort_on_internal_error no_abort;
+            for (const auto& entry : next_batch) {
+                BOOST_CHECK_THROW(storage.pin_target_table_for_apply(entry->idx), std::runtime_error);
+                BOOST_CHECK_THROW(storage.pin_raft_groups_for_apply(entry->idx), std::runtime_error);
             }
-            co_await storage.store_log_entries(batch);
-            entries.insert(entries.end(), batch.begin(), batch.end());
-            // A 1MB segment holds far fewer than this many 64KB entries.
-            BOOST_REQUIRE_LT(next_idx.value(), 4096u);
-        } while (cl.get_num_dirty_segments() < dirty_before + 2);
-        BOOST_REQUIRE(!entries.empty());
+        }
 
-        // The round for the front record's segment, before anything is releasable.
-        const auto front_segment = storage.pin_target_table_for_apply(entries.front()->idx).rp().id;
-        storage.mark_segment_closed(db::replay_position(front_segment + 1, 0));
-
-        const auto dirty_after_round = cl.get_num_dirty_segments();
-        BOOST_REQUIRE_GT(dirty_after_round, 0u);
-
-        // Now the release: it moves pin_raft_groups into the descriptor mutation, so the
-        // segment stays held by the raft_groups memtable, and its round is past.
-        for (const auto& entry : entries) {
+        // Applying the front record's last command releases it: it is committed, and
+        // the record after it shows that its segment is closed. The next record is then
+        // the front one, in a newer segment.
+        for (const auto& entry : front_batch) {
             storage.note_applied(entry->idx);
         }
-        co_await storage.store_commit_idx(entries.back()->idx);
-        // Its round is past, so its request has to be there.
-        BOOST_REQUIRE(flushes.asked_for(db::system_keyspace::raft_groups()->id(),
-                db::replay_position(front_segment + 1, 0)));
-
-        // What groups_manager::request_flush() does for each of them.
-        for (const auto& [id, pos] : flushes.requests) {
-            if (auto table = env.local_db().get_tables_metadata().get_table_if_exists(id)) {
-                co_await table->flush_memtables(pos);
-            }
-        }
-
-        // The check is coarse on purpose: other tables of the test environment
-        // also have data in these segments, and every released record hands its
-        // pin_raft_groups to the same raft_groups memtable, so one flush covers them all.
-        // The check does pin one fact: withholding the requests frees nothing.
-        BOOST_CHECK_LT(cl.get_num_dirty_segments(), dirty_after_round);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx,
+                front_batch.back()->idx);
+        auto next_pin = storage.pin_target_table_for_apply(next_batch.front()->idx);
+        BOOST_REQUIRE(bool(next_pin));
+        BOOST_CHECK_GT(next_pin.rp().id, front_segment);
     });
 }
 
-// An index is pinned from the record holding it, wherever that record sits in the
-// queue. Demanding the front record would turn an unreleased front, which a failed
-// descriptor write leaves behind, into an internal error that stops the group.
-SEASTAR_TEST_CASE(test_groups_pin_for_apply_finds_an_index_past_the_front_record) {
+// A release hands the segment over to the system.raft_groups memtable: the descriptor
+// goes there carrying a count on the segment, so the segment stays until the
+// descriptor is in an sstable. One flush of that memtable makes the descriptor durable
+// and lets the segment go.
+SEASTAR_TEST_CASE(test_groups_released_segment_goes_with_the_raft_groups_flush) {
     return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
@@ -1773,41 +1704,82 @@ SEASTAR_TEST_CASE(test_groups_pin_for_apply_finds_an_index_past_the_front_record
 
         raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
                 cl, dummy_table, {});
-        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-        co_await storage.bootstrap(raft::configuration({srv}), false);
+        co_await storage.bootstrap(make_single_voter_config(), false);
 
-        std::vector<raft::log_entry_ptr> entries;
-        raft::index_t next_idx{1};
-        const auto write_batch = [&] () -> future<> {
-            std::vector<raft::log_entry_ptr> batch;
-            for (int i = 0; i < 4; ++i) {
-                batch.push_back(make_command_entry_sized(raft::term_t(1), next_idx, 64 * 1024));
-                next_idx = next_idx + raft::index_t{1};
+        const auto entries = co_await store_until_two_more_dirty_segments(cl, storage);
+        co_await storage.store_commit_idx(entries.back()->idx);
+        storage.mark_segment_closed(round_past_every_segment());
+
+        // Reporting the last command applied releases every record in one call. No
+        // segment goes clean: each descriptor took a count on its record's segment
+        // into the memtable.
+        const auto dirty_held = cl.get_num_dirty_segments();
+        storage.note_applied(entries.back()->idx);
+        BOOST_REQUIRE_EQUAL(cl.get_num_dirty_segments(), dirty_held);
+        BOOST_REQUIRE_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx,
+                entries.back()->idx);
+
+        co_await env.local_db().find_column_family(db::system_keyspace::raft_groups()->id()).flush();
+
+        // Coarse on purpose: other tables of the test environment have data in the
+        // commitlog too, so only a segment holding nothing but this group's batches
+        // goes clean.
+        BOOST_CHECK_LT(cl.get_num_dirty_segments(), dirty_held);
+    });
+}
+
+// Tearing a group down for good, because its tablet left the shard or its table was
+// dropped, drops every reference at once and writes no descriptor: nothing will read
+// this log again.
+SEASTAR_TEST_CASE(test_groups_release_all_drops_every_reference) {
+    return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+
+        const auto entries = co_await store_until_two_more_dirty_segments(cl, storage);
+        const auto dirty_held = cl.get_num_dirty_segments();
+
+        storage.release_all();
+
+        // Coarse for the same reason as in
+        // test_groups_released_segment_goes_with_the_raft_groups_flush.
+        BOOST_CHECK_LT(cl.get_num_dirty_segments(), dirty_held);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).has_value());
+        {
+            seastar::testing::scoped_no_abort_on_internal_error no_abort;
+            try {
+                storage.pin_target_table_for_apply(entries.front()->idx);
+                BOOST_FAIL("Expected no record to be left");
+            } catch (...) {
+                // Expected.
             }
-            co_await storage.store_log_entries(batch);
-            entries.insert(entries.end(), batch.begin(), batch.end());
-        };
-        // Write until the newest entry pins a different segment from the first, so the
-        // group holds a second record behind the front one. Nothing is applied and the
-        // commit index stays at 0, so neither record is released.
-        co_await write_batch();
-        const auto front_segment = storage.pin_target_table_for_apply(entries.front()->idx).rp().id;
-        while (storage.pin_target_table_for_apply(entries.back()->idx).rp().id == front_segment) {
-            co_await write_batch();
-            BOOST_REQUIRE_LT(next_idx.value(), 4096u);
         }
+    });
+}
 
-        // Each index pins the record holding it. The first entry still pins the front
-        // record, the ids only move forward, and the last entry is past the front.
-        BOOST_REQUIRE_EQUAL(storage.pin_target_table_for_apply(entries.front()->idx).rp().id, front_segment);
-        auto previous_segment = front_segment;
-        for (const auto& entry : entries) {
-            auto pin = storage.pin_target_table_for_apply(entry->idx);
-            BOOST_REQUIRE(bool(pin));
-            BOOST_REQUIRE_GE(pin.rp().id, previous_segment);
-            previous_segment = pin.rp().id;
+// Destroying the storage without release_all(), as at shutdown, gives up no count: the
+// segments stay dirty, so they stay on disk and the next start replays the group's log
+// from them.
+SEASTAR_TEST_CASE(test_groups_destruction_keeps_the_segments) {
+    return do_with_cql_env_small_segments([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        uint64_t dirty_held = 0;
+        {
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, dummy_table, {});
+            co_await store_until_two_more_dirty_segments(cl, storage);
+            dirty_held = cl.get_num_dirty_segments();
         }
-        BOOST_CHECK_GT(previous_segment, front_segment);
+        BOOST_CHECK_EQUAL(cl.get_num_dirty_segments(), dirty_held);
     });
 }
 
@@ -1851,13 +1823,12 @@ SEASTAR_TEST_CASE(test_groups_discarded_batch_does_not_wedge_the_queue) {
         storage.mark_segment_closed(db::replay_position(
                 std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
         const auto stuck = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(stuck.idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL(stuck->idx, raft::index_t(0));
 
         // note_applied() is the call the swallow paths make.
         storage.note_applied(dropped.back()->idx);
 
-        // The record is gone, so no index it held pins any more. A pin of a later
-        // index proves nothing: pin_target_table_for_apply() searches the queue.
+        // Every record is gone, so no index pins any more.
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             try {
@@ -1869,7 +1840,7 @@ SEASTAR_TEST_CASE(test_groups_discarded_batch_does_not_wedge_the_queue) {
         }
 
         const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(released.idx, dropped.back()->idx);
+        BOOST_CHECK_EQUAL(released->idx, dropped.back()->idx);
     });
 }
 
@@ -1908,7 +1879,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
 
         // Committed and closed, nothing applied. The gate still holds.
         const auto stuck = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(stuck.idx, raft::index_t(0));
+        BOOST_CHECK_EQUAL(stuck->idx, raft::index_t(0));
 
         co_await env.execute_cql("DROP TABLE ks.sc_dropped");
 
@@ -1916,62 +1887,140 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
         co_await state_machine->apply(batch);
 
         const auto released = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(released.idx, batch.back()->idx);
+        BOOST_CHECK_EQUAL(released->idx, batch.back()->idx);
     });
 }
 
-// The truncation records a release persists are exactly what replay needs to
-// drop the superseded copies: this test feeds the write side's output to the
-// read side's rule, for a rewrite in a term above and below the truncated one.
-SEASTAR_TEST_CASE(test_groups_persisted_truncations_drive_the_replay_drop) {
+// A resize marker entry going through the state machine: apply() writes its cell to the
+// group's row, taking the reference for it from the record that holds the entry, and
+// reports the entry as applied, so that the record can be released.
+SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         auto& cl = *env.local_db().commitlog();
-        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
-        for (const auto& [old_term, new_term] : {std::pair{raft::term_t(1), raft::term_t(2)},
-                std::pair{raft::term_t(3), raft::term_t(2)}}) {
-            raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
 
-            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
-                    cl, dummy_table, {});
-            raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
-            co_await storage.bootstrap(raft::configuration({srv}), false);
+        co_await env.execute_cql("CREATE TABLE ks.sc_resized (pk int PRIMARY KEY, v int)");
+        const auto schema = env.local_db().find_schema("ks", "sc_resized");
 
-            // The log holds 1..3 in term 1 and 4..6 in old_term. A new leader truncates
-            // from 4 and rewrites 4..5 in new_term; new_term < old_term is the Raft paper's
-            // Figure 8. Terms never decrease along a log, so 1..3 use term 1.
-            std::vector<raft::log_entry_ptr> old_leader;
-            for (int i = 1; i <= 6; ++i) {
-                old_leader.push_back(make_command_entry(i <= 3 ? raft::term_t(1) : old_term, raft::index_t(i)));
-            }
-            co_await storage.store_log_entries(old_leader);
-            co_await storage.truncate_log(raft::index_t(4));
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, schema->id(), {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
 
-            std::vector<raft::log_entry_ptr> new_leader;
-            for (int i = 4; i <= 5; ++i) {
-                new_leader.push_back(make_command_entry(new_term, raft::index_t(i)));
-            }
-            co_await storage.store_log_entries(new_leader);
-            co_await release_everything(storage, new_leader);
+        raft_resize_tracker resize_tracker;
+        auto state_machine = make_state_machine(
+                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
+                gid, env.local_db(), env.migration_manager().local(),
+                env.get_system_keyspace().local(), storage, resize_tracker,
+                make_lw_shared<state_machine_stats>());
 
-            const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
-            BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 1);
-            // snapshot_term is the term of the entry at snapshot_idx, the rewrite's.
-            BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(5));
-            BOOST_CHECK_EQUAL(persisted.term, new_term);
+        // An hour ahead of this node's clock, as a leader with a faster clock stamps it.
+        const auto leader_timestamp = api::new_timestamp()
+                + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
+        raft::command cmd;
+        ser::serialize(cmd, raft_command{
+                .change = resize_marker{.kind = resize_marker_kind::end_resize, .timestamp = leader_timestamp}});
+        std::vector<raft::log_entry_ptr> batch = {
+            make_lw_shared<raft::log_entry>(
+                    raft::log_entry{.term = raft::term_t(1), .idx = raft::index_t(1), .data = std::move(cmd)}),
+        };
+        co_await storage.store_log_entries(batch);
+        co_await storage.store_commit_idx(batch.back()->idx);
+        storage.mark_segment_closed(round_past_every_segment());
 
-            // Replay reads the copies in write order: the old leader's 1..6, then the
-            // new leader's 4..5.
-            db::raft_buffer_detail::segment_cursors cursors;
-            for (const auto& truncation : persisted.truncations) {
-                cursors.push_back(db::raft_buffer_detail::truncation_cursor{
-                        .from = truncation.from, .to = truncation.to, .next = truncation.from});
-            }
-            auto survivors = db::raft_buffer_detail::drop_truncated_copies(cursors, old_leader);
-            BOOST_REQUIRE_EQUAL(survivors.size(), 3);
-            BOOST_CHECK_EQUAL(survivors.back()->idx, raft::index_t(3));
-            // The new leader's copies are not covered by any record, so they stand.
-            BOOST_CHECK_EQUAL(drop_truncated_copies(cursors, new_leader).size(), 2);
-        }
+        // Committed and closed, but not applied: the gate still holds.
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, raft::index_t(0));
+
+        co_await state_machine->apply(batch);
+
+        auto rs = co_await qp.execute_internal(
+                "SELECT end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
+                {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
+        BOOST_REQUIRE(!rs->empty());
+        BOOST_CHECK_EQUAL(rs->one().get_as<api::timestamp_type>("end_resize"), leader_timestamp);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard))->idx, batch.back()->idx);
     });
+}
+
+// A TRUNCATE entry is told from a retry of its request by its log index. The same
+// request at the same index is the same entry applied a second time, which happens
+// after a restart. It truncates again: the writes ahead of it in the log were applied
+// again before it, and they must go. The same request at another index is a retry by a
+// coordinator that did not know whether its first attempt was committed. It is skipped,
+// or it would delete the writes made between the two.
+SEASTAR_TEST_CASE(test_apply_truncate_command_tells_the_same_entry_from_a_retry) {
+    auto db_cfg_ptr = make_shared<db::config>();
+    db_cfg_ptr->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
+    db_cfg_ptr->tablets_mode_for_new_keyspaces(db::tablets_mode_t::mode::enabled);
+    cql_test_config cfg(std::move(db_cfg_ptr));
+    // One tablet, so that the whole table is the tablet being truncated.
+    cfg.initial_tablets = 1;
+
+    return do_with_cql_env([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        co_await env.execute_cql("CREATE TABLE ks.sc_truncated (pk int PRIMARY KEY, v int)");
+        const auto schema = env.local_db().find_schema("ks", "sc_truncated");
+        const locator::global_tablet_id tablet{.table = schema->id(), .tablet = locator::tablet_id(0)};
+        // The tablet's data is on the shard hosting the tablet, and the truncate record
+        // goes to the group's row of that shard.
+        const auto owner = env.local_db().get_token_metadata().tablets().get_tablet_map(schema->id())
+                .get_tablet_info(tablet.tablet).replicas.front().shard;
+
+        // As bootstrap() does: a group applies entries only after it has its row, and a
+        // row without a descriptor reads as no row at all.
+        co_await raft_groups_storage::store_descriptor(qp, gid, owner, raft::index_t(0), raft::term_t(0),
+                raft::configuration{});
+
+        truncate_record record;
+        const auto apply_at = [&] (raft::index_t idx, const truncate_command& tc) -> future<> {
+            co_await env.db().invoke_on(owner, [&] (replica::database& db) {
+                // No segment reference: the entry is not in the commitlog here.
+                return apply_truncate_command(db, tablet, gid, idx, tc, record, db::rp_handle());
+            });
+        };
+        const auto write_row = [&] () -> future<> {
+            co_await env.execute_cql("INSERT INTO ks.sc_truncated (pk, v) VALUES (1, 1)");
+        };
+        const auto count_rows = [&] () -> future<size_t> {
+            auto rs = co_await qp.execute_internal("SELECT pk FROM ks.sc_truncated",
+                    cql3::query_processor::cache_internal::no);
+            co_return rs->size();
+        };
+
+        const truncate_command request{.truncated_at = api::new_timestamp(), .request_id = utils::make_random_uuid()};
+
+        co_await write_row();
+        co_await apply_at(raft::index_t(7), request);
+        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
+        auto persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
+        BOOST_CHECK_EQUAL(persisted.truncated_at, request.truncated_at);
+        BOOST_CHECK(persisted.last_truncate_request_id == request.request_id);
+        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(7));
+        BOOST_CHECK(record.last_truncate_request_id == request.request_id);
+        BOOST_CHECK_EQUAL(record.truncate_index, raft::index_t(7));
+
+        // A write, then a retry of the request committed at index 9.
+        co_await write_row();
+        co_await apply_at(raft::index_t(9), request);
+        BOOST_CHECK_EQUAL(co_await count_rows(), 1u);
+        BOOST_CHECK_EQUAL(record.truncate_index, raft::index_t(7));
+        persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
+        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(7));
+
+        // The entry at 7 applied again.
+        co_await apply_at(raft::index_t(7), request);
+        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
+
+        // Another request truncates at whatever index it is committed, and replaces the record.
+        const truncate_command other{.truncated_at = request.truncated_at + 1, .request_id = utils::make_random_uuid()};
+        co_await write_row();
+        co_await apply_at(raft::index_t(12), other);
+        BOOST_CHECK_EQUAL(co_await count_rows(), 0u);
+        persisted = co_await raft_groups_storage::load_truncate_record(qp, gid, owner);
+        BOOST_CHECK_EQUAL(persisted.truncated_at, other.truncated_at);
+        BOOST_CHECK(persisted.last_truncate_request_id == other.request_id);
+        BOOST_CHECK_EQUAL(persisted.truncate_index, raft::index_t(12));
+    }, std::move(cfg));
 }

@@ -189,7 +189,6 @@ private:
     sharded<compaction::compaction_manager> _cm;
     sharded<tasks::task_manager> _task_manager;
     sharded<netw::messaging_service> _ms;
-    sharded<db::raft_commitlog_replay_buffer> _raft_replay_buffer;
     sharded<service::strong_consistency::raft_resize_tracker> _raft_resize_tracker;
     sharded<service::strong_consistency::groups_manager> _groups_manager;
     sharded<service::strong_consistency::coordinator> _sc_coordinator;
@@ -518,9 +517,6 @@ public:
         return _vector_store_client;
     }
 
-    virtual sharded<db::raft_commitlog_replay_buffer>& raft_replay_buffer() override {
-        return _raft_replay_buffer;
-    }
 
     static future<> do_with(std::function<future<>(cql_test_env&)> func, cql_test_config cfg_in, std::optional<cql_test_init_configurables> init_configurables) {
         return seastar::async([cfg_in = std::move(cfg_in), init_configurables = std::move(init_configurables), func] {
@@ -1059,12 +1055,10 @@ private:
             _raft_resize_tracker.start().get();
             auto stop_raft_resize_tracker = defer_verbose_shutdown("Raft resize tracker", [this] { _raft_resize_tracker.stop().get(); });
 
-            _raft_replay_buffer.start().get();
-            auto stop_raft_replay_buffer = defer_verbose_shutdown("raft_replay_buffer", [this] { _raft_replay_buffer.stop().get(); });
 
             _groups_manager.start(std::ref(_ms), std::ref(_group0_registry), std::ref(_qp), 
                 std::ref(_db), std::ref(_mm), std::ref(_sys_ks), std::ref(_feature_service), std::ref(_gossiper),
-                std::ref(_raft_replay_buffer), std::ref(_raft_resize_tracker)).get();
+                std::ref(_raft_resize_tracker)).get();
             auto stop_groups_manager = defer_verbose_shutdown("strongly consistent groups manager", [this] {
                 _groups_manager.stop().get();
             });
@@ -1230,7 +1224,7 @@ private:
             // As in main(): the first authoritative refresh runs once the group0 state is applied.
             _cluster_config_manager.local().refresh().get();
             _groups_manager.invoke_on_all([](service::strong_consistency::groups_manager& m) {
-                return m.start();
+                return m.start({});
             }).get();
 
             _view_building_worker.start(std::ref(_db), std::ref(_sys_ks), std::ref(_mnotifier), std::ref(group0_service), std::ref(_view_update_generator), std::ref(_ms), std::ref(_view_building_state_machine)).get();

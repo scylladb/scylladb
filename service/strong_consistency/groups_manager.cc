@@ -260,7 +260,7 @@ static std::chrono::milliseconds lease_duration(const db::config& db_config) {
 groups_manager::groups_manager(netw::messaging_service& ms, 
         raft_group_registry& raft_gr, cql3::query_processor& qp,
         replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
-        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker)
+        gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker)
     : _ms(ms)
     , _raft_gr(raft_gr)
     , _qp(qp)
@@ -269,7 +269,6 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     , _sys_ks(sys_ks)
     , _features(features)
     , _gossiper(gossiper)
-    , _raft_replay_buffer(raft_replay_buffer)
     , _resize_tracker(resize_tracker.local())
 {
     // Construct the selected LeaseGuard clock backend eagerly, but only when
@@ -320,13 +319,15 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     init_messaging_service();
 }
 
-future<> groups_manager::start_raft_group(global_tablet_id tablet,
+future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raft_group(global_tablet_id tablet,
         raft::group_id group_id,
         token_metadata_ptr tm,
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members)
+        std::vector<raft::server_id> priority_members,
+        lw_shared_ptr<replica::table> table,
+        recovered_raft_log recovered)
 {
     const auto my_id = to_server_id(tm->get_my_id());
     const auto this_replica = locator::tablet_replica{
@@ -340,18 +341,25 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     auto* commitlog = _db.commitlog();
     SCYLLA_ASSERT(commitlog);
 
-    auto replayed_data = _raft_replay_buffer.take_replayed_group_entries(group_id);
-    const auto replayed_entries = replayed_data.entries.size();
+    // The group writes its raft log to the database's commitlog, and the flushes of the
+    // table's memtables release the log's segments through the commitlog of the table. A
+    // table of a strongly consistent keyspace always has one, whatever enable_commitlog
+    // and enable_in_memory_data_store say (see database::make_keyspace_config()).
+    if (table->commitlog() != commitlog) {
+        on_internal_error(logger, format("start_raft_group(): tablet {}, group id {}: table {}.{} does not use "
+                "the database's commitlog", tablet, group_id, table->schema()->ks_name(), table->schema()->cf_name()));
+    }
+
+    const auto replayed_entries = recovered.entries.size();
     if (logger.is_enabled(log_level::debug)) {
         logger.debug("Starting the raft group of tablet {}, group id {}, with {} replayed commitlog entries, indexes {}.",
-                tablet, group_id, replayed_data.entries.size(),
-                replayed_data.entries.empty() ? std::string("none")
-                        : fmt::format("{} to {}", replayed_data.entries.front()->idx, replayed_data.entries.back()->idx));
+                tablet, group_id, recovered.entries.size(),
+                recovered.entries.empty() ? std::string("none")
+                        : fmt::format("{} to {}", recovered.entries.front()->idx, recovered.entries.back()->idx));
     }
 
     auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
-        *commitlog, tablet.table, std::move(replayed_data),
-        [this](db::cf_id_type id, db::replay_position pos) { request_flush(id, pos); });
+        *commitlog, tablet.table, std::move(recovered));
 
     auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
 
@@ -404,8 +412,11 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         // so effectively disable periodic snapshotting.
         // TODO: Revert after snapshots are implemented
         .snapshot_threshold = std::numeric_limits<size_t>::max(),
-        .snapshot_threshold_log_size = 10 * 1024 * 1024, // 10MB
-        .max_log_size = raft_max_log_size,
+        // Half of max_log_size: a leader's log never grows past max_log_size, so a
+        // threshold that high could be out of reach and the log never trimmed.
+        .snapshot_threshold_log_size = _raft_max_log_size / 2,
+        .snapshot_trailing_size = _raft_snapshot_trailing_size,
+        .max_log_size = _raft_max_log_size,
         .enable_forwarding = false,
         .max_command_size = raft_max_command_size,
         .on_background_error = [tablet, group_id](std::exception_ptr e) {
@@ -463,6 +474,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     }
     auto server = raft::create_server(my_id, std::move(rpc), std::move(state_machine),
             std::move(storage), _raft_gr.failure_detector(), config, std::move(server_stats));
+    auto& server_ref = *server;
 
     // initialize the corresponding timer to tick the raft server instance
     auto ticker = std::make_unique<raft_ticker_type>([srv = server.get()] { srv->tick(); });
@@ -476,27 +488,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         .state_machine = state_machine_ref,
         .default_op_timeout_in_ms = utils::updateable_value<uint32_t>(60000)
     }, get_tick_interval());
-
-    // Publish the persistence only now, past every throw above: the raft::server
-    // owns it, so a throw destroys it with the server, and a published pointer to
-    // a destroyed persistence dangles in the flush handler.
-    if (auto it = _raft_groups.find(group_id); it != _raft_groups.end()) {
-        it->second.storage = &persistence_ref;
-        // The commitlog calls a flush handler only for closures after it is
-        // registered (see add_flush_handler). Replay runs before groups_manager
-        // exists, so a segment holding the replayed tail can already have been
-        // reported closed with nobody listening, and that report never repeats.
-        // Catch up once here.
-        try {
-            persistence_ref.maybe_release();
-        } catch (...) {
-            // A failed release leaves the record and its references in place, so
-            // the next commit, apply or flush round retries it. An escaped throw
-            // abandons a group whose server is already running.
-            logger.warn("group_id={}: releasing at startup failed: {}",
-                    group_id, std::current_exception());
-        }
-    }
+    co_return std::pair{&server_ref, &persistence_ref};
 }
 
 void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_state& state,
@@ -530,15 +522,15 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
                 utils::wait_for_message(std::chrono::minutes(1)));
 
         // The server is aborted, so nothing can append to this group any more,
-        // which release_all() requires. Clearing the pointer keeps the flush
-        // handler out of the persistence before the raft::server that owns it
-        // destroys it below.
-        if (state.storage) {
-            if (reason == group_deletion_reason::tablet_left) {
-                state.storage->release_all();
-            }
-            state.storage = nullptr;
+        // which release_all() requires. Without release_all() the references are
+        // not dropped when the persistence is destroyed below: its destructor
+        // detaches them, so the segments stay on disk and the next start replays
+        // the group's log. Clearing the pointer keeps the flush handler out of the
+        // persistence before the raft::server that owns it destroys it.
+        if (reason == group_deletion_reason::tablet_left) {
+            state.storage->release_all();
         }
+        state.storage = nullptr;
 
         co_await std::move(gate_fut);
         logger.debug("schedule_raft_group_deletion(): group id {}: gate closed", id);
@@ -557,14 +549,13 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         logger.info("schedule_raft_group_deletion(): raft server for group id {} is destroyed", id);
 
         // The group's part in its resize, if any: a parent's whole state, or a child's mapping.
-        const auto marker_timestamp = _resize_tracker.max_marker_timestamp(id);
         _resize_tracker.erase_group(id);
         // We erase the persisted state while the group is still in _raft_groups, which is what
         // stop_shard() waits for. A failed erase is fatal, like any failure of a control
         // operation (see chain_control_op()): nothing repeats this erase, and a row left behind
         // would make the group read as bootstrapped.
         if (reason == group_deletion_reason::tablet_left) {
-            co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id(), marker_timestamp);
+            co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id());
         }
         // A start queued behind us, with a new gate, keeps the entry and bootstraps the group afresh.
         if (state.gate.get() == g.get() && _raft_groups.erase(id) != 1) {
@@ -1299,7 +1290,7 @@ future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raf
 }
 
 const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, raft::group_id id,
-        std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, const schema& s) {
+        std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, lw_shared_ptr<replica::table> table) {
     auto& state = _raft_groups[id];
     state.has_tablet = true;
     // A server which is not started yet gets the priority members on its start.
@@ -1308,7 +1299,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         return state;
     }
 
-    auto& metrics = get_table_metrics(s);
+    auto& metrics = get_table_metrics(*table->schema());
     logger.info("update(): starting raft server for tablet {}, group id {}", tablet, id);
     state.gate = make_lw_shared<gate>();
     // Still linked if the previous start hasn't finished yet.
@@ -1316,12 +1307,18 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         _starting_groups.push_back(state);
     }
     const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
+    // The log commitlog replay recovered for the group, if this is its first start since then.
+    recovered_raft_log recovered;
+    if (auto node = _recovered_logs.extract(id)) {
+        recovered = std::move(node.mapped());
+    }
     chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
-            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
-        co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
-                std::move(apply_stats), state.effective_priority_members());
-        state.server = &_raft_gr.get_server(id);
+            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
+            recovered = std::move(recovered)] () mutable -> future<> {
+        std::tie(state.server, state.storage) = co_await start_raft_group(tablet, id, std::move(tm),
+                std::move(server_stats), std::move(rpc_stats), std::move(apply_stats),
+                state.effective_priority_members(), std::move(table), std::move(recovered));
         state.metrics = std::move(m);
         if (state.metrics) {
             state.metrics->add_server(*state.server);
@@ -1405,25 +1402,24 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             continue;
         }
         const auto table = _db.get_tables_metadata().get_table_if_exists(table_id);
-        static const std::map<sstring, sstring> no_preferred_rack;
-        const auto* preferred_rack = &no_preferred_rack;
-        if (table) {
-            const auto& keyspaces = _db.get_keyspaces();
-            if (const auto ks = keyspaces.find(table->schema()->ks_name()); ks != keyspaces.end()) {
-                preferred_rack = &ks->second->metadata()->preferred_rack();
-            }
+        if (!table) {
+            // The groups of a table the database does not have keep has_tablet false, which
+            // schedules the deletion of their raft servers below.
+            continue;
         }
+        // The database has the table, hence its keyspace too: a keyspace is dropped only
+        // after all its tables.
+        const auto ks_metadata = _db.find_keyspace(table->schema()->ks_name()).metadata();
         for (const auto& tid: tablet_map.tablet_ids()) {
             const auto id = tablet_map.get_tablet_raft_info(tid).group_id;
             _leader_cache.mark_seen(id);
 
             const auto& tinfo = tablet_map.get_tablet_info(tid);
             const auto* trinfo = tablet_map.get_tablet_transition_info(tid);
-            if (!table || !hosts_raft_group(tinfo, trinfo, this_replica)) {
-                // Either the table no longer exists, the tablet has no replica on
-                // this node, or a migration has ended this node's membership in the
-                // group. Leaving has_tablet false schedules the deletion of the raft
-                // server below.
+            if (!hosts_raft_group(tinfo, trinfo, this_replica)) {
+                // Either the tablet has no replica on this node, or a migration has
+                // ended this node's membership in the group. Leaving has_tablet false
+                // schedules the deletion of the raft server below.
                 continue;
             }
             const auto tablet = global_tablet_id{table_id, tid};
@@ -1445,13 +1441,13 @@ void groups_manager::update(token_metadata_ptr new_tm) {
 
             // During a migration within the rack, both the leaving and the pending replica may
             // be listed; Raft takes whichever is a voter.
-            auto priority_members = preferred_leaders(*preferred_rack,
+            auto priority_members = preferred_leaders(ks_metadata->preferred_rack(),
                     serving_replicas(tinfo, trinfo),
                     new_tm->get_topology());
             if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
                 priority_members = {raft::server_id(utils::UUID(*host))};
             }
-            const auto& state = update_raft_group(tablet, id, std::move(priority_members), new_tm, *table->schema());
+            const auto& state = update_raft_group(tablet, id, std::move(priority_members), new_tm, table);
 
             if (resize_info) {
                 // A new child elects its first leader on its priority member, so we give it the
@@ -1461,7 +1457,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
                 for (const auto new_gid : resize_info->new_gids) {
                     update_raft_group(tablet, new_gid,
                             parent_leader ? std::vector{parent_leader} : std::vector<raft::server_id>{},
-                            new_tm, *table->schema());
+                            new_tm, table);
                 }
             }
         }
@@ -1535,7 +1531,9 @@ void groups_manager::set_priority_members(raft_group_state& state, raft::group_i
     }
 }
 
-future<> groups_manager::start() {
+future<> groups_manager::start(recovered_raft_logs recovered_logs) {
+    _recovered_logs = std::move(recovered_logs);
+
     // Register the commitlog's flush handler, which tells every group how far the
     // commitlog has closed segments. Gated on the configuration flag: the cluster
     // feature can enable while the node runs, and update() then starts groups
@@ -1545,18 +1543,40 @@ future<> groups_manager::start() {
     if (_db.get_config().check_experimental(
                 db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
         // The database always has a commitlog. The enable_commitlog and
-        // enable_in_memory_data_store options only keep the user tables from writing
-        // to it.
+        // enable_in_memory_data_store options only keep the tables of eventually
+        // consistent keyspaces from writing to it.
         auto* commitlog = _db.commitlog();
         SCYLLA_ASSERT(commitlog);
-        check_commitlog_can_hold_a_raft_entry(*commitlog);
+
+        if (const auto max_log_size = utils::get_local_injector().inject_parameter<size_t>("sc_raft_max_log_size")) {
+            _raft_max_log_size = *max_log_size;
+            _raft_snapshot_trailing_size = *max_log_size / 4;
+        }
+        {
+            // The largest batch a group writes is a follower's whole log. An eighth on
+            // top covers what raft does not count: the batch and entry headers, the
+            // configuration entries and the commitlog's checksums. The commitlog
+            // refuses an entry larger than its per-shard disk limit less one segment,
+            // and a refused batch stops the group's raft io fiber. A limit of 0, from
+            // commitlog_total_space_in_mb: 0, is no limit, and the commitlog takes an
+            // entry of any size.
+            const uint64_t largest_batch = (_raft_max_log_size + _raft_snapshot_trailing_size) * 9 / 8;
+            const uint64_t segment_size = std::max<uint64_t>(commitlog->active_config().commitlog_segment_size_in_mb, 1)
+                    * 1024 * 1024;
+            if (commitlog->disk_limit() != 0 && commitlog->disk_limit() < largest_batch + segment_size) {
+                throw std::runtime_error(fmt::format(
+                        "the commitlog holds at most {} bytes per shard, and a raft batch of a strongly "
+                        "consistent table needs up to {} bytes on top of one {}-byte segment. Raise "
+                        "commitlog_total_space_in_mb", commitlog->disk_limit(), largest_batch, segment_size));
+            }
+        }
 
         // A round names one table, and only a round naming system.raft_groups says
         // which of a group's segments are closed: a segment holding a live segment
         // record is dirty under system.raft_groups because of the record's own
-        // reference (see segment_record::pin_raft_groups). A round naming the
-        // tablet's table says nothing, since a segment can hold raft entries the
-        // tablet's table has nothing in.
+        // reference (see segment_record::ref). A round naming the tablet's table says
+        // nothing, since a segment can hold raft entries the tablet's table has
+        // nothing in.
         const db::cf_id_type raft_groups_id = db::system_keyspace::raft_groups()->id();
         _flush_handler.emplace(commitlog->add_flush_handler(
                 [this, raft_groups_id](db::cf_id_type id, db::replay_position pos) {
@@ -1567,20 +1587,18 @@ future<> groups_manager::start() {
                 if (!state.storage) {
                     continue;
                 }
-                // The commitlog catches a throw out of the handler, so an escaped
-                // failure in one group skips every group after it this round.
-                try {
-                    state.storage->mark_segment_closed(pos);
-                } catch (...) {
-                    logger.warn("group_id={}: releasing on a flush round failed: {}",
-                            group_id, std::current_exception());
-                }
+                state.storage->mark_segment_closed(pos);
             }
         }));
     }
 
     // Set at boot whenever the feature is on, so on any node with rows in system.raft_groups.
+    // Replay recovers a log only for a group with a row.
     if (!_pending_tm) {
+        if (!_recovered_logs.empty()) {
+            on_internal_error(logger, format("start(): {} recovered raft logs, but no token metadata to start "
+                    "their groups with", _recovered_logs.size()));
+        }
         _started = true;
         co_return;
     }
@@ -1590,7 +1608,7 @@ future<> groups_manager::start() {
     // Replay has written into the rows the markers of the entries it replayed, and the markers of
     // older entries were there already, so a parent's row holds every marker it applied.
     for (const auto& group : groups) {
-        _resize_tracker.restore_markers(group.group_id, group.start_resize_timestamp, group.end_resize_timestamp);
+        _resize_tracker.restore_markers(group.group_id, group.start_resize, group.end_resize_timestamp);
     }
 
     // Until now update() only kept the newest token metadata in _pending_tm, so that no group
@@ -1606,11 +1624,22 @@ future<> groups_manager::start() {
             continue;
         }
         logger.info("start(): group id {} is not hosted by this shard, erasing its row", group.group_id);
-        // Frees every unclaimed entry: replay hands entries only to a group with a row.
-        _raft_replay_buffer.take_replayed_group_entries(group.group_id);
+        // Gives up the group's recovered entries and their segment for good: replay
+        // hands entries only to a group with a row.
+        if (auto node = _recovered_logs.extract(group.group_id)) {
+            std::move(node.mapped().ref).take();
+        }
         _resize_tracker.erase_group(group.group_id);
-        // At this node's clock, not above the resize markers: the group may come back after a cleanup.
         co_await raft_groups_storage::erase_persisted_state(_qp, group.group_id, this_shard_id());
+    }
+
+    // Replay recovers a log only for a group with a row, and nothing erases a row
+    // between replay and the scan above, so every log's group is in `groups`. The loop
+    // released the logs of the groups that are not in _raft_groups, and every group
+    // that is had its log handed over when update_raft_group() queued its start.
+    if (!_recovered_logs.empty()) {
+        on_internal_error(logger, format("start(): {} recovered raft logs left, of groups neither started nor erased",
+                _recovered_logs.size()));
     }
 }
 
@@ -1656,21 +1685,6 @@ future<> groups_manager::stepdown_leaders() {
 
     logger.info("stepdown_leaders(): transferred leadership for {} raft group(s)",
         transferred);
-}
-
-void groups_manager::request_flush(db::cf_id_type id, db::replay_position pos) {
-    auto table = _db.get_tables_metadata().get_table_if_exists(id);
-    if (!table) {
-        // Dropped, so there is nothing to seal. The database's flush handler
-        // frees what the segments still count for a dropped id.
-        return;
-    }
-    // In the background. The continuation holds the table and captures nothing of
-    // groups_manager's, so neither this groups_manager nor the table need outlive it.
-    auto flushed = table->flush_memtables(pos);
-    (void)flushed.handle_exception([table = std::move(table), id, pos](std::exception_ptr error) {
-        logger.warn("flush request for table {} at {} failed: {}", id, pos, error);
-    });
 }
 
 future<> groups_manager::stop_all_shards() {
