@@ -4916,7 +4916,28 @@ future<> storage_service::local_topology_barrier() {
                 abort_stale_repairs();
             });
             warn_timer.arm_periodic(std::chrono::minutes(5));
-            co_await ss._shared_token_metadata.stale_versions_in_use();
+            // View updates and batchlog replays to an unresponsive replica wait minutes for a response.
+            // When the stale versions outlive a write timeout, retire such writes as if they timed out.
+            const auto grace = std::chrono::milliseconds(ss._db.local().get_config().write_request_timeout_in_ms());
+            // Wait only for the versions which are stale now. Repeat the cancel, because a write
+            // can start later with an effective replication map that is already stale.
+            shared_future<> stale_versions_released(ss._shared_token_metadata.stale_versions_in_use());
+            auto cancel_log_level = logging::log_level::info;
+            while (true) {
+                auto f = co_await coroutine::as_future(stale_versions_released.get_future(lowres_clock::now() + grace));
+                if (!f.failed()) {
+                    break;
+                }
+                auto ex = f.get_exception();
+                if (!try_catch<seastar::timed_out_error>(ex)) {
+                    co_await coroutine::return_exception_ptr(std::move(ex));
+                }
+                rtlogger.log(cancel_log_level, "raft_topology_cmd::barrier_and_drain version {}: cancelling write handlers "
+                             "which pin stale versions, stale versions (version: use_count): {}",
+                             version, ss._shared_token_metadata.describe_stale_versions());
+                cancel_log_level = logging::log_level::debug;
+                co_await ss._qp.proxy().cancel_write_handlers_pinning_stale_versions(current_version);
+            }
         }
         rtlogger.debug("raft_topology_cmd::barrier_and_drain version {}: stale versions released, draining closing sessions", version);
         co_await get_topology_session_manager().drain_closing_sessions();

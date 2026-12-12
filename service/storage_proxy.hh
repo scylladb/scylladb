@@ -592,6 +592,8 @@ public:
 
     future<> cancel_all_write_response_handlers();
     future<> cancel_nonlocal_write_response_handlers();
+    // Retires (times out) the cancellable write response handlers which pin a token metadata version older than current_version.
+    future<> cancel_write_handlers_pinning_stale_versions(locator::token_metadata::version_t current_version);
 
 private:
     bool only_me(const locator::effective_replication_map& erm, const host_id_vector_replica_set& replicas) const noexcept;

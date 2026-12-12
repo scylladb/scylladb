@@ -7834,6 +7834,12 @@ void storage_proxy::on_down(const gms::inet_address& endpoint, locator::host_id 
     }).get();
 };
 
+future<> storage_proxy::cancel_write_handlers_pinning_stale_versions(locator::token_metadata::version_t current_version) {
+    return cancel_write_handlers([current_version] (const abstract_write_response_handler& handler) {
+        return handler._effective_replication_map_ptr->get_token_metadata().get_version() < current_version;
+    });
+}
+
 future<> storage_proxy::abort_view_writes() {
     return cancel_write_handlers([] (const abstract_write_response_handler& handler) { 
         return handler.is_view();
