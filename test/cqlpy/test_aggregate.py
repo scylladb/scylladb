@@ -8,8 +8,13 @@
 
 import pytest
 import math
+from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
-from .util import new_test_table, unique_key_int, project, new_type
+from uuid import UUID
+from .util import new_test_table, unique_key_int, project, new_type, is_scylla, is_cassandra_older_than
+import cassandra.protocol
+from cassandra.cqltypes import SetType
 from cassandra.util import Date
 from cassandra.protocol import InvalidRequest, SyntaxException
 from .cassandra_tests.porting import assert_invalid_message
@@ -376,3 +381,153 @@ def test_aggregates_and_column_together(cql, test_keyspace):
         first = list(cql.execute(f'SELECT a FROM {table} WHERE b > 2 ALLOW FILTERING'))[0].a
         assert list(cql.execute(f'SELECT sum(c), avg(b), min(c), a FROM {table} WHERE b > 2 ALLOW FILTERING')) == [(25, 6, 6, first)]
         assert list(cql.execute(f'SELECT count(c), max(b) FROM {table} WHERE a = 3')) == [(2, 8)]
+
+# A table with one column of each type that avg/sum/min/max accept. g_0 and
+# g_2 are decimals of scale 0 and 2, to check the scale of the result.
+@contextmanager
+def new_types_table(cql, keyspace):
+    with new_test_table(cql, keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, e float, f double, g_0 decimal, '
+                        'g_2 decimal, h varint, t text, dt date, tm timestamp, tu timeuuid, bl blob, bo boolean') as table:
+        cql.execute(f"INSERT INTO {table} (a, b, c, d, e, f, g_0, g_2, h, t, dt, tm, tu, bl, bo) VALUES "
+                    "(1, 1, 1, 1, 1, 1, 1, 1.00, 1, 'a', '2017-12-02', '2017-12-02T03:00:00', b650cbe0-f914-11e7-8892-000000000004, 0x0101, false)")
+        cql.execute(f"INSERT INTO {table} (a, b, c, d, e, f, g_0, g_2, h, t, dt, tm, tu, bl, bo) VALUES "
+                    "(2, 2, 2, 2, 2, 2, 2, 2.00, 2, 'b', '2016-12-02', '2016-12-02T06:00:00', D2177dD0-EAa2-11de-a572-001B779C76e3, 0x01, true)")
+        yield table
+
+def column_types(rs):
+    return [t.cql_parameterized_type() for t in rs.column_types]
+
+# avg() keeps an integer column's type (truncating) and a decimal's scale.
+# *AsBlob() checks the exact decimal and varint bytes the driver would hide.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_avg_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        rs = cql.execute(f'SELECT avg(a), avg(b), avg(c), avg(d), avg(e), avg(f), avg(g_0), avg(g_2), avg(h), '
+                         f'decimalAsBlob(avg(g_0)), decimalAsBlob(avg(g_2)), varintAsBlob(avg(h)) FROM {table}')
+        assert column_types(rs) == ['tinyint', 'smallint', 'int', 'bigint', 'float', 'double', 'decimal', 'decimal', 'varint',
+                                    'blob', 'blob', 'blob']
+        [row] = rs
+        assert row == (1, 1, 1, 1, 1.5, 1.5, Decimal('2'), Decimal('1.50'), 1,
+                       bytes.fromhex('0000000002'), bytes.fromhex('000000020096'), bytes.fromhex('01'))
+        assert row[6].as_tuple() == Decimal('2').as_tuple()
+        assert row[7].as_tuple() == Decimal('1.50').as_tuple()
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_sum_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        rs = cql.execute(f'SELECT sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(g_0), sum(g_2), sum(h), '
+                         f'decimalAsBlob(sum(g_0)), decimalAsBlob(sum(g_2)), varintAsBlob(sum(h)) FROM {table}')
+        assert column_types(rs) == ['tinyint', 'smallint', 'int', 'bigint', 'float', 'double', 'decimal', 'decimal', 'varint',
+                                    'blob', 'blob', 'blob']
+        [row] = rs
+        assert row == (3, 3, 3, 3, 3.0, 3.0, Decimal('3'), Decimal('3.00'), 3,
+                       bytes.fromhex('0000000003'), bytes.fromhex('00000002012c'), bytes.fromhex('03'))
+        assert row[6].as_tuple() == Decimal('3').as_tuple()
+        assert row[7].as_tuple() == Decimal('3.00').as_tuple()
+
+ALL_TYPES = ['tinyint', 'smallint', 'int', 'bigint', 'float', 'double', 'decimal', 'decimal', 'varint',
+             'varchar', 'date', 'timestamp', 'timeuuid', 'blob', 'boolean', 'blob', 'blob', 'blob']
+
+# Cassandra 5.0 reports max/min(timeuuid) as its internal LegacyTimeUUIDType,
+# which the driver leaves undecoded. Older Cassandra reports a plain timeuuid.
+def minmax_types(cql, rs):
+    types = column_types(rs)
+    return types if is_scylla(cql) else [
+        'timeuuid' if t == "'org.apache.cassandra.db.marshal.LegacyTimeUUIDType'" else t for t in types]
+
+def minmax_row(cql, rs):
+    [row] = rs
+    return row if is_scylla(cql) or not isinstance(row[12], bytes) else (*row[:12], UUID(bytes=row[12]), *row[13:])
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_max_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        # A timestamp without a time zone is parsed in Scylla's local time zone.
+        tm = cql.execute(f'SELECT tm FROM {table} WHERE a = 1').one().tm
+        rs = cql.execute(f'SELECT max(a), max(b), max(c), max(d), max(e), max(f), max(g_0), max(g_2), max(h), '
+                         f'max(t), max(dt), max(tm), max(tu), max(bl), max(bo), '
+                         f'decimalAsBlob(max(g_0)), decimalAsBlob(max(g_2)), varintAsBlob(max(h)) FROM {table}')
+        assert minmax_types(cql, rs) == ALL_TYPES
+        row = minmax_row(cql, rs)
+        assert row == (2, 2, 2, 2, 2.0, 2.0, Decimal('2'), Decimal('2.00'), 2,
+                       'b', Date('2017-12-02'), tm, UUID('b650cbe0-f914-11e7-8892-000000000004'), b'\x01\x01', True,
+                       bytes.fromhex('0000000002'), bytes.fromhex('0000000200c8'), bytes.fromhex('02'))
+        assert row[6].as_tuple() == Decimal('2').as_tuple()
+        assert row[7].as_tuple() == Decimal('2.00').as_tuple()
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_min_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        tm = cql.execute(f'SELECT tm FROM {table} WHERE a = 2').one().tm
+        rs = cql.execute(f'SELECT min(a), min(b), min(c), min(d), min(e), min(f), min(g_0), min(g_2), min(h), '
+                         f'min(t), min(dt), min(tm), min(tu), min(bl), min(bo), '
+                         f'decimalAsBlob(min(g_0)), decimalAsBlob(min(g_2)), varintAsBlob(min(h)) FROM {table}')
+        assert minmax_types(cql, rs) == ALL_TYPES
+        row = minmax_row(cql, rs)
+        assert row == (1, 1, 1, 1, 1.0, 1.0, Decimal('1'), Decimal('1.00'), 1,
+                       'a', Date('2016-12-02'), tm, UUID('d2177dd0-eaa2-11de-a572-001b779c76e3'), b'\x01', False,
+                       bytes.fromhex('0000000001'), bytes.fromhex('0000000264'), bytes.fromhex('01'))
+        assert row[6].as_tuple() == Decimal('1').as_tuple()
+        assert row[7].as_tuple() == Decimal('1.00').as_tuple()
+
+# count() of a column counts only its non-null values.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_count_null_values(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'a int PRIMARY KEY, b int, c int, bl blob, bo boolean') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, bl, bo) VALUES (1, 1, 0x01, false)')
+        cql.execute(f'INSERT INTO {table} (a, c, bo) VALUES (2, 2, true)')
+        cql.execute(f'INSERT INTO {table} (a, c, bl) VALUES (3, 3, 0x03)')
+        for what, expected in [('count(*)', [3]), ('count(a)', [3]), ('count(b)', [1]), ('count(c)', [2]), ('count(bo)', [2]),
+                               ('count(a), count(b), count(c), count(bl), count(bo), count(*)', [3, 1, 2, 2, 2, 3])]:
+            rs = cql.execute(f'SELECT {what} FROM {table}')
+            assert column_types(rs) == ['bigint'] * len(expected)
+            assert list(rs) == [tuple(expected)]
+        # LIMIT limits the result rows, not the rows being counted.
+        rs = cql.execute(f'SELECT count(a), count(b), count(c), count(bo), count(*) FROM {table} LIMIT 1')
+        assert column_types(rs) == ['bigint'] * 5
+        assert list(rs) == [(3, 1, 2, 2, 3)]
+
+# min() and max() of a reversed (DESC) clustering column use the column's
+# natural order, and return the non-reversed type.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_minmax_reversed_type(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int, c timestamp, v int, PRIMARY KEY (p, c)',
+                        'WITH CLUSTERING ORDER BY (c DESC)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, 1, 1)')
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, 2, 1)')
+        rs = cql.execute(f'SELECT min(c) FROM {table}')
+        assert column_types(rs) == ['timestamp']
+        assert list(rs) == [(datetime(1970, 1, 1, 0, 0, 0, 1000),)]
+        rs = cql.execute(f'SELECT max(c) FROM {table}')
+        assert column_types(rs) == ['timestamp']
+        assert list(rs) == [(datetime(1970, 1, 1, 0, 0, 0, 2000),)]
+
+# The driver returns sets re-sorted by Python, hiding the element order that
+# Scylla sent, so return set cells undecoded (needs the pure-Python handler).
+@contextmanager
+def raw_set_cells(cql):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cql, 'client_protocol_handler', cassandra.protocol._ProtocolHandler)
+        mp.setattr(SetType, 'from_binary', classmethod(lambda cls, byts, protocol_version: byts))
+        yield
+
+# min()/max() of a set compare sets lexicographically and return the elements
+# in the set's (signed int, unsigned blob) order. Reproduces #6768.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_minmax_set_bytes(cql, test_keyspace):
+    if is_cassandra_older_than(cql, (5, 0)):
+        pytest.skip('Cassandra supports min()/max() of a set only since 5.0')
+    with new_test_table(cql, test_keyspace, 'id int PRIMARY KEY, s1 set<int>, s2 set<blob>') as table:
+        cql.execute(f'INSERT INTO {table} (id, s1, s2) VALUES (1, {{-1, 1}}, {{0xff, 0x01}})')
+        cql.execute(f'INSERT INTO {table} (id, s1, s2) VALUES (2, {{-2, 2}}, {{0xfe, 0x02}})')
+        with raw_set_cells(cql):
+            rs = cql.execute(f'SELECT max(s1), max(s2) FROM {table}')
+            assert column_types(rs) == ['set<int>', 'set<blob>']
+            # {-1, 1} and {0x02, 0xfe}
+            assert list(rs) == [(bytes.fromhex('00000002' '00000004ffffffff' '0000000400000001'),
+                                 bytes.fromhex('00000002' '0000000102' '00000001fe'))]
+            rs = cql.execute(f'SELECT min(s1), min(s2) FROM {table}')
+            assert column_types(rs) == ['set<int>', 'set<blob>']
+            # {-2, 2} and {0x01, 0xff}
+            assert list(rs) == [(bytes.fromhex('00000002' '00000004fffffffe' '0000000400000002'),
+                                 bytes.fromhex('00000002' '0000000101' '00000001ff'))]

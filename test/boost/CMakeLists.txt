@@ -366,7 +366,6 @@ add_scylla_test(combined_tests
   KIND SEASTAR
   SOURCES
     combined_tests.cc
-    aggregate_fcts_test.cc
     audit_test.cc
     auth_cache_test.cc
     auth_test.cc

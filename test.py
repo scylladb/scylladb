@@ -164,7 +164,7 @@ def parse_cmd_line() -> argparse.Namespace:
         Can be empty. List of test names or path to test files, to look for.
         
         provide the path to the test file for execution or path to the directory
-        to narrow you can use function name 'test/boost/aggregate_fcts_test.cc::test_aggregate_avg'
+        to narrow you can use function name 'test/boost/bytes_ostream_test.cc::test_appended_data_is_retained'
         """)
 
     parser.add_argument(
