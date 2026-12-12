@@ -575,18 +575,6 @@ wheels = [
 ]
 
 [[package]]
-name = "humanfriendly"
-version = "10.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyreadline3", marker = "sys_platform == 'win32'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/cc/3f/2c29224acb2e2df4d2046e4c73ee2662023c58ff5b113c4c1adac0886c43/humanfriendly-10.0.tar.gz", hash = "sha256:6b0b831ce8f15f7300721aa49829fc4e83921a9a301cc7f606be6686a2288ddc", size = 360702, upload-time = "2021-09-17T21:40:43.31Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/0f/310fb31e39e2d734ccaa2c0fb981ee41f7bd5056ce9bc29b2248bd569169/humanfriendly-10.0-py2.py3-none-any.whl", hash = "sha256:1697e1a8a8f550fd43c2865cd84542fc175a61dcb779b6fee18cf6b6ccba1477", size = 86794, upload-time = "2021-09-17T21:40:39.897Z" },
-]
-
-[[package]]
 name = "idna"
 version = "3.19"
 source = { registry = "https://pypi.org/simple" }
@@ -850,15 +838,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f8/3e/e343bb9c2feb2a793affd052cb0da62326a021457a07d59251f771b523e7/PyKMIP-0.10.0.tar.gz", hash = "sha256:bb6ff310bba8b1130ffe675347f668f7234d022ba3d51edea5ea7e2ea9523897", size = 542498, upload-time = "2020-02-25T16:28:52.863Z" }
 
 [[package]]
-name = "pyreadline3"
-version = "3.5.6"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b6/6d/f94028646d7bbe6d9d873c47ee7c246f2d29129d253f0d96cb6fcab70733/pyreadline3-3.5.6.tar.gz", hash = "sha256:61e53218b99656091ddb077df9e71f25850e72e030b6183b39c9b7e6e4f4a9bf", size = 100368, upload-time = "2026-05-14T17:55:04.471Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/5e/35c856e186b74678c24927847ad9895a51f1bc02a0c6126477a6c6040064/pyreadline3-3.5.6-py3-none-any.whl", hash = "sha256:8449b734232e42a5dcd74048e39b60db2839a4c38cf3ae2bf7707d58b5389c0d", size = 85243, upload-time = "2026-05-14T17:55:03.262Z" },
-]
-
-[[package]]
 name = "pytest"
 version = "9.0.3"
 source = { registry = "https://pypi.org/simple" }
@@ -1031,7 +1010,6 @@ dependencies = [
     { name = "cryptography" },
     { name = "deepdiff" },
     { name = "distro" },
-    { name = "humanfriendly" },
     { name = "packaging" },
     { name = "psutil" },
     { name = "pyfakefs" },
@@ -1049,7 +1027,6 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "tabulate" },
     { name = "traceback-with-variables" },
-    { name = "treelib" },
     { name = "unidiff" },
     { name = "universalasync" },
 ]
@@ -1068,7 +1045,6 @@ requires-dist = [
     { name = "cryptography", specifier = "==50.0.1" },
     { name = "deepdiff", specifier = "==8.6.2" },
     { name = "distro", specifier = "==1.9.0" },
-    { name = "humanfriendly", specifier = "==10.0" },
     { name = "packaging", specifier = "==26.3" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "pyfakefs", specifier = "==6.0.0" },
@@ -1086,7 +1062,6 @@ requires-dist = [
     { name = "sqlalchemy", specifier = "==2.0.52" },
     { name = "tabulate", specifier = "==0.9.0" },
     { name = "traceback-with-variables", specifier = "==2.2.0" },
-    { name = "treelib", specifier = "==1.8.0" },
     { name = "unidiff", specifier = "==1.0.0" },
     { name = "universalasync", specifier = "==0.5.1.0" },
 ]
@@ -1172,18 +1147,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/2a/b8/38154c8186edc7e88daa2fa5a72acf59aba83ed24455e09fd2b47788f257/traceback-with-variables-2.2.0.tar.gz", hash = "sha256:750457dd847f12d444320c9d24a4972912fcc64868c98b44f8a79ca2fd698257", size = 26091, upload-time = "2025-02-19T15:49:46.743Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/92/83c90c0ff69975f301be14e1d59c3acc8ac5f23f2e362018a01aa544e2c6/traceback_with_variables-2.2.0-py3-none-any.whl", hash = "sha256:a61fd30f21e231b42d9e3cd32c818fb0340a904cbca669f92784cd81c204bf5d", size = 22262, upload-time = "2025-02-19T15:49:44.658Z" },
-]
-
-[[package]]
-name = "treelib"
-version = "1.8.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "six" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/31/145bdbee73d7ee4ac4e879c37faa196a32208b288ca4f308c1ad8db3f010/treelib-1.8.0.tar.gz", hash = "sha256:e1be2c6b66ffbfae85079fc4c76fb4909946d01d915ee29ff6795de53aed5d55", size = 28607, upload-time = "2025-06-29T15:06:49.293Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/2e/24/32361f5d0e2eff7ff1881ac6833b6b090cfe34515b1ee9082636cbe69442/treelib-1.8.0-py3-none-any.whl", hash = "sha256:5235d1ebf988c5026f26ce6e5e0cd470007f16d4978185f5c9b3eee8a25aef81", size = 30728, upload-time = "2025-06-29T15:06:48.248Z" },
 ]
 
 [[package]]
