@@ -945,8 +945,25 @@ public:
     future<> put_object(object_name name, ::memory_data_sink_buffers bufs, object_storage_attributes attributes) const {
         return _client->put_object(std::move(name), std::move(bufs), std::move(attributes), abort_source());
     }
-    future<> copy_object(object_name src, object_name dst, object_storage_attributes attributes) const {
-        return _client->copy_object(std::move(src), std::move(dst), std::move(attributes), abort_source());
+    // Only components that stay small skip the size HEAD: the others can pass 5 GiB,
+    // which some servers (MinIO) copy in one silent request.
+    static s3::single_request skip_size_head(component_type type) {
+        switch (type) {
+        case component_type::TOC:
+        case component_type::TemporaryTOC:
+        case component_type::Digest:
+        case component_type::CRC:
+        case component_type::Statistics:
+        case component_type::TemporaryStatistics:
+        case component_type::Summary:
+        case component_type::Scylla:
+            return s3::single_request::yes;
+        default:
+            return s3::single_request::no;
+        }
+    }
+    future<> copy_object(object_name src, object_name dst, object_storage_attributes attributes, component_type type) const {
+        return _client->copy_object(std::move(src), std::move(dst), std::move(attributes), abort_source(), skip_size_head(type));
     }
     future<> delete_object(object_name name) const {
         return _client->delete_object(std::move(name), abort_source());
@@ -1478,7 +1495,7 @@ future<> object_storage_base::copy_components(const sstable& sst, sstable_id sid
             co_return;
         }
         co_await copy_object(make_object_name(sst, p.second, sst.generation()), object_name(_bucket, prefix, sid, p.second),
-                make_sstable_object_attributes(p.first, sst));
+                make_sstable_object_attributes(p.first, sst), p.first);
     });
 }
 
@@ -1593,7 +1610,7 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
                 co_return;
             }
             co_await _client->copy_object(src_storage->make_object_name(src, p.second, src.generation()),
-                    std::move(dst), make_sstable_object_attributes(p.first, src), as);
+                    std::move(dst), make_sstable_object_attributes(p.first, src), as, skip_size_head(p.first));
         });
     }
 

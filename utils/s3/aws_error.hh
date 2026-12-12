@@ -21,6 +21,8 @@ class aws_error {
     aws_error_type _type{aws_error_type::OK};
     std::string _message;
     utils::http::retryable _is_retryable{utils::http::retryable::no};
+    // HTTP status of an error reply, set only by wrap_handler; 0 otherwise.
+    unsigned _http_status = 0;
 
 public:
     aws_error() = default;
@@ -29,6 +31,8 @@ public:
     [[nodiscard]] const std::string& get_error_message() const { return _message; }
     [[nodiscard]] aws_error_type get_error_type() const { return _type; }
     [[nodiscard]] utils::http::retryable is_retryable() const { return _is_retryable; }
+    [[nodiscard]] unsigned http_status() const { return _http_status; }
+    void set_http_status(unsigned status) { _http_status = status; }
     static std::optional<aws_error> parse(seastar::sstring&& body);
     static aws_error from_http_code(seastar::http::reply::status_type http_code);
     static aws_error from_system_error(const std::system_error& system_error);
