@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <unordered_set>
 #include <variant>
 #include "cdc/log.hh"
 #include "inet_address_vectors.hh"
@@ -300,6 +301,9 @@ private:
     // not remove request from the buffer), but this is fine since request ids are unique, so we
     // just skip an entry if request no longer exists.
     chunked_fifo<response_id_type> _throttled_writes;
+    // Pre-filter only: hosts which went down recently. Entries may go stale (on_up() needs CQL ready);
+    // is_dead_target() checks gossip at decision time and prunes them.
+    std::unordered_set<locator::host_id> _dead_hosts;
     db::hints::resource_manager _hints_resource_manager;
     db::hints::manager _hints_manager;
     db::hints::directory_initializer _hints_directory_initializer;
@@ -335,6 +339,8 @@ private:
     //NOTICE(sarna): This opaque pointer is here just to avoid moving write handler class definitions from .cc to .hh. It's slow path.
     class cancellable_write_handlers_list;
     std::unique_ptr<cancellable_write_handlers_list> _cancellable_write_handlers_list;
+    class cl_achieved_write_handlers_list;
+    std::unique_ptr<cl_achieved_write_handlers_list> _cl_achieved_write_handlers_list;
 
     gate _write_handlers_gate;
 
@@ -524,6 +530,12 @@ private:
 
     // Retires (times out) write response handlers which were constructed as `cancellable` and pass the given filter.
     future<> cancel_write_handlers(noncopyable_function<bool(const abstract_write_response_handler&)> filter_fun);
+    // True if gossip reports the host not alive.
+    bool is_gossip_dead(locator::host_id id) const;
+    // True if the host is in _dead_hosts and gossip still reports it dead; prunes a host which is alive again.
+    bool is_dead_target(locator::host_id id);
+    // Retires the handlers which reached their CL and whose remaining targets are all gossip-dead.
+    future<> retire_handlers_with_dead_targets();
 
     /**
      * Returns whether for a range query doing a query against merged is likely
@@ -912,6 +924,7 @@ public:
 
     virtual void on_released(const locator::host_id& hid) override;
     virtual void on_down(const gms::inet_address& endpoint, locator::host_id hid) override;
+    virtual void on_up(const gms::inet_address& endpoint, locator::host_id hid) override;
 
     friend class abstract_read_executor;
     friend class abstract_write_response_handler;
