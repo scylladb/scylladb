@@ -3706,7 +3706,7 @@ write_item_index_info::write_item_index_info(service::storage_proxy& proxy, cons
 // validate_value_if_index_key() should only be called after validate_value()
 // already validated that the value itself has a valid form.
 static void validate_value_if_index_key(
-        std::unordered_map<bytes, std::string> key_attributes,
+        const std::unordered_map<bytes, std::string>& key_attributes,
         const bytes& attribute,
         const rjson::value& value) {
     auto it = key_attributes.find(attribute);
