@@ -173,6 +173,18 @@ public:
         }
     }
 
+    static void check_udt_field_index(const user_type_impl& utype, bytes_view cell_path) {
+        if (cell_path.size() != sizeof(int16_t)) {
+            throw_malformed_sstable_exception(format("wrong size of field index while reading UDT column: expected {}, got {}",
+                        sizeof(int16_t), cell_path.size()));
+        }
+        auto field_idx = deserialize_field_index(cell_path);
+        if (field_idx >= utype.size()) {
+            throw_malformed_sstable_exception(format("field index too big while reading UDT column: type has {} fields, got {}",
+                        utype.size(), field_idx));
+        }
+    }
+
     void check_column_missing_in_current_schema(const column_translation::column_info& column_info,
                                                 api::timestamp_type timestamp) const {
         if (!column_info.id) {
@@ -376,7 +388,7 @@ public:
 
     data_consumer::proceed consume_column(const column_translation::column_info& column_info,
                                    bytes_view cell_path,
-                                   fragmented_temporary_buffer::view value,
+                                   const fragmented_temporary_buffer::view& value,
                                    api::timestamp_type timestamp,
                                    gc_clock::duration ttl,
                                    gc_clock::time_point local_deletion_time,
@@ -394,34 +406,22 @@ public:
         }
         check_schema_mismatch(column_info, column_def);
         if (column_def.is_multi_cell()) {
-            auto& value_type = visit(*column_def.type, make_visitor(
-                [] (const collection_type_impl& ctype) -> const abstract_type& { return *ctype.value_comparator(); },
-                [&] (const user_type_impl& utype) -> const abstract_type& {
-                    if (cell_path.size() != sizeof(int16_t)) {
-                        throw_malformed_sstable_exception(format("wrong size of field index while reading UDT column: expected {}, got {}",
-                                    sizeof(int16_t), cell_path.size()));
-                    }
-
-                    auto field_idx = deserialize_field_index(cell_path);
-                    if (field_idx >= utype.size()) {
-                        throw_malformed_sstable_exception(format("field index too big while reading UDT column: type has {} fields, got {}",
-                                    utype.size(), field_idx));
-                    }
-
-                    return *utype.type(field_idx);
-                },
-                [] (const abstract_type& o) -> const abstract_type& {
-                    throw_malformed_sstable_exception(format("attempted to read multi-cell column, but expected type was {}", o.name()));
-                }
-            ));
-            auto ac = is_deleted ? atomic_cell::make_dead(timestamp, local_deletion_time)
-                                 : make_atomic_cell(value_type,
-                                                    timestamp,
-                                                    value,
-                                                    ttl,
-                                                    local_deletion_time,
-                                                    atomic_cell::collection_member::yes);
-            _cm->push_back(cell_path, std::move(ac));
+            switch (column_def.type->get_kind()) {
+            case abstract_type::kind::list:
+            case abstract_type::kind::map:
+            case abstract_type::kind::set:
+                break;
+            case abstract_type::kind::user:
+                check_udt_field_index(static_cast<const user_type_impl&>(*column_def.type), cell_path);
+                break;
+            default:
+                throw_malformed_sstable_exception(format("attempted to read multi-cell column, but expected type was {}", column_def.type->name()));
+            }
+            if (is_deleted) {
+                _cm->push_back_dead(cell_path, timestamp, local_deletion_time);
+            } else {
+                _cm->push_back_live(cell_path, timestamp, value, ttl, local_deletion_time);
+            }
         } else {
             auto ac = is_deleted ? atomic_cell::make_dead(timestamp, local_deletion_time)
                                  : make_atomic_cell(*column_def.type, timestamp, value, ttl, local_deletion_time,
@@ -2188,7 +2188,7 @@ public:
         return row_processing_result::do_proceed;
     }
 
-    data_consumer::proceed consume_column(const column_translation::column_info& column_info, bytes_view cell_path, fragmented_temporary_buffer::view value,
+    data_consumer::proceed consume_column(const column_translation::column_info& column_info, bytes_view cell_path, const fragmented_temporary_buffer::view& value,
             api::timestamp_type timestamp, gc_clock::duration ttl, gc_clock::time_point local_deletion_time, bool is_deleted) {
         return data_consumer::proceed::yes;
     }
