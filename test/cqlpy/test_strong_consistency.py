@@ -14,7 +14,7 @@ import time
 import uuid
 
 import pytest
-from cassandra.cluster import ConsistencyLevel, NoHostAvailable
+from cassandra.cluster import ConsistencyLevel
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
@@ -22,7 +22,10 @@ from cassandra.query import BatchStatement, BatchType, SimpleStatement
 from . import nodetool
 from .test_service_levels import new_service_level
 from .test_tools import get_sstables_for_table
-from .util import ScyllaMetrics, config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type, new_user, unique_name
+from .util import (
+    ScyllaMetrics, assert_server_error, config_value_context, new_materialized_view, new_session, new_test_keyspace, new_test_table, new_type,
+    new_user, unique_name,
+)
 
 
 def test_reject_user_provided_timestamps(cql, sc_keyspace):
@@ -1065,7 +1068,7 @@ def test_result_size_limit_is_configurable(cql, large_partition_tables, order):
     query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 ORDER BY ck {order} LIMIT 80"
     with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
             config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
-        with pytest.raises(NoHostAvailable, match=f"exceeds hard limit of {limit}"):
+        with assert_server_error(match=f"exceeds hard limit of {limit}"):
             cql.execute(SimpleStatement(query, fetch_size=10))
     assert len(list(cql.execute(SimpleStatement(query, fetch_size=10)))) == 80
 

@@ -18,12 +18,26 @@ import re
 import ssl
 from contextlib import contextmanager
 
+import pytest
+
 from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster, ConsistencyLevel, ExecutionProfile, EXEC_PROFILE_DEFAULT
+from cassandra.cluster import Cluster, ConsistencyLevel, ExecutionProfile, EXEC_PROFILE_DEFAULT, NoHostAvailable
 from cassandra.policies import RoundRobinPolicy
+from cassandra.protocol import ServerError
 
 from test.pylib.driver_utils import safe_driver_shutdown
 from test.pylib.skip_types import skip_env
+
+@contextmanager
+def assert_server_error(match=None):
+    # Older drivers retry SERVER_ERROR on other hosts and wrap it in
+    # NoHostAvailable. Newer drivers rethrow it for non-idempotent statements.
+    with pytest.raises((ServerError, NoHostAvailable), match=match) as excinfo:
+        yield
+    if isinstance(excinfo.value, NoHostAvailable):
+        errors = excinfo.value.errors.values()
+        assert errors and all(isinstance(error, ServerError) for error in errors)
+
 
 def random_string(length=10, chars=string.ascii_uppercase + string.digits):
     return ''.join(random.choice(chars) for x in range(length))

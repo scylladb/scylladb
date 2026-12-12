@@ -12,11 +12,10 @@ import re
 from contextlib import contextmanager
 
 import pytest
-from cassandra.cluster import NoHostAvailable
 from cassandra.protocol import InvalidRequest
 from test.pylib.skip_types import skip_env
 
-from .util import new_function, new_test_table, unique_name
+from .util import assert_server_error, new_function, new_test_table, unique_name
 
 VECTOR = "[0.1, 0.2]"
 ROWS = [(0, "the quick brown fox", [0.1, 0.2]),
@@ -200,8 +199,8 @@ def test_hybrid_does_not_wait_for_the_other_search_once_one_throws(cql, hybrid_t
     vector_store_mock.set_next_ann_response(200, ann_answer([0, 1]))
     vector_store_mock.set_next_bm25_response(200, bm25_answer(["not a number"]))
 
-    # The exception is a server error, which the driver re-raises as NoHostAvailable.
-    with pytest.raises(NoHostAvailable, match="marshaling error"):
+    # The exception is a server error, which older drivers wrap in NoHostAvailable.
+    with assert_server_error(match="marshaling error"):
         cql.execute(f"SELECT id FROM {table} ORDER BY RRF(ANN(embedding, {VECTOR}), BM25(content, 'fox')) LIMIT 10",
                     timeout=timeout)
 

@@ -19,7 +19,6 @@ import uuid
 from uuid import UUID
 
 from cassandra import ConsistencyLevel, InvalidRequest, ReadFailure, Unauthorized
-from cassandra.cluster import NoHostAvailable
 from cassandra.concurrent import execute_concurrent_with_args
 import cassandra.cqltypes
 from cassandra.protocol import ConfigurationException, RESULT_KIND_SCHEMA_CHANGE, ResultMessage, SyntaxException
@@ -29,7 +28,10 @@ import pytest
 
 from . import nodetool
 from .nodetool import flush, no_autocompaction_context
-from .util import ScyllaMetrics, config_value_context, is_scylla, new_aggregate, new_cql, new_function, new_session, new_test_keyspace, new_test_table, new_type, new_user, unique_name
+from .util import (
+    ScyllaMetrics, assert_server_error, config_value_context, is_scylla, new_aggregate, new_cql, new_function, new_session, new_test_keyspace,
+    new_test_table, new_type, new_user, unique_name,
+)
 
 
 def test_create_keyspace_statement(cql):
@@ -897,14 +899,13 @@ def test_in_clause_cartesian_product_limits(cql, test_keyspace, scylla_only):
     # These limits are the defaults of max_partition_key_restrictions_per_query
     # and max_clustering_key_restrictions_per_query (100). Scylla reports
     # exceeding them as a generic server error (the C++ test just expects
-    # std::runtime_error), which the driver, after trying all hosts, reports
-    # as NoHostAvailable.
+    # std::runtime_error), which older drivers wrap in NoHostAvailable.
     with new_test_table(cql, test_keyspace, "pk1 int, pk2 int, PRIMARY KEY ((pk1, pk2))") as tab1:
         # 100 partitions, should pass
         cql.execute(f"SELECT * FROM {tab1} WHERE pk1 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)"
                     "                           AND pk2 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)")
         # 110 partitions, should fail
-        with pytest.raises(NoHostAvailable, match="is greater than maximum 100"):
+        with assert_server_error(match="is greater than maximum 100"):
             cql.execute(f"SELECT * FROM {tab1} WHERE pk1 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)"
                         "                          AND pk2 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)")
 
@@ -914,7 +915,7 @@ def test_in_clause_cartesian_product_limits(cql, test_keyspace, scylla_only):
                     "                          AND ck1 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)"
                     "                          AND ck2 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)")
         # 110 clustering rows, should fail
-        with pytest.raises(NoHostAvailable, match="is greater than maximum 100"):
+        with assert_server_error(match="is greater than maximum 100"):
             cql.execute(f"SELECT * FROM {tab2} WHERE pk1 = 1"
                         "                           AND ck1 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)"
                         "                           AND ck2 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)")
@@ -926,9 +927,9 @@ def test_in_clause_cartesian_product_limits(cql, test_keyspace, scylla_only):
         cql.execute(f"SELECT * FROM {tab3} WHERE pk1 IN {make_tuple(100)}")
         cql.execute(f"SELECT * FROM {tab3} WHERE pk1 = 1 AND ck1 IN {make_tuple(100)}")
         # tuple with 101 keys, should fail
-        with pytest.raises(NoHostAvailable, match="is greater than maximum 100"):
+        with assert_server_error(match="is greater than maximum 100"):
             cql.execute(f"SELECT * FROM {tab3} WHERE pk1 IN {make_tuple(101)}")
-        with pytest.raises(NoHostAvailable, match="is greater than maximum 100"):
+        with assert_server_error(match="is greater than maximum 100"):
             cql.execute(f"SELECT * FROM {tab3} WHERE pk1 = 3 AND ck1 IN {make_tuple(101)}")
 
 
@@ -1550,7 +1551,7 @@ def test_table_compression(cql, test_keyspace, scylla_only):
     tb2 = f"{test_keyspace}.{unique_name()}"
     # An unknown compressor class is rejected. Scylla currently reports it
     # as a generic server error (std::runtime_error thrown from
-    # sstables/compressor.cc), which the driver surfaces as NoHostAvailable,
+    # sstables/compressor.cc), which older drivers wrap in NoHostAvailable,
     # so we only check that the request fails with the expected message.
     with pytest.raises(Exception, match="Unknown sstable_compression: LossyCompressor"):
         cql.execute(f"create table {tb2} (foo text PRIMARY KEY, bar text) with compression = {{ 'sstable_compression' : 'LossyCompressor' }}")

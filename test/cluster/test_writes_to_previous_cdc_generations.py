@@ -9,7 +9,7 @@ from test.pylib.internal_types import ServerInfo
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 
 from cassandra.cluster import ConsistencyLevel, NoHostAvailable, Session
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, ServerError
 from cassandra.query import SimpleStatement
 
 import asyncio
@@ -85,7 +85,7 @@ async def test_writes_to_recent_previous_cdc_generations(request, manager: Scyll
         await do_write(ts)
         # A write with a timestamp smaller than the oldest generation's one should fail.
         if ts == min(gen_timestamps):
-            with pytest.raises(NoHostAvailable):
+            with pytest.raises((NoHostAvailable, ServerError)):
                 await do_write(ts - 1)
         else:
             await do_write(ts - 1)

@@ -8,7 +8,7 @@
 
 import pytest
 from cassandra.cluster import NoHostAvailable
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, ServerError
 from .util import unique_name, new_cql, ScyllaMetrics
 from contextlib import contextmanager
 
@@ -70,14 +70,17 @@ def test_shed_too_large_request(cql, table1, scylla_only):
         # We create a separate session to make the test work.
         with new_cql(cql) as ncql:
             prepared = ncql.prepare(f"INSERT INTO {table1} (p,t) VALUES (42,?)")
+            # Repeating this fixed-value INSERT is safe. Allow retries so a
+            # connection failure still ends up wrapped in NoHostAvailable.
+            prepared.is_idempotent = True
 
             # With release builds of Scylla, information that the socket is closed reaches the client driver
             # before it has time to process the error message written by Scylla to the socket.
             # The driver ignores unread bytes from the socket (this looks like a bug),
             # tries to establish a connection with another node, and throws a NoHostAvailable exception if it fails.
             # In the debug builds, the driver can have time to grab the error from the socket,
-            # and we get InvalidRequest exception.
-            with pytest.raises((NoHostAvailable, InvalidRequest),
+            # and we get an InvalidRequest or ServerError exception.
+            with pytest.raises((NoHostAvailable, InvalidRequest, ServerError),
                                match="request size too large|Unable to complete the operation against any hosts"):
                 ncql.execute(prepared, ['x'*request_size])
     current_metrics = ScyllaMetrics.query(cql)

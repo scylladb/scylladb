@@ -10,6 +10,7 @@ import logging
 import random
 
 from cassandra.cluster import NoHostAvailable  # type: ignore
+from cassandra.protocol import ServerError
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error
@@ -65,7 +66,7 @@ async def test_cancel_mapreduce(manager: ScyllaClusterManager, build_mode: str):
                         await cql.run_async(f"SELECT count(*) FROM {t} BYPASS CACHE"
                                             f" USING TIMEOUT {query_timeout}s", host=host1)
                         pytest.fail(f"Query finished, but it wasn't supposed to")
-                    except NoHostAvailable:
+                    except (NoHostAvailable, ServerError):
                         pass
 
                 async def wait_and_shutdown():
