@@ -2663,6 +2663,47 @@ async def test_cluster_snapshot_backup_and_restore_several_nodes_per_rack(manage
                                         , object_storage, True, True, topology)
 
 
+async def test_cluster_backup_holds_its_own_references(manager: ScyllaClusterManager, object_storage):
+    """The backup's references are under refs/backups/{tag}/, one per sstable of the manifest,
+    and the backup restores after the snapshot directories and the source keyspace are gone."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    prefix = unique_name('bk_')
+    cf = 'test'
+    ks_opts = f"WITH REPLICATION = {{ 'replication_factor' : {topology.rf} }} AND tablets = {{'initial': 4 }}"
+    keys = range(100)
+
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} (pk text primary key, value int)")
+        insert_stmt = cql.prepare(f"INSERT INTO {ks}.{cf} (pk, value) VALUES (?, ?)")
+        insert_stmt.consistency_level = ConsistencyLevel.ALL
+        await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in keys))
+        await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+        manifest = await run_cluster_backup(object_storage, prefix, manager, tag, ks, cf, servers)
+
+        # 'me-{generation}-big-TOC.txt' gives the generation
+        backup = bucket_objects(object_storage, f'{prefix}/')
+        expected_refs = {f"{prefix}/sstables/{sst['id']}/refs/backups/{tag}/{sst['toc_name'].split('-')[1]}" for sst in manifest['sstables']}
+        assert expected_refs
+        refs = {k for k in backup if '/refs/' in k}
+        assert refs == expected_refs, f'Unexpected references of the backup: {sorted(refs ^ expected_refs)}'
+
+        await asyncio.gather(*(manager.api.delete_snapshot(s.ip_addr, tag) for s in servers))
+        await cql.run_async(f"DROP KEYSPACE {ks}")
+        assert bucket_objects(object_storage, f'{prefix}/') == backup, 'Clearing the snapshot and dropping the keyspace changed the backup'
+
+        async with new_test_keyspace(manager, ks_opts) as dst_ks:
+            await cql.run_async(f"CREATE TABLE {dst_ks}.{cf} (pk text primary key, value int)")
+            tid = await manager.api.restore_tablets(server.ip_addr, dst_ks, cf, tag, server.datacenter, object_storage.address, object_storage.bucket_name,
+                                                    prefix=prefix, source_ks=ks, source_cf=cf)
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status['state'] == 'done', f'Restore of the backup failed: {status}'
+            await check_mutation_replicas(cql, manager, servers, keys, topology, logger, dst_ks, cf)
+
+
 def bucket_objects(object_storage, prefix=''):
     '''The objects of the test bucket, or of one prefix of it, mapped to their sizes.
     Skips folder marker objects, such as the "sstables/" one create_bucket() puts in

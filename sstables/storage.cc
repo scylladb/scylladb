@@ -880,6 +880,10 @@ future<object_storage_reference_names> list_object_storage_references(object_sto
     co_return refs;
 }
 
+sstring object_storage_backup_ref_name(std::string_view backup_id, generation_type gen) {
+    return fmt::format("refs/backups/{}/{}", backup_id, gen);
+}
+
 future<size_t> object_storage_base::num_references(sstable_id sid) const {
     auto refs = co_await list_object_storage_references(*_client, _bucket, prefix(), sid);
     co_return refs.size();
