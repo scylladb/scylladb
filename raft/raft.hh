@@ -652,7 +652,9 @@ public:
     // Should throw a raft::transport_error if the target host is unreachable.
     // In this case, the call will be retried after some time,
     // possibly with a different server_id if the leader has changed by then.
-    virtual future<read_barrier_reply> execute_read_barrier_on_leader(server_id id) = 0;
+    // If `as` isn't null, the call stops waiting for the reply once `as` is
+    // aborted, and throws raft::request_aborted.
+    virtual future<read_barrier_reply> execute_read_barrier_on_leader(server_id id, seastar::abort_source* as) = 0;
 
     // Two-way RPC for adding an entry on the leader
     // @param id the leader
