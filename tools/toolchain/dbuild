@@ -300,6 +300,33 @@ if [ "$PWD" != "$toplevel" ]; then
      docker_common_args+=(-v "$toplevel:$toplevel")
 fi
 
+# In a worktree made by `git worktree add`, .git is a file pointing into
+# the main repository's .git directory, which lies outside the mounted source
+# tree.  Without it, git fails inside the container, SCYLLA-VERSION-GEN
+# computes a different version, and configure.py and the whole build rerun.
+# Mount the repository's common git directory (which also holds submodule
+# git directories) and the worktree's own git directory, if they lie outside
+# the directories already mounted.
+is_mounted_dir() {
+    local dir="$1" mounted
+    for mounted in "${@:2}"; do
+        if [[ "$dir" = "$mounted" || "$dir" = "$mounted"/* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+git_mounts=("$toplevel" "$PWD")
+for git_dir_option in --git-common-dir --git-dir; do
+    git_dir="$(git -C "$toplevel" rev-parse --path-format=absolute "$git_dir_option" 2>/dev/null)" || continue
+    git_dir="$(realpath "$git_dir")"
+    if ! is_mounted_dir "$git_dir" "${git_mounts[@]}"; then
+        docker_common_args+=(-v "$git_dir:$git_dir")
+        git_mounts+=("$git_dir")
+    fi
+done
+
 # podman cannot relabel system directories like /tmp, but it can
 # relable directories we own, so we map a temporary directory to /tmp
 
