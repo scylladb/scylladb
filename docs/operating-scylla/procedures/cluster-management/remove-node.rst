@@ -83,10 +83,13 @@ stream sources do not have the most recent data. In addition, if some nodes are 
 the ``nodetool removenode`` operation will fail. To ensure successful operation and preserve consistency among replicas, you should:
 
 * Make sure the status of all other nodes in the cluster is Up Normal (UN). If one or more nodes are unavailable, see :doc:`nodetool removenode </operating-scylla/nodetool-commands/removenode>` for instructions.
-* Run a full cluster repair **before** ``nodetool removenode``, so all existing replicas have the most up-to-date data.
-* In the case of node failures during the ``removenode`` operation, re-run repair before running
-  ``nodetool removenode`` (not required when :doc:`Repair Based Node Operations (RBNO) <repair-based-node-operation>` for ``removenode`` 
-  is enabled).
+* If :doc:`Repair Based Node Operations (RBNO) <repair-based-node-operation>` for ``removenode`` is disabled,
+  run a full cluster repair **before** ``nodetool removenode``, so all existing replicas have the most up-to-date data.
+  In the case of node failures during the ``removenode`` operation, re-run repair before running
+  ``nodetool removenode`` again.
+
+  RBNO for ``removenode`` is enabled by default. When it is enabled, you do not need to run repair before or
+  after ``nodetool removenode``.
 
 Additional Information
 ----------------------
