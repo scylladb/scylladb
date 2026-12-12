@@ -44,6 +44,7 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/abort_source.hh>
+#include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/defer.hh>
 
 namespace service::strong_consistency {
@@ -260,7 +261,8 @@ static std::chrono::milliseconds lease_duration(const db::config& db_config) {
 groups_manager::groups_manager(netw::messaging_service& ms, 
         raft_group_registry& raft_gr, cql3::query_processor& qp,
         replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
-        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker)
+        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker,
+        seastar::scheduling_group raft_servers_scheduling_group)
     : _ms(ms)
     , _raft_gr(raft_gr)
     , _qp(qp)
@@ -271,6 +273,7 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     , _gossiper(gossiper)
     , _raft_replay_buffer(raft_replay_buffer)
     , _resize_tracker(resize_tracker.local())
+    , _raft_servers_scheduling_group(raft_servers_scheduling_group)
 {
     // Construct the selected LeaseGuard clock backend eagerly, but only when
     // leader leases are enabled: the clockbound backend's constructor throws
@@ -1316,7 +1319,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         _starting_groups.push_back(state);
     }
     const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
-    chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
+    auto start = [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
@@ -1335,6 +1338,12 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
             _starting_groups.erase(_starting_groups.iterator_to(state));
         }
         logger.info("update(): raft server for tablet {} and group id {} is started", tablet, id);
+    };
+    // Start the raft server in sl:default, the scheduling group of EC requests. Its fibers, ticker and
+    // leader_info_updater keep the group they are started in; without this they would run in `gossip`,
+    // the group of update(). `&start` is safe: chain_control_op() keeps this op alive until it completes.
+    chain_control_op(state, id, [this, start = std::move(start)] () mutable {
+        return with_scheduling_group(_raft_servers_scheduling_group, [&start] { return start(); });
     });
     return state;
 }
@@ -1665,9 +1674,14 @@ void groups_manager::request_flush(db::cf_id_type id, db::replay_position pos) {
         // frees what the segments still count for a dropped id.
         return;
     }
-    // In the background. The continuation holds the table and captures nothing of
-    // groups_manager's, so neither this groups_manager nor the table need outlive it.
-    auto flushed = table->flush_memtables(pos);
+    // Called from raft fibers, which run in sl:default. A flush first takes a permit that lets only one
+    // flush run at a time per dirty_memory_manager (all user tables share one), and moves to the memtable
+    // group only later. Start it in `main`, so a busy sl:default cannot hold the permit and delay other flushes.
+    auto flushed = with_scheduling_group(default_scheduling_group(), [table, pos] {
+        return table->flush_memtables(pos);
+    });
+    // In the background. The continuations hold the table and capture nothing of
+    // groups_manager's, so neither this groups_manager nor the table need outlive them.
     (void)flushed.handle_exception([table = std::move(table), id, pos](std::exception_ptr error) {
         logger.warn("flush request for table {} at {} failed: {}", id, pos, error);
     });

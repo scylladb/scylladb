@@ -25,6 +25,7 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/with_scheduling_group.hh>
 
 namespace service::strong_consistency {
 
@@ -123,14 +124,21 @@ future<> raft_groups_storage::store_term_and_vote(raft::term_t term, raft::serve
         {int16_t(_shard), _group_id.id, int64_t(term.value()), vote.id}, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
+future<::shared_ptr<cql3::untyped_result_set>> raft_groups_storage::read_row_in_main_scheduling_group(cql3::query_processor& qp,
+        const sstring& select_cql, raft::group_id gid, shard_id shard) {
+    return with_scheduling_group(default_scheduling_group(), [&qp, &select_cql, gid, shard] {
+        return qp.execute_internal(select_cql, {int16_t(shard), gid.id}, cql3::query_processor::cache_internal::yes);
+    });
+}
+
 future<std::pair<raft::term_t, raft::server_id>> raft_groups_storage::load_term_and_vote() {
     static const auto load_cql = format("SELECT vote_term, vote FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1", db::system_keyspace::RAFT_GROUPS);
-    ::shared_ptr<cql3::untyped_result_set> rs = co_await _qp.execute_internal(load_cql, {int16_t(_shard), _group_id.id}, cql3::query_processor::cache_internal::yes);
-    if (rs->empty()) {
+    ::shared_ptr<cql3::untyped_result_set> rows = co_await read_row_in_main_scheduling_group(_qp, load_cql, _group_id, _shard);
+    if (rows->empty()) {
         rgslog.debug("Raft group {} on shard {} has no persisted term and vote.", _group_id, _shard);
         co_return std::pair(raft::term_t(), raft::server_id());
     }
-    const auto& static_row = rs->one();
+    const auto& static_row = rows->one();
     raft::term_t vote_term = raft::term_t(static_row.get_or<int64_t>("vote_term", raft::term_t{}.value()));
     raft::server_id vote{static_row.get_or<utils::UUID>("vote", raft::server_id{}.id)};
     rgslog.debug("Raft group {} on shard {} loaded term {} and vote {}.", _group_id, _shard, vote_term, vote);
@@ -163,11 +171,11 @@ future<std::optional<raft::index_t>> raft_groups_storage::load_commit_idx_if_per
     // covers is committed. snapshot_idx is usually behind what the group had committed
     // when it stopped.
     static const auto load_cql = format("SELECT snapshot_idx FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1", db::system_keyspace::RAFT_GROUPS);
-    ::shared_ptr<cql3::untyped_result_set> rs = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id}, cql3::query_processor::cache_internal::yes);
-    if (rs->empty()) {
+    ::shared_ptr<cql3::untyped_result_set> rows = co_await read_row_in_main_scheduling_group(qp, load_cql, gid, shard);
+    if (rows->empty()) {
         co_return std::nullopt;
     }
-    co_return raft::index_t(rs->one().get_or<int64_t>("snapshot_idx", raft::index_t{}.value()));
+    co_return raft::index_t(rows->one().get_or<int64_t>("snapshot_idx", raft::index_t{}.value()));
 }
 
 future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
@@ -233,8 +241,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
             "SELECT snapshot_idx, snapshot_term, snapshot_config, truncations FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
-    ::shared_ptr<cql3::untyped_result_set> result = co_await _qp.execute_internal(load_cql,
-            {int16_t(_shard), _group_id.id}, cql3::query_processor::cache_internal::yes);
+    ::shared_ptr<cql3::untyped_result_set> result = co_await read_row_in_main_scheduling_group(_qp, load_cql, _group_id, _shard);
     if (result->empty() || !result->one().has("snapshot_idx")) {
         // No descriptor yet; groups_manager will bootstrap() the group.
         rgslog.debug("Raft group {} on shard {} has no snapshot.", _group_id, _shard);
@@ -456,8 +463,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
             "truncated_at, last_truncate_request_id, truncate_index, WRITETIME(truncate_index) AS written_at FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
-    auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
-            cql3::query_processor::cache_internal::yes);
+    auto result = co_await read_row_in_main_scheduling_group(qp, load_cql, gid, shard);
     persisted_descriptor ret;
     if (result->empty()) {
         co_return ret;

@@ -1064,7 +1064,8 @@ private:
 
             _groups_manager.start(std::ref(_ms), std::ref(_group0_registry), std::ref(_qp), 
                 std::ref(_db), std::ref(_mm), std::ref(_sys_ks), std::ref(_feature_service), std::ref(_gossiper),
-                std::ref(_raft_replay_buffer), std::ref(_raft_resize_tracker)).get();
+                std::ref(_raft_replay_buffer), std::ref(_raft_resize_tracker),
+                _sl_controller.local().get_default_scheduling_group()).get();
             auto stop_groups_manager = defer_verbose_shutdown("strongly consistent groups manager", [this] {
                 _groups_manager.stop().get();
             });
