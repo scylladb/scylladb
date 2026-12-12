@@ -1210,23 +1210,34 @@ class sstring:
 class managed_bytes:
     def __init__(self, val):
         self.val = val
+        u = val['_u']
+        try:
+            self._inline_size = val['_inline_size']
+            self._inline_data = u['inline_data']
+            self._multi_chunk_ref = u['multi_chunk_ref']
+            self._old_layout = False
+        except gdb.error: # < 6.0: no single-chunk layout, any negative size means a chain
+            self._inline_size = u['small']['size']
+            self._inline_data = u['small']['data']
+            self._multi_chunk_ref = u['ptr']
+            self._old_layout = True
 
     def is_multi_chunk(self):
-        return int(self.val['_inline_size']) < -1;
+        return int(self._inline_size) < (0 if self._old_layout else -1)
 
     def is_single_chunk(self):
-        return int(self.val['_inline_size']) == -1;
+        return not self._old_layout and int(self._inline_size) == -1
 
     def is_inline(self):
-        return int(self.val['_inline_size']) >= 0;
+        return int(self._inline_size) >= 0
 
     def __len__(self):
         if self.is_multi_chunk():
-            return int(self.val['_u']['multi_chunk_ref']['size'])
+            return int(self._multi_chunk_ref['ptr']['size'])
         elif self.is_single_chunk():
             return int(self.val['_u']['single_chunk_ref']['size'])
         else:
-            return int(self.val['_inline_size'])
+            return int(self._inline_size)
 
     def get(self):
         inf = gdb.selected_inferior()
@@ -1237,11 +1248,11 @@ class managed_bytes:
             return bytes(inf.read_memory(data, size))
 
         if self.is_inline():
-            return to_bytes(self.val['_u']['inline_data'], int(self.val['_inline_size']))
+            return to_bytes(self._inline_data, int(self._inline_size))
         elif self.is_single_chunk():
             return to_bytes(self.val['_u']['single_chunk_ref']['ptr']['data'], int(self.val['_u']['single_chunk_ref']['size']))
         else:
-            ref = self.val['_u']['multi_chunk_ref']['ptr']
+            ref = self._multi_chunk_ref
             chunks = list()
             while ref['ptr']:
                 chunks.append(to_bytes(ref['ptr']['data'], int(ref['ptr']['frag_size'])))
