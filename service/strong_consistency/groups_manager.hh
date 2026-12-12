@@ -14,6 +14,7 @@
 #include "message/messaging_service.hh"
 #include "service/raft/raft_group_registry.hh"
 #include "raft/bounded_clock.hh"
+#include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
@@ -185,6 +186,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
         // Populated only when this node thinks it's a tablet raft group leader.
         std::optional<leader_info> leader_info = std::nullopt;
+        // The timestamps which a leader of this group hands out must be higher than this minimum
+        // timestamp. Neither the log nor the snapshot descriptor carries it to a new leader, so every
+        // replica keeps its own, whether it leads the group or not.
+        api::timestamp_type min_leader_timestamp = api::min_timestamp;
+
         condition_variable leader_info_cond = condition_variable();
         future<> leader_info_updater = make_ready_future<>();
 
@@ -204,6 +210,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     gms::gossiper& _gossiper;
     db::raft_commitlog_replay_buffer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    state_machine_map _state_machines;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -379,6 +386,9 @@ public:
     // The raft_server instance is used to submit write commands and perform read_barrier() before reads.
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
+    // Returns whether the group is undergoing a resize and its children should handle its requests.
+    bool should_handoff_requests(raft::group_id group_id) const;
+
     // Called during node boot. Starts all raft::server instances corresponding
     // to the latest group0 state in the background.
     future<> start();
@@ -416,6 +426,11 @@ public:
     // until the raft groups for those tablets are started and ready to serve queries.
     // For the local node, waits directly without an RPC.
     future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
+
+    // For tests: appends the resize marker `kind` to the log of the group `gid` and waits until this
+    // replica applies it. Returns false if this shard does not host the group. Fails if this replica
+    // does not lead the group or has not learned of its resize.
+    future<bool> append_resize_marker(raft::group_id gid, resize_marker_kind kind);
 
     tablet_group_leader_cache& leader_cache() { return _leader_cache; }
 };
@@ -468,6 +483,10 @@ public:
     struct ok {};
     using begin_read_result = std::variant<ok, raft::not_a_leader, need_wait_for_leader>;
     begin_read_result begin_read(abort_source&);
+
+    // Makes every timestamp which a leader of this group on this node hands out from now on higher
+    // than `ts`.
+    void advance_leader_timestamp(api::timestamp_type ts);
 };
 
 } // namespace service::strong_consistency

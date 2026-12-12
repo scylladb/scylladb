@@ -60,6 +60,7 @@ struct stats {
     uint64_t write_retries_stale_leader = 0;
     uint64_t write_retries_not_a_leader = 0;
     uint64_t write_retries_dropped_entry = 0;
+    uint64_t write_retries_child_not_a_leader = 0;
     uint64_t write_node_bounces = 0;
     uint64_t write_shard_bounces = 0;
 
@@ -72,6 +73,7 @@ struct stats {
     uint64_t read_errors_other = 0;
     uint64_t read_retries_wait_for_leader = 0;
     uint64_t read_retries_stale_leader = 0;
+    uint64_t read_retries_child_not_a_leader = 0;
     uint64_t read_node_bounces = 0;
     uint64_t read_shard_bounces = 0;
 
@@ -91,7 +93,11 @@ private:
     scheduling_group_key _stats_key;
 
     class replica_selector;
-    struct operation_ctx;
+    class operation_ctx;
+    enum class request_kind {
+        write,
+        read,
+    };
     // `needs_leader` says whether the request has to be executed by the raft group's
     // leader, which is true for writes and linearizable reads and false for a read that
     // is served from local storage. It decides both where the request may run and, when
@@ -102,6 +108,7 @@ private:
         const dht::token& token,
         db::consistency_level cl,
         abort_source& as,
+        request_kind kind,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
 public:

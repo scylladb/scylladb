@@ -97,6 +97,17 @@ public:
     // Returns the children which replace `parent_gid`, or none if it is not being resized or its
     // resize was finalized.
     utils::small_vector<raft::group_id, 2> get_children(raft::group_id parent_gid) const;
+
+    // Returns true once `parent_gid` has applied start_resize, after which its children handle
+    // its requests.
+    bool should_handoff_requests(raft::group_id parent_gid) const;
+
+    // Returns the end_resize timestamp of the parent of `child_gid`, once the parent has applied
+    // end_resize.
+    std::optional<api::timestamp_type> parent_end_resize_timestamp(raft::group_id child_gid) const;
+
+    // Returns true while the parent of `child_gid` has not applied end_resize yet.
+    bool is_held_back(raft::group_id child_gid) const;
 };
 
 } // namespace service::strong_consistency
