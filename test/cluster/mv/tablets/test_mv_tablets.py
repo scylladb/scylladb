@@ -275,15 +275,14 @@ async def test_tablet_cql_lsi(manager: ScyllaClusterManager):
 async def test_mv_tablet_split(manager: ScyllaClusterManager):
     """A basic test for checking that tablet split works on MV tables.
        We create a table with a materialized view, starting with one tablet
-       each, and prefill it with enough rows to trigger tablet splits of the
-       view table. We wait for tablet split of the view table and check that
-       the tablet count has increased.
+       each, prefill it, and raise min_tablet_count of the view table to
+       trigger its tablet split. We wait for tablet split of the view table
+       and check that the tablet count has increased.
     """
     logger.info("Bootstrapping cluster")
     cmdline = [
         '--logger-log-level', 'storage_service=debug',
         '--logger-log-level', 'table=debug',
-        '--target-tablet-size-in-bytes', '1024',
     ]
     servers = [await manager.server_add(config={
         'tablet_load_stats_refresh_interval_in_seconds': 1
@@ -296,7 +295,6 @@ async def test_mv_tablet_split(manager: ScyllaClusterManager):
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int);")
         await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.tv AS SELECT * FROM {ks}.test WHERE c IS NOT NULL AND pk IS NOT NULL PRIMARY KEY (c, pk)")
 
-        # enough to trigger multiple splits with max size of 1024 bytes.
         keys = range(256)
         await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k});") for k in keys])
 
@@ -322,6 +320,7 @@ async def test_mv_tablet_split(manager: ScyllaClusterManager):
 
         s1_log = await manager.server_open_log(servers[0].server_id)
         s1_mark = await s1_log.mark()
+        await cql.run_async(f"ALTER MATERIALIZED VIEW {ks}.tv WITH tablets = {{'min_tablet_count': 4}}")
         await manager.enable_tablet_balancing()
         await s1_log.wait_for(f"Detected tablet split for table {ks}.tv", from_mark=s1_mark)
         await check()
