@@ -737,16 +737,44 @@ query_processor::do_execute_prepared(
         cql3::prepared_cache_key_type cache_key,
         bool needs_authorization) {
     if (needs_authorization) {
-        co_await statement->check_access(*this, query_state.get_client_state());
-        try {
-            co_await _authorized_prepared_cache.insert(*query_state.get_client_state().user(), std::move(cache_key), std::move(prepared));
-        } catch (...) {
-            log.error("failed to cache the entry: {:t}", std::current_exception());
-        }
+        return authorize_and_execute_prepared(query_state, std::move(statement), options, std::move(guard), std::move(prepared),
+                std::move(cache_key));
+    }
+    return audit_and_execute_prepared(query_state, std::move(statement), options, std::move(guard));
+}
+
+// Not a coroutine, to keep the common case free of a frame: inspect() is usually ready,
+// and then() then runs on the spot (in a release build).
+future<::shared_ptr<result_message>>
+query_processor::audit_and_execute_prepared(
+        service::query_state& query_state,
+        shared_ptr<cql_statement> statement,
+        const query_options& options,
+        std::optional<service::group0_guard> guard) {
+    // Called first: the continuation below moves the statement away.
+    auto audited = futurize_invoke([&] { return audit::inspect(statement, query_state, options, false); });
+    return audited.then(
+            [this, statement = std::move(statement), &query_state, &options, guard = std::move(guard)] () mutable {
+        return process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+    });
+}
+
+future<::shared_ptr<result_message>>
+query_processor::authorize_and_execute_prepared(
+        service::query_state& query_state,
+        shared_ptr<cql_statement> statement,
+        const query_options& options,
+        std::optional<service::group0_guard> guard,
+        statements::prepared_statement::checked_weak_ptr prepared,
+        cql3::prepared_cache_key_type cache_key) {
+    co_await statement->check_access(*this, query_state.get_client_state());
+    try {
+        co_await _authorized_prepared_cache.insert(*query_state.get_client_state().user(), std::move(cache_key), std::move(prepared));
+    } catch (...) {
+        log.error("failed to cache the entry: {:t}", std::current_exception());
     }
 
-    co_await audit::inspect(statement, query_state, options, false);
-    co_return co_await process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+    co_return co_await audit_and_execute_prepared(query_state, std::move(statement), options, std::move(guard));
 }
 
 future<::shared_ptr<result_message>>

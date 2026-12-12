@@ -604,6 +604,22 @@ private:
     std::pair<std::reference_wrapper<remote>, gate::holder> remote();
 
     future<::shared_ptr<cql_transport::messages::result_message>>
+    audit_and_execute_prepared(
+                service::query_state& query_state,
+                shared_ptr<cql_statement> statement,
+                const query_options& options,
+                std::optional<service::group0_guard> guard);
+
+    future<::shared_ptr<cql_transport::messages::result_message>>
+    authorize_and_execute_prepared(
+                service::query_state& query_state,
+                shared_ptr<cql_statement> statement,
+                const query_options& options,
+                std::optional<service::group0_guard> guard,
+                statements::prepared_statement::checked_weak_ptr prepared,
+                cql3::prepared_cache_key_type cache_key);
+
+    future<::shared_ptr<cql_transport::messages::result_message>>
     process_authorized_statement(const ::shared_ptr<cql_statement> statement, service::query_state& query_state, const query_options& options, std::optional<service::group0_guard> guard);
 
     /*!
