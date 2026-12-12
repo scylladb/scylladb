@@ -1190,8 +1190,9 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
 
         // #9653 - if our idea of dc for bind address differs from our official endpoint address,
         // we cannot trust downgrading. We need to ensure either (local) bind address is same as
-        // broadcast or that the dc info we get for it is the same.
-        if (broadcast_address != laddr && !is_same_dc(laddr)) {
+        // broadcast or that the dc info we get for it is the same. The bind address can
+        // map to no node, e.g. when it is neither the broadcast nor the cql address.
+        if (broadcast_address != laddr && (!topology_known_for(laddr) || !is_same_dc(laddr))) {
             return true;
         }
         // if cross-rack tls, check rack.
@@ -1205,7 +1206,7 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
 
         // See above: We need to ensure either (local) bind address is same as
         // broadcast or that the rack info we get for it is the same.
-        return broadcast_address != laddr && !is_same_rack(laddr);
+        return broadcast_address != laddr && (!topology_known_for(laddr) || !is_same_rack(laddr));
     };
     auto must_encrypt = [&] {
         if (_cfg.encrypt == encrypt_what::none) {
