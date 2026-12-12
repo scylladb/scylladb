@@ -47,8 +47,11 @@ Glossary
       A short record of a write request that is held by the co-ordinator until the unresponsive node becomes responsive again, at which point the write request data in the hint is written to the replica node. See :doc:`Hinted Handoff </architecture/anti-entropy/hinted-handoff>`. 
 
     Hinted Handoff
-      Reduces data inconsistency which can occur when a node is down or there is network congestion. In ScyllaDB, when data is written and there is an unresponsive replica, the coordinator writes itself a hint. When the node recovers, the coordinator sends the node the pending hints to ensure that it has the data it should have received. See :doc:`Hinted Handoff </architecture/anti-entropy/hinted-handoff>`. 
-    
+      Reduces data inconsistency which can occur when a node is down or there is network congestion. In ScyllaDB, when data is written and there is an unresponsive replica, the coordinator writes itself a hint. When the node recovers, the coordinator sends the node the pending hints to ensure that it has the data it should have received. See :doc:`Hinted Handoff </architecture/anti-entropy/hinted-handoff>`.
+
+    Hot Partition
+      A :term:`partition <Partition>` that receives much more read or write traffic than other partitions. All requests for a partition go to the same replica nodes and shards, so a hot partition overloads them while other nodes and shards may have spare capacity. To avoid hot partitions, choose a :term:`partition key <Partition Key>` with many distinct values that spreads requests evenly. If some keys are inherently much more popular than others, split them across several partitions, for example by adding a bucket to the partition key. To find hot partitions, use :doc:`nodetool toppartitions </operating-scylla/nodetool-commands/toppartitions>` or :ref:`tracing <tracing-catching-a-hot-partition>`. To limit their impact, see :ref:`per-partition rate limits <ddl-per-parition-rate-limit>`.
+
     Idempotent   
       Denoting an element of a set which is unchanged in value when multiplied or otherwise operated on by itself. :doc:`ScyllaDB Counters </features/counters>` are not indepotent because in the case of a write failure, the client cannot safely retry the request.
     
