@@ -74,8 +74,10 @@ UN  172.17.0.2  125.51 KB  256     100.0%            c9155121-786d-44f8-8667-a8b
 
 ### Run `cqlsh` utility
 
+The image doesn't include `cqlsh`; run it from the `scylladb/scylla-cqlsh` image:
+
 ```console
-$ docker exec -it some-scylla cqlsh
+$ docker run -it --rm scylladb/scylla-cqlsh $(docker inspect -f '{{ .NetworkSettings.IPAddress }}' some-scylla)
 Connected to Test Cluster at 172.17.0.2:9042.
 [cqlsh 5.0.1 | Cassandra 2.1.8 | CQL spec 3.2.1 | Native protocol v3]
 Use HELP for help.

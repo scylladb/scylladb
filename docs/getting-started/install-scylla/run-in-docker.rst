@@ -47,11 +47,11 @@ To verify that the cluster is up and running:
     
     docker exec -it scylla nodetool status
 
-To start cqlsh to interact with ScyllaDB:
+To start cqlsh to interact with ScyllaDB (the ScyllaDB image doesn't include it, it runs from the ``scylladb/scylla-cqlsh`` image):
 
 .. code::
     
-    docker exec -it scylla cqlsh
+    docker run -it --rm scylladb/scylla-cqlsh $(docker inspect -f '{{ .NetworkSettings.IPAddress }}' scylla)
 
 
 Useful Resources

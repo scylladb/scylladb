@@ -73,11 +73,11 @@ Using cqlsh
 +++++++++++
 The ``cqlsh`` tool (CQL Shell) is an interactive Cassandra Query Language (CQL) shell for querying and manipulating data in the ScyllaDB cluster.
 
-To start an interactive session, run the following command:
+The ScyllaDB image doesn't include ``cqlsh``. To start an interactive session, run it from the ``scylladb/scylla-cqlsh`` image:
 
 .. code-block:: console
 
- docker exec -it some-scylla cqlsh
+ docker run -it --rm scylladb/scylla-cqlsh $(docker inspect -f '{{ .NetworkSettings.IPAddress }}' some-scylla)
  Connected to Test Cluster at 172.17.0.2:9042.
  [cqlsh 5.0.1 | Cassandra 2.1.8 | CQL spec 3.2.1 | Native protocol v3]
  Use HELP for help.
