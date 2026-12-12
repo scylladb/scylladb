@@ -1147,7 +1147,7 @@ future<> segment_manager_impl::write(mixed_write_buffer& wb) {
 
         auto seq_num = seg->seq_num();
 
-        const auto chunk = wb.seal(seq_num);
+        const auto chunk = wb.seal(seg->id(), seq_num);
 
         logstor_logger.trace("Write active segment {} seq {}", seg->id(), seq_num);
 
@@ -1199,7 +1199,7 @@ future<> segment_manager_impl::write_full_segment(full_write_buffer& wb, logstor
     auto seg = co_await coroutine::try_future(take_segment(source, as));
     logstor_logger.trace("Write full segment {} seq {} from {}", seg->id(), seg->seq_num(), write_source_to_string(source));
 
-    const auto chunk = wb.seal(seg->seq_num(), cg.table_id());
+    const auto chunk = wb.seal(seg->id(), seg->seq_num(), cg.table_id());
 
     auto append_result = co_await coroutine::as_future(seg->append(chunk));
     if (append_result.failed()) {

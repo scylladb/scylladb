@@ -141,8 +141,9 @@ void record_stream_source::add_record(log_segment_id segment_id, const chunk_rec
 }
 
 void record_stream_source::seal_chunk() {
-    // The receiver does not read the segment sequence.
-    const auto sealed = _buffer.seal(segment_sequence{0}, _table);
+    // The receiver does not read the segment sequence. parse_chunk() accepts only a chunk with the
+    // segment id `log_segment_id{}`.
+    const auto sealed = _buffer.seal(log_segment_id{}, segment_sequence{0}, _table);
     _stats.records_sent += _buffer.record_count();
     // The receiver takes the size of a chunk from its header, so the chunk goes without the padding
     // after its records.

@@ -331,12 +331,15 @@ and the chunk starts at a 4KB block boundary and is padded to a multiple of 4KB.
 these parts, in this order:
 
 - the **chunk header**, which identifies a valid chunk of a given format version, gives the segment
-  kind and the sequence number of the segment, and holds the sizes and the CRCs of the parts that
-  follow. In a full segment, the chunk header also gives the table and the token range of the
+  kind, the id and the sequence number of the segment, and holds the sizes and the CRCs of the parts
+  that follow. In a full segment, the chunk header also gives the table and the token range of the
   records, so the size of the header depends on the kind. Recovery uses the sequence number to order
   segments. After its first chunk, a segment can still hold the chunks of an earlier use of the
   segment, and recovery identifies such a chunk by its sequence number before recovery checks the
-  version and the flags.
+  version and the flags. Recovery fails on a chunk whose segment id is not the id of the segment
+  that holds it, because such a chunk was written for another segment. The segment ids of each shard
+  start from 0, so this check does not find a chunk from the segment with the same id of another
+  shard or of another node.
 - the **record frames**, one after the other.
 - the **schema table**.
 - zero padding to the block boundary.

@@ -242,10 +242,11 @@ public:
     size_t finish();
 
     // Finishes the chunk if finish() was not called, writes the chunk header and returns the chunk.
-    // The first form seals a chunk of a mixed segment, and the second form seals a chunk of a full
-    // segment, whose chunk header holds `table`.
-    bytes_view seal(segment_sequence segment_seq);
-    bytes_view seal(segment_sequence segment_seq, table_id table);
+    // The chunk header holds `segment_id` and `segment_seq`, so the chunk must be written to that
+    // segment. The first form seals a chunk of a mixed segment, and the second form seals a chunk of
+    // a full segment, whose chunk header holds `table`.
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq);
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq, table_id table);
 
     // Returns the size of the chunk header, the record frames and the schema table, without the zero
     // padding that finish() adds. A record stream sends a chunk in this size.
@@ -318,7 +319,7 @@ private:
     // Returns the chunk offset at which the next record frame, schema table or padding goes.
     size_t write_offset() const noexcept { return _buffer_size - _stream.size(); }
 
-    bytes_view do_seal(segment_sequence segment_seq, std::optional<table_id> table);
+    bytes_view do_seal(log_segment_id segment_id, segment_sequence segment_seq, std::optional<table_id> table);
 };
 
 // A record of a mixed buffer, which the separator rewrites after the buffer is flushed.
@@ -402,8 +403,8 @@ public:
 
     future<record_location_with_holder> write(log_record_writer writer, write_target target = {});
 
-    bytes_view seal(segment_sequence segment_seq) {
-        return builder().seal(segment_seq);
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq) {
+        return builder().seal(segment_id, segment_seq);
     }
 
     // Returns the records of the buffer for the separator, after the chunk of the buffer is
@@ -427,8 +428,8 @@ public:
         return track(builder().append(writer));
     }
 
-    bytes_view seal(segment_sequence segment_seq, table_id table) {
-        return builder().seal(segment_seq, table);
+    bytes_view seal(log_segment_id segment_id, segment_sequence segment_seq, table_id table) {
+        return builder().seal(segment_id, segment_seq, table);
     }
 
     using write_buffer::abort_writes;

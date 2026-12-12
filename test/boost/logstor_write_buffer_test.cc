@@ -119,7 +119,7 @@ struct test_flush_controller {
             .offset = 0,
         };
         flushed_buffers.push_back(flushed_buffer{
-            .data = copy_chunk(wb.seal(segment_sequence{next_sequence++})),
+            .data = copy_chunk(wb.seal(base_position.segment, segment_sequence{next_sequence++})),
             .base_position = base_position,
             .record_count = wb.record_count(),
         });
@@ -197,7 +197,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_record_and_header_serializat
     expected_records_size = ((expected_records_size + ondisk::record_alignment - 1) / ondisk::record_alignment) * ondisk::record_alignment;
     wb.append(std::move(writer));
 
-    const auto chunk = wb.seal(segment_sequence{17}, schema->id());
+    const auto chunk = wb.seal(log_segment_id{17}, segment_sequence{17}, schema->id());
     BOOST_REQUIRE_EQUAL(chunk.size() % ondisk::block_alignment, 0u);
 
     seastar::simple_memory_input_stream in(reinterpret_cast<const char*>(chunk.data()), chunk.size());
@@ -237,7 +237,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_finish_counts_the_schema_tab
         chunk_builder wb(4 * ondisk::block_alignment, segment_kind::mixed);
         wb.append(make_writer(make_log_record(schema, "pk0", sstring(value_size, 'x'), api::timestamp_type(1))));
         const auto size = wb.finish();
-        const auto ch = read_chunk_header(copy_chunk(wb.seal(segment_sequence{1}))).value();
+        const auto ch = read_chunk_header(copy_chunk(wb.seal(log_segment_id{1}, segment_sequence{1}))).value();
         BOOST_REQUIRE_EQUAL(ch.schema_table_size, table_size);
         BOOST_REQUIRE_EQUAL(size, align_up(wb.chunk_header_size() + ch.records_size + ch.schema_table_size, ondisk::block_alignment));
     }
@@ -256,7 +256,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_lists_each_schema_version_on
     wb.append(make_writer(make_log_record(schema, "pk1", "v1", api::timestamp_type(2))));
     wb.append(make_writer(make_log_record(altered, "pk2", "v2", api::timestamp_type(3))));
     wb.append(make_writer(make_log_record(schema, "pk3", "v3", api::timestamp_type(4))));
-    const auto chunk = wb.seal(segment_sequence{5});
+    const auto chunk = wb.seal(log_segment_id{9}, segment_sequence{5});
 
     auto ch = read_chunk_header(copy_chunk(chunk)).value();
     const auto& mapping = *test_registry().find(schema->version());
@@ -299,7 +299,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_lists_a_schema_version_once_
     chunk_builder wb(32 * 1024, segment_kind::mixed);
     wb.append(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1)), from_first));
     wb.append(log_record_writer(make_log_record(schema, "pk1", "v1", api::timestamp_type(2)), from_second));
-    const auto chunk = wb.seal(segment_sequence{7});
+    const auto chunk = wb.seal(log_segment_id{7}, segment_sequence{7});
 
     auto ch = read_chunk_header(copy_chunk(chunk)).value();
     BOOST_REQUIRE_EQUAL(ch.schema_table_size, chunk_layout::single_version_schema_table_size(from_first));
@@ -360,11 +360,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_accepts_record_at_max_record
 
     wb.append(writer);
 
-    BOOST_REQUIRE_EQUAL(wb.seal(segment_sequence{29}).size(), ondisk::block_alignment);
+    BOOST_REQUIRE_EQUAL(wb.seal(log_segment_id{29}, segment_sequence{29}).size(), ondisk::block_alignment);
 }
 
-// Checks that the size finish() returns is the size of the chunk seal() returns, and that the
-// chunk carries the sequence number seal() got.
+// Checks that the size that finish() returns is the size of the chunk that seal() returns, and that
+// the chunk holds the segment id and the sequence number that seal() got.
 SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_finish_returns_the_final_chunk_size) {
     auto schema = make_kv_schema();
 
@@ -374,9 +374,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_finish_returns_the_final_chu
     BOOST_REQUIRE_EQUAL(size % ondisk::block_alignment, 0u);
     BOOST_REQUIRE_EQUAL(wb.finish(), size);
 
-    auto chunk = copy_chunk(wb.seal(segment_sequence{3}));
+    auto chunk = copy_chunk(wb.seal(log_segment_id{3}, segment_sequence{3}));
     BOOST_REQUIRE_EQUAL(chunk.size(), size);
     BOOST_REQUIRE_EQUAL(read_chunk_header(chunk).value().segment.segment_seq.value, 3u);
+    BOOST_REQUIRE(read_chunk_header(chunk).value().segment_id == log_segment_id{3});
 }
 
 // Checks that a finished chunk takes no more records, although the padding of finish() leaves room
@@ -396,8 +397,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_misuse_after_finish_is_an_in
     BOOST_REQUIRE(!wb.fits(writer));
     BOOST_REQUIRE_THROW(wb.append(writer), std::runtime_error);
 
-    wb.seal(segment_sequence{3});
-    BOOST_REQUIRE_THROW(wb.seal(segment_sequence{3}), std::runtime_error);
+    wb.seal(log_segment_id{3}, segment_sequence{3});
+    BOOST_REQUIRE_THROW(wb.seal(log_segment_id{3}, segment_sequence{3}), std::runtime_error);
 }
 
 // Checks that a builder that is reset after a chunk of one table seals a chunk of another table with
@@ -422,7 +423,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_reused_for_another_table_sea
     chunk_builder wb(32 * 1024, segment_kind::full);
     wb.append(make_writer(make_log_record(first_schema, keys.front(), "v", api::timestamp_type(1))));
     wb.append(make_writer(make_log_record(first_schema, keys.back(), "v", api::timestamp_type(2))));
-    wb.seal(segment_sequence{1}, first_schema->id());
+    wb.seal(log_segment_id{1}, segment_sequence{1}, first_schema->id());
     wb.reset();
 
     // The records are appended in an order in which neither the first nor the last record holds the
@@ -443,7 +444,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_reused_for_another_table_sea
         wb.append(writer);
     }
 
-    const auto chunk = wb.seal(segment_sequence{2}, second_schema->id());
+    const auto chunk = wb.seal(log_segment_id{1}, segment_sequence{2}, second_schema->id());
     const auto ch = read_chunk_header(copy_chunk(chunk)).value();
     BOOST_REQUIRE_EQUAL(ch.segment.segment_seq.value, 2u);
     BOOST_REQUIRE_EQUAL(ch.records_size, expected_records_size);
@@ -525,7 +526,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_complete_writes_waits_for_rec
 
     full_write_buffer wb(32 * 1024);
     auto write = wb.write(make_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
-    wb.seal(segment_sequence{1}, schema->id());
+    wb.seal(log_segment_id{5}, segment_sequence{1}, schema->id());
 
     const auto chunk_position = segment_position{.segment = log_segment_id{5}, .offset = 0};
     auto completed = wb.complete_writes(chunk_position);
@@ -555,7 +556,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_mixed_write_buffer_keeps_its_records_for_t
     }
     BOOST_REQUIRE_EQUAL(target_gate.get_count(), 3u);
 
-    wb.seal(segment_sequence{1});
+    wb.seal(log_segment_id{7}, segment_sequence{1});
     const auto chunk_position = segment_position{.segment = log_segment_id{7}, .offset = 3 * ondisk::block_alignment};
     auto completed = wb.complete_writes(chunk_position);
     std::vector<record_location> locations;

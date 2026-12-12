@@ -75,6 +75,9 @@ struct field<segment_kind> : enum_field<segment_kind, uint8_t> {};
 template <>
 struct field<segment_sequence> : projected_field<uint64_t, &segment_sequence::value> {};
 
+template <>
+struct field<log_segment_id> : projected_field<uint32_t, &log_segment_id::value> {};
+
 // A dht::token is written as its raw value only, and not in its IDL form, which also holds the
 // token kind.
 template <>
@@ -127,7 +130,7 @@ static_assert(std::is_same_v<api::timestamp_type, int64_t>, "The timestamp must 
 //       +-------------------+----+----+---------+---------------------------------------+
 //    0  |       magic       |ver |kind|  flags  |              segment_seq              |
 //       +-------------------+----+----+---------+-------------------+-------------------+
-//   16  |    records_size   |      body_crc     | schema_table_size |      reserved     |
+//   16  |    records_size   |      body_crc     | schema_table_size |     segment_id    |
 //       +-------------------+-------------------+-------------------+-------------------+
 //   32  |                                    reserved                                   |
 //       +-----------------------------------------------------------+-------------------+
@@ -153,9 +156,14 @@ struct chunk_header_common : fixed_layout {
     // whole one.
     uint32_t body_crc;
     uint32_t schema_table_size; // Size of the schema table that follows the record frames.
+    // segment_id is the segment that the chunk was written for. A reader fails on a chunk that is in
+    // another segment.
+    // The segment ids of each shard start from 0, so segment_id does not identify the shard or the
+    // node.
+    log_segment_id segment_id;
     // The writer sets these bytes to zero. A new field uses part of these bytes, so that the header
     // keeps its size.
-    std::array<char, 32> reserved;
+    std::array<char, 28> reserved;
     // crc is the CRC32 of the fields above it and, in a full segment, of chunk_header_full_part.
     // crc must stay the last field, because calculate_chunk_header_crc() covers the serialized
     // bytes before crc.
@@ -322,6 +330,7 @@ struct chunk_header {
     uint32_t records_size;
     uint32_t body_crc;
     uint32_t schema_table_size;
+    log_segment_id segment_id;
 
     segment_kind kind() const noexcept {
         return segment.kind();

@@ -185,7 +185,7 @@ private:
 // Returns nothing if the chunk header or the body is not valid, or if `chunk` holds more or fewer
 // bytes than the chunk.
 // Throws std::runtime_error if the chunk has a format version or a flag that this release does not
-// read, or if its schema table does not parse.
+// read, if its schema table does not parse, or if its segment id is not `log_segment_id{}`.
 //
 // The record locations are offsets in `chunk`. Their segment is `log_segment_id{}`, which is
 // segment 0 and not the segment of the records, so the caller must not use it.

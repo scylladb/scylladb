@@ -188,21 +188,21 @@ size_t chunk_builder::finish() {
     return _finished_body->chunk_size;
 }
 
-bytes_view chunk_builder::seal(segment_sequence segment_seq) {
+bytes_view chunk_builder::seal(log_segment_id segment_id, segment_sequence segment_seq) {
     if (_segment_kind != segment_kind::mixed) {
         on_internal_error(logstor_logger, "Cannot seal a chunk of a full segment without a table");
     }
-    return do_seal(segment_seq, std::nullopt);
+    return do_seal(segment_id, segment_seq, std::nullopt);
 }
 
-bytes_view chunk_builder::seal(segment_sequence segment_seq, table_id table) {
+bytes_view chunk_builder::seal(log_segment_id segment_id, segment_sequence segment_seq, table_id table) {
     if (_segment_kind != segment_kind::full) {
         on_internal_error(logstor_logger, "Cannot seal a chunk of a mixed segment with a table");
     }
-    return do_seal(segment_seq, table);
+    return do_seal(segment_id, segment_seq, table);
 }
 
-bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<table_id> table) {
+bytes_view chunk_builder::do_seal(log_segment_id segment_id, segment_sequence segment_seq, std::optional<table_id> table) {
     if (_sealed) {
         on_internal_error(logstor_logger, "Cannot seal a chunk more than once");
     }
@@ -214,6 +214,7 @@ bytes_view chunk_builder::do_seal(segment_sequence segment_seq, std::optional<ta
         .records_size = _finished_body->records_size,
         .body_crc = _finished_body->body_crc,
         .schema_table_size = _finished_body->schema_table_size,
+        .segment_id = segment_id,
     };
 
     switch (_segment_kind) {
