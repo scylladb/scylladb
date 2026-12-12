@@ -550,7 +550,10 @@ async def test_node_restart_while_tablet_split(manager: ScyllaClusterManager, vo
 # Verify that new sstable produced by repair cannot be split, if disk utilization level is critical.
 @pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
 async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
+    # Hints would bring the missed writes back before repair does, and repair would wait
+    # for them to be flushed.
     cmd = [*global_cmdline,
+           "--hinted-handoff-enabled", "0",
            "--logger-log-level", "compaction=debug"]
     async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd) as servers:
         cql, _ = await manager.get_ready_cql(servers)
@@ -589,7 +592,12 @@ async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, 
                     await manager.api.disable_injection(servers[0].ip_addr, "database_apply")
 
                 await generate_repair_work()
-                await manager.api.enable_injection(servers[0].ip_addr, "maybe_split_new_sstable_wait", one_shot=True)
+                # Holds every attach, so that a half sstable written by a repair writer which started
+                # after the split decision can't let the spanning one through before the disk is full.
+                await manager.api.enable_injection(servers[0].ip_addr, "maybe_split_new_sstable_wait", one_shot=False)
+                # Holds the repair writer once it has started without a split in progress, so
+                # that it writes sstables which span both halves of the tablet.
+                await manager.api.enable_injection(servers[0].ip_addr, "repair_writer_unsegregated_wait", one_shot=False)
 
                 token = 'all'
                 # The repair REST call blocks until the whole repair completes (await_completion).
@@ -599,8 +607,14 @@ async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, 
                 # timeout comfortably above that deadline so the client does not time out (SCYLLADB-3214).
                 repair_task = asyncio.create_task(manager.api.tablet_repair(servers[0].ip_addr, ks, table, token, timeout=900))
 
+                await manager.api.wait_for_injection_enter(servers[0].ip_addr, "repair_writer_unsegregated_wait",
+                                                           deadline=time.time() + 600.0)
+
                 # Emit split decision during repair.
                 await run_split()
+                await log.wait_for(f"Detected new split decision for table {cf}", from_mark=mark)
+                await manager.api.message_injection(servers[0].ip_addr, "repair_writer_unsegregated_wait")
+                await manager.api.disable_injection(servers[0].ip_addr, "repair_writer_unsegregated_wait")
 
                 await manager.api.wait_for_injection_enter(servers[0].ip_addr, "maybe_split_new_sstable_wait",
                                                            deadline=time.time() + 600.0)
@@ -611,6 +625,7 @@ async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, 
                         mark, _ = await log.wait_for("compaction_manager - Drained", from_mark=mark)
 
                     await manager.api.message_injection(servers[0].ip_addr, "maybe_split_new_sstable_wait")
+                    await manager.api.disable_injection(servers[0].ip_addr, "maybe_split_new_sstable_wait")
 
                     # Expect repair to fail when splitting new sstables
                     await log.wait_for("Repair for tablet migration of .* failed", from_mark=mark)

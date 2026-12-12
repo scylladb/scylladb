@@ -7132,9 +7132,10 @@ SEASTAR_THREAD_TEST_CASE(test_split_ready_groups_own_their_post_split_range) {
 }
 
 SEASTAR_THREAD_TEST_CASE(basic_tablet_storage_splitting_test) {
+    auto initial_tablets = std::bit_floor(this_smp_shard_count());
     auto cfg = tablet_cql_test_config();
-    cfg.initial_tablets = std::bit_floor(this_smp_shard_count());
-    do_with_cql_env_thread([] (cql_test_env& e) {
+    cfg.initial_tablets = initial_tablets;
+    do_with_cql_env_thread([initial_tablets] (cql_test_env& e) {
         e.execute_cql(
                 "CREATE TABLE cf (pk int, ck int, v int, PRIMARY KEY (pk, ck))").get();
 
@@ -7147,18 +7148,26 @@ SEASTAR_THREAD_TEST_CASE(basic_tablet_storage_splitting_test) {
             return table.flush();
         }).get();
 
-        testlog.info("Splitting sstables...");
-        e.db().invoke_on_all([] (replica::database& db) {
-            auto& table = db.find_column_family("ks", "cf");
-            testlog.info("sstable count: {}", table.sstables_count());
-            return table.split_all_storage_groups(tasks::make_empty_task_info());
-        }).get();
+        // The split decision wakes the replica's split monitor, which splits the storage groups.
+        auto table = e.local_db().find_column_family("ks", "cf").schema()->id();
+        e.execute_cql(format("ALTER TABLE ks.cf WITH tablets = {{'min_tablet_count': '{}'}}", 2 * initial_tablets)).get();
+        auto& stm = e.shared_token_metadata().local();
+        shared_load_stats load_stats;
+        stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
+            load_stats.set_capacity(node.host_id(), service::default_target_tablet_size * node.get_shard_count());
+        });
+        load_stats.set_tablet_sizes(stm.get(), table, service::default_target_tablet_size);
+        apply_resize_decisions(e, load_stats);
+        BOOST_REQUIRE(stm.get()->tablets().get_tablet_map(table).needs_split());
 
-        testlog.info("Verifying sstables are split...");
-        BOOST_REQUIRE_EQUAL(e.db().map_reduce0([] (replica::database& db) {
-            auto& table = db.find_column_family("ks", "cf");
-            return make_ready_future<bool>(table.all_storage_groups_split());
-        }, bool(false), std::logical_or<bool>()).get(), true);
+        testlog.info("Waiting for sstables to be split...");
+        auto deadline = lowres_clock::now() + std::chrono::minutes(1);
+        while (!e.db().map_reduce0([] (replica::database& db) {
+                    return make_ready_future<bool>(db.find_column_family("ks", "cf").all_storage_groups_split());
+                }, true, std::logical_and<bool>()).get()) {
+            BOOST_REQUIRE(lowres_clock::now() < deadline);
+            seastar::sleep(std::chrono::milliseconds(100)).get();
+        }
     }, std::move(cfg)).get();
 }
 

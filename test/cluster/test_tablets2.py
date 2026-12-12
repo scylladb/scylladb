@@ -2941,6 +2941,61 @@ async def test_split_ack_waits_for_write_waiting_for_memory(manager: ScyllaClust
         assert [(r.pk, r.c) for r in rows] == [(0, 0)]
 
 
+# A repair which starts while a tablet split is pending writes one sstable per half of the
+# tablet, so the sstables it adds need no split compaction and the replica stays split.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_repair_during_pending_split_needs_no_split_compaction(manager: ScyllaClusterManager):
+    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1}
+    # Hints would bring the missed writes back before repair does.
+    cmdline = ['--smp', '1', '--hinted-handoff-enabled', '0']
+    servers = await manager.servers_add(2, config=cfg, cmdline=cmdline, auto_rack_dc="dc1")
+    behind, ahead = servers
+    cql = manager.get_cql()
+
+    ks = await create_new_test_keyspace(cql,
+            "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}"
+            " AND tablets = {'initial': 1}")
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    marks = [await log.mark() for log in logs]
+
+    # Keep the split decision pending. Both replicas are empty, so they ack the split at once.
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "tablet_resize_finalization_postpone", one_shot=False) for s in servers])
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+    for log, mark in zip(logs, marks):
+        await log.wait_for(f"Setting split ready sequence number to .* for table {ks}.test", from_mark=mark)
+
+    # One replica misses the writes, so that repair has to send it rows of both halves.
+    keys = range(100)
+    await manager.api.enable_injection(behind.ip_addr, "database_apply", one_shot=False, parameters={"ks_name": ks, "cf_name": "test", "what": "throw"})
+    stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, c) VALUES (?, ?)")
+    stmt.consistency_level = ConsistencyLevel.ONE
+    await asyncio.gather(*[cql.run_async(stmt, (k, k)) for k in keys])
+    await manager.api.disable_injection(behind.ip_addr, "database_apply")
+    await manager.api.flush_keyspace(ahead.ip_addr, ks)
+
+    marks = [await log.mark() for log in logs]
+    await manager.api.tablet_repair(behind.ip_addr, ks, "test", "all")
+    assert await get_tablet_count(manager, behind, ks, 'test') == 1
+
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, "tablet_resize_finalization_postpone") for s in servers])
+    for log, mark in zip(logs, marks):
+        await log.wait_for(f"Detected tablet split for table {ks}.test", from_mark=mark)
+
+    # The table was empty when the split decision came, and later writes went to split-ready
+    # groups, so no split compaction ran on either replica, before or after the repair.
+    for host in await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60):
+        history = await cql.run_async(f"SELECT compaction_type FROM system.compaction_history "
+                                      f"WHERE keyspace_name = '{ks}' AND columnfamily_name = 'test' ALLOW FILTERING", host=host)
+        assert [r.compaction_type for r in history if r.compaction_type == 'Split'] == []
+
+    # The repaired replica alone serves all the rows.
+    await manager.server_stop_gracefully(ahead.server_id)
+    rows = await cql.run_async(SimpleStatement(f"SELECT pk, c FROM {ks}.test BYPASS CACHE", consistency_level=ConsistencyLevel.ONE))
+    assert sorted((r.pk, r.c) for r in rows) == [(k, k) for k in keys]
+
+
 # Disabling tablet resize revokes the pending split decision and keeps the tablet count fixed
 # until resize is enabled again.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
