@@ -20,6 +20,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/core/memory.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/core/sharded.hh>
 
@@ -1578,6 +1579,34 @@ SEASTAR_TEST_CASE(test_registration_stop_resolves_when_callback_fails) {
         stopped.get();
         BOOST_REQUIRE(!cb.returned);
     });
+}
+
+// Reproduces SCYLLADB-7114: a refresh pass serving a table-oriented callback collected one
+// lookup_context per table into a contiguous vector, which passes the 128 KiB large-allocation
+// threshold once there are more than 1024 tables. (The per-callback value maps cross it only
+// at about 1800 tables, which would make this test too slow.)
+SEASTAR_TEST_CASE(test_refresh_pass_has_no_large_allocation_with_many_tables) {
+#ifdef SEASTAR_DEFAULT_ALLOCATOR
+    BOOST_TEST_MESSAGE("Skipped: large allocations are counted only by the seastar allocator");
+    return make_ready_future<>();
+#else
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        constexpr size_t nr_tables = 1100;
+        e.execute_cql("CREATE KEYSPACE ks_many WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        for (size_t i = 0; e.local_db().get_tables_metadata().size() < nr_tables; ++i) {
+            e.execute_cql(format("CREATE TABLE ks_many.t{} (pk int PRIMARY KEY)", i)).get();
+        }
+        auto rec = std::make_shared<callback_recorder>();
+        with_config_callback(e, rec, [&] (sharded<db::cluster_config_manager>& mgr) {
+            const auto large_allocations_before = memory::stats().large_allocations();
+            {
+                const memory::scoped_large_allocation_warning_threshold _{128 * 1024 + 1};
+                mgr.local().refresh().get();
+            }
+            BOOST_CHECK_EQUAL(memory::stats().large_allocations(), large_allocations_before);
+        });
+    });
+#endif
 }
 
 BOOST_AUTO_TEST_SUITE_END()
