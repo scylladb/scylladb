@@ -307,50 +307,25 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
 @pytest.mark.parametrize("racks", [2, 3])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_merge_cross_rack_migrations(manager: ScyllaClusterManager, racks, storage_config: FeatureConfig, scale_timeout):
-    cmdline = ['--target-tablet-size-in-bytes', '30000',]
     config = {'tablet_load_stats_refresh_interval_in_seconds': 1}
     config = storage_config.get_cluster_cfg(config)
     servers = []
     rf = racks
     for rack_id in range(0, racks):
         rack = f'rack{rack_id+1}'
-        servers.extend(await manager.servers_add(3, config=config, cmdline=cmdline, property_file={'dc': 'mydc', 'rack': rack}))
+        servers.extend(await manager.servers_add(3, config=config, property_file={'dc': 'mydc', 'rack': rack}))
 
     cql, _ = await manager.get_ready_cql(servers)
     ks = await create_new_test_keyspace(cql, storage_config.get_keyspace_opts(
         f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}} AND tablets = {{'initial': 1}}"))
-    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH compression = {{'sstable_compression': ''}} AND tablets = {{'max_tablet_count': 16}};")
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH tablets = {{'min_tablet_count': 16}};")
 
     await inject_error_on(manager, "forbid_cross_rack_migration_attempt", servers)
 
-    total_keys = 400
-    keys = range(total_keys)
-    insert = cql.prepare(f"INSERT INTO {ks}.test(pk, c) VALUES(?, ?)")
-    await asyncio.gather(*[cql.run_async(insert, [pk, random.randbytes(2000)]) for pk in keys])
-
-    for server in servers:
-        await manager.api.flush_keyspace(server.ip_addr, ks)
-
-    async def finished_splitting():
-        # The table splits from 8 to 16 tablets when it is larger than 8 * 60000 = 480 KB on disk per replica,
-        # and its rows alone are 800 KB (compression is disabled). The table is capped at 16 tablets. Without
-        # the cap, its average tablet size at 16 tablets is close to twice the 30000 target, so it sometimes
-        # split again after this wait, and a major compaction of a tablet which is still being split cannot
-        # drop the rows deleted below.
-        tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
-        return tablet_count >= 16 or None
-    # Give enough time for split to happen in debug mode
-    await wait_for(finished_splitting, time.time() + scale_timeout(120))
-
-    delete_keys = range(total_keys - 1)
-    await asyncio.gather(*[cql.run_async(f"DELETE FROM {ks}.test WHERE pk={k};") for k in delete_keys])
-    keys = range(total_keys - 1, total_keys)
-
     old_tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
+    assert old_tablet_count == 16
 
-    for server in servers:
-        await manager.api.flush_keyspace(server.ip_addr, ks)
-        await manager.api.keyspace_compaction(server.ip_addr, ks)
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 1}}")
 
     async def finished_merging():
         tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
