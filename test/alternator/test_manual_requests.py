@@ -541,6 +541,17 @@ def test_request_payload_must_be_object(dynamodb):
     r = json.loads(response.text)
     assert "__type" not in r and "TableNames" in r
 
+# The ExclusiveStartKey of a Query or Scan must be a map. Alternator used to
+# fail on a JSON assertion when it wasn't.
+def test_exclusive_start_key_must_be_map(dynamodb, test_table):
+    for op, payload in [
+            ('Query', {'TableName': test_table.name, 'ExclusiveStartKey': 'x',
+                'KeyConditions': {'p': {'AttributeValueList': [{'S': 'x'}], 'ComparisonOperator': 'EQ'}}}),
+            ('Scan', {'TableName': test_table.name, 'ExclusiveStartKey': 'x'})]:
+        req = get_signed_request(dynamodb, op, json.dumps(payload))
+        response = requests.post(req.url, headers=req.headers, data=req.body, verify=False, cert=req.cert)
+        assert_validation_exception(response.text, op, accept_serialization_exception=True)
+
 # Verify that HTTP keep-alive, i.e., connection reuse, works correctly.
 # We send two requests, and check that if keep-alive is requested both
 # requests were sent over the same connection, but if keep-alive is disabled
