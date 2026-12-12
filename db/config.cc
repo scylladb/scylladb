@@ -1388,7 +1388,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     * @GroupDescription Settings for configuring and tuning client connections.
     */
     , broadcast_rpc_address(this, "broadcast_rpc_address", value_status::Used, {/* unset */},
-        "RPC address to broadcast to drivers and other Scylla nodes. This cannot be set to 0.0.0.0. If blank, it is set to the value of the rpc_address or rpc_interface. If rpc_address or rpc_interfaceis set to 0.0.0.0, this property must be set.\n")
+        "RPC address that this node publishes to drivers and other Scylla nodes, that is, the address clients use to contact this node. This cannot be set to 0.0.0.0. If blank, it is set to the value of the rpc_address or rpc_interface. If rpc_address or rpc_interface is set to 0.0.0.0, this property must be set.\n")
     , rpc_port(this, "rpc_port", "thrift_port", value_status::Unused, 0,
         "Thrift port for client connections.")
     , start_rpc(this, "start_rpc", value_status::Unused, false,
