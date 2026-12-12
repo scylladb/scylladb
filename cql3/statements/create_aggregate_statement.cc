@@ -20,6 +20,11 @@
 #include "mutation/mutation.hh"
 #include "cql3/query_processor.hh"
 #include "gms/feature_service.hh"
+#include "cql3/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition user_defined_aggregates{"UDA"};
+}
 
 
 namespace cql3 {
@@ -27,7 +32,7 @@ namespace cql3 {
 namespace statements {
 
 seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement::create(query_processor& qp, db::functions::function* old) const {
-    if (!qp.proxy().features().user_defined_aggregates) {
+    if (!qp.proxy().features()[features::user_defined_aggregates]) {
         throw exceptions::invalid_request_exception("Cluster does not support user-defined aggregates, upgrade the whole cluster in order to use UDA");
     }
     if (old && !dynamic_cast<functions::user_aggregate*>(old)) {
@@ -49,7 +54,7 @@ seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement:
 
     ::shared_ptr<cql3::functions::scalar_function> reduce_func = nullptr;
     if (_rfunc) {
-        if (!qp.proxy().features().uda_native_parallelized_aggregation) {
+        if (!qp.proxy().features()[features::uda_native_parallelized_aggregation]) {
             throw exceptions::invalid_request_exception("Cluster does not support reduction function for user-defined aggregates, upgrade the whole cluster in order to define REDUCEFUNC for UDA");
         }
 

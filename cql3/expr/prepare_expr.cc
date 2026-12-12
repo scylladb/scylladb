@@ -31,6 +31,11 @@
 
 #include <ranges>
 #include "gms/feature_service.hh"
+#include "cql3/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition writetime_ttl_individual_element{"WRITETIME_TTL_INDIVIDUAL_ELEMENT"};
+}
 
 namespace cql3::expr {
 
@@ -1661,7 +1666,7 @@ prepare_column_mutation_attribute(
         if (!type_allowed(inner_cval->col->type)) {
             throw exceptions::invalid_request_exception(fmt::format("{} on a {} is only valid for {}", cma.kind, context, type_allowed_str));
         }
-        if (!db.features().writetime_ttl_individual_element) {
+        if (!db.features()[features::writetime_ttl_individual_element]) {
             throw exceptions::invalid_request_exception(fmt::format(
                 "{} on a {} is not supported until all nodes in the cluster are upgraded", cma.kind, context));
         }

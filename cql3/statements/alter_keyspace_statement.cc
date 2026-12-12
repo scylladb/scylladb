@@ -37,6 +37,9 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "cql3/untyped_result_set.hh"
+#include "cql3/features.hh"
+#include "service/features.hh"
+#include "sstables/features.hh"
 
 using namespace std::string_literals;
 
@@ -80,7 +83,7 @@ void cql3::statements::alter_keyspace_statement::validate(query_processor& qp, c
             }
             data_dictionary::storage_options current_options = ks.metadata()->get_storage_options();
             data_dictionary::storage_options new_options = _attrs->get_storage_options();
-            if (!qp.proxy().features().keyspace_storage_options && !new_options.is_local_type()) {
+            if (!qp.proxy().features()[sstables::features::keyspace_storage_options] && !new_options.is_local_type()) {
                 throw exceptions::invalid_request_exception("Keyspace storage options not supported in the cluster");
             }
             // A statement which sets only cluster-config properties keeps the keyspace's
@@ -131,7 +134,7 @@ void cql3::statements::alter_keyspace_statement::validate(query_processor& qp, c
                         continue;
                     }
                     if (total_abs_rfs_diff += get_abs_rf_diff(old_rf, new_rf); total_abs_rfs_diff >= 2 &&
-                            !(qp.proxy().features().keyspace_multi_rf_change && locator::uses_rack_list_exclusively(current_rf_per_dc)
+                            !(qp.proxy().features()[service::features::keyspace_multi_rf_change] && locator::uses_rack_list_exclusively(current_rf_per_dc)
                             && locator::uses_rack_list_exclusively(new_ks->strategy_options()) && all_changes_are_0_N())) {
                         throw exceptions::invalid_request_exception("Only one DC's RF can be changed at a time and not by more than 1");
                     }
@@ -231,7 +234,7 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         auto ts = mc.write_timestamp();
         auto global_request_id = mc.new_group0_state_id();
 
-        const bool rf_change_ongoing = qp.proxy().features().rack_list_rf
+        const bool rf_change_ongoing = qp.proxy().features()[cql3::features::rack_list_rf]
                 && (_attrs->get_preferred_rack() || changes_tablets(qp))
                 && co_await qp.ongoing_rf_change(mc.guard(), _name);
         // preferred_rack is validated against the current replication, which a running
@@ -246,7 +249,7 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         //       and we'll unnecessarily trigger the processing path for ALTER tablets KS,
         //       when in reality nothing or only schema is being changed
         if (changes_tablets(qp)) {
-            if (!qp.proxy().features().topology_global_request_queue && !qp.topology_global_queue_empty()) {
+            if (!qp.proxy().features()[service::features::topology_global_request_queue] && !qp.topology_global_queue_empty()) {
                 co_await coroutine::return_exception(
                     exceptions::invalid_request_exception("Another global topology request is ongoing, please retry."));
             }
@@ -257,10 +260,10 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
             qp.db().real_database().validate_keyspace_update(*ks_md_update);
 
             service::topology_mutation_builder builder(ts);
-            service::topology_request_tracking_mutation_builder rtbuilder{global_request_id, qp.proxy().features().topology_requests_type_column};
+            service::topology_request_tracking_mutation_builder rtbuilder{global_request_id, qp.proxy().features()[service::features::topology_requests_type_column]};
             rtbuilder.set("done", false)
                      .set("start_time", db_clock::now());
-            if (!qp.proxy().features().topology_global_request_queue) {
+            if (!qp.proxy().features()[service::features::topology_global_request_queue]) {
                 builder.set_global_topology_request(service::global_topology_request::keyspace_rf_change);
                 builder.set_global_topology_request_id(global_request_id);
                 builder.set_new_keyspace_rf_change_data(_name, _attrs->flattened());

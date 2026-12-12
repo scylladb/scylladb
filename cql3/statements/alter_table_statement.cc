@@ -42,6 +42,11 @@
 #include "alternator/ttl_tag.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/create_table_statement.hh"
+#include "cql3/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition cql_row_ttl{"CQL_ROW_TTL"};
+}
 
 namespace cql3 {
 
@@ -554,7 +559,7 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
         if (_ttl_change && strong_consistency::is_strongly_consistent(db, keyspace())) {
             throw exceptions::configuration_exception("Per-row TTL is not supported in strongly consistent keyspaces");
         }
-        if (!db.features().cql_row_ttl) {
+        if (!db.features()[features::cql_row_ttl]) {
             throw exceptions::invalid_request_exception("The CQL per-row TTL feature is not yet supported by this cluster. Upgrade all nodes to use it.");
         }
         if (_ttl_change) {

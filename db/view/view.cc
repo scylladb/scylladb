@@ -91,6 +91,12 @@
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"
 #include "schema/schema_builder.hh"
+#include "db/features.hh"
+#include "service/features.hh"
+
+namespace db::features {
+constinit gms::feature_definition views_with_tablets{"VIEWS_WITH_TABLETS"};
+}
 
 using namespace std::chrono_literals;
 
@@ -2714,7 +2720,7 @@ future<> view_builder::add_new_view(view_ptr view, build_step& step) {
 }
 
 static bool should_ignore_tablet_keyspace(const replica::database& db, const sstring& ks_name) {
-    return db.features().view_building_coordinator && db.has_keyspace(ks_name) && db.find_keyspace(ks_name).uses_tablets();
+    return db.features()[service::features::view_building_coordinator] && db.has_keyspace(ks_name) && db.find_keyspace(ks_name).uses_tablets();
 }
 
 future<view_builder::view_builder_units> view_builder::get_or_adopt_view_builder_lock(view_builder_units_opt units) {
@@ -3570,7 +3576,7 @@ sstring build_status_to_sstring(build_status status) {
 void validate_view_keyspace(const data_dictionary::database& db, std::string_view keyspace_name, locator::token_metadata_ptr tmptr) {
     const auto& rs = db.find_keyspace(keyspace_name).get_replication_strategy();
 
-    if (rs.uses_tablets() && !db.features().views_with_tablets) {
+    if (rs.uses_tablets() && !db.features()[features::views_with_tablets]) {
         throw exceptions::invalid_request_exception("Materialized views and secondary indexes are not supported on base tables with tablets. "
                 "To be able to use them, make sure all nodes in the cluster are upgraded.");
     }

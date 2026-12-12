@@ -17,6 +17,7 @@
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
+#include <string_view>
 
 using namespace seastar;
 
@@ -24,18 +25,68 @@ namespace bs2 = boost::signals2;
 
 namespace gms {
 
-class feature_service;
+/// The definition of one cluster feature: its name, and its index - its
+/// position in the list of all the cluster features.
+///
+/// A definition holds no state. Whether the feature is enabled, and the
+/// listeners waiting for it to be enabled, are the feature's value: a
+/// gms::feature, kept in a feature_service, which holds the values of all the
+/// definitions in an array indexed by index().
+///
+/// A feature is defined in the component that uses it, in a "features"
+/// namespace inside the component's namespace, for example:
+///
+///     namespace alternator::features {
+///     constinit gms::feature_definition alternator_ttl{"ALTERNATOR_TTL"};
+///     }
+///
+/// and declared in the component's features.hh, here alternator/features.hh:
+///
+///     namespace alternator::features {
+///     extern gms::feature_definition alternator_ttl;
+///     }
+///
+/// which declares only the features, so including it costs nothing. Code
+/// gets the feature's value with
+/// feature_service[alternator::features::alternator_ttl].
+/// gms/feature_service.cc includes all the features.hh headers, and lists all
+/// the features; that list gives each feature its index. So adding a feature
+/// only needs recompiling the files that use one of the features of the same
+/// component, and feature_service.cc - and if a feature in the list is not
+/// defined anywhere, the link fails.
+///
+/// A definition isn't const only because feature_service.cc assigns its index.
+class feature_definition {
+    std::string_view _name;
+    size_t _index = unassigned_index;
+    friend class feature_service;
+public:
+    static constexpr size_t unassigned_index = size_t(-1);
+    explicit constexpr feature_definition(std::string_view name) noexcept : _name(name) {}
+    feature_definition(const feature_definition&) = delete;
+    feature_definition& operator=(const feature_definition&) = delete;
+    std::string_view name() const noexcept {
+        return _name;
+    }
+    // The position of this feature in the list in gms/feature_service.cc, or
+    // unassigned_index if it is missing from the list.
+    size_t index() const noexcept {
+        return _index;
+    }
+};
 
 /**
- * A gossip feature tracks whether all the nodes the current one is
- * aware of support the specified feature.
+ * The value of one cluster feature in one feature_service: whether the
+ * feature is enabled - which happens once all the nodes in the cluster
+ * support it - and the listeners waiting for it to be enabled.
  *
- * A feature should only be created once the gossiper is available.
+ * A feature_service holds one such value for each feature_definition, and
+ * one for each feature it creates at run time (see
+ * feature_service::add_feature()).
  */
 class feature final {
     using signal_type = bs2::signal_type<void (), bs2::keywords::mutex_type<bs2::dummy_mutex>>::type;
 
-    feature_service* _service = nullptr;
     sstring _name;
     bool _enabled = false;
     mutable signal_type _s;
@@ -62,13 +113,10 @@ public:
         // Has to run inside seastar::async context
         virtual void on_enabled() = 0;
     };
-    explicit feature(feature_service& service, std::string_view name, bool enabled = false);
+    explicit feature(std::string_view name, bool enabled = false);
     feature() = default;
-    ~feature();
-    feature(const feature& other) = delete;
     // Has to run inside seastar::async context
     void enable();
-    feature& operator=(feature&& other);
     const sstring& name() const {
         return _name;
     }

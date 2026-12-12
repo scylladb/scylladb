@@ -20,10 +20,142 @@
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
 #include "service/storage_service.hh"
+#include "alternator/features.hh"
+#include "auth/features.hh"
+#include "cdc/features.hh"
+#include "cql3/features.hh"
+#include "db/features.hh"
+#include "index/features.hh"
+#include "locator/features.hh"
+#include "message/features.hh"
+#include "repair/features.hh"
+#include "replica/features.hh"
+#include "service/features.hh"
+#include "sstables/features.hh"
 
 namespace gms {
 
 static logging::logger logger("features");
+
+// The cluster features that no other component uses.
+namespace features {
+constinit gms::feature_definition alternator_streams{"ALTERNATOR_STREAMS"};
+constinit gms::feature_definition supports_raft_cluster_mgmt{"SUPPORTS_RAFT_CLUSTER_MANAGEMENT"};
+constinit gms::feature_definition aggregate_storage_options{"AGGREGATE_STORAGE_OPTIONS"};
+constinit gms::feature_definition table_digest_insensitive_to_expiry{"TABLE_DIGEST_INSENSITIVE_TO_EXPIRY"};
+constinit gms::feature_definition supports_consistent_topology_changes{"SUPPORTS_CONSISTENT_TOPOLOGY_CHANGES"};
+constinit gms::feature_definition tablet_rack_aware_view_pairing{"TABLET_RACK_AWARE_VIEW_PAIRING"};
+// A feature just for use in tests. It must not be advertised unless
+// the "features_enable_test_feature" injection is enabled.
+// This feature MUST NOT be advertised in release mode!
+constinit gms::feature_definition test_only_feature{"TEST_ONLY_FEATURE"};
+constinit gms::feature_definition in_memory_tables{"IN_MEMORY_TABLES"};
+}
+
+// All the cluster features. A feature's index is its position in this list.
+// A feature defined elsewhere but missing here is an internal error when used.
+static feature_definition* const all_feature_definitions[] = {
+    &cql3::features::user_defined_functions,
+    &features::alternator_streams,
+    &alternator::features::alternator_ttl,
+    &cql3::features::cql_row_ttl,
+    &service::features::range_scan_data_variant,
+    &cql3::features::user_defined_aggregates,
+    &service::features::separate_page_size_and_safety_limit,
+    &service::features::empty_replica_pages,
+    &service::features::empty_replica_mutation_pages,
+    &features::supports_raft_cluster_mgmt,
+    &db::features::tombstone_gc_options,
+    &cql3::features::parallelized_aggregation,
+    &sstables::features::keyspace_storage_options,
+    &service::features::typed_errors_in_read_rpc,
+    &cql3::features::uda_native_parallelized_aggregation,
+    &features::aggregate_storage_options,
+    &cql3::features::collection_indexing,
+    &db::features::large_collection_detection,
+    &db::features::range_tombstone_and_dead_rows_detection,
+    &service::features::truncate_as_topology_operation,
+    &service::features::snapshot_as_topology_operation,
+    &cql3::features::secondary_indexes_on_static_columns,
+    &locator::features::tablets,
+    &features::table_digest_insensitive_to_expiry,
+    &features::supports_consistent_topology_changes,
+    &service::features::topology_requests_type_column,
+    &service::features::topology_requests_target_host_column,
+    &service::features::native_reverse_queries,
+    &service::features::zero_token_nodes,
+    &db::features::views_with_tablets,
+    &service::features::group0_limited_voters,
+    &db::features::compaction_history_upgrade,
+    &replica::features::fragmented_commitlog_entries,
+    &netw::features::maintenance_tenant,
+    &replica::features::tablet_incremental_repair,
+    &repair::features::tablet_rebuild_incremental_repair,
+    &service::features::tablet_repair_scheduler,
+    &repair::features::tablet_repair_tasks_table,
+    &replica::features::tablet_pending_repair_request,
+    &service::features::tablet_merge,
+    &features::tablet_rack_aware_view_pairing,
+    &replica::features::tablet_migration_virtual_task,
+    &replica::features::tablet_transition_cancel,
+    &replica::features::tablet_resize_virtual_task,
+    &features::test_only_feature,
+    &service::features::address_nodes_by_host_ids,
+    &features::in_memory_tables,
+    &cql3::features::workload_prioritization,
+    &service::features::colocated_tablets,
+    &cdc::features::cdc_with_tablets,
+    &alternator::features::cdc_block_tablet_merges_for_alternator_streams,
+    &cql3::features::counters_with_tablets,
+    &service::features::file_stream,
+    &replica::features::sstable_reference_sharing,
+    &service::features::compression_dicts,
+    &cql3::features::tablet_options,
+    &service::features::tablet_load_stats_v2,
+    &sstables::features::sstable_compression_dicts,
+    &locator::features::repair_based_tablet_rebuild,
+    &service::features::enforced_raft_rpc_scheduling_group,
+    &netw::features::load_and_stream_abort_rpc_message,
+    &service::features::topology_global_request_queue,
+    &service::features::lwt_with_tablets,
+    &repair::features::repair_msg_split,
+    &service::features::parallel_tablet_draining,
+    &service::features::view_building_coordinator,
+    &sstables::features::ms_sstable,
+    &sstables::features::mt_sstable,
+    &sstables::features::mu_sstable,
+    &cql3::features::rack_list_rf,
+    &service::features::driver_service_level,
+    &service::features::strongly_consistent_tables,
+    &cql3::features::logstor,
+    &service::features::client_routes,
+    &service::features::removenode_with_left_token_ring,
+    &service::features::size_based_load_balancing,
+    &service::features::topology_noop_request,
+    &service::features::tablets_intermediate_fallback_cleanup,
+    &db::features::batchlog_v2,
+    &service::features::vnodes_to_tablets_migrations,
+    &service::features::topology_current_storage_mode,
+    &service::features::tablet_resize_disabling,
+    &service::features::prepare_migration_as_topology_operation,
+    &cql3::features::writetime_ttl_individual_element,
+    &db::features::arbitrary_tablet_boundaries,
+    &db::features::large_data_virtual_tables,
+    &cql3::features::large_data_guardrails,
+    &service::features::keyspace_multi_rf_change,
+    &db::features::view_building_tasks_min_task_id,
+    &service::features::quiesce_topology_enhanced,
+    &service::features::tablet_pow2_convergence,
+    &service::features::fetch_column_mappings_on_tablet_migration,
+    &repair::features::small_table_optimization_size_probe,
+    &auth::features::object_storage_permissions,
+    &alternator::features::alternator_composite_gsi_keys,
+    &db::features::cluster_config,
+    &sstables::features::tablet_aware_restore,
+    &secondary_index::features::local_fulltext_index,
+    &service::features::tablet_restore_repair,
+    &db::features::cluster_clear_snapshot,
+};
 
 static const char* enable_test_feature_error_injection_name = "features_enable_test_feature";
 static const char* enable_test_feature_as_deprecated_error_injection_name = "features_enable_test_feature_as_deprecated";
@@ -37,15 +169,42 @@ bool is_test_only_feature_enabled() {
             || is_test_only_feature_deprecated();
 }
 
+bool feature_service::assign_definition_indexes() {
+    for (size_t i = 0; i < std::size(all_feature_definitions); ++i) {
+        SCYLLA_ASSERT(all_feature_definitions[i]->_index == feature_definition::unassigned_index);
+        all_feature_definitions[i]->_index = i;
+    }
+    return true;
+}
+
+void feature_service::on_unlisted_feature(const feature_definition& f) {
+    on_internal_error(logger, fmt::format("cluster feature {} is not listed in gms/feature_service.cc", f.name()));
+}
+
 feature_service::feature_service(feature_config cfg) : _config(cfg) {
+    // Once per process, before the first feature_service (on any shard) can be used.
+    [[maybe_unused]] static const bool indexes_assigned = assign_definition_indexes();
+    const auto n = std::size(all_feature_definitions);
+    _defined_features.reserve(n);
+    _defined_feature_enabled.resize(n);
+    _defined_feature_listeners.reserve(n);
+    for (const feature_definition* f : all_feature_definitions) {
+        auto& feat = _defined_features.emplace_back(f->name());
+        register_feature(feat);
+        _defined_feature_listeners.push_back(feat.when_enabled([this, i = f->index()] {
+            _defined_feature_enabled[i] = true;
+        }));
+    }
+
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
     initialize_suppressed_features_set();
 #endif
 
     if (is_test_only_feature_deprecated()) {
         // Assume it's enabled
-        test_only_feature.enable();
-        unregister_feature(test_only_feature);
+        auto& f = _defined_features[checked_index(features::test_only_feature)];
+        f.enable();
+        unregister_feature(f);
     }
 
     for (const auto& opt : db::cluster_config_registry::options()) {
@@ -79,7 +238,8 @@ feature& feature_service::add_feature(const sstring& name) {
     if (const auto it = _registered_features.find(name); it != _registered_features.end()) {
         return it->second.get();
     }
-    const auto [it, inserted] = _dynamic_features.try_emplace(name, *this, std::string_view(name));
+    const auto [it, inserted] = _dynamic_features.try_emplace(name, std::string_view(name));
+    register_feature(it->second);
     return it->second;
 }
 
@@ -155,7 +315,7 @@ std::set<std::string_view> feature_service::supported_feature_set() const {
     }
 
     if (is_test_only_feature_deprecated()) {
-        features.insert(test_only_feature.name());
+        features.insert(features::test_only_feature.name());
     }
 
     for (auto& [name, f_ref] : _registered_features) {
@@ -179,27 +339,9 @@ const std::unordered_map<sstring, std::reference_wrapper<feature>>& feature_serv
     return _registered_features;
 }
 
-feature::feature(feature_service& service, std::string_view name, bool enabled)
-        : _service(&service)
-        , _name(name)
+feature::feature(std::string_view name, bool enabled)
+        : _name(name)
         , _enabled(enabled) {
-    _service->register_feature(*this);
-}
-
-feature::~feature() {
-    if (_service) {
-        _service->unregister_feature(*this);
-    }
-}
-
-feature& feature::operator=(feature&& other) {
-    _service->unregister_feature(*this);
-    _service = std::exchange(other._service, nullptr);
-    _name = other._name;
-    _enabled = other._enabled;
-    _s = std::move(other._s);
-    _service->register_feature(*this);
-    return *this;
 }
 
 void feature::enable() {
@@ -216,15 +358,15 @@ db::schema_features feature_service::cluster_schema_features() const {
     db::schema_features f;
     f.set<db::schema_feature::DIGEST_INSENSITIVE_TO_EXPIRY>();
     f.set<db::schema_feature::COMPUTED_COLUMNS>();
-    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>(keyspace_storage_options);
-    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>(tablets);
-    f.set_if<db::schema_feature::SCYLLA_AGGREGATES>(aggregate_storage_options);
-    f.set_if<db::schema_feature::TABLE_DIGEST_INSENSITIVE_TO_EXPIRY>(table_digest_insensitive_to_expiry);
+    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>((*this)[sstables::features::keyspace_storage_options]);
+    f.set_if<db::schema_feature::SCYLLA_KEYSPACES>((*this)[locator::features::tablets]);
+    f.set_if<db::schema_feature::SCYLLA_AGGREGATES>((*this)[features::aggregate_storage_options]);
+    f.set_if<db::schema_feature::TABLE_DIGEST_INSENSITIVE_TO_EXPIRY>((*this)[features::table_digest_insensitive_to_expiry]);
     f.set<db::schema_feature::GROUP0_SCHEMA_VERSIONING>();
     f.set<db::schema_feature::IN_MEMORY_TABLES>();
-    f.set_if<db::schema_feature::TABLET_OPTIONS>(bool(tablet_options));
-    f.set_if<db::schema_feature::KEYSPACE_MULTI_RF_CHANGE>(bool(keyspace_multi_rf_change));
-    f.set_if<db::schema_feature::CLUSTER_CONFIG_TABLES>(bool(cluster_config));
+    f.set_if<db::schema_feature::TABLET_OPTIONS>(bool((*this)[cql3::features::tablet_options]));
+    f.set_if<db::schema_feature::KEYSPACE_MULTI_RF_CHANGE>(bool((*this)[service::features::keyspace_multi_rf_change]));
+    f.set_if<db::schema_feature::CLUSTER_CONFIG_TABLES>(bool((*this)[db::features::cluster_config]));
     return f;
 }
 

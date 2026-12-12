@@ -18,6 +18,7 @@
 #include "sstables/dictionary_service.hh"
 #include "sstables/sstables_manager.hh"
 #include "utils/log.hh"
+#include "sstables/features.hh"
 
 extern logging::logger apilog;
 
@@ -31,7 +32,7 @@ static
 future<json::json_return_type>
 rest_estimate_compression_ratios(http_context& ctx, sharded<sstables::dictionary_service>& dicts, std::unique_ptr<http::request> req) {
     auto gate_holder = dicts.local().hold_async_gate();
-    if (!dicts.local().get_feature_service().sstable_compression_dicts) {
+    if (!dicts.local().get_feature_service()[sstables::features::sstable_compression_dicts]) {
         apilog.warn("estimate_compression_ratios: called before the cluster feature was enabled");
         throw std::runtime_error("estimate_compression_ratios requires all nodes to support the SSTABLE_COMPRESSION_DICTS cluster feature");
     }
@@ -98,7 +99,7 @@ static
 future<json::json_return_type>
 rest_retrain_dict(http_context& ctx, sharded<sstables::dictionary_service>& dicts, service::raft_group0_client& group0_client, std::unique_ptr<http::request> req) {
     auto gate_holder = dicts.local().hold_async_gate();
-    if (!dicts.local().get_feature_service().sstable_compression_dicts) {
+    if (!dicts.local().get_feature_service()[sstables::features::sstable_compression_dicts]) {
         apilog.warn("retrain_dict: called before the cluster feature was enabled");
         throw std::runtime_error("retrain_dict requires all nodes to support the SSTABLE_COMPRESSION_DICTS cluster feature");
     }

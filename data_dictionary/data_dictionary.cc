@@ -25,6 +25,8 @@
 #include "replica/database.hh"
 #include "utils/overloaded_functor.hh"
 #include "locator/abstract_replication_strategy.hh"
+#include "locator/features.hh"
+#include "service/features.hh"
 
 namespace data_dictionary {
 
@@ -264,7 +266,7 @@ void keyspace_metadata::validate(const gms::feature_service& fs, const locator::
     if (!params.initial_tablets && is_strongly_consistent(params.consistency)) {
         throw exceptions::configuration_exception("Only eventual consistency is supported for non-tablet keyspaces");
     }
-    if (params.consistency && !fs.strongly_consistent_tables) {
+    if (params.consistency && !fs[service::features::strongly_consistent_tables]) {
         throw exceptions::configuration_exception("The strongly_consistent_tables feature must be enabled to use a consistency option");
     }
     if (params.consistency && *params.consistency == data_dictionary::consistency_config_option::local) {
@@ -634,7 +636,7 @@ cql3::description keyspace_metadata::describe(const replica::database& db, cql3:
             }
         }
         os << "} AND durable_writes = " << fmt::to_string(_durable_writes);
-        if (db.features().tablets) {
+        if (db.features()[locator::features::tablets]) {
             if (_consistency_option) {
                 os << " AND consistency = " << cql3::util::single_quote(consistency_config_option_to_string(*_consistency_option));
             }

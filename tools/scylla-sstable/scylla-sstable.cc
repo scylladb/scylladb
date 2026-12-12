@@ -72,6 +72,7 @@
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
+#include "sstables/features.hh"
 
 using namespace seastar;
 using namespace sstables;
@@ -3657,9 +3658,9 @@ $ scylla sstable validate /path/to/md-123456-big-Data.db /path/to/md-123457-big-
         // it, so resolve it here, while still in a seastar thread.
         const auto local_host_id = resolve_local_host_id(app_config, dbcfg, permit);
 
-        feature_service.ms_sstable.enable();
-        feature_service.mt_sstable.enable();
-        feature_service.mu_sstable.enable();
+        feature_service.enable(sstables::features::ms_sstable);
+        feature_service.enable(sstables::features::mt_sstable);
+        feature_service.enable(sstables::features::mu_sstable);
         sstables::sstables_manager sst_man(
             "scylla_sstable",
             large_data_handler,

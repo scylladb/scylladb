@@ -34,6 +34,15 @@
 #include "gc_clock.hh"
 
 #include <boost/algorithm/string/predicate.hpp>
+#include "cql3/features.hh"
+#include "sstables/features.hh"
+#include "service/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition tablet_options{"TABLET_OPTIONS"};
+constinit gms::feature_definition logstor{"LOGSTOR"};
+constinit gms::feature_definition large_data_guardrails{"LARGE_DATA_GUARDRAILS"};
+}
 
 namespace cql3 {
 
@@ -174,11 +183,11 @@ void cf_prop_defs::validate(const data_dictionary::database db, sstring ks_name,
             throw exceptions::configuration_exception(sstring("Missing sub-option '") + compression_parameters::SSTABLE_COMPRESSION + "' for the '" + KW_COMPRESSION + "' option.");
         }
         compression_parameters cp(*compression_options);
-        cp.validate(compression_parameters::dicts_feature_enabled(bool(db.features().sstable_compression_dicts)));
+        cp.validate(compression_parameters::dicts_feature_enabled(bool(db.features()[sstables::features::sstable_compression_dicts])));
     }
 
     auto per_partition_rate_limit_options = get_per_partition_rate_limit_options(schema_extensions);
-    if (per_partition_rate_limit_options && !db.features().typed_errors_in_read_rpc) {
+    if (per_partition_rate_limit_options && !db.features()[service::features::typed_errors_in_read_rpc]) {
         throw exceptions::configuration_exception("Per-partition rate limit is not supported yet by the whole cluster");
     }
     if (per_partition_rate_limit_options && strong_consistency::is_strongly_consistent(db, ks_name)) {
@@ -245,7 +254,7 @@ void cf_prop_defs::validate(const data_dictionary::database db, sstring ks_name,
         if (!ks.uses_tablets()) {
             throw exceptions::configuration_exception("tablet options cannot be used when tablets are disabled for the keyspace");
         }
-        if (!db.features().tablet_options) {
+        if (!db.features()[features::tablet_options]) {
             throw exceptions::configuration_exception("tablet options cannot be used until all nodes in the cluster enable this feature");
         }
         db::tablet_options::validate(*tablet_options_map, db.features());
@@ -254,7 +263,7 @@ void cf_prop_defs::validate(const data_dictionary::database db, sstring ks_name,
     if (has_property(KW_STORAGE_ENGINE)) {
         auto storage_engine = get_string(KW_STORAGE_ENGINE, "");
         if (storage_engine == "logstor") {
-            if (!db.features().logstor) {
+            if (!db.features()[features::logstor]) {
                 throw exceptions::configuration_exception(format("The experimental feature 'logstor' must be enabled in order to use the 'logstor' storage engine."));
             }
             // Strongly consistent logstor tables are not supported yet (SCYLLADB-5759).
@@ -271,7 +280,7 @@ void cf_prop_defs::validate(const data_dictionary::database db, sstring ks_name,
         if (strong_consistency::is_strongly_consistent(db, ks_name)) {
             throw exceptions::configuration_exception("Large data guardrails are not supported in strongly consistent keyspaces");
         }
-        if (!db.features().large_data_guardrails) {
+        if (!db.features()[features::large_data_guardrails]) {
             throw exceptions::configuration_exception("large_data_guardrails_enabled cannot be used until all nodes in the cluster enable this feature");
         }
     }
