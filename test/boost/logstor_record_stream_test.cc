@@ -1420,7 +1420,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_each_key_once_when_it_
     auto first_segment = make_segment(schema, newer_first, segment_size, segment_kind::full);
     auto second_segment = make_segment(schema, newer_second, segment_size, segment_kind::full);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, old_segment, log_segment_id{3});
     index_records(index, first_segment, log_segment_id{1});
     index_records(index, second_segment, log_segment_id{2});
@@ -1647,7 +1647,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_a_record_whose_newer_r
     const log_segment_id unlisted{1};
     const log_segment_id listed{2};
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, make_segment(schema, overwrite(records, 2000), segment_size, segment_kind::full), unlisted);
 
     std::vector<std::pair<log_segment_id, temporary_buffer<char>>> segments;
@@ -1664,7 +1664,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_fails_on_a_segment_that_is_n
     auto schema = make_schema();
     const auto records = make_records(3, 100);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, make_segment(schema, records, segment_size, segment_kind::full), memory_segment_id);
 
     record_stream_stats stats;
@@ -1707,7 +1707,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_splits_a_segment_that_is_lar
     const auto records = make_records(40, 2000);
     const auto segment = make_segment(schema, records, max_stream_chunk_size, segment_kind::full);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, segment, memory_segment_id);
 
     record_stream_stats stats;
@@ -1733,7 +1733,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_fails_on_a_record_that_does_
     const auto records = make_records(1, chunk_limit + 1000);
     const auto segment = make_segment(schema, records, max_stream_chunk_size, segment_kind::full);
     no_space_accounting accounting;
-    primary_index index(accounting, nullptr, false);
+    primary_index index(schema, accounting, nullptr, false);
     index_records(index, segment, memory_segment_id);
 
     record_stream_stats stats;
