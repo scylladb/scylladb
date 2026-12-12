@@ -1168,6 +1168,13 @@ async def _setup_table_for_race_window(manager, servers, cql):
 
     return ks, 20
 
+async def _compaction_idle(manager, server, ks):
+    """True if {ks}.test has no pending and no running compactions on the server."""
+    pending = await manager.api.client.get_json(
+        f"/column_family/metrics/pending_compactions/{ks}:test", host=server.ip_addr)
+    running = await manager.api.client.get_json("/compaction_manager/compactions", host=server.ip_addr)
+    return pending == 0 and not any(c["ks"] == ks and c["cf"] == "test" for c in running)
+
 async def _do_race_window_promotes_unrepaired_data(manager, servers, cql, ks, token, scylla_path, current_key):
     """Core logic for test_incremental_repair_race_window_promotes_unrepaired_data.
 
@@ -1291,9 +1298,12 @@ async def _do_race_window_promotes_unrepaired_data(manager, servers, cql, ks, to
 
     # Poll until compaction has produced F(repaired_at=2) containing post-repair keys,
     # confirming that the bug was triggered (S1' and E merged during the race window).
+    # A postponed merge keeps the table pending; stop when compaction is idle
+    # and no merge is found. 60s caps a stuck queue.
     deadline = time.time() + 60
     compaction_ran = False
     while time.time() < deadline:
+        idle = await _compaction_idle(manager, target, ks)
         sstables = await get_sstables_for_server(manager, target, ks)
         keys_by_sst = await get_keys_from_sst(sstables, scylla_path)
         repaired_at_by_sst = await get_repaired_at_from_sst(sstables, scylla_path)
@@ -1313,6 +1323,9 @@ async def _do_race_window_promotes_unrepaired_data(manager, servers, cql, ks, to
             await manager.api.wait_task(servers[0].ip_addr, task_id)
             raise _LeadershipTransferred(
                 "coordinator initiated residual re-repair during compaction poll")
+        if idle:
+            logger.info("Compaction is idle and no merge of S1' and E was found")
+            break
         await asyncio.sleep(1)
 
     # --- Release the race window ---
