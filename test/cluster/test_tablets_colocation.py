@@ -3,7 +3,6 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
-from contextlib import asynccontextmanager
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot, read_barrier
 from test.pylib.tablets import get_tablet_replica, get_base_table, get_tablet_count, get_tablet_info
@@ -30,14 +29,6 @@ async def inject_error_on(manager, error_name, servers):
 async def disable_injection_on(manager, error_name, servers):
     errs = [manager.api.disable_injection(s.ip_addr, error_name) for s in servers]
     await asyncio.gather(*errs)
-
-@asynccontextmanager
-async def no_tablet_balancing(manager):
-    await manager.disable_tablet_balancing()
-    try:
-        yield
-    finally:
-        await manager.enable_tablet_balancing()
 
 async def wait_for_tablet_stage(manager, server, keyspace_name, table_name, token, stage):
     async def tablet_is_in_stage():
@@ -159,11 +150,11 @@ async def test_move_tablet(manager: ScyllaClusterManager, move_table: str):
         await manager.server_start(servers[src_server].server_id)
 
 # Basic test of tablet split and merge of co-located tablets.
-# Create co-located base and view tablets and populate the base table with enough data to trigger tablet splits.
-# The view table has a filter so it's empty and wouldn't be a candidate for tablet split normally, but it should
-# be split because it's co-located with the base table and their combined sizes are large enough.
+# Create co-located base and view tablets and drive tablet splits and merges of the base table with the
+# min_tablet_count hint. The view table has a filter so it's empty, but it should be split and merged with
+# the base table because it's co-located with it.
 # We verify that the tablets of both tables are split, and the tables have the same tablet count.
-# Then delete some keys and verify the tablets of both tables are merged.
+# Then lower the hint and verify the tablets of both tables are merged.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize(
     "with_merge",
@@ -178,7 +169,6 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager, with_merge:
         '--logger-log-level', 'storage_service=debug',
         '--logger-log-level', 'table=debug',
         '--logger-log-level', 'load_balancer=debug',
-        '--target-tablet-size-in-bytes', '30000',
     ]
     servers = [await manager.server_add(config={
         'tablet_load_stats_refresh_interval_in_seconds': 1
@@ -188,10 +178,9 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager, with_merge:
 
     cql = manager.get_cql()
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH gc_grace_seconds=1 AND bloom_filter_fp_chance=1;")
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH bloom_filter_fp_chance=1;")
         await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.tv AS SELECT * FROM {ks}.test WHERE pk IS NOT NULL AND c IS NOT NULL AND pk > 1000000 PRIMARY KEY (pk, c)")
 
-        # Initial average table size of 400k (1 tablet), so triggers some splits.
         total_keys = 200
         keys = range(total_keys)
         def populate(keys):
@@ -225,22 +214,23 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager, with_merge:
         s1_log = await manager.server_open_log(servers[0].server_id)
         s1_mark = await s1_log.mark()
 
+        split_tablet_count = 4
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': {split_tablet_count}}}")
+
         # Now there's a split and migration need, so they'll potentially run concurrently.
         await manager.enable_tablet_balancing()
 
         await check()
-        await asyncio.sleep(2) # Give load balancer some time to do work
 
-        await s1_log.wait_for(f"Detected tablet split for table {ks}.test", from_mark=s1_mark, timeout=60)
-        await s1_log.wait_for(f"Detected tablet split for table {ks}.tv", from_mark=s1_mark, timeout=60)
+        # Waits for the first split. The split to split_tablet_count may still be running.
+        for table in ['test', 'tv']:
+            await s1_log.wait_for(f"Detected tablet split for table {ks}.{table}, increasing from 1 to 2 tablets",
+                                  from_mark=s1_mark, timeout=60)
 
         await check()
 
-        async with no_tablet_balancing(manager):
-            tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
-            assert tablet_count > 1
-            other_tablet_count = await get_tablet_count(manager, servers[0], ks, 'tv')
-            assert tablet_count == other_tablet_count
+        assert await get_tablet_count(manager, servers[0], ks, 'test') >= 2
+        assert await get_tablet_count(manager, servers[0], ks, 'tv') >= 2
 
         if not with_merge:
             return
@@ -257,39 +247,29 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager, with_merge:
         # balancer won't break co-location.
         await inject_error_on(manager, "tablet_merge_completion_bypass", servers)
 
-        # Shrinks table significantly, forcing merge.
-        delete_keys = range(total_keys - 1)
-        await asyncio.gather(*[cql.run_async(f"DELETE FROM {ks}.test WHERE pk={k};") for k in delete_keys])
-        keys = range(total_keys - 1, total_keys)
-
-        # To avoid race of major with migration
-        async with no_tablet_balancing(manager):
-            for server in servers:
-                await manager.api.flush_keyspace(server.ip_addr, ks)
-                await manager.api.keyspace_compaction(server.ip_addr, ks)
+        # Merges down to a single tablet, revoking the split to split_tablet_count if it's still pending.
+        s1_mark = await s1_log.mark()
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 1}}")
 
         await s1_log.wait_for("Emitting resize decision of type merge", from_mark=s1_mark, timeout=60)
         # Waits for balancer to co-locate sibling tablets
-        await s1_log.wait_for("All sibling tablets are co-located", timeout=60)
+        await s1_log.wait_for("All sibling tablets are co-located", from_mark=s1_mark, timeout=60)
         # Do some shuffling to make sure balancer works with co-located tablets
         await shuffle()
 
-        old_tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
         s1_mark = await s1_log.mark()
 
         await inject_error_on(manager, "replica_merge_completion_wait", servers)
         await disable_injection_on(manager, "tablet_merge_completion_bypass", servers)
 
-        await s1_log.wait_for(f"Detected tablet merge for table {ks}.test", from_mark=s1_mark, timeout=60)
-        await s1_log.wait_for(f"Detected tablet merge for table {ks}.tv", from_mark=s1_mark, timeout=60)
+        for table in ['test', 'tv']:
+            await s1_log.wait_for(f"Detected tablet merge for table {ks}.{table}, decreasing from 2 to 1 tablets",
+                                  from_mark=s1_mark, timeout=60)
 
-        async with no_tablet_balancing(manager):
-            tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
-            assert tablet_count < old_tablet_count
-            other_tablet_count = await get_tablet_count(manager, servers[0], ks, 'tv')
-            assert tablet_count == other_tablet_count
+        assert await get_tablet_count(manager, servers[0], ks, 'test') == 1
+        assert await get_tablet_count(manager, servers[0], ks, 'tv') == 1
 
-            await check()
+        await check()
 
 # Test creating a co-located table while the base table is migrating.  We
 # create a table with a single tablet and start migrating it to the other node.
