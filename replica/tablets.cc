@@ -1414,7 +1414,6 @@ future<stop_iteration> tablet_sstable_set::for_each_sstable_set_gently_until(con
 
 std::vector<sstables::shared_sstable> tablet_sstable_set::select(const dht::partition_range& range) const {
     std::vector<sstables::shared_sstable> ret;
-    ret.reserve(size());
     for_each_sstable_set_until(range, [&] (lw_shared_ptr<const sstables::sstable_set> set) {
         auto ssts = set->select(range);
         if (ret.empty()) {
