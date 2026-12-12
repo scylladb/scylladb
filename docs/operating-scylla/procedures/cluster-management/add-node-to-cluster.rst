@@ -1,5 +1,5 @@
 =================================================================
-Adding a New Node Into an Existing ScyllaDB Cluster (Out Scale)
+Adding a New Node Into an Existing ScyllaDB Cluster (Scale Out)
 =================================================================
 
 When you add a new node, other nodes in the cluster stream data to the new node. This operation is called bootstrapping and may
@@ -58,6 +58,19 @@ Procedure
     * **rpc_address** - Specifies the address for CQL client connections.
 
     * **seeds** - Specifies the IP address of an existing node in the cluster. The new node will use this IP to connect to the cluster and learn the cluster topology and state.
+
+#. If you use ``GossipingPropertyFileSnitch``, set the datacenter and rack names of the new node.
+   On each new node, edit the ``cassandra-rackdc.properties`` file in ``/etc/scylla/`` and set
+   the ``dc`` and ``rack`` parameters. The ``dc`` value must be the name of the existing datacenter
+   that you add the node to. To add the node to an existing rack, use the name of that rack.
+   Run ``nodetool status`` on an existing node to see the datacenter and rack names.
+
+   For example:
+
+   .. code-block:: shell
+
+      dc=DC1
+      rack=B1
 
 .. warning::
 
