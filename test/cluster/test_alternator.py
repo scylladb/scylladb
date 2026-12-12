@@ -27,9 +27,12 @@ from cassandra.auth import PlainTextAuthProvider
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 from cassandra import ConsistencyLevel
+from cassandra.murmur3 import murmur3
 import threading
 import random
 import re
+import struct
+import itertools
 
 from test.cluster.util import get_replication, FeatureConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -1228,7 +1231,9 @@ async def test_zero_token_node_load_balancer(manager, tablets):
        node), and make different Alternator requests (CreateTable, PutItem,
        GetItem) to this data-less fifth node, and they should work. Finally
        we verify that the fifth node really does not have any data (and
-       wasn't just created as a normal data-holding node).
+       wasn't just created as a normal data-holding node), and that nodes
+       which are not a key's replicas return a routing hint header pointing
+       to them.
        Because the implementation of zero-token nodes is very different
        for the tablets and vnodes cases, this test has two parametrized
        versions - tablets=True and tablets=False.
@@ -1277,6 +1282,46 @@ async def test_zero_token_node_load_balancer(manager, tablets):
         expected = { await manager.get_host_id(s.server_id) for s in servers }
     got = await nodes_with_data(manager, 'alternator_'+table.name, table.name, zero_token_server)
     assert got == expected
+    # Check the routing hint header (#24997), which a client that uses the
+    # zero-token node as a load balancer can use to send its next requests
+    # directly to a replica. With 4 data nodes and RF=3, each key also has
+    # a data node that is not its replica.
+    await manager.disable_tablet_balancing()
+    data_ips = {s.ip_addr for s in servers}
+    # The token of a key p, an integer (the key's type is N, a decimal): the
+    # murmur3 hash of the serialized decimal, i.e., a 4-byte scale (0) and
+    # the unscaled value p in two's complement big-endian bytes.
+    def token_of(p):
+        return murmur3(struct.pack('>i', 0) + p.to_bytes((p.bit_length() + 8) // 8, 'big', signed=True))
+    # Check that token_of() agrees with Scylla, for the items we wrote.
+    cql = manager.get_cql()
+    for item in items:
+        p = item['p']
+        [row] = await cql.run_async(f'SELECT token(p) FROM "{ks}"."{table.name}" WHERE p = {p}')
+        assert row[0] == token_of(p)
+    # Besides the keys of the items, check a key whose token is above all
+    # the ring tokens. With vnodes, it is in the vnode that wraps around the
+    # end of the ring. The routing hint doesn't need the item to exist.
+    max_ring_token = max(int(t) for t in await manager.api.get_tokens(servers[0].ip_addr))
+    above_ring_key = next(p for p in itertools.count(len(items)) if token_of(p) > max_ring_token)
+    for p in [item['p'] for item in items] + [above_ring_key]:
+        token = token_of(p)
+        replica_ips = set(await manager.api.natural_endpoints(servers[0].ip_addr, ks, table.name, str(p)))
+        assert len(replica_ips) == 3 and replica_ips <= data_ips
+        for ip in data_ips | {zero_token_server.ip_addr}:
+            header = execute_and_get_routing_header(ip, 'get_item',
+                TableName=table.name, Key={'p': p})
+            if ip in replica_ips:
+                # Check that a replica returns no hint.
+                assert header is None, f'p={p}: unexpected header {header} from replica {ip}'
+            else:
+                # Check that a non-replica returns a hint with a token range
+                # (start, end] that holds the key's token, and the key's
+                # replicas (all in this node's DC).
+                assert header is not None, f'p={p}: no header from non-replica {ip}'
+                start, end, *ips = header.split(',')
+                assert int(start) < token <= int(end), f'p={p}: token {token} not in header {header}'
+                assert set(ips) == replica_ips, f'p={p}: wrong replicas in header {header}'
     table.delete()
 
 @pytest.mark.xfail(reason="#16261", strict=False)
@@ -2249,3 +2294,79 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+
+def execute_and_get_routing_header(ip, method_name, **op_kwargs):
+    """Execute the given boto3 client method - for example 'get_item' -
+    and return the routing hint header value, or None if this header was not
+    present in the response."""
+    # This client comes from a boto3 resource, so it takes plain Python
+    # values, such as {'p': 'hello'}, not typed ones like {'p': {'S': 'hello'}}.
+    client = get_alternator(ip).meta.client
+    response = getattr(client, method_name)(**op_kwargs)
+    # botocore lowercases the names of the response headers.
+    return response['ResponseMetadata']['HTTPHeaders'].get('x-scylla-alternator-routing-v1')
+
+async def test_routing_hint_header(manager: ManagerClient):
+    """Simple test for the routing hint response header (#24997).
+    Create a cluster with 3 ordinary nodes plus a zero-token node
+    (join_ring=False). The zero-token node holds no data, so single-partition
+    requests to it should return a routing hint header listing the 3 replica
+    addresses. The same single-partition request sent to one of the 3 data-
+    holding nodes should not return the header.
+    The requests we test are GetItem, PutItem (also a conditional one, which
+    uses LWT), UpdateItem, DeleteItem and Query.
+    """
+    # Start 3 ordinary nodes; these will hold all the data (RF=3).
+    servers = await manager.servers_add(3, config=alternator_config, auto_rack_dc='dc1')
+    # Add a zero-token node: it participates in the cluster but holds no tablets.
+    zero_token_server = await manager.server_add(
+        config=alternator_config | {'join_ring': False},
+        property_file={'dc': 'dc1', 'rack': 'rack-zero-token'})
+
+    alternator = get_alternator(servers[0].ip_addr)
+    table = alternator.create_table(
+        TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    replica_ips = {s.ip_addr for s in servers}
+    non_replica_ip = zero_token_server.ip_addr
+
+    # The operations we test for routing hints. No pre-existing item is needed:
+    # routing is determined from the partition key alone, regardless of whether
+    # the item exists.
+    key = {'p': 'hello'}
+    ops = [
+        ('get_item',    {'TableName': table.name, 'Key': key}),
+        ('put_item',    {'TableName': table.name, 'Item': key}),
+        # A conditional PutItem uses LWT, which may bounce the request to
+        # another shard.
+        ('put_item',    {'TableName': table.name, 'Item': key,
+                         'ConditionExpression': 'attribute_not_exists(x)'}),
+        ('update_item', {'TableName': table.name, 'Key': key,
+                         'UpdateExpression': 'SET x = :v',
+                         'ExpressionAttributeValues': {':v': 'world'}}),
+        ('delete_item', {'TableName': table.name, 'Key': key}),
+        ('query',       {'TableName': table.name,
+                         'KeyConditionExpression': 'p = :pk',
+                         'ExpressionAttributeValues': {':pk': 'hello'}}),
+    ]
+
+    for op_name, op_kwargs in ops:
+        # Request to the zero-token (non-replica) node should return a routing hint header.
+        header = execute_and_get_routing_header(non_replica_ip, op_name, **op_kwargs)
+        assert header is not None, f'{op_name}: expected routing header from non-replica node'
+        # The header format is: <start_token>,<end_token>,<ip1>,<ip2>,<ip3>
+        # (node_aware mode, no shard suffix). With RF=3 and 3 nodes holding data,
+        # all 3 replica IPs should appear in the header: 2 tokens + 3 IPs = 5 parts.
+        parts = header.split(',')
+        assert len(parts) == 5, f'{op_name}: expected 5 parts in header, got: {header}'
+        assert set(parts[2:]) == replica_ips, f'{op_name}: unexpected replica IPs in header: {header}'
+
+        # The same request to a replica node should NOT return a routing hint header.
+        for replica_ip in replica_ips:
+            header = execute_and_get_routing_header(replica_ip, op_name, **op_kwargs)
+            assert header is None, f'{op_name}: unexpected routing header from replica {replica_ip}'
+
+    table.delete()

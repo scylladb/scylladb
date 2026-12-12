@@ -38,6 +38,10 @@
 #include "service/storage_proxy.hh"
 #include "index/secondary_index.hh"
 #include "cql3/statements/index_target.hh"
+#include "locator/tablets.hh"
+#include "locator/abstract_replication_strategy.hh"
+#include "replica/database.hh"
+#include "gms/gossiper.hh"
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/error_injection.hh"
@@ -1877,13 +1881,13 @@ future<executor::request_return_type> executor::query(client_state& client_state
 
     rjson::value* exclusive_start_key = rjson::find(request, "ExclusiveStartKey");
     if (table_type == table_or_view_type::gsi && cl != db::consistency_level::LOCAL_ONE) {
-        return make_ready_future<request_return_type>(api_error::validation(
-                "Consistent reads are not allowed on global indexes (GSI)"));
+        co_return api_error::validation(
+                "Consistent reads are not allowed on global indexes (GSI)");
     }
     rjson::value* limit_json = rjson::find(request, "Limit");
     uint32_t limit = limit_json ? limit_json->GetUint64() : std::numeric_limits<uint32_t>::max();
     if (limit <= 0) {
-        return make_ready_future<request_return_type>(api_error::validation("Limit must be greater than 0"));
+        co_return api_error::validation("Limit must be greater than 0");
     }
 
     const bool forward = get_bool_attribute(request, "ScanIndexForward", true);
@@ -1926,11 +1930,11 @@ future<executor::request_return_type> executor::query(client_state& client_state
     // test/alternator/test_gsi_composite_keys.py::test_gsi_composite_keyconditions.
     if (key_conditions && (pk_size > 1 || number_of_user_specified_range_keys > 1)) {
         if (table_type == table_or_view_type::gsi) {
-            return make_ready_future<executor::request_return_type>(api_error::validation(
-                "Legacy KeyConditions are not supported for composite key GSIs in Alternator"));
+            co_return api_error::validation(
+                "Legacy KeyConditions are not supported for composite key GSIs in Alternator");
         }
-        return make_ready_future<executor::request_return_type>(api_error::validation(
-            "Legacy KeyConditions are not supported for composite keys in Alternator"));
+        co_return api_error::validation(
+            "Legacy KeyConditions are not supported for composite keys in Alternator");
     }
 
     const rjson::value* expression_attribute_names = rjson::find(request, "ExpressionAttributeNames");
@@ -1956,14 +1960,14 @@ future<executor::request_return_type> executor::query(client_state& client_state
     const char* filter_param = filter.is_legacy_conditions() ? "QueryFilter" : "Filter expression";
     for (const column_definition& cdef : schema->partition_key_columns()) {
         if (filter.filters_on(cdef.name_as_text())) {
-            return make_ready_future<request_return_type>(api_error::validation(
-                    format("{} can only contain non-primary key attributes: Partition key attribute: {}", filter_param, cdef.name_as_text())));
+            co_return api_error::validation(
+                    format("{} can only contain non-primary key attributes: Partition key attribute: {}", filter_param, cdef.name_as_text()));
         }
     }
     for (const column_definition& cdef : schema->clustering_key_columns() | std::views::take(number_of_user_specified_range_keys)) {
         if (filter.filters_on(cdef.name_as_text())) {
-            return make_ready_future<request_return_type>(api_error::validation(
-                    format("{} can only contain non-primary key attributes: Sort key attribute: {}", filter_param, cdef.name_as_text())));
+            co_return api_error::validation(
+                    format("{} can only contain non-primary key attributes: Sort key attribute: {}", filter_param, cdef.name_as_text()));
         }
     }
 
@@ -1974,14 +1978,29 @@ future<executor::request_return_type> executor::query(client_state& client_state
     verify_all_are_used(expression_attribute_values, used_attribute_values, "ExpressionAttributeValues", "Query");
     query::partition_slice::option_set opts;
     opts.set_if<query::partition_slice::option::reversed>(!forward);
-    return do_query(_proxy, schema, exclusive_start_key, std::move(partition_ranges), std::move(ck_bounds), std::move(attrs_to_get), limit, cl,
-            std::move(filter), opts, client_state, _stats, std::move(trace_state), std::move(permit), _enforce_authorization, _warn_authorization).then(
-            [this, per_table_stats, start_time] (request_return_type result) {
-        auto duration = std::chrono::steady_clock::now() - start_time;
-        _stats.api_operations.query_latency.mark(duration);
-        per_table_stats->api_operations.query_latency.mark(duration);
-        return result;
-    });
+
+    // Extract the partition token for the routing hint before partition_ranges
+    // is moved. For base tables, Query always has an equality condition on the
+    // partition key, so partition_ranges[0] is a singular range whose token we
+    // can retrieve here. Skip for GSI queries.
+    // FIXME: Eventually, we should support routing hints for GSIs as well. It
+    // will require checking replicas of the view table, and will require the
+    // driver being aware that is reading from a separate table and not the base
+    // table.
+    std::optional<dht::token> routing_token;
+    if (table_type == table_or_view_type::base) {
+        routing_token = partition_ranges[0].start()->value().token();
+    }
+
+    auto ret = co_await do_query(_proxy, schema, exclusive_start_key, std::move(partition_ranges), std::move(ck_bounds), std::move(attrs_to_get), limit, cl,
+            std::move(filter), opts, client_state, _stats, std::move(trace_state), std::move(permit), _enforce_authorization, _warn_authorization);
+    if (routing_token) {
+        add_routing_header_if_needed(ret, schema, *routing_token, client_state);
+    }
+    auto duration = std::chrono::steady_clock::now() - start_time;
+    _stats.api_operations.query_latency.mark(duration);
+    per_table_stats->api_operations.query_latency.mark(duration);
+    co_return ret;
 }
 
 // Decode the indexed vector, which the vector store returns - when ann()'s
@@ -2795,7 +2814,9 @@ future<executor::request_return_type> executor::get_item(client_state& client_st
     if (qr.query_result->row_count().value_or(0) > 0) {
         per_table_stats->operation_sizes.get_item_op_size_kb.add(bytes_to_kb_ceil(add_capacity._total_bytes));
     }
-    co_return rjson::print(std::move(res));
+    executor::request_return_type ret{rjson::print(std::move(res))};
+    add_routing_header_if_needed(ret, schema, dht::get_token(*schema, pk), client_state);
+    co_return ret;
 }
 
 future<executor::request_return_type> executor::batch_get_item(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
