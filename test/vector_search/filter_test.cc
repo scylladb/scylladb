@@ -409,6 +409,19 @@ SEASTAR_TEST_CASE(to_json_no_bind_markers_uses_cache) {
     });
 }
 
+SEASTAR_TEST_CASE(to_json_nonpure_function_evaluated_per_query) {
+    return do_with_cql_env_thread([](cql_test_env& e) {
+        cquery_nofail(e, "create table ks.t(pk int, ck timeuuid, v vector<float, 3>, primary key(pk, ck))");
+
+        auto restr = make_restrictions("pk=1 and ck<now()", e);
+        auto filter = statements::external_search::prepare_filter(*restr, false);
+
+        auto json1 = rjson::print(filter.to_json(query_options({})));
+        auto json2 = rjson::print(filter.to_json(query_options({})));
+        BOOST_CHECK_NE(json1, json2);
+    });
+}
+
 SEASTAR_TEST_CASE(to_json_nonprimary_key_eq) {
     return do_with_cql_env_thread([](cql_test_env& e) {
         cquery_nofail(e, "create table ks.t(pk int, ck int, r int, v vector<float, 3>, primary key(pk, ck))");

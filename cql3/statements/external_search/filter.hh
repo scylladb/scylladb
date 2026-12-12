@@ -40,7 +40,8 @@ struct prepared_restriction {
 class prepared_filter {
     std::vector<prepared_restriction> _restrictions;
     bool _allow_filtering;
-    // Cached JSON representation for filters without bind markers.
+    // Cached JSON representation for filters whose values are all known
+    // when the statement is prepared.
     std::optional<rjson::value> _cached_json;
 
 public:

@@ -281,3 +281,23 @@ def test_vector_search_503_from_ann_when_vector_store_is_serving(cql, test_keysp
         with pytest.raises(InvalidRequest, match="503.*still being constructed"):
             cql.execute(
                 f"SELECT pk1, pk2, ck1, ck2 FROM {table} WHERE pk1 IN (5, 6) ORDER BY embedding ANN OF [0.1, 0.2, 0.3] LIMIT 2")
+
+
+# Reproduces SCYLLADB-7067: now() in the restrictions of a prepared vector
+# search must be evaluated on each execution, not once when the statement
+# is prepared.
+@pytest.mark.parametrize("prepared", [True, False])
+def test_vector_search_now_is_evaluated_per_execution(cql, test_keyspace, vector_store_mock, skip_without_tablets, prepared):
+    schema = "p int, c timeuuid, v vector<float, 3>, PRIMARY KEY (p, c)"
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f"CREATE CUSTOM INDEX ON {table}(v) USING 'vector_index'")
+        query = f"SELECT p FROM {table} WHERE p = 1 AND c < now() ORDER BY v ANN OF [0.1, 0.2, 0.3] LIMIT 1"
+        stmt = cql.prepare(query) if prepared else SimpleStatement(query)
+
+        def sent_now():
+            vector_store_mock.set_next_ann_response(200, json.dumps({"primary_keys": {"p": [], "c": []}, "similarity_scores": []}))
+            cql.execute(stmt)
+            return json.loads(vector_store_mock.ann_requests[-1].body)["filter"]["restrictions"][-1]["rhs"]
+
+        first = sent_now()
+        assert sent_now() != first
