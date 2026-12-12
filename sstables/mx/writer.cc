@@ -1131,6 +1131,8 @@ void writer::init_file_writers() {
                 &_sst._components->compression,
                 _sst.get_version(),
                 _sst._schema->get_compressor_params(),
+                // Only a format that marks raw chunks in Scylla.db can have them.
+                supports_incompatible_features(_sst.get_version()) ? _sst._schema->get_compressor_params().min_compress_ratio() : 0,
                 std::move(compressor),
                 // A deterministic seed lets a test failure be reproduced.
                 std::hash<generation_type>{}(_sst.generation()),

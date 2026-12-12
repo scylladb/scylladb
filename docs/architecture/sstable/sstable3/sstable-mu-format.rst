@@ -169,6 +169,25 @@ match.
 ``Digest.crc32`` holds the CRC32 of the whole ``Data.db`` file, including the
 headers and footers.
 
+Data.db: raw chunks
+-------------------
+
+A writer can store a chunk's data uncompressed (a *raw* chunk) when compressing
+it saves too little. Then it sets the ``raw_chunks`` bit of
+``incompatible_features`` in ``Scylla.db`` (see below). Without the bit, every
+chunk is compressed.
+
+With the bit, let ``U`` be the length that the chunk decompresses to: ``L`` for
+every chunk but the last, and for the last chunk, the uncompressed data length
+minus ``L`` times the number of other chunks. ``D`` is the length in the header.
+A chunk is raw if ``D = U``: its data is the ``U`` bytes in place of the
+compressed data. A chunk is compressed if ``D < U``. A writer stores a chunk
+raw rather than compressed to ``U`` bytes or more. A reader must treat
+``D > U`` as corruption, and must not pass a raw chunk to the compressor.
+
+The checksum and ``Digest.crc32`` cover a raw chunk like a compressed one.
+Chunk sampling and the index components are unaffected.
+
 CompressionInfo.db: sampled chunk offsets
 -----------------------------------------
 
@@ -460,8 +479,12 @@ Scylla.db: incompatible features
 subcomponent (tag 15). It is a set of feature bits. A set bit means that the
 SSTable uses a feature that changes how it must be read. A reader must refuse
 to open an SSTable with a set bit that it doesn't know. Thus, later Scylla
-versions can add such features without a new format version. No such features
-are defined yet, so the writer writes no set bits. See
+versions can add such features without a new format version. The features
+are:
+
+* Bit 0, ``raw_chunks``: ``Data.db`` may have raw chunks (see above).
+
+See
 `the Scylla.db format <https://github.com/scylladb/scylladb/blob/master/docs/dev/sstable-scylla-format.md>`_
 for the layout.
 

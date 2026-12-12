@@ -2821,7 +2821,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             try {
                 cfg->get_sstable_compression_user_table_options(dicts_feature_enabled).validate(
-                        compression_parameters::dicts_feature_enabled(dicts_feature_enabled));
+                        compression_parameters::dicts_feature_enabled(dicts_feature_enabled),
+                        compression_parameters::min_compress_ratio_feature_enabled(bool(feature_service.local().min_compress_ratio)));
             } catch (const std::exception& e) {
                 startlog.error("Invalid sstable_compression_user_table_options: {}", e.what());
                 throw bad_configuration_error();

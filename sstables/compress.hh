@@ -321,6 +321,8 @@ private:
     // accessed via uncompressed_chunk_length()/set_uncompressed_chunk_length().
     uint32_t chunk_len = 0;
     uint32_t _full_checksum = 0;
+    // Set by a writer that may store raw chunks; the sstable records it in Scylla.db.
+    bool _raw_chunks = false;
     compressor_ptr _compressor;
     // `mu` only. CompressionInfo.db holds a random sample of the chunk offsets.
     // The writer keeps each chunk with probability 1 / _sampling_denominator,
@@ -390,6 +392,13 @@ public:
     }
     void set_compressed_file_length(uint64_t compressed_file_length) {
         _compressed_file_length = compressed_file_length;
+    }
+
+    bool raw_chunks() const noexcept {
+        return _raw_chunks;
+    }
+    void set_raw_chunks(bool raw) noexcept {
+        _raw_chunks = raw;
     }
 
     uint32_t get_full_checksum() const {
@@ -506,6 +515,16 @@ input_stream<char> make_compressed_file_m_format_input_stream(stream_creator_fn 
 input_stream<char> make_compressed_raw_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
         sstable_version_types version, file_input_stream_options options, reader_permit permit, std::optional<uint32_t> digest);
 
+// Skips compression after skip_after failed chunks, probing every probe_interval-th one;
+// a short interval stores fewer compressible chunks raw, a long one saves more CPU.
+// Skipping stops for the rest of the file once more than 1 in 10 of at least min_probes
+// probes compressed: the data mixes compressible chunks in.
+struct raw_chunk_heuristic {
+    uint8_t skip_after = 2;
+    uint8_t probe_interval = 4;
+    uint8_t min_probes = 10;
+};
+
 // Observer invoked after each compressed chunk is written, with the chunk's
 // post-compression position, its pre-compression position (the sum of the
 // lengths of all prior buffers), its post-compression size and its
@@ -531,9 +550,11 @@ output_stream<char> make_compressed_file_m_format_output_stream(output_stream<ch
                 sstables::compression* cm,
                 sstable_version_types version,
                 const compression_parameters& cp,
+                double min_compress_ratio,
                 compressor_ptr,
                 uint64_t sampling_seed,
-                compressed_chunk_observer observer = {});
+                compressed_chunk_observer observer = {},
+                raw_chunk_heuristic heuristic = {});
 
 
 std::map<sstring, sstring> options_from_compression(const compression& c);

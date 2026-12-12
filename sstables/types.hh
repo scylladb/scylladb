@@ -549,13 +549,27 @@ struct sstable_enabled_features {
 // these bits. Older Scylla versions skip the IncompatibleFeatures entry, so
 // they would misread the sstable instead of refusing it.
 enum class sstable_incompatible_feature : uint32_t {
-    End = 0,
+    // A Data.db chunk whose stored length equals its uncompressed length holds its data as-is.
+    RawChunks = 0,
+    End = 1,
 };
 
 // Scylla-specific incompatible features used by a particular sstable.
 // Feature `f` is bit `f % 64` of `words[f / 64]`.
 struct sstable_incompatible_features {
     disk_array<uint32_t, uint64_t> words;
+
+    bool has(sstable_incompatible_feature f) const {
+        const auto i = uint64_t(f) / 64;
+        return i < words.elements.size() && (words.elements[i] >> (uint64_t(f) % 64) & 1);
+    }
+    void set(sstable_incompatible_feature f) {
+        const auto i = uint64_t(f) / 64;
+        if (words.elements.size() <= i) {
+            words.elements.resize(i + 1);
+        }
+        words.elements[i] |= uint64_t(1) << (uint64_t(f) % 64);
+    }
 
     // Returns the numbers of the set bits that this version of Scylla doesn't know.
     std::vector<uint64_t> unknown() const {
