@@ -936,7 +936,7 @@ topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_
     utils::chunked_vector<dht::token> all_tokens_,
     token_metadata::read_new_t read_new_)
     : target_token_metadata(std::move(target_token_metadata_))
-    , all_tokens(std::move(all_tokens_))
+    , all_tokens(make_foreign(make_lw_shared<const utils::chunked_vector<dht::token>>(std::move(all_tokens_))))
     , read_new(read_new_)
 {
 }
