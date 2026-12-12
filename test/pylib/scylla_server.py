@@ -433,6 +433,10 @@ class ScyllaServer:
         self.control_cluster: Optional[Cluster] = None
         self.control_connection: Optional[Session] = None
         self.serving_signal = None
+        # The address of the server's network proxy, set by the cluster when the server is
+        # put behind one (see test/pylib/network_proxy.py): its peers know it by this address,
+        # which it advertises as broadcast_address.
+        self.proxy_address: Optional[IPAddress] = None
         shortname = f"scylla-{f'{xdist_worker_id}-' if xdist_worker_id else ''}{self.server_id}"
 
         workdir = pathlib.Path(vardir) / shortname
@@ -478,6 +482,11 @@ class ScyllaServer:
         stopped"""
         if self.is_running:
             raise RuntimeError(f"Can't change IP of a running server {self.ip_addr}.")
+        if self.proxy_address is not None:
+            # The peers know the server by its proxy's address, and the proxy forwards to
+            # the address it was created with: a new address would leave both stale.
+            raise NotImplementedError(f"cannot change the IP of server {self.server_id}: it is behind the network "
+                                      "proxy, which knows it by its old address (see test/pylib/network_proxy.py)")
         self.config["listen_address"] = ip_addr
         self.config["rpc_address"] = ip_addr
         self.config["api_address"] = ip_addr
