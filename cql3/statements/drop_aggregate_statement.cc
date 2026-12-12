@@ -55,7 +55,7 @@ audit::statement_category drop_aggregate_statement::category() const {
 
 audit::audit_info_ptr
 drop_aggregate_statement::audit_info() const {
-    return audit::audit::create_audit_info(category(), sstring(), sstring());
+    return audit::create_audit_info(category(), sstring(), sstring());
 }
 
 }

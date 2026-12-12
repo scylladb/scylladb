@@ -118,6 +118,9 @@ public:
 
 using audit_info_ptr = std::unique_ptr<audit_info>;
 
+// Returns nullptr when auditing is not initialized on this shard.
+audit_info_ptr create_audit_info(statement_category cat, const sstring& keyspace, const sstring& table, bool batch = false);
+
 // Audit info for Alternator requests.
 // Unlike CQL, where the consistency level is available from query_options and
 // passed separately to audit::log(), Alternator has no query_options, so we
@@ -210,7 +213,6 @@ public:
     static future<> start_storage(const db::config& cfg);
     static future<> stop_storage();
     static future<> stop_audit();
-    static audit_info_ptr create_audit_info(statement_category cat, const sstring& keyspace, const sstring& table, bool batch = false);
     audit(locator::shared_token_metadata& stm,
           cql3::query_processor& qp,
           service::migration_manager& mm,

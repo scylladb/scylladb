@@ -2314,7 +2314,7 @@ process_batch_internal(service::client_state& client_state, sharded<cql3::query_
         tracing::trace(trace_state, "Creating a batch statement");
     }
 
-    auto ai = audit::audit::create_audit_info(audit::statement_category::DML, sstring(), sstring(), true);
+    auto ai = audit::create_audit_info(audit::statement_category::DML, sstring(), sstring(), true);
     if (ai) {
         ai->set_batch_infos(std::move(batch_audit_infos));
     }
