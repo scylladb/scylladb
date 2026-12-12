@@ -611,7 +611,8 @@ future<> server_impl::start() {
                                      .enable_prevoting = _config.enable_prevoting,
                                      .fast_bootstrap_seed = _config.fast_bootstrap_seed,
                                      .leaseguard = fsm_leaseguard,
-                                     .priority_members = _config.priority_members
+                                     .priority_members = _config.priority_members,
+                                     .drop_replicated_entries = _config.drop_replicated_entries,
                                  },
                                  _events, *_stats);
 
@@ -1989,6 +1990,9 @@ future<> server_impl::applier_fiber() {
                 const auto max_trailing = force_snapshot ? 0 : _config.snapshot_trailing;
                 const auto max_trailing_bytes = force_snapshot ? 0 : _config.snapshot_trailing_size;
                 co_await take_snapshot(max_trailing, max_trailing_bytes);
+            } else if (_config.drop_replicated_entries && _applied_idx > last_snap_idx) {
+                // Keep every applied entry: the fsm drops those no member needs.
+                co_await take_snapshot(std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max());
             }
         }
     };

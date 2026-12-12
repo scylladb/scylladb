@@ -149,6 +149,11 @@ public:
     std::tuple<size_t, index_t> apply_snapshot(snapshot_descriptor&& snp, size_t max_trailing_entries,
         size_t max_trailing_bytes);
 
+    // Drop the trailing entries, those at or below the snapshot index, up to
+    // and including `idx`, which is clamped to the snapshot index.
+    // Return: the size in bytes of the dropped entries.
+    size_t drop_trailing(index_t idx);
+
     // 3.5
     // Raft maintains the following properties, which
     // together constitute the Log Matching Property:

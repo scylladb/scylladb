@@ -341,6 +341,41 @@ BOOST_AUTO_TEST_CASE(test_log_last_conf_idx) {
     BOOST_CHECK_EQUAL(log.last_conf_idx(), log.last_idx());
 }
 
+BOOST_AUTO_TEST_CASE(test_log_drop_trailing) {
+    server_id id1 = id();
+    raft::configuration cfg = config_from_ids({id1});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+    for (int i = 0; i < 5; ++i) {
+        add_entry(log, create_command(i));
+    }
+    // A snapshot at 4 keeping every entry: 1..4 trailing, 5 above it.
+    log.apply_snapshot(log_snapshot(log, index_t{4}), 10, std::numeric_limits<size_t>::max());
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 5);
+    // The log starts at index 1, so a member with no entries can get them all.
+    BOOST_CHECK(log.term_for(index_t{0}) == term_t{0});
+    const auto full_usage = log.memory_usage();
+
+    // Index 0 is before the first entry: nothing to drop.
+    BOOST_CHECK_EQUAL(log.drop_trailing(index_t{0}), 0);
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 5);
+
+    BOOST_CHECK_GT(log.drop_trailing(index_t{2}), 0);
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 3);
+    BOOST_CHECK(!log.term_for(index_t{1}));
+    BOOST_CHECK(log.term_for(index_t{3}));
+    BOOST_CHECK_LT(log.memory_usage(), full_usage);
+
+    // The index is limited to the snapshot index, so the entry above it stays.
+    log.drop_trailing(index_t{10});
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 1);
+    BOOST_CHECK(log.term_for(log.get_snapshot().idx));
+    BOOST_CHECK_EQUAL(log.last_idx(), index_t{5});
+
+    // Nothing left to drop.
+    BOOST_CHECK_EQUAL(log.drop_trailing(index_t{10}), 0);
+    BOOST_CHECK_EQUAL(log.next_idx(), index_t{6});
+}
+
 void test_election_single_node_helper(raft::fsm_config fcfg) {
 
     server_id id1 = id();
@@ -4203,6 +4238,88 @@ BOOST_AUTO_TEST_CASE(test_leader_snapshots_throttled_follower_that_fell_behind) 
     }
     BOOST_CHECK(snapshot_to_b);
     BOOST_CHECK(A.get_progress(B_id).state == raft::follower_progress::state::SNAPSHOT);
+}
+
+// With drop_replicated_entries, a leader keeps the applied entries a member
+// does not have, and drops them when that member acknowledges them.
+BOOST_AUTO_TEST_CASE(test_leader_drops_replicated_entries) {
+    server_id A_id = id(), B_id = id(), C_id = id();
+
+    raft::log log{raft::snapshot_descriptor{.idx = index_t{0},
+            .config = config_from_ids({A_id, B_id, C_id})}};
+    auto cfg = fsm_cfg;
+    cfg.drop_replicated_entries = true;
+    fsm_debug A(A_id, term_t{1}, server_id{}, std::move(log), trivial_failure_detector, cfg);
+
+    election_timeout(A);
+    auto output = A.get_output();
+    BOOST_REQUIRE(output.term_and_vote);
+    A.step(B_id, raft::vote_reply{output.term_and_vote->first, true});
+    BOOST_REQUIRE(A.is_leader());
+    const term_t term = A.get_current_term();
+    (void)A.get_output();
+    const index_t dummy_idx = A.log_last_idx();
+    A.step(B_id, raft::append_reply{term, dummy_idx, raft::append_reply::accepted{dummy_idx}});
+    A.step(C_id, raft::append_reply{term, dummy_idx, raft::append_reply::accepted{dummy_idx}});
+    (void)A.get_output();
+
+    for (int i = 0; i < 5; i++) {
+        A.add_entry(create_command(i));
+    }
+    (void)A.get_output();
+    const index_t last_idx = A.log_last_idx();
+    // Only C has the new entries: B is down.
+    A.step(C_id, raft::append_reply{term, last_idx, raft::append_reply::accepted{last_idx}});
+    BOOST_REQUIRE_EQUAL(A.commit_idx(), last_idx);
+    (void)A.get_output();
+
+    // A snapshot that keeps every applied entry, as the server takes with
+    // drop_replicated_entries. The entries B is missing stay in the log.
+    BOOST_REQUIRE(A.apply_snapshot(
+            raft::snapshot_descriptor{.idx = last_idx, .term = term,
+                    .config = A.get_configuration()},
+            std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max(), true));
+    (void)A.get_output();
+    // B is missing the entries after its match index. The next append to B
+    // needs the term of the entry at that index.
+    BOOST_CHECK_EQUAL(A.get_log().in_memory_size(), (last_idx - dummy_idx).value() + 1);
+
+    BOOST_CHECK(A.get_log().term_for(A.get_progress(B_id).match_idx));
+    // B comes back and acknowledges them.
+    A.step(B_id, raft::append_reply{term, last_idx, raft::append_reply::accepted{last_idx}});
+    // Only the entry at the match index of every member stays.
+    BOOST_CHECK_EQUAL(A.get_log().in_memory_size(), 1);
+    BOOST_CHECK(A.get_log().term_for(last_idx));
+}
+
+// With drop_replicated_entries, a follower keeps only the last applied entry.
+BOOST_AUTO_TEST_CASE(test_follower_drops_applied_entries) {
+    server_id A_id = id(), B_id = id();
+
+    raft::log log{raft::snapshot_descriptor{.idx = index_t{0},
+            .config = config_from_ids({A_id, B_id})}};
+    auto cfg = fsm_cfg;
+    cfg.drop_replicated_entries = true;
+    fsm_debug B(B_id, term_t{1}, server_id{}, std::move(log), trivial_failure_detector, cfg);
+    B.become_follower(A_id);
+
+    raft::log_entry_ptr_list entries;
+    for (size_t i = 1; i <= 3; i++) {
+        entries.push_back(seastar::make_lw_shared<const raft::log_entry>(
+                raft::log_entry{term_t{1}, index_t{i}, create_command(i)}));
+    }
+    B.step(A_id, raft::append_request{term_t{1}, index_t{0}, term_t{0}, index_t{3}, std::move(entries)});
+    (void)B.get_output();
+    BOOST_REQUIRE_EQUAL(B.commit_idx(), index_t{3});
+    BOOST_REQUIRE_EQUAL(B.get_log().in_memory_size(), 3);
+
+    BOOST_REQUIRE(B.apply_snapshot(
+            raft::snapshot_descriptor{.idx = index_t{3}, .term = term_t{1},
+                    .config = B.get_configuration()},
+            std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max(), true));
+    BOOST_CHECK_EQUAL(B.get_log().in_memory_size(), 1);
+    BOOST_CHECK(B.get_log().term_for(index_t{3}));
+    BOOST_CHECK_EQUAL(B.get_log().next_idx(), index_t{4});
 }
 
 // A full follower whose tail diverges from the leader's must still be sent the

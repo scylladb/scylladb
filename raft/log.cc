@@ -146,12 +146,34 @@ std::pair<bool, term_t> log::match_term(index_t idx, term_t term) const {
     return my_term == term ? std::make_pair(true, term_t(0)) : std::make_pair(false, my_term);
 }
 
+size_t log::drop_trailing(index_t idx) {
+    // At most up to the snapshot, as apply_snapshot() with no trailing
+    // entries does, so that term_for() knows the term of the entry before
+    // the first one.
+    idx = std::min(idx, _snapshot.idx);
+    if (idx < _first_idx) {
+        return 0;
+    }
+    const auto entries_to_remove = std::min((idx - _first_idx).value() + 1, _log.size());
+    const auto released_memory = range_memory_usage(_log.begin(), _log.begin() + entries_to_remove);
+    _log.erase(_log.begin(), _log.begin() + entries_to_remove);
+    _log.shrink_to_fit();
+    _memory_usage -= released_memory;
+    _first_idx = _first_idx + index_t{entries_to_remove};
+    return released_memory;
+}
+
 std::optional<term_t> log::term_for(index_t idx) const {
     if (!_log.empty() && idx >= _first_idx) {
         return _log[(idx - _first_idx).value()]->term;
     }
     if (idx == _snapshot.idx) {
         return _snapshot.term;
+    }
+    // Index 0 is the empty log, before any entry. A snapshot that keeps
+    // every entry moves the snapshot index past it.
+    if (idx == index_t{0} && _first_idx == index_t{1}) {
+        return term_t{0};
     }
     return {};
 }
@@ -272,6 +294,10 @@ std::tuple<size_t, index_t> log::apply_snapshot(snapshot_descriptor&& snp, size_
         _first_idx = idx + index_t{1};
     } else {
         auto entries_to_remove = _log.size() - (last_idx() - idx).value();
+        if (max_trailing_entries >= entries_to_remove && max_trailing_bytes == std::numeric_limits<size_t>::max()) {
+            // Keeps every applied entry, so there is nothing to count.
+            entries_to_remove = 0;
+        }
         size_t trailing_bytes = 0;
         for (size_t i = 0; i < max_trailing_entries && entries_to_remove > 0; ++i) {
             trailing_bytes += memory_usage_of(*_log[entries_to_remove - 1], _max_command_size);

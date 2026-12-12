@@ -378,6 +378,8 @@ void fsm::become_follower(server_id leader) {
         _ping_leader = false;
         _last_election_time = _clock.now();
     }
+    // A former leader drops what it kept for the other members.
+    drop_replicated_entries();
 }
 
 void fsm::become_candidate(bool is_prevote, bool is_leadership_transfer) {
@@ -1325,6 +1327,8 @@ void fsm::append_entries_reply(server_id from, append_reply&& reply) {
             _tag, from, progress.match_idx, last_idx);
 
         progress.accepted(last_idx);
+        // This member may have been the last one without some entries.
+        drop_replicated_entries();
 
         progress.become_pipeline();
 
@@ -1749,8 +1753,41 @@ bool fsm::apply_snapshot(snapshot_descriptor snp, size_t max_trailing_entries, s
         send_to(current_leader(), append_reply{_current_term, _commit_idx,
                 append_reply::rejected{index_t{0}, index_t{0}}, _clock_ok, log_full});
     }
+    drop_replicated_entries();
     _sm_events.signal();
     return true;
+}
+
+void fsm::drop_replicated_entries() {
+    if (!_config.drop_replicated_entries) {
+        return;
+    }
+    auto idx = _log.get_snapshot().idx;
+    if (idx == index_t{0}) {
+        return;
+    }
+    // Keep the last applied entry. A member elected leader reads it to tell
+    // whether the deposed leader may still hold a lease, see become_leader().
+    idx = idx - index_t{1};
+    if (is_leader()) {
+        // The tracker holds every member: voters, non-voters, the leader
+        // itself and, in a joint configuration, both member sets.
+        auto min_match_idx = _log.get_snapshot().idx;
+        for (const auto& [id, progress] : leader_state().tracker) {
+            min_match_idx = std::min(min_match_idx, progress.match_idx);
+        }
+        // Keep the entry at the lowest match index: the next append_request
+        // to that member carries its term, and a later snapshot may move past it.
+        if (min_match_idx == index_t{0}) {
+            return;
+        }
+        idx = std::min(idx, min_match_idx - index_t{1});
+    }
+    const auto units = _log.drop_trailing(idx);
+    if (units && is_leader()) {
+        logger.trace("drop_replicated_entries[{}]: dropped up to {}, signal {} available units", _tag, idx, units);
+        leader_state().log_limiter_semaphore->signal(units);
+    }
 }
 
 void fsm::transfer_leadership(logical_clock::duration timeout, server_id target) {
