@@ -520,25 +520,11 @@ incremental_compaction_strategy::runs_to_sstables(std::vector<sstables::frozen_s
 
 std::vector<sstables::frozen_sstable_run>
 incremental_compaction_strategy::sstables_to_runs(std::vector<sstables::shared_sstable> sstables) {
-    std::unordered_map<sstables::run_id, sstables::sstable_run> runs;
-    std::unordered_set<sstables::shared_sstable> seen;
-    std::vector<sstables::frozen_sstable_run> ret;
+    sstables::sstable_runs_by_id runs;
     for (auto&& sst : sstables) {
-        // okay to ignore duplicates
-        if (!seen.insert(sst).second) {
-            continue;
-        }
-        // Sstables sharing a run identifier may still overlap, e.g. the sstables written for
-        // different time windows by a single compaction. Like sstable_set::all_sstable_runs(),
-        // treat an sstable that its run cannot accept as a single-fragment run, rather than
-        // dropping it.
-        if (!runs[sst->run_identifier()].insert(sst)) {
-            ret.push_back(make_lw_shared<const sstables::sstable_run>(std::move(sst)));
-        }
+        sstables::insert_into_runs(runs, std::move(sst));
     }
-    auto freeze = [] (const sstables::sstable_run& run) { return make_lw_shared<const sstables::sstable_run>(run); };
-    std::ranges::copy(runs | std::views::values | std::views::transform(freeze), std::back_inserter(ret));
-    return ret;
+    return runs | std::views::values | std::views::join | std::ranges::to<std::vector<sstables::frozen_sstable_run>>();
 }
 
 size_t incremental_compaction_strategy::sstable_run_count(const std::vector<sstables::shared_sstable>& sstables) {
