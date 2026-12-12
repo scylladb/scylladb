@@ -7,11 +7,19 @@ For example:
 
 ``nodetool decommission``
 
-Use the ``nodetool netstats`` command to monitor the progress of the token reallocation.             
+The command is blocking. It returns only when the decommission completes or fails.
+While the command runs, you can use the ``nodetool netstats`` command to monitor the progress of the token reallocation.
+
+To check whether the decommission was successful:
+
+* The command exits with status 0. If the decommission fails, the command prints an error and exits
+  with a non-zero status.
+* The decommissioned node no longer appears in the output of
+  :doc:`nodetool status </operating-scylla/nodetool-commands/status>` run on another node in the cluster.
 
 .. note::
 
-    You cannot decomission a node if any existing node is down.
+    You cannot decommission a node if any existing node is down.
 
 See :doc:`Remove a Node from a ScyllaDB Cluster (Down Scale) </operating-scylla/procedures/cluster-management/remove-node>`
 for procedure details.
