@@ -1350,11 +1350,19 @@ class partition_entry_printer(gdb.printing.PrettyPrinter):
 
     def to_string(self):
         versions = list()
-        v = self.val['_version']['_version']
+        version_ptr_type = gdb.lookup_type('partition_version').pointer()
+        version_ref = self.val['_version']
+        try:
+            v = version_ref['_version']
+        except gdb.error:
+            # A partition_version_ref without _version holds a tagged pointer,
+            # with the unique-owner flag in bit 0.
+            v = gdb.Value(int(version_ref['_tagged']) & ~1).cast(version_ptr_type)
+        head = v
         while v:
             versions.append('@%s: %s' % (v, v.dereference()))
             v = v['_next']
-        return '{_snapshot=%s, _version=%s, versions=[\n%s\n]}' % (self.val['_snapshot'], self.val['_version'], ',\n'.join(versions))
+        return '{_snapshot=%s, _version=%s, versions=[\n%s\n]}' % (self.val['_snapshot'], head, ',\n'.join(versions))
 
     def display_hint(self):
         return 'partition_entry'
@@ -1951,7 +1959,12 @@ class scylla_keyspaces(gdb.Command):
             db = find_db(shard)
             keyspaces = db['_keyspaces']
             for (key, value) in unordered_map(keyspaces):
-                gdb.write('{:5} {:20} (replica::keyspace*){}\n'.format(shard, str(key), value.address))
+                # The map holds std::unique_ptr<keyspace>, or a keyspace by value in older versions.
+                if str(value.type.strip_typedefs()).startswith('std::unique_ptr'):
+                    ks_ptr = std_unique_ptr(value).get()
+                else:
+                    ks_ptr = value.address
+                gdb.write('{:5} {:20} (replica::keyspace*){}\n'.format(shard, str(key), ks_ptr))
 
 
 class scylla_tables(gdb.Command):
@@ -4356,6 +4369,13 @@ class scylla_fiber(gdb.Command):
 
         return None
 
+    @staticmethod
+    def _can_use_seastar_heap(ptr_meta):
+        if scylla_ptr.is_seastar_allocator_used():
+            return True
+        gdb.write(f"Cannot search for the tasks that task 0x{int(ptr_meta.ptr):016x} waits on without the seastar allocator\n")
+        return False
+
     # Find futures waited-on by this task
     def _walk_backward(self, ptr_meta, name, i, max_depth, scanned_region_size, using_seastar_allocator, verbose):
         orig = gdb.selected_thread()
@@ -4363,6 +4383,9 @@ class scylla_fiber(gdb.Command):
 
         # Threads need special handling as they allocate the thread_wait_task object on their stack.
         if 'thread_context' in name:
+            # The size of the stack comes from the seastar heap.
+            if not self._can_use_seastar_heap(ptr_meta):
+                return None
             context = gdb.parse_and_eval('(seastar::thread_context*)0x{:x}'.format(ptr_meta.ptr))
             stack_ptr = int(std_unique_ptr(context['_stack']).get())
             self._maybe_log("Current task is a thread, trying to find the thread_wake_task on its stack: 0x{:x}\n".format(stack_ptr), verbose)
@@ -4391,6 +4414,10 @@ class scylla_fiber(gdb.Command):
             self._maybe_log("Current task is a when_all_state, looking for references to its continuation field 0x{:x}\n".format(ptr), verbose)
             return self._probe_pointer(ptr, scanned_region_size, using_seastar_allocator, verbose)
 
+        # The search for references below walks the seastar heap.
+        if not self._can_use_seastar_heap(ptr_meta):
+            return None
+
         # Async work items will have references on the remote shard, so we first
         # have to find out which is the remote shard and then switch to it.
         # Have to match the start of the name, as async_work_item kicks off
@@ -4410,7 +4437,7 @@ class scylla_fiber(gdb.Command):
             if shard < 0 or shard >= cpus():
                 return None
             switch_to_shard(shard)
-        else:
+        elif ptr_meta.thread is not None:
             ptr_meta.thread.switch()
 
         try:
@@ -4490,7 +4517,8 @@ class scylla_fiber(gdb.Command):
         def format_task_line(i, task_info):
             tptr_meta, vptr, name = task_info
             tptr = tptr_meta.ptr
-            shard = self._thread_map[tptr_meta.thread.num]
+            # In fallback mode pointers have no owning thread, so the shard is unknown.
+            shard = self._thread_map[tptr_meta.thread.num] if tptr_meta.thread is not None else '?'
             gdb.write("[shard {:2}] #{:<2d} (task*) 0x{:016x} 0x{:016x} {}\n".format(shard, i, int(tptr), int(vptr), name))
 
         try:
@@ -4767,7 +4795,7 @@ class scylla_gms(gdb.Command):
                 state = state_ptr.get().dereference()
             except Exception:
                 pass
-            ip = ip_to_str(int(get_ip(state['_ip'])), byteorder=sys.byteorder)
+            ip = inet_address_printer(state['_ip']).to_string()
             gdb.write('%s: (gms::endpoint_state*) %s (%s)\n' % (ip, state.address, state['_heart_beat_state']))
             try:
                 app_states_map = std_unordered_map(state['_application_state'])
@@ -5003,7 +5031,7 @@ class scylla_memtables(gdb.Command):
                     scylla_memtables.dump_compaction_group_memtables(seastar_lw_shared_ptr(sg["_main_cg"]).get())
                     for cg_ptr in std_vector(sg["_split_ready_groups"]):
                         scylla_memtables.dump_compaction_group_memtables(seastar_lw_shared_ptr(cg_ptr).get())
-                return
+                continue
             except gdb.error:
                 pass
 
@@ -5011,28 +5039,28 @@ class scylla_memtables(gdb.Command):
                 sg_manager = std_unique_ptr(table["_sg_manager"]).get().dereference()
                 for cg in intrusive_list(sg_manager["_compaction_groups"], link='_list_hook'):
                     scylla_memtables.dump_compaction_group_memtables(cg)
-                return
+                continue
             except gdb.error:
                 pass
 
             try:
                 for cg in intrusive_list(table["_compaction_groups"], link='_list_hook'):
                     scylla_memtables.dump_compaction_group_memtables(cg)
-                return
+                continue
             except gdb.error:
                 pass
 
             try:
                 for cg_ptr in chunked_vector(table["_compaction_groups"]):
                     scylla_memtables.dump_compaction_group_memtables(std_unique_ptr(cg_ptr).get())
-                return
+                continue
             except gdb.error:
                 pass
 
             try:
                 for cg_ptr in std_vector(table["_compaction_groups"]):
                     scylla_memtables.dump_compaction_group_memtables(std_unique_ptr(cg_ptr).get())
-                return
+                continue
             except gdb.error:
                 pass
 
