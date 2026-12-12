@@ -563,7 +563,6 @@ public:
     future<> delete_segments(std::vector<sstring>);
 
     void discard_unused_segments() noexcept;
-    void discard_completed_segments(const cf_id_type&) noexcept;
     void discard_completed_segments(const cf_id_type&, const rp_set&) noexcept;
     
     future<> force_new_active_segment() noexcept;
@@ -1649,9 +1648,6 @@ public:
                 _cf_dirty.erase(i);
             }
         }
-    }
-    void mark_clean(const cf_id_type& id) noexcept {
-        _cf_dirty.erase(id);
     }
     void mark_clean() noexcept {
         _cf_dirty.clear();
@@ -2815,14 +2811,6 @@ void db::commitlog::segment_manager::discard_completed_segments(const cf_id_type
     discard_unused_segments();
 }
 
-void db::commitlog::segment_manager::discard_completed_segments(const cf_id_type& id) noexcept {
-    clogger.debug("Discard all data for {}", id);
-    for (auto&s : _segments) {
-        s->mark_clean(id);
-    }
-    discard_unused_segments();
-}
-
 future<> db::commitlog::segment_manager::force_new_active_segment() noexcept {
     if (_segments.empty() || !_segments.back()->is_still_allocating()) {
         co_return;
@@ -3721,10 +3709,6 @@ void db::commitlog::remove_flush_handler(flush_handler_id id) {
 
 void db::commitlog::discard_completed_segments(const cf_id_type& id, const rp_set& used) {
     _segment_manager->discard_completed_segments(id, used);
-}
-
-void db::commitlog::discard_completed_segments(const cf_id_type& id) {
-    _segment_manager->discard_completed_segments(id);
 }
 
 future<> db::commitlog::force_new_active_segment() noexcept {

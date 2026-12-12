@@ -1097,9 +1097,9 @@ database::init_commitlog() {
         auto reg = add_fragmented_listeners(features().fragmented_commitlog_entries, *_commitlog);
 
         _commitlog->add_flush_handler([this, reg = std::move(reg)](db::cf_id_type id, db::replay_position pos) {
+            // A dropped table needs no flush: its memtables are cleared when it is stopped,
+            // which releases the segments they hold.
             if (!_tables_metadata.contains(id)) {
-                // the CF has been removed.
-                _commitlog->discard_completed_segments(id);
                 return;
             }
             // Initiate a background flush. Waited upon in `stop()`.
@@ -1287,9 +1287,9 @@ void database::init_schema_commitlog() {
     auto reg = add_fragmented_listeners(features().fragmented_commitlog_entries, *_schema_commitlog);
 
     _schema_commitlog->add_flush_handler([this, reg = std::move(reg)] (db::cf_id_type id, db::replay_position pos) {
+        // A dropped table needs no flush: its memtables are cleared when it is stopped,
+        // which releases the segments they hold.
         if (!_tables_metadata.contains(id)) {
-            // the CF has been removed.
-            _schema_commitlog->discard_completed_segments(id);
             return;
         }
         // Initiate a background flush. Waited upon in `stop()`.
@@ -1643,6 +1643,10 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
     auto f = co_await coroutine::as_future(truncate_table_on_all_shards(sharded_db, sys_ks, table_shards, truncated_at, with_snapshot, std::move(snapshot_name_opt),
             persist_truncation_record));
     co_await smp::invoke_on_all([&] {
+        // Only after the truncate, which takes the pre-drop snapshot: until then, a
+        // compaction group stopped by e.g. a tablet merge must flush its data, so that
+        // the snapshot has it.
+        table_shards->mark_dropped();
         return table_shards->stop();
     });
     f.get(); // re-throw exception from truncate() if any

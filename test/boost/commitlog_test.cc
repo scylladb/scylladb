@@ -924,9 +924,10 @@ SEASTAR_TEST_CASE(test_commitlog_delete_when_over_disk_limit) {
     return cl_test(cfg, [](commitlog& log) {
             auto sem = make_lw_shared<semaphore>(0);
             auto segments = make_lw_shared<std::set<sstring>>();
+            auto rps = make_lw_shared<rp_set>();
 
             // add a flush handler that simply says we're done with the range.
-            auto r = log.add_flush_handler([&log, sem, segments](cf_id_type id, replay_position pos) {
+            auto r = log.add_flush_handler([&log, sem, segments, rps](cf_id_type id, replay_position pos) {
                 auto active_segments = log.get_active_segment_names();
                 for (auto&& s : active_segments) {
                     segments->insert(s);
@@ -937,8 +938,8 @@ SEASTAR_TEST_CASE(test_commitlog_delete_when_over_disk_limit) {
                     return file_size(filename).then([](uint64_t size) {
                         BOOST_REQUIRE_LE(size, max_size_mb * 1024 * 1024);
                     });
-                }).then([&log, sem, id] {
-                    log.discard_completed_segments(id);
+                }).then([&log, sem, id, rps] {
+                    log.discard_completed_segments(id, std::exchange(*rps, {}));
                     sem->signal();
                 });
             });
@@ -946,13 +947,14 @@ SEASTAR_TEST_CASE(test_commitlog_delete_when_over_disk_limit) {
             auto set = make_lw_shared<std::set<segment_id_type>>();
             auto uuid = make_table_id();
             return do_until([set, sem]() {return set->size() > 2 && sem->try_wait();},
-                    [&log, set, uuid]() {
+                    [&log, set, uuid, rps]() {
                         sstring tmp = "hej bubba cow";
                         return log.add_mutation(uuid, tmp.size(), db::commitlog::force_sync::no, [tmp](db::commitlog::output& dst) {
                                     dst.write(tmp.data(), tmp.size());
-                                }).then([set](rp_handle h) {
+                                }).then([set, rps](rp_handle h) {
                                     BOOST_CHECK_NE(h.rp(), db::replay_position());
-                                    set->insert(h.release().id);
+                                    set->insert(h.rp().id);
+                                    rps->put(std::move(h));
                                 });
                     }).then([&log, segments]() {
                         segment_names names(segments->begin(), segments->end());
@@ -2628,8 +2630,9 @@ SEASTAR_TEST_CASE(test_wait_for_delete) {
     auto log = co_await commitlog::create_commitlog(cfg);
     ex.log = &log;
 
+    rp_set rps;
     auto r = log.add_flush_handler([&](cf_id_type id, replay_position pos) {
-        log.discard_completed_segments(id);
+        log.discard_completed_segments(id, std::exchange(rps, {}));
     });
 
     // uncomment for verbosity
@@ -2639,10 +2642,9 @@ SEASTAR_TEST_CASE(test_wait_for_delete) {
     auto size = log.max_record_size();
 
     while (ex.waiters.size() < 5) {
-        rp_handle h = co_await log.add_mutation(uuid, size, db::commitlog::force_sync::no, [&](db::commitlog::output& dst) {
+        rps.put(co_await log.add_mutation(uuid, size, db::commitlog::force_sync::no, [&](db::commitlog::output& dst) {
             dst.fill('1', size);
-        });
-        h.release();
+        }));
     }
 
     ex.done = true; // stop adding futures
@@ -3429,7 +3431,7 @@ SEASTAR_TEST_CASE(test_commitlog_large_mutation_timeout) {
             }
 
             BOOST_TEST_MESSAGE("Clean up");
-            log.discard_completed_segments(uuid);
+            h = {};
 
             co_await log.force_new_active_segment();
             co_await log.wait_for_pending_deletes();

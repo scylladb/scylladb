@@ -3863,13 +3863,32 @@ future<> compaction_group::stop(sstring reason) noexcept {
     // compaction_manager::stop_ongoing_compactions swallows all encountered errors. So the closed_gate_fut
     // future will not get abandoned.
     co_await std::move(closed_gate_fut);
-    auto flush_future = co_await seastar::coroutine::as_future(flush());
+    // A dropped table is marked once the truncate of the drop, with the snapshot it may
+    // take, is done. Nothing reads the table after that, and commitlog replay skips the
+    // mutations of a table that does not exist, so what is left in its memtables is
+    // dropped below instead of flushed here. Dropping releases the commitlog segments
+    // the memtables hold with no disk write. A flush can fail, is not retried once the
+    // table is being stopped, and would leave the segments held until the node
+    // restarts. A logstor group writes nothing to the commitlog, and its flush is of
+    // the separator buffers, not of memtables.
+    const auto drop_memtables = [this] { return _t.is_dropped() && !_logstor_state; };
+    auto flush_future = co_await seastar::coroutine::as_future(drop_memtables() ? make_ready_future<>() : flush());
 
     if (_t.uses_logstor()) {
         co_await get_logstor_compaction_manager().remove(as_logstor_group());
     }
 
     co_await _flush_gate.close();
+    // Checked again: the table can be marked dropped while the flush above retries a
+    // failure, e.g. in a stop by a tablet merge. The flush gives up once the table is
+    // stopped, and only this stop can clear the group: the table's own stop of the group
+    // returns at once, because the group's gate is already closed.
+    if (drop_memtables()) {
+        // A flush holds the flush gate while it reads the memtable it writes out, so with
+        // the gate closed none is reading a memtable that is cleared here.
+        flush_future.ignore_ready_future();
+        flush_future = co_await seastar::coroutine::as_future(clear_memtables());
+    }
     co_await _sstable_add_gate.close();
     _compaction_disabler_for_views.clear();
     co_await utils::get_local_injector().inject("compaction_group_stop_wait", utils::wait_for_message(60s));
@@ -5198,9 +5217,13 @@ bool table::needs_flush() const {
 }
 
 future<> compaction_group::clear_memtables() {
-    if (_t.commitlog()) {
+    // Not table::commitlog(), which raises an internal error for a readonly table. A
+    // readonly table has no commitlog and no references to release, and it may be
+    // dropped: a table loaded at boot is readonly until distributed_loader populates
+    // it, and group 0 already applies commands, DROP TABLE included, by then.
+    if (_t._commitlog) {
         for (auto& t : *_memtables) {
-            _t.commitlog()->discard_completed_segments(_t.schema()->id(), t->get_and_discard_rp_set());
+            _t._commitlog->discard_completed_segments(_t.schema()->id(), t->get_and_discard_rp_set());
         }
     }
     auto old_memtables = _memtables->clear_and_add();
