@@ -50,14 +50,12 @@ Creating a role uses the ``CREATE ROLE`` statement:
    role_option: PASSWORD '=' `string`
               :| LOGIN '=' `boolean`
               :| SUPERUSER '=' `boolean`
-              :| OPTIONS '=' `map_literal`
 
 For instance::
 
     CREATE ROLE new_role;
     CREATE ROLE alice WITH PASSWORD = 'password_a' AND LOGIN = true;
     CREATE ROLE bob WITH PASSWORD = 'password_b' AND LOGIN = true AND SUPERUSER = true;
-    CREATE ROLE carlos WITH OPTIONS = { 'custom_option1' : 'option1_value', 'custom_option2' : 99 };
 
 .. include:: /operating-scylla/security/_common/warning-no-pwd.rst  
    
@@ -112,7 +110,6 @@ However, there also exists a version of the statement allowing you to create a r
    hashed_password: `string`
    role_option: LOGIN '=' `boolean`
               :| SUPERUSER '=' `boolean`
-              :| OPTIONS '=' `map_literal`
 
 When that statement is executed, ScyllaDB will not hash the provided hashed password; it will be inserted into
 the database directly, with no additional processing of it. The statement only works with an authenticator that
