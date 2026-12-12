@@ -14,6 +14,9 @@ To recover the data and rebuild the node, follow this procedure:
 
 #. Add, if not present, else edit, the ``replace_node_first_boot`` parameter and change it to the
    Host ID of the node before it restarted.
+#. If other nodes in the cluster are also down, add the :confval:`ignore_dead_nodes_for_replace`
+   parameter and set it to a comma-separated list of the Host IDs of all the other dead nodes.
+   Otherwise, ScyllaDB rejects the operation because a node in the cluster is down and not ignored.
 #. Stop ScyllaDB Server
 
    .. include:: /rst_include/scylla-commands-stop-index.rst
@@ -23,6 +26,6 @@ To recover the data and rebuild the node, follow this procedure:
 
    .. include:: /rst_include/scylla-commands-start-index.rst
 
-#. Revert the ``replace_node_first_boot`` setting to what they were before you ran this procedure.
-   For ease of use, you can comment out the ``replace_node_first_boot`` parameter.
+#. Revert the ``replace_node_first_boot`` and ``ignore_dead_nodes_for_replace`` settings to what they were before you ran this procedure.
+   For ease of use, you can comment out these parameters.
 
