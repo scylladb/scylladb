@@ -188,6 +188,35 @@ private:
 
     static constexpr std::chrono::seconds automatic_scrub_submission_interval() { return std::chrono::seconds(3600); }
 
+    // Automatic scrub is paced: on average, it goes over this many bytes per second on this
+    // shard. Nothing is throttled: the scrub of an sstable runs at full speed, as slowing it
+    // down would keep the sstable from being compacted for longer. Instead, each tick of the
+    // submission timer adds one interval's worth at this pace to the credit below, and the
+    // reevaluation plans the sstables to scrub up-front: those validated the longest time
+    // ago, as many as there is credit for. These are scrubbed back to back.
+    // This spreads out the work when many sstables become eligible at once, e.g. when
+    // automatic scrub is enabled on existing data. 0 disables pacing.
+    // Follows the auto_scrub_pace_mb_per_sec_per_shard cluster config option.
+    // The compaction manager of tests is not paced, so that they don't wait between sstables.
+    uint64_t _automatic_scrub_pace = 0;
+    // The bytes automatic scrub may still plan. Unused credit is not carried over to the
+    // next interval. An sstable is planned whole, so the credit can go negative: the
+    // following ticks make up for it before anything else is planned.
+    int64_t _automatic_scrub_credit = 0;
+    // Changes when the plans made so far are no longer good, see set_automatic_scrub_pace().
+    uint64_t _automatic_scrub_plan_epoch = 0;
+
+    void refill_automatic_scrub_credit() noexcept;
+
+    // The sstables planned for the automatic scrub of a view, and the credit charged for each.
+    using automatic_scrub_plan = std::unordered_map<sstables::generation_type, uint64_t>;
+    // Give back the credit of the planned sstables which were not scrubbed.
+    void refund_automatic_scrub_credit(const automatic_scrub_plan& plan) noexcept;
+
+    // Plan and run the automatic scrub of the sstables of the given views: scrub the
+    // eligible sstables which were validated the longest time ago, as the credit allows.
+    future<> run_automatic_scrub(std::vector<compaction::compaction_group_view*> views);
+
     config _cfg;
     timer<lowres_clock> _compaction_submission_timer;
     timer<lowres_clock> _automatic_scrub_submission_timer;
@@ -488,8 +517,14 @@ private:
 
     future<> on_compaction_completion(compaction_group_view& t, compaction_completion_desc desc, sstables::offstrategy offstrategy);
 
-    future<> submit_automatic_scrub(compaction_group_view& t);
+    // Scrub the given sstables of the view, those which are still there and are still eligible.
+    future<> submit_automatic_scrub(compaction_group_view& t, automatic_scrub_plan sstables);
 public:
+    // Set the average pace of automatic scrub on this shard, in bytes per second, 0 disables
+    // pacing. Takes effect from the next scrubbed sstable on: what is left of the current plan,
+    // which was made with the previous pace, is dropped. The next tick of the submission
+    // timer plans with the new pace.
+    void set_automatic_scrub_pace(uint64_t bytes_per_sec) noexcept;
     // Submit a table to be upgraded and wait for its termination.
     future<> perform_sstable_upgrade(owned_ranges_ptr sorted_owned_ranges, compaction::compaction_group_view& t, bool exclude_current_version, tasks::task_info info);
 

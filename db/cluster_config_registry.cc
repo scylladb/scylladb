@@ -99,6 +99,20 @@ constexpr std::array registry_options = {
         .custom_parser = parse_auto_scrub_period_seconds,
         .custom_expected_description = "0 or an integer from 3600 to 4294967295",
     },
+    // How much scrub work a node can absorb depends on its hardware, so this is a candidate
+    // for the node-oriented scopes. Only CLUSTER for now.
+    option{
+        .name = option_name::auto_scrub_pace_mb_per_sec_per_shard,
+        .description = "The average pace at which automatic scrub goes over sstables, in MiB/s, on each shard. "
+                "It doesn't slow down the scrub of an sstable, it only spaces out when the shard starts scrubbing the next ones. "
+                "Set to 0 to disable pacing",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(10),
+        // The consumer multiplies it by the bytes in a MiB and by the seconds in its
+        // submission interval. 1 TiB/s is far above what a shard can do and far from
+        // the overflow.
+        .valid_range = integer_range{.min = 0, .max = 1024 * 1024},
+    },
     // The tablet repair scheduler resolves it for each replica host of a candidate repair.
     option{
         .name = option_name::tablet_repair_max_shards_percent,

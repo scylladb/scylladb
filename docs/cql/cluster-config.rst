@@ -300,6 +300,13 @@ Available options
        at that scope even if a broader scope enabled it, whereas ``NULL`` removes the value and
        falls back to the broader scope. See
        :doc:`Automatic Scrub </operating-scylla/procedures/maintenance/automatic-scrub>`.
+   * - ``auto_scrub_pace_mb_per_sec_per_shard``
+     - integer
+     - ``CLUSTER``
+     - The average pace at which automatic scrub goes over sstables on each shard, in MiB/s. It
+       doesn't slow down the scrub of an sstable, it only spaces out when the next ones start.
+       Accepts ``0`` to ``1048576``. Default: ``10``. ``0`` disables pacing. See
+       :doc:`Automatic Scrub </operating-scylla/procedures/maintenance/automatic-scrub>`.
    * - ``repair_hints_batchlog_flush_timeout_in_seconds``
      - integer
      - ``CLUSTER``

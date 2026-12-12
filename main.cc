@@ -2115,6 +2115,22 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 });
             }).get();
 
+            static sharded<std::optional<db::cluster_config_manager::config_callback_registration>> scrub_pace_registrations;
+            scrub_pace_registrations.start(std::nullopt).get();
+            auto stop_scrub_pace_registrations = defer_verbose_shutdown("auto scrub pace config callbacks", [] {
+                scrub_pace_registrations.stop().get();
+            });
+
+            cluster_config_manager.invoke_on_all([&db] (db::cluster_config_manager& ccm) {
+                scrub_pace_registrations.local() = ccm.register_config_callback(
+                        sstring(db::cluster_config_registry::option_name::auto_scrub_pace_mb_per_sec_per_shard),
+                        [&db] (const db::cluster_config_registry::option& scrub_pace_opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+                    auto mb_per_sec = uint64_t(db::cluster_config_registry::to_integer(scrub_pace_opt, value));
+                    db.local().get_compaction_manager().set_automatic_scrub_pace(mb_per_sec << 20);
+                    return make_ready_future<>();
+                });
+            }).get();
+
             checkpoint(stop_signal, "starting repair service");
             auto max_memory_repair = memory::stats().total_memory() * 0.1;
             auto repair_config = sharded_parameter([&] {
