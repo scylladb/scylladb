@@ -145,13 +145,17 @@ class thread_local_storage:
                         .format(', '.join(self.anchor_candidates)))
 
     @staticmethod
-    def _lookup_symbol(name):
+    def _lookup_symbol(name, defined_with=None):
+        if defined_with is not None:
+            function = gdb.lookup_global_symbol(defined_with) or gdb.lookup_static_symbol(defined_with)
+            if function is not None:
+                return gdb.lookup_symbol(name, function.symtab.global_block())[0]
         return gdb.lookup_global_symbol(name) or gdb.lookup_static_symbol(name)
 
-    def get(self, name):
+    def get(self, name, defined_with=None):
         """The selected thread's instance of the thread-local variable `name`."""
         name = name.lstrip(':')
-        symbol = self._lookup_symbol(name)
+        symbol = self._lookup_symbol(name, defined_with)
         # parse_and_eval expands many CUs; a symbol lookup is far cheaper.
         if symbol is not None:
             try:
@@ -179,13 +183,21 @@ class thread_local_storage:
 _thread_local_storage = thread_local_storage()
 
 
-def thread_local_var(name):
+def thread_local_var(name, defined_with=None):
     """The selected thread's instance of the thread-local variable `name`.
 
     Use this instead of `gdb.parse_and_eval()` for thread-local variables,
     which gdb can't always locate on its own. See `thread_local_storage`.
+
+    Looking up some variables by name makes gdb read the debug info of every
+    compilation unit that declares them, which can take a minute and 10 GB
+    on a release build. For example, a static data member is declared in
+    every compilation unit that has its class's definition. `defined_with`
+    avoids that: it names a function defined in the same compilation unit as
+    the variable, and the variable is then looked up only in that
+    compilation unit.
     """
-    return _thread_local_storage.get(name)
+    return _thread_local_storage.get(name, defined_with)
 
 
 def template_arguments(gdb_type):
@@ -3668,7 +3680,10 @@ def exit_thread_context():
 
 
 def seastar_threads_on_current_shard():
-    return intrusive_list(gdb.parse_and_eval('seastar::thread_context::_all_threads'), link='_all_link')
+    # s_main() is defined in seastar/src/core/thread.cc, like _all_threads.
+    all_threads = thread_local_var('seastar::thread_context::_all_threads',
+                                   defined_with='seastar::thread_context::s_main')
+    return intrusive_list(all_threads, link='_all_link')
 
 
 class scylla_thread(gdb.Command):
@@ -4033,19 +4048,15 @@ class scylla_task_queues(gdb.Command):
         return ' '
 
     @staticmethod
-    def _current_sg():
+    def _current_scheduling_group():
         # A C++ lookup of the function-local static expands every CU inlining it (>12GB);
-        # asm language resolves the mangled ELF symbol directly.
-        lang = gdb.parameter('language')
-        gdb.execute('set language asm', to_string=True)
-        try:
-            sg = gdb.parse_and_eval('&_ZZN7seastar8internal28current_scheduling_group_ptrEvE2sg')
-        finally:
-            gdb.execute(f'set language {lang}', to_string=True)
+        # in the asm language, gdb finds it in the ELF symbol table instead.
+        with gdb.with_parameter('language', 'asm'):
+            sg = gdb.parse_and_eval("&'seastar::internal::current_scheduling_group_ptr()::sg'")
         return sg.cast(gdb.lookup_type('seastar::scheduling_group').pointer()).dereference()
 
     def invoke(self, arg, for_tty):
-        current_sg = self._current_sg()
+        current_sg = self._current_scheduling_group()
         gdb.write('   {:2} {:32} {:7} {}\n'.format("id", "name", "shares", "tasks"))
         for tq in get_local_task_queues():
             gdb.write('{}{} {:02} {:32} {:>7.2f} {}\n'.format(
