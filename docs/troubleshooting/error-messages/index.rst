@@ -16,7 +16,7 @@ Error Messages
   :id: "getting-started"
   :class: my-panel
 
-  * :doc:`"File system on /var/lib/scylla is not qualified for seastar AIO" on startup </troubleshooting/error-messages/kb-fs-not-qualified-aio/>`
+  * :doc:`"Linux AIO is not supported by filesystem at /var/lib/scylla/data" during setup </troubleshooting/error-messages/kb-fs-not-qualified-aio/>`
 
   * :doc:`"Address already in use" messages </troubleshooting/error-messages/address-already-in-use/>`
 
