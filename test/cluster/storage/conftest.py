@@ -12,7 +12,7 @@ import subprocess
 import uuid
 
 from typing import Callable
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 
 from test.cluster.conftest import PHASE_REPORT_KEY
@@ -59,7 +59,11 @@ def volumes_factory(pytestconfig, build_mode, request):
     # are started through the volume's launcher. Entering a mount namespace resets
     # the working directory, which the server relies on, so the launcher sets it.
     # Anything else running Scylla on a volume (e.g. `scylla sstable`) has to run
-    # inside the namespace as well.
+    # inside the namespace as well. The exception is test_commitlog_enospc: it puts
+    # only the commitlog on a volume and starts Scylla outside the namespace, on the
+    # /proc/<holder>/root/... path. That works only because the commitlog does not
+    # canonicalize its paths; it does not show that sstables can be put on a volume
+    # that way.
     @contextmanager
     def wrapper(sizes: list[str]):
         nonlocal holder
@@ -68,10 +72,11 @@ def volumes_factory(pytestconfig, build_mode, request):
             # holder says it is ready they can be entered.
             holder = subprocess.Popen(["unshare", "--user", "--map-root-user", "--mount", "--propagation", "private",
                                        "sh", "-c", "echo ready; exec cat > /dev/null"],
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if holder.stdout.readline().strip() != "ready":
-                raise RuntimeError("Cannot create a user namespace for tmpfs volumes "
-                                   "(are user namespaces enabled in this container?)")
+                _, error = holder.communicate()
+                raise RuntimeError(f"Cannot create a user namespace for tmpfs volumes, which need unprivileged "
+                                   f"user namespaces (dbuild provides them): {error.strip()}")
             for id, size in enumerate(sizes):
                 mountpoint = base / f".volume-{id}"
                 mountpoint.mkdir(parents=True)
@@ -79,8 +84,7 @@ def volumes_factory(pytestconfig, build_mode, request):
                                          "mount", "-t", "tmpfs", "-o", f"size={size}", "tmpfs", mountpoint],
                                         capture_output=True, text=True)
                 if result.returncode != 0:
-                    raise RuntimeError(f"Cannot mount a tmpfs volume in a user namespace (are user namespaces "
-                                       f"enabled in this container?): {result.stderr.strip()}")
+                    raise RuntimeError(f"Cannot mount a tmpfs volume in the user namespace: {result.stderr.strip()}")
                 mount = pathlib.Path(f"/proc/{holder.pid}/root{mountpoint}")
                 workdir = base / f"scylla-{id}"
                 workdir.symlink_to(mount)
@@ -112,9 +116,16 @@ def volumes_factory(pytestconfig, build_mode, request):
             holder.wait()
             holder.stdin.close()
             holder.stdout.close()
-        # Without the holder the symlinks dangle.
+            holder.stderr.close()
+        # Without the holder the symlinks dangle, and the mount points are empty
+        # directories. Server logs keep base in place: the manager fixture, torn
+        # down after this one, still reads them.
         for volume in volumes:
             volume.workdir.unlink(missing_ok=True)
+        for mountpoint in base.glob(".volume-*"):
+            mountpoint.rmdir()
+        with suppress(OSError):
+            base.rmdir()
 
 
 @asynccontextmanager
@@ -131,5 +142,5 @@ async def space_limited_servers(manager: ScyllaClusterManager, volumes_factory: 
                                                 **server_args) for id, volume in enumerate(volumes)]
             yield servers
         finally:
-            # Stop servers to be able to unmount volumes
+            # Stop the servers before the volumes are copied and dropped
             await gather_safely(*(manager.server_stop(server.server_id, convict=False) for server in servers))
