@@ -391,6 +391,36 @@ def test_describe_schema_emits_cluster_config_block(cql, scylla_only):
         assert all(row[1] not in ("keyspace", "table") for row in internals_rows[cluster_rows[0]:])
 
 
+# A cluster-scope option that a schema statement needs is not config a restore may apply late
+# or skip: CREATE KEYSPACE with object storage fails without object_storage_endpoints. DESC
+# SCHEMA WITH INTERNALS takes it out of the cluster_config row and leads the dump with it, in
+# a schema_prerequisite row. The plain tier keeps one cluster block, which leads already.
+def test_describe_schema_with_internals_leads_with_schema_prerequisites(cql, scylla_only):
+    endpoints = '[{"name":"store","type":"gs","uri":"default","credentials_file":"none"}]'
+    with new_config_test_keyspace(cql) as ks, cluster_config_cleanup(cql):
+        cql.execute(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY)")
+        cql.execute("ALTER CLUSTER WITH auto_repair_enabled = false")
+        cql.execute(f"ALTER CLUSTER WITH object_storage_endpoints = '{endpoints}'")
+        try:
+            plain = describe_create_statements(cql, "DESCRIBE SCHEMA")[0]
+            assert "ALTER CLUSTER WITH auto_repair_enabled = false;" in plain
+            assert f"ALTER CLUSTER WITH object_storage_endpoints = '{endpoints}';" in plain
+
+            rows = [(row.keyspace_name, row.type, row.name, row.create_statement)
+                    for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")]
+            assert rows[0] == (None, "schema_prerequisite", "cluster", f"ALTER CLUSTER WITH object_storage_endpoints = '{endpoints}';")
+            assert [row for row in rows if row[1] == "cluster_config"] == [
+                (None, "cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = false;")]
+            assert [row[1] for row in rows].count("schema_prerequisite") == 1
+
+            # With no other cluster option stored there is no cluster_config row.
+            cql.execute("ALTER CLUSTER WITH auto_repair_enabled = null")
+            types = [row.type for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")]
+            assert types[0] == "schema_prerequisite" and "cluster_config" not in types
+        finally:
+            cql.execute("ALTER CLUSTER WITH object_storage_endpoints = null")
+
+
 # DESC SCHEMA WITH INTERNALS emits the config overrides stored at keyspace and table scope
 # as standalone keyspace_config and table_config rows, not as properties of the CREATE
 # statements, so a restore tool can tell config from schema by the type column alone. Like

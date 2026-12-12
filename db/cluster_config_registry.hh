@@ -123,6 +123,9 @@ struct option {
     // If set, the custom_excpected_description will be used in validation errors.
     config_value (*custom_parser)(std::string_view) = nullptr;
     std::string_view custom_expected_description = "";
+    // Optional, for a text option: the form canonicalize_value() stores for a value that
+    // custom_parser accepted.
+    seastar::sstring (*custom_canonicalizer)(std::string_view) = nullptr;
     option_kind kind = option_kind::native;
     // When set, validate_value() rejects a value outside this range. An integer option
     // declares an integer_range and a floating-point option a floating_point_range; no other
@@ -140,6 +143,10 @@ struct option {
     constexpr const floating_point_range* valid_floating_point_range() const {
         return std::get_if<floating_point_range>(&valid_range);
     }
+    // A schema statement can fail without the stored value, so DESCRIBE SCHEMA WITH INTERNALS
+    // emits the option ahead of the schema and not with the config rows, which a restore may
+    // apply late or skip.
+    bool schema_prerequisite = false;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());

@@ -215,6 +215,61 @@ Do not change the ``uri`` of a name that a keyspace uses. ScyllaDB does not
 move the data: the sstables that it writes after the change go to the new
 address, and the sstables that are at the old address stay there.
 
+.. _admin-object-storage-cql:
+
+Setting the endpoints with CQL
+==============================
+
+You can set the endpoint list with CQL, with no change to ``scylla.yaml``. The
+list is the :doc:`cluster configuration </cql/cluster-config>` option
+``object_storage_endpoints``. Its value is a JSON list with the same entries as
+in ``scylla.yaml``, on one line:
+
+.. code-block:: cql
+
+   ALTER CLUSTER WITH object_storage_endpoints =
+     '[{"name": "store", "type": "s3", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"}]';
+
+You can set the option for the cluster only, so every node gets the same list.
+
+Obey these rules:
+
+* The list replaces the ``object_storage_endpoints`` list of the
+  ``scylla.yaml`` of every node. ScyllaDB does not merge the two lists.
+* The value must be valid JSON. ScyllaDB stores it in a compact form, so the
+  value that ``DESCRIBE`` shows can have different spacing from the value
+  that you set.
+* ScyllaDB rejects a value in which an entry is not valid. Each S3 entry must
+  have ``aws_region``: the ``AWS_DEFAULT_REGION`` of a node is not used for
+  a list that applies to all nodes.
+* ScyllaDB rejects a value in which an entry has a key that is not known or
+  that does not apply to the entry. ``aws_region``, ``iam_role_arn``, ``port``
+  and ``https`` do not apply to a GCS entry. ``credentials_file`` does not
+  apply to an S3 entry. ``port`` and ``https`` do not apply to an entry whose
+  address is a URL, in ``uri`` or in ``name``.
+* The ``name`` of an entry must not be empty, and ``port`` must be in the
+  range 1 to 65535.
+* ``credentials_file`` is a path on each node.
+* ScyllaDB rejects a list that does not have an endpoint that a keyspace
+  uses, with the type that the keyspace uses.
+* ``= NULL`` removes the list, and each node uses its ``scylla.yaml`` list
+  again. ScyllaDB rejects ``= NULL`` while a keyspace uses object storage,
+  because it does not examine the ``scylla.yaml`` lists. Set a list that has
+  the endpoints in use instead.
+
+To see the endpoints that a node uses, query ``system.config`` on that node:
+
+.. code-block:: cql
+
+   SELECT source, value FROM system.config WHERE name = 'object_storage_endpoints';
+
+``ALTER CLUSTER`` returns before each node applies the new list. A
+``CREATE KEYSPACE`` that names a new endpoint immediately after the
+``ALTER CLUSTER`` statement can fail with ``Endpoint ... not configured``.
+This also applies when you replay the output of
+``DESCRIBE SCHEMA WITH INTERNALS``. Execute the statement again, or wait
+until the query above shows the endpoint on each node.
+
 S3 credentials
 ==============
 

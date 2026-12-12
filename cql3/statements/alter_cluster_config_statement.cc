@@ -8,6 +8,9 @@
 
 #include "cql3/statements/alter_cluster_config_statement.hh"
 
+#include <algorithm>
+#include <ranges>
+
 #include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/prepared_statement.hh"
@@ -15,6 +18,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/object_storage_endpoint_param.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -59,6 +63,34 @@ future<> ensure_superuser(const service::client_state& state) {
     }
 }
 
+// The list replaces the scylla.yaml list of every node, so a keyspace whose endpoint is not in it
+// has no client on any node, and no node can load that keyspace when it restarts.
+void validate_object_storage_endpoints_in_use(query_processor& qp, const std::optional<sstring>& value) {
+    const auto endpoints = value ? db::object_storage_endpoint_param::parse_list(*value) : std::vector<db::object_storage_endpoint_param>();
+    for (const auto& ks : qp.db().get_keyspaces()) {
+        const auto metadata = ks.metadata();
+        const auto* storage = std::get_if<data_dictionary::storage_options::object_storage>(&metadata->get_storage_options().value);
+        if (!storage) {
+            continue;
+        }
+        if (!value) {
+            // Each node returns to its scylla.yaml list, which cannot be checked from here.
+            throw exceptions::invalid_request_exception(format(
+                    "Keyspace '{}' uses the object storage endpoint '{}': set a list that has it instead of removing the option",
+                    metadata->name(), storage->endpoint));
+        }
+        const auto type = storage->type | std::views::transform(&tolower) | std::ranges::to<std::string>();
+        const auto defined = std::ranges::any_of(endpoints, [&] (const db::object_storage_endpoint_param& ep) {
+            return ep.key() == storage->endpoint && ep.is_storage_of_type(type);
+        });
+        if (!defined) {
+            throw exceptions::invalid_request_exception(format(
+                    "Keyspace '{}' uses the object storage endpoint '{}' of type '{}', which is not in the new list",
+                    metadata->name(), storage->endpoint, storage->type));
+        }
+    }
+}
+
 // Returns the resolved registry option so callers can canonicalize the value before persisting it.
 const db::cluster_config_registry::option& validate_cluster_option(query_processor& qp, alter_cluster_config_statement::scope scope, std::string_view config_name, const std::optional<sstring>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
@@ -68,7 +100,11 @@ const db::cluster_config_registry::option& validate_cluster_option(query_process
         throw exceptions::invalid_request_exception(format(
                 "Cluster config option '{}' is not yet supported by this cluster. Upgrade all nodes to use it.", config_name));
     }
-    return alter_cluster_config_statement::validate_option(scope, config_name, value);
+    const auto& validated = alter_cluster_config_statement::validate_option(scope, config_name, value);
+    if (config_name == "object_storage_endpoints") {
+        validate_object_storage_endpoints_in_use(qp, value);
+    }
+    return validated;
 }
 
 void validate_scope_target_exists(query_processor& qp,

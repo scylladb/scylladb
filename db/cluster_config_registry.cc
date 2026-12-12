@@ -24,6 +24,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/core/thread.hh>
 
+#include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"
 #include "types/types.hh"
 #include "utils/chunked_string.hh"
@@ -64,6 +65,8 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Declared here so that the options below may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
+config_value parse_object_storage_endpoints(std::string_view value);
+seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -175,6 +178,21 @@ constexpr std::array registry_options = {
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = 2.0,
         .valid_range = floating_point_range::make({1, false}, {std::numeric_limits<double>::max()}),
+    },
+    // Migrated from the db::config option of the same name. The value is the whole endpoint
+    // list as one line of JSON, and an override replaces the node's own list: entries are not
+    // merged with scylla.yaml. CLUSTER scope only, until the node-oriented scopes ship.
+    option{
+        .name = "object_storage_endpoints",
+        .description = "The object storage endpoints the node can use, as a JSON list of the entries that scylla.yaml takes. Replaces the list from scylla.yaml",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("[]"),
+        .custom_parser = parse_object_storage_endpoints,
+        .custom_expected_description = "a JSON list of object storage endpoints",
+        .custom_canonicalizer = canonicalize_object_storage_endpoints,
+        .kind = option_kind::db_config,
+        // CREATE KEYSPACE with storage options is rejected for an endpoint that is not in the list.
+        .schema_prerequisite = true,
     },
     option{
         .name = option_name::repair_hints_batchlog_flush_timeout_in_seconds,
@@ -411,6 +429,24 @@ std::optional<seastar::sstring> validate_text(std::string_view value) {
     return std::nullopt;
 }
 
+// A custom parser replaces validate_text(), so the limits a text value has to keep are
+// checked here as well, on the canonical text: that is what is stored and what DESCRIBE echoes.
+config_value parse_object_storage_endpoints(std::string_view value) {
+    try {
+        if (auto error = validate_text(db::object_storage_endpoint_param::canonical_list_json(value))) {
+            throw marshal_exception(*error);
+        }
+        db::object_storage_endpoint_param::parse_list(value);
+    } catch (const std::invalid_argument& e) {
+        throw marshal_exception(e.what());
+    }
+    return value;
+}
+
+seastar::sstring canonicalize_object_storage_endpoints(std::string_view value) {
+    return seastar::sstring(db::object_storage_endpoint_param::canonical_list_json(value));
+}
+
 template <typename T>
 static T custom_parse_as(const option& opt, std::string_view value) {
     auto parsed = opt.custom_parser(value);
@@ -548,6 +584,7 @@ seastar::sstring to_text(const option& opt, const std::optional<seastar::sstring
 seastar::sstring canonicalize_value(const option& opt, std::string_view value) {
     switch (opt.type()) {
     case value_type::text:
+        return opt.custom_canonicalizer ? opt.custom_canonicalizer(value) : seastar::sstring(value);
     case value_type::integer:
     case value_type::floating_point:
         return seastar::sstring(value);
