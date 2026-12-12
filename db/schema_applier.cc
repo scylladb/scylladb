@@ -9,6 +9,7 @@
 
 #include "schema_applier.hh"
 
+#include <map>
 #include <memory>
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/rpc/rpc_types.hh>
@@ -936,26 +937,22 @@ public:
     };
 
     virtual future<> for_each_table_schema_gently(std::function<future<>(table_id, schema_ptr)> f) const override {
-        flat_hash_map<table_id, schema_ptr> table_schemas;
+        // Do not copy all tables: the copy needs one large contiguous allocation.
+        // A null schema marks a dropped table.
+        std::map<table_id, schema_ptr> pending_schemas;
 
-        auto ff = [&table_schemas](table_id id, lw_shared_ptr<replica::table> t) -> future<> {
-            table_schemas.insert_or_assign(id, t->schema());
-            co_return;
-        };
-        co_await _db.local().get_tables_metadata().for_each_table_gently(ff);
-
-        auto include_pending_changes = [&table_schemas](schema_diff_per_shard d) -> future<> {
+        auto include_pending_changes = [&pending_schemas](const schema_diff_per_shard& d) -> future<> {
             for (auto& schema : d.dropped) {
                 co_await coroutine::maybe_yield();
-                table_schemas.erase(schema->id());
+                pending_schemas.insert_or_assign(schema->id(), nullptr);
             }
             for (auto& change : d.altered) {
                 co_await coroutine::maybe_yield();
-                table_schemas.insert_or_assign(change.new_schema->id(), change.new_schema);
+                pending_schemas.insert_or_assign(change.new_schema->id(), change.new_schema);
             }
             for (auto& schema : d.created) {
                 co_await coroutine::maybe_yield();
-                table_schemas.insert_or_assign(schema->id(), schema);
+                pending_schemas.insert_or_assign(schema->id(), schema);
             }
         };
         auto& tables_and_views = _sa._affected_tables_and_views.tables_and_views.local();
@@ -963,8 +960,16 @@ public:
         co_await include_pending_changes(tables_and_views.cdc);
         co_await include_pending_changes(tables_and_views.views);
 
-        for (auto& [id, schema] : table_schemas) {
-            co_await f(id, schema);
+        co_await _db.local().get_tables_metadata().for_each_table_gently([&] (table_id id, lw_shared_ptr<replica::table> t) -> future<> {
+            if (!pending_schemas.contains(id)) {
+                co_await f(id, t->schema());
+            }
+        });
+
+        for (auto& [id, schema] : pending_schemas) {
+            if (schema) {
+                co_await f(id, schema);
+            }
         }
     };
 };
