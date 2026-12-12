@@ -945,6 +945,9 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
                 resource = auth::make_data_resource(v->ks_name(), v->cf_name());
                 co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
             }
+            // DeleteTable also drops the table's keyspace (see above), so
+            // also remove all permissions on it - as CQL's DROP KEYSPACE does.
+            co_await auth::revoke_all(*cs.get().get_auth_service(), auth::make_data_resource(schema->ks_name()), mc);
             std::tie(m, group0_guard) = co_await std::move(mc).extract();
 
             try {
