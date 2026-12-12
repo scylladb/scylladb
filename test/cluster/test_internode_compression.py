@@ -7,8 +7,6 @@ import logging
 import asyncio
 import time
 
-import pytest
-
 from test.pylib.host_registry import HostRegistry
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import IPAddress
@@ -207,7 +205,6 @@ class SchemaVersionsFailed(AssertionError):
     pass
 
 # Reproduces SCYLLADB-7183
-@pytest.mark.xfail(reason="SCYLLADB-7183", raises=SchemaVersionsFailed)
 async def test_internode_compression_rack_with_unresolved_listen_address(manager: ScyllaClusterManager) -> None:
     """
     Verify that a node with internode_compression: rack can send a topology-dependent
