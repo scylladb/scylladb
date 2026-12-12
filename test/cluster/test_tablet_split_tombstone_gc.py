@@ -43,7 +43,6 @@ async def test_tombstone_gc_during_split_considers_memtable_of_split_ready_group
         '--smp', '1',
         '--logger-log-level', 'compaction=debug',
         '--logger-log-level', 'table=debug',
-        '--target-tablet-size-in-bytes', '5000',
     ]
     config = {
         'tablet_load_stats_refresh_interval_in_seconds': 1,
@@ -63,6 +62,8 @@ async def test_tombstone_gc_during_split_considers_memtable_of_split_ready_group
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) "
                             "WITH tombstone_gc = {'mode': 'repair', 'propagation_delay_in_seconds': '1'}")
+        # Splits once tablet balancing is enabled.
+        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
         await cql.run_async(f"CREATE TABLE {ks}.junk (pk int PRIMARY KEY, v text)")
         for s in [s1, s2]:
             await manager.api.disable_autocompaction(s.ip_addr, ks)
@@ -82,7 +83,8 @@ async def test_tombstone_gc_during_split_considers_memtable_of_split_ready_group
 
         logger.info("Write T, shadowing D, to both replicas")
         await write_all(f"DELETE FROM {ks}.test WHERE pk = {{k}}", ConsistencyLevel.ALL, keys)
-        # Enough data for the tablet to be split.
+        # Live rows next to T, so that T's sstable isn't fully expired, and the split compaction
+        # rewrites it rather than dropping it whole.
         await write_all(f"INSERT INTO {ks}.test (pk, v) VALUES ({{k}}, '{'x' * 100}')", ConsistencyLevel.ALL, range(1000, 1200))
         for s in [s1, s2]:
             await manager.api.keyspace_flush(s.ip_addr, ks, "test")
