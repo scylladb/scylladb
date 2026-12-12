@@ -262,12 +262,6 @@ future<> delete_object_storage_components(object_storage_client& client, sstring
         sstring prefix, sstable_id sid, std::vector<sstring> components,
         seastar::abort_source* as = nullptr, bool log_errors = false);
 
-// Deletes the component objects of one sstable, forgiving missing objects.
-// TOC goes last, so a crash mid-way leaves the sstable discoverable.
-future<> delete_object_storage_components(object_storage_client& client, sstring bucket,
-        sstring prefix, sstable_id sid, sstable_version_types version,
-        seastar::abort_source* as = nullptr, bool log_errors = false);
-
 // Returns the storage options of a table, given the storage options of its
 // keyspace. For local storage, they name the directory of the table.
 lw_shared_ptr<const data_dictionary::storage_options> make_table_storage_options(const sstables_manager&, const schema&, const data_dictionary::storage_options& keyspace_so);
