@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "audit/audit.hh"
+#include "audit/audit_info.hh"
 
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/weak_ptr.hh>
