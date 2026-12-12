@@ -200,6 +200,13 @@ constexpr std::array registry_options = {
         .default_value = int64_t(logalloc::default_background_reclaim_goal >> 20),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
+    option{
+        .name = option_name::cql_response_compression_threshold_in_bytes,
+        .description = "CQL responses with a body smaller than this are sent uncompressed, even on connections that negotiated compression; compressing small bodies costs CPU and saves few or no bytes. 0 compresses every response of 32 bytes or more",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(256),
+        .valid_range = integer_range{.min = 0, .max = 1024 * 1024},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

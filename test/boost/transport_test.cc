@@ -34,6 +34,15 @@ bool operator==(const cql3::raw_value_view& a, const cql3::raw_value_view& b) {
 
 } // namespace cql3
 
+static memory_data_sink_buffers write_message_to_buffers(cql_transport::response& res, uint8_t version, cql_transport::cql_compression compression, size_t compression_threshold) {
+    memory_data_sink_buffers buffers;
+    {
+        output_stream<char> out(data_sink(std::make_unique<memory_data_sink>(buffers)));
+        res.write_message(out, version, compression, compression_threshold, deleter()).get();
+    }
+    return buffers;
+}
+
 SEASTAR_THREAD_TEST_CASE(test_response_request_reader) {
     auto stream_id = tests::random::get_int<int16_t>();
     auto opcode = tests::random::get_int<uint8_t>(uint8_t(cql_transport::cql_binary_opcode::AUTH_SUCCESS));
@@ -93,11 +102,7 @@ SEASTAR_THREAD_TEST_CASE(test_response_request_reader) {
     res.serialize({sc::change_type::CREATED, sc::target_type::FUNCTION, "foo", "bar", "zed"}, version);
     res.serialize({sc::change_type::CREATED, sc::target_type::AGGREGATE, "foo", "bar", "zed"}, version);
 
-    memory_data_sink_buffers buffers;
-    {
-        output_stream<char> out(data_sink(std::make_unique<memory_data_sink>(buffers)));
-        res.write_message(out, version, cql_transport::cql_compression::none, deleter()).get();
-    }
+    auto buffers = write_message_to_buffers(res, version, cql_transport::cql_compression::none, 0);
     auto total_length = buffers.size();
     auto fbufs = fragmented_temporary_buffer(buffers.buffers() | std::views::as_rvalue | std::ranges::to<std::vector>(), total_length);
 
@@ -181,11 +186,7 @@ SEASTAR_THREAD_TEST_CASE(test_response_metadata_changed_for_empty_request_metada
             cql3::cql_metadata_id_type(bytes_view(dummy_request_bytes)),
             cql3::cql_metadata_id_type(bytes_view(expected_metadata_id))), true);
 
-    memory_data_sink_buffers buffers;
-    {
-        output_stream<char> out(data_sink(std::make_unique<memory_data_sink>(buffers)));
-        res.write_message(out, 4, cql_transport::cql_compression::none, deleter()).get();
-    }
+    auto buffers = write_message_to_buffers(res, 4, cql_transport::cql_compression::none, 0);
     auto total_length = buffers.size();
     auto fbufs = fragmented_temporary_buffer(buffers.buffers() | std::views::as_rvalue | std::ranges::to<std::vector>(), total_length);
 
