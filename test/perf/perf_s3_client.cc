@@ -12,6 +12,7 @@
 #include <seastar/core/memory.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/fstream.hh>
+#include <seastar/core/metrics_api.hh>
 #include "test/lib/test_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/s3/client.hh"
@@ -29,6 +30,10 @@ class tester {
     unsigned _errors = 0;
     unsigned _part_size_mb;
     bool _remove_file;
+    // The download reader stops for _pause after every _pause_every bytes, to stand for
+    // a reader that falls behind now and then. Zero turns it off.
+    size_t _pause_every;
+    std::chrono::milliseconds _pause;
 
     static s3::endpoint_config_ptr make_config(unsigned sockets) {
         s3::endpoint_config cfg;
@@ -45,7 +50,8 @@ class tester {
     std::chrono::steady_clock::time_point now() const { return std::chrono::steady_clock::now(); }
 
 public:
-    tester(const std::string& operation, std::chrono::seconds dur, unsigned sockets, unsigned part_size, sstring object_name, size_t obj_size)
+    tester(const std::string& operation, std::chrono::seconds dur, unsigned sockets, unsigned part_size, sstring object_name, size_t obj_size,
+            size_t pause_every, std::chrono::milliseconds pause)
             : _operation(operation)
             , _duration(dur)
             , _object_name(std::move(object_name))
@@ -53,6 +59,8 @@ public:
             , _client(s3::client::make(tests::getenv_safe("S3_SERVER_ADDRESS_FOR_TEST"), make_config(sockets)))
             , _part_size_mb(part_size)
             , _remove_file(false)
+            , _pause_every(pause_every)
+            , _pause(pause)
     {}
 
 private:
@@ -82,6 +90,19 @@ private:
     }
 
 public:
+    static double s3_metric(const sstring& name) {
+        const auto& values = seastar::metrics::impl::get_value_map();
+        double total = 0;
+        if (auto it = values.find(name); it != values.end()) {
+            for (const auto& [_, reg] : it->second) {
+                if (reg && reg->is_enabled()) {
+                    total += (*reg)().d();
+                }
+            }
+        }
+        return total;
+    }
+
     future<> start() {
         if (_object_name.empty()) {
             co_await make_temporary_file();
@@ -108,21 +129,31 @@ public:
 
     future<> run_download(bool is_chunked) {
         plog.info("Downloading with input_stream");
+        // Before the source exists: it starts fetching as soon as it is made.
+        const auto gets = s3_metric("s3_total_get_requests");
+        const auto connections = s3_metric("s3_total_new_connections");
         auto in = input_stream<char>(is_chunked ? _client->make_chunked_download_source(_object_name, s3::range{0, _object_size})
                                                 : _client->make_download_source(_object_name, s3::range{0, _object_size}));
         auto start = now();
         uint64_t sz = 0;
-        co_await in.consume([&sz] (auto buf) {
+        uint64_t since_pause = 0;
+        co_await in.consume([this, &sz, &since_pause] (temporary_buffer<char> buf) {
             if (buf.empty()) {
                 return make_ready_future<consumption_result<char>>(stop_consuming(std::move(buf)));
             }
 
             sz += buf.size();
+            since_pause += buf.size();
+            if (_pause_every && since_pause >= _pause_every) {
+                since_pause = 0;
+                return seastar::sleep(_pause).then([] { return consumption_result<char>(continue_consuming()); });
+            }
             return make_ready_future<consumption_result<char>>(continue_consuming());
         });
         co_await in.close();
         auto time = std::chrono::duration_cast<std::chrono::duration<double>>(now() - start);
-        plog.info("Downloaded {}MB in {}s, speed {}MB/s", sz >> 20, time.count(), (sz >> 20) / time.count());
+        plog.info("Downloaded {}MB in {}s, speed {}MB/s, {} GETs, {} new connections", sz >> 20, time.count(), (sz >> 20) / time.count(),
+                s3_metric("s3_total_get_requests") - gets, s3_metric("s3_total_new_connections") - connections);
     }
 
     future<> run_upload() {
@@ -168,6 +199,8 @@ int main(int argc, char** argv) {
         ("part_size_mb", bpo::value<unsigned>()->default_value(5), "part size")
         ("object_name", bpo::value<sstring>()->default_value(""), "use given object/file name")
         ("object_size", bpo::value<size_t>()->default_value(1 << 20), "size of test object")
+        ("pause_every_mb", bpo::value<size_t>()->default_value(0), "download: pause the reader after every that many MiB (0 = never)")
+        ("pause_ms", bpo::value<unsigned>()->default_value(300), "download: length of each reader pause")
     ;
 
     return app.run(argc, argv, [&app] () -> future<> {
@@ -177,9 +210,11 @@ int main(int argc, char** argv) {
         auto oname = app.configuration()["object_name"].as<sstring>();
         auto osz = app.configuration()["object_size"].as<size_t>();
         auto operation = app.configuration()["operation"].as<sstring>();
+        auto pause_every = app.configuration()["pause_every_mb"].as<size_t>() << 20;
+        auto pause = std::chrono::milliseconds(app.configuration()["pause_ms"].as<unsigned>());
         sharded<tester> test;
         plog.info("Creating");
-        co_await test.start(operation, dur, sks, part_size, oname, osz);
+        co_await test.start(operation, dur, sks, part_size, oname, osz, pause_every, pause);
         try {
             plog.info("Starting");
             co_await test.invoke_on_all(&tester::start);

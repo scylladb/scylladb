@@ -2039,6 +2039,12 @@ class client::chunked_download_source final : public seastar::data_source_impl {
     size_t _buffers_size = 0;
     bool _is_finished = false;
     bool _is_contiguous_mode = false;
+    // Chunks the reader still has to keep up with, one after another, before the source
+    // asks for the whole remainder again. Set when the reader falls behind.
+    unsigned _chunks_until_contiguous = 0;
+    // After the reader falls behind, that many chunks in a row have to end with the window
+    // below the low watermark before a request for the whole remainder is risked again.
+    static constexpr unsigned _kept_up_chunks_before_contiguous = 8;
     condition_variable _bg_fiber_cv;
     condition_variable _get_cv;
     future<> _filling_fiber = make_ready_future<>();
@@ -2114,9 +2120,10 @@ class client::chunked_download_source final : public seastar::data_source_impl {
                 } else {
                     s3l.trace("Fiber for object '{}' will make HTTP request within range {}", _object_name, current_range);
                 }
+                bool fell_behind = false;
                 co_await _client->make_request(
                     std::move(req),
-                    [this, &units, discover_size, pf_length = discover_size ? 0 : current_range.length(), asked = current_range](
+                    [this, &units, &fell_behind, discover_size, pf_length = discover_size ? 0 : current_range.length(), asked = current_range](
                         group_client& gc, const http::reply& reply, input_stream<char>&& in_) mutable -> future<> {
                         if (!discover_size) {
                             verify_reply_range(_object_name, asked, reply);
@@ -2171,13 +2178,38 @@ class client::chunked_download_source final : public seastar::data_source_impl {
                                 throw std::system_error(ECONNRESET, std::system_category());
                             });
                         }
+                        // A chunk asks for exactly the free window, so it ends with the window holding
+                        // what the reader did not take while the chunk arrived. Half the window or more
+                        // means the next request has to wait for the reader, which is falling behind
+                        // even if it took a few MiB meanwhile; a reader that keeps up ends a chunk with
+                        // the window nearly empty. A request for the whole remainder stops early only
+                        // once the window is full. Sampled here rather than after the request: closing
+                        // a stream whose body is unread costs the connection, and the reader can drain
+                        // the window while that connection is torn down.
+                        fell_behind = _buffers_size >= _max_buffers_size * _buffers_low_watermark;
                         co_await in.close();
                     },
                     no_retry,
                     [](std::exception_ptr ex) { std::rethrow_exception(std::move(ex)); },
                     whole_or_ranged_object,
                     _as);
-                _is_contiguous_mode = _buffers_size < _max_buffers_size * _buffers_high_watermark;
+                // A request for the whole remainder is the cheapest way to read for a reader
+                // that keeps up: one GET. But when the reader falls behind, such a request is
+                // abandoned with its body unread once the window fills, and seastar drops a
+                // connection it cannot drain, so the next request pays for a new connection and
+                // a TLS handshake. A reader that alternates between keeping up and falling
+                // behind, as a compaction reading many sstables at once does, would pay that on
+                // every switch, and so would a reader that is steadily slower than the network.
+                // So once it has fallen behind, it has to keep up with several chunks in a row
+                // before the whole remainder is asked for again. A chunk cut short because no
+                // download permit was free counts here like any other; it loses its connection
+                // whichever way it is counted.
+                if (fell_behind) {
+                    _chunks_until_contiguous = _kept_up_chunks_before_contiguous;
+                } else if (_chunks_until_contiguous > 0) {
+                    --_chunks_until_contiguous;
+                }
+                _is_contiguous_mode = _chunks_until_contiguous == 0;
             } catch (...) {
                 failure = std::current_exception();
             }
