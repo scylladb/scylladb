@@ -14,7 +14,7 @@ from cassandra.metadata import Murmur3Token
 from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
 from cassandra.query import SimpleStatement
 
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, wait_for_leader
+from test.cluster.strong_consistency.util import DEFAULT_CMDLINE, wait_for_leader
 from test.cluster.util import new_test_keyspace, new_test_table
 from test.pylib.driver_utils import safe_shutting_down
 from test.pylib.internal_types import ServerInfo

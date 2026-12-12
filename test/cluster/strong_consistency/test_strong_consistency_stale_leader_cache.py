@@ -10,7 +10,7 @@ from contextlib import suppress
 import pytest
 from cassandra.cluster import ConsistencyLevel
 
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id, wait_for_leader
+from test.cluster.strong_consistency.util import DEFAULT_CMDLINE, get_table_raft_group_id, wait_for_leader
 from test.cluster.util import ensure_raft_group_leader_on, new_test_keyspace, new_test_table, trigger_stepdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_tablet_replicas
