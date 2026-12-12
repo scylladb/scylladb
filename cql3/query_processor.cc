@@ -37,6 +37,7 @@
 #include "utils/error_injection.hh"
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"
+#include "vector_search/vector_store_client.hh"
 
 namespace cql3 {
 
