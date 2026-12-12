@@ -25,17 +25,34 @@ ScyllaDB Doctor
 ScyllaDB Doctor is a troubleshooting tool that checks the node status regarding 
 system requirements, configuration, and tuning. The collected information is 
 output as a ``.vitals.json`` file and an archive file with ScyllaDB logs. 
-You need to run the tool **on every node in the cluster**. 
+You need to run the tool **on every node in the cluster**.
 
-#. Download ScyllaDB Doctor as a Linux package or a generic tarball:
+.. note::
+   These instructions apply to ScyllaDB installed with root privileges.
 
-   * Ubuntu/Debian (DEB): https://downloads.scylladb.com/downloads/scylla-doctor/deb/
-   * RHEL/Rocky (RPM): https://downloads.scylladb.com/downloads/scylla-doctor/rpm/
-   * Tarball: https://downloads.scylladb.com/downloads/scylla-doctor/tar/
+#. Install ScyllaDB Doctor on every node in the cluster.
+
+   ScyllaDB Doctor is available as a package in the ScyllaDB package
+   repositories. Install it with the package manager:
+
+   * Ubuntu/Debian:
+
+     .. code:: shell
+
+        sudo apt install scylla-doctor
+
+   * RHEL/Rocky:
+
+     .. code:: shell
+
+        sudo dnf install scylla-doctor
+
+   Alternatively, download the generic tarball from
+   https://downloads.scylladb.com/downloads/scylla-doctor/tar/.
 
 #. Run ScyllaDB Doctor on every node in the cluster.
 
-   * If you installed ScyllaDB Doctor with DEB or RPM, you can run it with 
+   * If you installed ScyllaDB Doctor as a package, you can run it with
      the ``scylla-doctor`` command.
 
    * If you downloaded the tarball, extract the ``scylla_doctor.pyz`` file and
