@@ -1065,6 +1065,8 @@ future<> server_impl::add_entry(command command, wait_type type, seastar::abort_
             }
         }();
         if (std::holds_alternative<raft::entry_id>(reply)) {
+            co_await utils::get_local_injector().inject("block_raft_add_entry_before_wait_for_entry",
+                    utils::wait_for_message(std::chrono::minutes(5)));
             co_await wait_for_entry(std::get<raft::entry_id>(reply), type, as);
             co_return done{};
         }
