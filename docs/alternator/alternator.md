@@ -195,10 +195,13 @@ In ScyllaDB terminology, the node receiving the request acts as the
 Alternator tables are stored as ScyllaDB tables, each in a separate keyspace.
 Each keyspace is initialized when the corresponding Alternator table is
 created (with a CreateTable request). The replication factor (RF) for this
-keyspace is chosen at that point, depending on the size of the cluster:
-RF=3 is used on clusters with three or more nodes, and RF=1 is used for
-smaller clusters. Such smaller clusters are, of course, only recommended
-for tests because of the risk of data loss.
+keyspace is chosen at that point, separately for each data center (DC).
+A DC gets RF=3 if it can hold 3 replicas. Otherwise, it gets the largest
+RF that it can hold: its number of nodes, or its number of racks if the
+table uses tablets and `rf_rack_valid_keyspaces` or `enforce_rack_list`
+is set. An RF below 3 is only recommended for tests, because of the risk
+of data loss. Nodes or racks added later do not change the RF of an
+existing table.
 
 Each table in Alternator is stored as a ScyllaDB table in a separate
 keyspace. The DynamoDB key columns (hash and sort key) have known types,
