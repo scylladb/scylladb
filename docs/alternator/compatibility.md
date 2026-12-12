@@ -409,9 +409,19 @@ Alternator Streams differ in some respects from DynamoDB Streams:
 * When a stream is disabled, no new records are written but the existing
   stream data is preserved and remains readable through its original
   StreamArn. The data expires via TTL after 24 hours. Re-enabling the
-  stream purges the old data immediately and produces a new StreamArn.
-  In contrast, DynamoDB keeps the old stream and its data readable for
-  24 hours through the old StreamArn even after re-enabling.
+  stream purges the old data immediately, and the stream keeps the same
+  StreamArn. In contrast, DynamoDB creates a new stream with a new
+  StreamArn, and keeps the old stream and its data readable for 24 hours
+  through the old StreamArn.
+  Shard iterators obtained before re-enabling the stream stop working:
+  GetRecords returns ResourceNotFoundException. On a table that uses
+  vnodes, the re-enabled stream also has the same ShardIds as before, so
+  a client that saved its position in the old stream (a ShardId and a
+  sequence number) continues reading the new stream without an error.
+  On a table with a vector index, the stream works differently, because
+  the vector index reads the table's changes from the same log: a
+  disabled stream keeps getting new records, and re-enabling the stream
+  does not purge the old data.
   <https://scylladb.atlassian.net/browse/SCYLLADB-1873>
 
 ## Unimplemented API features
