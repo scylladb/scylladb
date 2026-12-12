@@ -400,6 +400,18 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``enforce_rack_list``
+     - boolean
+     - ``CLUSTER``
+     - Require every tablet keyspace to use rack lists. ``CREATE KEYSPACE`` turns a numeric
+       replication factor into a rack list, ``ALTER KEYSPACE`` cannot change to a numeric replication
+       factor, a keyspace cannot be migrated from vnodes to tablets, and a node refuses to start
+       while a tablet keyspace has a numeric replication factor. Setting it to ``true`` is rejected
+       while such a keyspace exists or a keyspace is being migrated to tablets. The
+       ``enforce_rack_list`` option in ``scylla.yaml`` is ignored. Default: ``false``. A new
+       cluster created with the installed ``initial-cluster-config.cql`` starts with ``true``, see
+       :ref:`cql-cluster-config-initial`. See
+       :ref:`Enforcing Rack-List Replication <keyspace-rf-rack-valid-to-enforce-rack-list>`.
 
 .. _cql-cluster-config-yaml-options:
 
