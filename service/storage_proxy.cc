@@ -3423,7 +3423,13 @@ void storage_proxy_stats::global_write_stats::register_stats() {
 }
 
 void storage_proxy_stats::global_stats::register_stats() {
+    namespace sm = seastar::metrics;
     global_write_stats::register_stats();
+    _metrics.add_group(COORDINATOR_STATS_CATEGORY, {
+            sm::make_gauge("detached_read_repairs", detached_read_repairs,
+                           sm::description("number of read repairs that still run after their read has answered the client"),
+                           {storage_proxy_stats::current_scheduling_group_label()}),
+        });
 }
 
 // A helper structure for differentiating hints from mutations in overload resolution
@@ -3440,7 +3446,20 @@ struct read_repair_mutation {
     locator::effective_replication_map_ptr ermp;
 };
 
+// The partition that a read repair repairs: its table and the token of its partition key.
+struct read_repair_key {
+    table_id table;
+    dht::token token;
+    bool operator==(const read_repair_key&) const = default;
+};
+
 }
+
+template <> struct std::hash<service::read_repair_key> {
+    size_t operator()(const service::read_repair_key& k) const noexcept {
+        return utils::hash_combine(std::hash<table_id>()(k.table), std::hash<dht::token>()(k.token));
+    }
+};
 
 template <> struct fmt::formatter<service::hint_wrapper> : fmt::formatter<string_view> {
     auto format(const service::hint_wrapper& h, fmt::format_context& ctx) const {
@@ -3464,6 +3483,13 @@ struct fmt::formatter<service::read_repair_mutation> : fmt::formatter<string_vie
 namespace service {
 
 using namespace std::literals::chrono_literals;
+
+// The locks that allow one read repair of a partition at a time on this shard.
+// The read repair of a single-partition read holds the lock of its partition from the
+// start of its reconciliation until its repair write ends. Another read that must
+// repair the same partition waits for the lock, until its own deadline. So concurrent
+// reads of the partition do not read it from the replicas and repair it in parallel.
+static thread_local paxos::key_lock_map<read_repair_key> read_repair_locks(false);
 
 storage_proxy::~storage_proxy() {
     SCYLLA_ASSERT(!_remote);
@@ -5007,7 +5033,7 @@ size_t storage_proxy::hint_to_dead_endpoints(std::unique_ptr<mutation_holder>& m
 }
 
 future<result<>> storage_proxy::schedule_repair(locator::effective_replication_map_ptr ermp, mutations_per_partition_key_map diffs, db::consistency_level cl, tracing::trace_state_ptr trace_state,
-                                        service_permit permit) {
+                                        service_permit permit, clock_type::time_point timeout) {
     if (diffs.empty()) {
         return make_ready_future<result<>>(bo::success());
     }
@@ -5018,7 +5044,7 @@ future<result<>> storage_proxy::schedule_repair(locator::effective_replication_m
                     std::views::transform([ermp] (auto& v) { return read_repair_mutation{std::move(v), ermp}; }) |
                     // The transform above is destructive, materialize into a vector to make the range re-iterable.
                     std::ranges::to<std::vector<read_repair_mutation>>()
-            , cl, std::move(trace_state), std::move(permit));
+            , cl, std::move(trace_state), std::move(permit), timeout);
 }
 
 class abstract_read_resolver {
@@ -5823,6 +5849,63 @@ private:
         _foreground = false;
     }
 
+    // Gives the read its result, if the read has no result yet. `r` is what
+    // _result_promise.set_value() takes: the data, a failure or a coordinator exception.
+    template <typename R>
+    void answer(R&& r) {
+        if (!_answered) {
+            _answered = true;
+            _deadline_timer.cancel();
+            _result_promise.set_value(std::forward<R>(r));
+        }
+    }
+    void answer(std::exception_ptr ex) {
+        if (!_answered) {
+            _answered = true;
+            _deadline_timer.cancel();
+            _result_promise.set_exception(std::move(ex));
+        }
+    }
+    // Gives the read the error that `handle` holds, if the read has no result yet.
+    // `handle` is the error handle of a utils::result_catch_dots() handler.
+    template <typename Handle>
+    void answer_with_error(Handle& handle) {
+        if (!_answered) {
+            _answered = true;
+            _deadline_timer.cancel();
+            handle.forward_to_promise(_result_promise);
+        }
+    }
+
+    // The error of a read whose read repair does not end before the read's deadline.
+    read_timeout_exception read_repair_timeout() const {
+        return read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true);
+    }
+
+    // Makes the read answer read_repair_timeout() at `deadline`, if the read has no result before.
+    // The read repair continues after this answer, until its own timeouts, and the read
+    // counts in detached_read_repairs until end_read_repair().
+    void answer_at_deadline(clock_type::time_point deadline) {
+        _deadline_timer.set_callback([this] {
+            if (_answered) {
+                return;
+            }
+            tracing::trace(_trace_state, "Read deadline reached, the read repair continues");
+            answer(read_repair_timeout());
+            on_read_resolved();
+            _detached.emplace(_proxy->get_global_stats());
+        });
+        _deadline_timer.rearm(deadline);
+    }
+
+    // Ends the read repair of the read: cancels the deadline timer, removes the read
+    // from detached_read_repairs, and releases the lock of the partition.
+    void end_read_repair() noexcept {
+        _deadline_timer.cancel();
+        _detached.reset();
+        _repair_lock.reset();
+    }
+
     const locator::topology& get_topology() const noexcept {
         return _effective_replication_map_ptr->get_topology();
     }
@@ -6019,9 +6102,54 @@ protected:
         return _cmd->partition_limit;
     }
     virtual void adjust_targets_for_reconciliation() {}
+    // Reconciles the replicas' versions of the read's data, and repairs the replicas.
+    // A single-partition read first takes the lock of its partition in read_repair_locks.
     void reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
+        // A retry after a short read already holds the lock.
+        if (_repair_lock || !_partition_range.is_singular()) {
+            do_reconcile(cl, timeout, std::move(cmd));
+            return;
+        }
+        _repair_lock.emplace(read_repair_locks, read_repair_key{_schema->id(), _partition_range.start()->value().token()});
+        auto exec = shared_from_this();
+        // Waited on indirectly.
+        (void)_repair_lock->lock(timeout).then_wrapped([this, exec = std::move(exec), cl, timeout, cmd = std::move(cmd)] (future<> f) mutable {
+            if (f.failed()) {
+                // Another read repair of the partition did not end before this read's deadline.
+                f.ignore_ready_future();
+                tracing::trace(_trace_state, "Read deadline reached while another read repair of the partition runs");
+                answer(read_repair_timeout());
+                end_read_repair();
+                on_read_resolved();
+                return;
+            }
+            try {
+                do_reconcile(cl, timeout, std::move(cmd));
+            } catch (...) {
+                answer(std::current_exception());
+                end_read_repair();
+                on_read_resolved();
+            }
+        });
+    }
+    // The timeout of the reconciliation reads after their start: the timeout of the read's
+    // kind, single-partition or range.
+    std::chrono::milliseconds reconcile_read_timeout() const {
+        return std::chrono::milliseconds(_partition_range.is_singular()
+                ? _proxy->_timeout_config.read_timeout_in_ms()
+                : _proxy->_timeout_config.range_read_timeout_in_ms());
+    }
+    // `timeout` is the read's deadline.
+    void do_reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
         adjust_targets_for_reconciliation();
-        data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), timeout);
+        // The reconciliation reads and the repair write continue after the read's deadline. A
+        // repair that ends saves the reconciliation of the next reads of the partition. The
+        // timeout of the reconciliation reads is the later of the read's deadline and
+        // reconcile_read_timeout(), counted from now. The read answers at its deadline, if the
+        // read repair has not given it a result before.
+        auto reconcile_timeout = std::max(timeout, clock_type::now() + reconcile_read_timeout());
+        answer_at_deadline(timeout);
+        data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), reconcile_timeout);
         auto exec = shared_from_this();
 
         if (_proxy->features().empty_replica_mutation_pages) {
@@ -6029,7 +6157,7 @@ protected:
         }
 
         // Waited on indirectly.
-        make_mutation_data_requests(cmd, data_resolver, _targets.begin(), _targets.end(), timeout);
+        make_mutation_data_requests(cmd, data_resolver, _targets.begin(), _targets.end(), reconcile_timeout);
 
         // Waited on indirectly.
         (void)data_resolver->done().then_wrapped([this, exec_ = std::move(exec), data_resolver_ = std::move(data_resolver), cmd_ = std::move(cmd), cl_ = cl, timeout_ = timeout] (future<result<>> f) mutable -> future<> {
@@ -6043,7 +6171,8 @@ protected:
             try {
                 result<> res = f.get();
                 if (!res) {
-                    _result_promise.set_value(std::move(res).as_failure());
+                    answer(std::move(res).as_failure());
+                    end_read_repair();
                     on_read_resolved();
                     co_return;
                 }
@@ -6053,17 +6182,25 @@ protected:
                 // than the total number of column we are interested in (which may be < count on a retry).
                 // So in particular, if no host returned count live columns, we know it's not a short read due to
                 // row or partition limits being exhausted and retry is not needed.
-                if (rr_opt && (rr_opt->is_short_read()
-                               || data_resolver->all_reached_end()
-                               || rr_opt->row_count() >= original_row_limit()
-                               || data_resolver->live_partition_count() >= original_partition_limit())
-                        && !data_resolver->any_partition_short_read()) {
+                //
+                // After the read's deadline, the client needs no rows. Then the read does not build
+                // the client's result and does not retry a short read. It repairs what this round
+                // found.
+                if (rr_opt && (_answered
+                               || ((rr_opt->is_short_read()
+                                    || data_resolver->all_reached_end()
+                                    || rr_opt->row_count() >= original_row_limit()
+                                    || data_resolver->live_partition_count() >= original_partition_limit())
+                                   && !data_resolver->any_partition_short_read()))) {
                     tracing::trace(_trace_state, "Read stage is done for read-repair");
                     mlogger.trace("reconciled: {}", rr_opt->pretty_printer(_schema));
 
-                    auto result = ::make_foreign(::make_lw_shared<query::result>(
-                            co_await to_data_query_result(std::move(*rr_opt), _schema, _cmd->slice, _cmd->get_row_limit(), _cmd->partition_limit)));
-                    qlogger.trace("reconciled: {}", result->pretty_printer(_schema, _cmd->slice));
+                    foreign_ptr<lw_shared_ptr<query::result>> result;
+                    if (!_answered) {
+                        result = ::make_foreign(::make_lw_shared<query::result>(
+                                co_await to_data_query_result(std::move(*rr_opt), _schema, _cmd->slice, _cmd->get_row_limit(), _cmd->partition_limit)));
+                        qlogger.trace("reconciled: {}", result->pretty_printer(_schema, _cmd->slice));
+                    }
 
                     // Un-reverse mutations for reversed queries. When a mutation comes from a node in mixed-node cluster
                     // it is reversed in make_mutation_data_request(). So we always deal here with reversed mutations for
@@ -6081,12 +6218,26 @@ protected:
                         }
                     }
 
-                    // wait for write to complete before returning result to prevent multiple concurrent read requests to
-                    // trigger repair multiple times and to prevent quorum read to return an old value, even after a quorum
-                    // another read had returned a newer value (but the newer value had not yet been sent to the other replicas)
+                    // The read returns the reconciled data only after the repair write reaches the read's CL.
+                    // Otherwise a later quorum read could return an older value than this read: the newer
+                    // value would not be on a quorum yet.
+                    //
+                    // The read answers at the first of these events:
+                    // - The repair write reaches CL before the read's deadline: the read returns the data.
+                    // - The read's deadline comes: the read returns read_repair_timeout().
+                    // The repair write continues after the read's deadline. Its timeout is the later of
+                    // the read's deadline and the write timeout, counted from now. So the repair can reach
+                    // a slow replica after the client has stopped waiting.
+                    auto repair_timeout = std::max(timeout,
+                            clock_type::now() + std::chrono::milliseconds(_proxy->_timeout_config.write_timeout_in_ms()));
                     // Waited on indirectly.
-                    (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit).then(utils::result_wrap([this, result = std::move(result)] () mutable {
-                        _result_promise.set_value(std::move(result));
+                    (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit, repair_timeout).then(
+                            utils::result_wrap([this, result = std::move(result), timeout] () mutable {
+                        if (result && clock_type::now() < timeout) {
+                            answer(std::move(result));
+                        } else {
+                            answer(read_repair_timeout());
+                        }
                         return make_ready_future<::result<>>(bo::success());
                     })).then_wrapped([this, exec] (future<::result<>>&& f) {
                         // All errors are handled, it's OK to discard the result.
@@ -6094,14 +6245,20 @@ protected:
                             return f.get();
                         },  utils::result_catch<mutation_write_timeout_exception>([&] (const auto&) -> ::result<> {
                             // convert write error to read error
-                            _result_promise.set_value(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true));
+                            answer(read_repair_timeout());
                             return bo::success();
                         }), utils::result_catch_dots([&] (auto&& handle) -> ::result<> {
-                            handle.forward_to_promise(_result_promise);
+                            answer_with_error(handle);
                             return bo::success();
                         }));
+                        end_read_repair();
                         on_read_resolved();
                     });
+                } else if (_answered) {
+                    // A replica's reply stopped early, so this round could not reconcile.
+                    tracing::trace(_trace_state, "Read deadline reached, no retry for read-repair");
+                    end_read_repair();
+                    on_read_resolved();
                 } else {
                     tracing::trace(_trace_state, "Not enough data, need a retry for read-repair");
                     _proxy->get_stats().read_retries++;
@@ -6147,7 +6304,8 @@ protected:
                 }
 
             } catch (...) {
-                _result_promise.set_exception(std::current_exception());
+                answer(std::current_exception());
+                end_read_repair();
                 on_read_resolved();
             }
         });
@@ -6206,7 +6364,7 @@ public:
                             result->set_last_position(mp);
                         }
                     }
-                    exec->_result_promise.set_value(std::move(result));
+                    exec->answer(std::move(result));
                     exec->on_read_resolved();
                 } else { // digest mismatch
                     // Skip cross-DC repair optimization in the following cases:
@@ -6234,7 +6392,7 @@ public:
                 }
                 return bo::success();
             },  utils::result_catch_dots([&] (auto&& handle) {
-                handle.forward_to_promise(exec->_result_promise);
+                exec->answer_with_error(handle);
                 exec->on_read_resolved();
                 return bo::success();
             }));
@@ -6269,6 +6427,29 @@ protected:
     bool _foreground = true;
 private:
     const bool _native_reversed_queries_enabled;
+
+    // Counts one read repair in detached_read_repairs while it exists.
+    class detached_read_repair {
+        storage_proxy_stats::global_stats& _stats;
+    public:
+        explicit detached_read_repair(storage_proxy_stats::global_stats& stats) noexcept : _stats(stats) {
+            ++_stats.detached_read_repairs;
+        }
+        detached_read_repair(const detached_read_repair&) = delete;
+        ~detached_read_repair() {
+            --_stats.detached_read_repairs;
+        }
+    };
+
+    // True when _result_promise has the result of the read. The read gets its result only once.
+    bool _answered = false;
+    // Gives the read a timeout at the read's deadline, while its read repair still runs.
+    timer<clock_type> _deadline_timer;
+    // Engaged from the answer of the read at its deadline until the end of its read repair.
+    std::optional<detached_read_repair> _detached;
+    // The lock of the partition in read_repair_locks. Engaged from the start of the wait
+    // for the lock until the end of the read repair.
+    std::optional<paxos::key_lock_map<read_repair_key>::guard> _repair_lock;
 };
 
 class never_speculating_read_executor : public abstract_read_executor {

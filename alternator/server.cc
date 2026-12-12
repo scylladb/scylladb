@@ -794,10 +794,12 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
     // requests that will be rejected anyway. This mirrors the CQL
     // transport which also checks concurrency before memory acquisition
     // (transport/server.cc).
-    if (_pending_requests.get_count() >= _max_concurrent_requests) {
+    // A read repair that still runs after its read has answered counts as a request in flight.
+    const uint64_t in_flight = _pending_requests.get_count() + _proxy.get_global_stats().detached_read_repairs;
+    if (in_flight >= _max_concurrent_requests) {
         _executor._stats.requests_shed++;
         // Build the msg early, before the co_await below invalidates the request counter.
-        auto err = api_error::request_limit_exceeded(format("too many in-flight requests (configured via max_concurrent_requests_per_shard): {}", _pending_requests.get_count()));
+        auto err = api_error::request_limit_exceeded(format("too many in-flight requests (configured via max_concurrent_requests_per_shard): {}", in_flight));
         // Discard the unread request body before replying, so the connection stays reusable
         throwing_assert(req->content_stream);
         co_await coroutine::try_future(drain_request_body(*req->content_stream, request_content_length_limit));
