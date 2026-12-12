@@ -35,11 +35,13 @@ def user_disk_read_bytes(cql):
 # test_no_amplification_on_scanning_read_2mb. The dtests restarted the node
 # to empty the cache instead of using the REST API's drop_sstable_caches,
 # and counted all the node's disk reads, including background ones.
+# As in the dtests, the table is not compressed, so the limit, which is set
+# from the size of the data, is close to the size of the sstable.
 @pytest.mark.parametrize('read_type,size,max_ratio', [
     ('partition', 20 * 1024, 20), ('partition', 400 * 1024, 10),
     ('scan', 20 * 1024, 10), ('scan', 2 * 1024 * 1024, 10)])
 def test_no_read_amplification(cql, test_keyspace, scylla_only, read_type, size, max_ratio):
-    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, c1 text, c2 text') as table:
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, c1 text, c2 text', 'WITH compression = {}') as table:
         count = size // 2048
         insert = cql.prepare(f'INSERT INTO {table} (key, c1, c2) VALUES (?, ?, ?)')
         for i in range(count):

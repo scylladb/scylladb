@@ -234,7 +234,8 @@ def test_drop_keyspace_with_udt_table(cql):
 # types of all kinds, nested in each other: a UDT with fields of many
 # types, a list of UDTs containing a list of UDTs, and a list and a map of
 # UDTs. All the values are written as literals, and then each column is
-# read back. Finally, a list is replaced.
+# read back, with the type and field names of each UDT value, also the
+# nested ones. Finally, a list is replaced.
 # Translated from scylla-dtest's user_types_test.py::TestUserTypes::test_complex_data_types.
 def test_udt_complex_data_types(cql, test_keyspace):
     with new_type(cql, test_keyspace, '(label text, details text)') as todo_item, \
@@ -295,6 +296,13 @@ def test_udt_complex_data_types(cql, test_keyspace):
                           2147483647, 1347483648, True, [0, 1, 0, 1, 2, 0])
         def select(column):
             return cql.execute(f"SELECT {column} FROM {table} WHERE key1 = 'row1'").one()[0]
+        # The driver returns a UDT value as a named tuple, whose class is
+        # named after the type, without the keyspace. A plain tuple equals
+        # it whatever its names, so check the names separately.
+        def check_udt(value, type_name, fields):
+            assert type(value).__name__ == type_name.split('.')[1]
+            assert value._fields == fields
+        sink_fields = tuple(f'item{i}' for i in range(1, 17))
         assert select('mylist') == ['five', 'six', 'seven', 'eight']
         assert select('myset') == {UUID('080fdd90-ae74-41d6-9883-635625d3b069'), UUID('4b66458a-2a19-41d3-af25-6faef4dea9fe'),
                                    UUID('6cd7fab5-eacc-45c3-8414-6ad0177651d6')}
@@ -311,5 +319,12 @@ def test_udt_complex_data_types(cql, test_keyspace):
                                    ('price insurance', 'current cost is $95/mo')])]
         assert select('many_sinks') == [expected_sink1, expected_sink2, expected_sink3]
         assert select('named_sinks') == {'namedsink1': expected_sink1, 'namedsink2': expected_sink2, 'namedsink3': expected_sink3}
+        check_udt(select('myudt'), sink, sink_fields)
+        for value in select('mytodolists'):
+            check_udt(value, todo_list, ('name', 'todo_list'))
+            for item in value.todo_list:
+                check_udt(item, todo_item, ('label', 'details'))
+        for value in select('many_sinks') + list(select('named_sinks').values()):
+            check_udt(value, sink, sink_fields)
         cql.execute(f"UPDATE {table} SET mylist = ['nine', 'ten', 'eleven'] WHERE key1 = 'row1'")
         assert select('mylist') == ['nine', 'ten', 'eleven']

@@ -196,9 +196,12 @@ def test_batch_accepts_regular_mutations(cql, users, batch_type):
 # its name doesn't begin with "test").
 @pytest.mark.parametrize('batch_type,message', [
     ('COUNTER', 'Cannot include non-counter statement in a counter batch'),
-    ('', 'Cannot include a counter statement in a logged batch|Counter and non-counter mutations cannot exist in the same batch'),
+    ('', None),
     ('UNLOGGED', 'Counter and non-counter mutations cannot exist in the same batch')])
 def test_batch_rejects_mixed_mutations(cql, clicks, users, batch_type, message):
+    if message is None:
+        message = ('Cannot include a counter statement in a logged batch' if is_scylla(cql)
+                   else 'Counter and non-counter mutations cannot exist in the same batch')
     with pytest.raises(InvalidRequest, match=message):
         cql.execute(f"""
             BEGIN {batch_type} BATCH
@@ -363,8 +366,9 @@ def test_batch_ttl_conditional_interaction(cql, test_keyspace, clock):
 # Test that the batches of check_batch_ttl_conditional_interaction work
 # when the slow query log is enabled with a threshold of 0, so all queries
 # are logged, and that the batches which have the prepared conditional update
-# are logged. Reproduces #5843, where the slow query log record of a batch
-# was not written. This test is scylla_only because it enables the slow
+# are logged, and so is the PREPARE of the update, with the statement in
+# the record's command column. Reproduces #5843, where the slow query log
+# record of a batch was not written. This test is scylla_only because it enables the slow
 # query log with Scylla's REST API.
 # This test is slow - it takes one second on average, and up to two - because
 # Scylla writes tracing records, including the slow query log, to its tables
@@ -373,10 +377,10 @@ def test_batch_ttl_conditional_interaction(cql, test_keyspace, clock):
 # The dtest also checked that the log doesn't have the message "No query
 # parameter set for a session requesting a slow_query_log record", but since
 # the fix of #5843, this message is logged only at trace level. The dtest
-# looked for a record whose command is the update - but that is the record
-# of the update's PREPARE, not of a batch: a batch's record has no command,
-# and has the batch's statements in its parameters "query[0]", "query[1]",
-# and so on.
+# looked only for a record whose command is the update - but that is the
+# record of the update's PREPARE, not of a batch: a batch's record has no
+# command, and has the batch's statements in its parameters "query[0]",
+# "query[1]", and so on.
 def test_batch_prepared_with_slow_query_log(cql, test_keyspace, clock, scylla_only):
     with new_test_table(cql, test_keyspace, CLUSTERING_SCHEMA) as table:
         update = CONDITIONAL_UPDATE.format(table)
@@ -392,11 +396,12 @@ def test_batch_prepared_with_slow_query_log(cql, test_keyspace, clock, scylla_on
             return r.command is None and update in [v for k, v in (r.parameters or {}).items() if k.startswith('query[')]
         deadline = time.time() + 30
         while time.time() < deadline:
-            if any(is_batch_record(r) for r in cql.execute(select)):
+            records = list(cql.execute(select))
+            if any(is_batch_record(r) for r in records) and any(r.command == update for r in records):
                 break
             time.sleep(0.1)
         else:
-            pytest.fail(f'No batch with {update} found in the slow query log')
+            pytest.fail(f'No batch with {update}, or no record with the command {update}, found in the slow query log')
 
 # Like test_batch_ttl_conditional_interaction, on a table with a static
 # column, with conditions on the static column, and without prepared
