@@ -1136,28 +1136,112 @@ private:
         // was either stopped abruptly (e.g. out of disk space) or deliberately
         // (e.g. nodetool stop COMPACTION).
         //
-        // _unused_garbage_collected_sstables is included because a sealed GC
-        // sstable that was never consumed is not tracked anywhere else: it is not
-        // in _new_unused_sstables (it only lands there once
-        // consume_unused_garbage_collected_sstables() runs) and sealing cleared
-        // its implicit deletion mark, so ~sstable() would leave its files behind.
-        //
-        // _used_garbage_collected_sstables is deliberately NOT included: those were
-        // already added to the table's sstable set and are still live there after an
-        // interrupted compaction. Marking them would delete files still referenced
-        // by the sstable set.
-        auto mark_for_deletion = [this] (const auto& sstables) {
-            for (auto& sst : sstables) {
-                log_debug("Deleting sstable {} of interrupted compaction for {}.{}", sst->get_filename(), _schema->ks_name(), _schema->cf_name());
-                sst->mark_for_deletion();
-            }
-        };
-        mark_for_deletion(_new_partial_sstables);
-        mark_for_deletion(_new_unused_sstables);
-        mark_for_deletion(_unused_garbage_collected_sstables);
-        _unused_garbage_collected_sstables.clear();
+        // Partial sstables are normally unsealed: a restart garbage collects them
+        // through their temporary TOC, so marking them is enough. One that failed
+        // in open_data() right after sealing is sealed, and only gets the mark.
+        for (auto& sst : _new_partial_sstables) {
+            sst->mark_for_deletion();
+            log_debug("Deleting partially written sstable {} of interrupted compaction for {}.{}",
+                    sst->get_filename(), _schema->ks_name(), _schema->cf_name());
+        }
+
+        // Sealed outputs never handed to the replacer and sealed GC sstables never
+        // consumed go through the pending deletion log. The used GC sstables are not
+        // included: they are in the sstable set and leave it through the replacer.
+        delete_unattached_sstables(std::exchange(_new_unused_sstables, {}));
+        delete_unattached_sstables(std::exchange(_unused_garbage_collected_sstables, {}));
     }
 protected:
+    // Deletes sstables this compaction created but never attached to the table,
+    // using sstables::atomic_deletion, so that a restart finishes the deletion if
+    // we crash before the files are unlinked.
+    //
+    // Only sealed sstables belong here: create_pending_deletion_log() reads the
+    // real TOC, and an unsealed sstable is garbage collected on restart anyway.
+    //
+    // Runs in a seastar thread. Does not throw.
+    void delete_unattached_sstables(std::vector<sstables::shared_sstable> ssts) {
+        if (ssts.empty()) {
+            return;
+        }
+        std::vector<sstables::shared_sstable> live;
+        try {
+            live = sstables_in_sstable_set(ssts);
+        } catch (...) {
+            // Without knowing which of them, if any, are live, they get the mark,
+            // as before the pending deletion log was used: a live one is then only
+            // unlinked once nothing references it any more.
+            for (auto& sst : ssts) {
+                sst->mark_for_deletion();
+            }
+            try {
+                log_warning("Failed to check that sstable(s) [{}] never attached are not in the sstable set: {}."
+                        " Marked them for deletion instead.",
+                        fmt::join(ssts | std::views::transform([] (auto sst) { return to_string(sst, true); }), ","),
+                        std::current_exception());
+            } catch (...) {
+            }
+            return;
+        }
+        if (!live.empty()) {
+            // Committing would unlink files that reads still use. Leave those
+            // alone, and give the rest of the batch, which is no longer trusted
+            // with a committed deletion, the mark.
+            for (auto& sst : ssts) {
+                if (std::ranges::find(live, sst) == live.end()) {
+                    sst->mark_for_deletion();
+                }
+            }
+            return;
+        }
+        try {
+            log_debug("Deleting sstable(s) [{}] that were created but never attached",
+                    fmt::join(ssts | std::views::transform([] (auto sst) { return to_string(sst, true); }), ","));
+            auto deletion = _table_s.get_sstables_manager().make_atomic_deletion(ssts);
+            deletion.commit().get();
+            // Does not fail: past commit(), a restart finishes whatever it leaves.
+            deletion.execute().get();
+        } catch (...) {
+            // The commit may have failed before or after publishing the log, so
+            // a restart cannot be relied on to finish the job. Fall back to the
+            // in-memory mark -- what we did before the log existed -- which
+            // removes the files as long as we stay alive. A log that did get
+            // published is harmless: replaying it finds no TOC, warns and removes
+            // the log.
+            for (auto& sst : ssts) {
+                sst->mark_for_deletion();
+            }
+            // Logged after marking, which must not be skipped: this allocates.
+            try {
+                log_warning("Failed to commit deletion of sstable(s) that were never attached: {}."
+                        " Marked them for deletion instead.", std::current_exception());
+            } catch (...) {
+            }
+        }
+    }
+
+    // Returns those of ssts that are in the table's sstable set, as seen through
+    // this compaction's view, and reports each as an internal error:
+    // delete_unattached_sstables() must never be given one, since it would unlink
+    // the files of an sstable that reads still use.
+    std::vector<sstables::shared_sstable> sstables_in_sstable_set(const std::vector<sstables::shared_sstable>& ssts) {
+        // Maintenance first: an sstable can move from it to the main set while
+        // either is read, and this order sees it in at least one of them.
+        auto maintenance_set = _table_s.maintenance_sstable_set().get();
+        auto main_set = _table_s.main_sstable_set().get();
+        auto main = main_set->all();
+        auto maintenance = maintenance_set->all();
+        std::vector<sstables::shared_sstable> ret;
+        for (const auto& sst : ssts) {
+            if (main->contains(sst) || maintenance->contains(sst)) {
+                on_internal_error_noexcept(clogger, fmt::format("Compaction was about to delete sstable {} (origin: \"{}\"),"
+                        " which is in the table's sstable set. Leaving it alone.", sst->get_filename(), sst->get_origin()));
+                ret.push_back(sst);
+            }
+        }
+        return ret;
+    }
+
     template <typename... Args>
     void log(log_level level, std::string_view fmt, const Args&... args) const {
         if (clogger.is_enabled(level)) {
@@ -1472,37 +1556,21 @@ private:
         // Such an sstable was never added to the table, so it cannot be handed to
         // the replacer as an old_sstable (that would fail to be removed from the
         // sstable set).  It is sealed, so seal_sstable() already cleared
-        // mark_for_deletion::implicit and ~sstable() will not unlink it.  Mark it
-        // explicitly, or its files stay on disk forever -- neither attached nor
-        // deleted, and invisible until the next restart rescans the data
+        // mark_for_deletion::implicit and ~sstable() will not unlink it.  It has to
+        // be deleted here, or its files stay on disk forever -- neither attached
+        // nor deleted, and invisible until the next restart rescans the data
         // directory.
         //
-        // Marked on the way out rather than inline, because the replacement below
-        // can throw, and this is the last chance to do it: compaction::run() calls
-        // finish(), and with it on_end_of_compaction(), outside the try/catch that
-        // invokes on_interrupt(), so delete_sstables_for_interrupted_compaction()
-        // -- the only other place that marks them -- would not run either.
-        //
-        // Done after the replacement below so the GC sstable, which guards against
-        // data resurrection, outlives the atomic swap of inputs for outputs.
-        auto mark_unused_gc_sstables = defer([this] () noexcept {
-            for (auto& sst : _unused_garbage_collected_sstables) {
-                // Kept clear of the marking below, which is what must not be
-                // skipped: this allocates, and the guard is noexcept, so letting
-                // a formatting failure escape would abort the node with the
-                // sstables still unmarked.
-                try {
-                    log_debug("Deleting unused garbage collected sstable {} for {}.{}",
-                              sst->get_filename(), _schema->ks_name(), _schema->cf_name());
-                } catch (...) {
-                }
-                sst->mark_for_deletion();
-            }
-            _unused_garbage_collected_sstables.clear();
-        });
+        // It is deleted before the final replacement below, which therefore cannot
+        // skip it by throwing. Nothing needs it at any point: it was never in the
+        // sstable set, so no read sees its tombstones, and the remaining inputs,
+        // which still hold them, leave the set in the same replacement that adds the
+        // outputs.
+        delete_unattached_sstables(std::exchange(_unused_garbage_collected_sstables, {}));
 
         if (!_sstables.empty() || !used_garbage_collected_sstables().empty()) {
             std::vector<sstables::shared_sstable> old_sstables;
+            old_sstables.reserve(_sstables.size() + used_garbage_collected_sstables().size());
             std::move(_sstables.begin(), _sstables.end(), std::back_inserter(old_sstables));
 
             // Remove Garbage Collected SSTables from the SSTable set if any was previously added.
@@ -2039,8 +2107,20 @@ public:
     }
 
     void drop_unfixable_sstables() {
+        // This runs instead of replace_remaining_exhausted_sstables(), so nothing
+        // else will clean up after the compaction. None of the new sstables was
+        // attached. The sealed ones have a complete TOC, so they go through the
+        // pending deletion log; the partial ones are normally unsealed, so marking
+        // them is enough, as in delete_sstables_for_interrupted_compaction(). Done before
+        // the replacement below, which therefore cannot skip it by throwing.
+        for (auto& sst : _new_partial_sstables) {
+            sst->mark_for_deletion();
+        }
+        delete_unattached_sstables(std::exchange(_new_unused_sstables, {}));
+
         if (!_sstables.empty() || !used_garbage_collected_sstables().empty()) {
             std::vector<sstables::shared_sstable> old_sstables;
+            old_sstables.reserve(_sstables.size() + used_garbage_collected_sstables().size());
             std::move(_sstables.begin(), _sstables.end(), std::back_inserter(old_sstables));
 
             // Remove Garbage Collected SSTables from the SSTable set if any was previously added.
@@ -2048,11 +2128,6 @@ public:
             old_sstables.insert(old_sstables.end(), used_gc_sstables.begin(), used_gc_sstables.end());
 
             _replacer(get_compaction_completion_desc(std::move(old_sstables), {}));
-        }
-
-        // Mark new sstables for deletion as well
-        for (auto& sst : std::views::concat(_new_partial_sstables, _new_unused_sstables)) {
-            sst->mark_for_deletion();
         }
     }
 
@@ -2212,12 +2287,20 @@ future<compaction_result> compaction::run(std::unique_ptr<compaction> c) {
         auto consumer = c->consume();
 
         auto start_time = db_clock::now();
+        std::exception_ptr ex;
         try {
            consumer.get();
         } catch (...) {
-            c->on_interrupt(std::current_exception());
+            ex = std::current_exception();
+        }
+        // Deliberately done with no exception in flight: a seastar thread does not
+        // save the exception handling state across a context switch, so yielding
+        // from inside a catch block is not safe, and ~compaction() below closes
+        // the writers' files.
+        if (ex) {
+            c->on_interrupt(ex);
             c = nullptr; // make sure writers are stopped while running in thread context. This is because of calls to file.close().get();
-            throw;
+            std::rethrow_exception(std::move(ex));
         }
 
         return c->finish(std::move(start_time), db_clock::now());
