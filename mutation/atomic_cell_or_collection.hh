@@ -41,6 +41,7 @@ public:
     }
     static atomic_cell_or_collection from_collection_mutation(collection_mutation data) { return std::move(data).data(); }
     collection_mutation_view as_collection_mutation() const;
+    collection_mutation release_collection_mutation() && { return std::move(_data); }
     bytes_view serialize() const;
     bool equals(const abstract_type& type, const atomic_cell_or_collection& other) const;
     size_t external_memory_usage(const abstract_type&) const;
