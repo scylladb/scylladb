@@ -188,7 +188,8 @@ public:
 
     // What groups_manager::start() needs of a group `shard` persists a row for: the timestamps of
     // the resize markers the group applied, if any. A marker's cell carries the marker's
-    // timestamp as its write time.
+    // timestamp as its write time. The commitlog replay reads them too, to find the parents
+    // which have applied end_resize.
     struct group_boot_state {
         raft::group_id group_id;
         std::optional<api::timestamp_type> start_resize_timestamp;

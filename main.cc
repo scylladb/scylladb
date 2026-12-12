@@ -2256,7 +2256,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             checkpoint(stop_signal, "starting Raft Group Registry service");
             raft_gr.invoke_on_all(&service::raft_group_registry::start).get();
 
-            api::set_server_raft(ctx, raft_gr).get();
+            api::set_server_raft(ctx, raft_gr, groups_manager).get();
             auto stop_raft_api = defer_verbose_shutdown("Raft API", [&ctx] {
                 api::unset_server_raft(ctx).get();
             });
@@ -2410,13 +2410,14 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
                     // Persist each group's recovered descriptor and rewrite its
                     // uncommitted tail to the new commitlog. The committed entries were
-                    // applied to memtables as replay read them. Must run after replay and
+                    // applied to memtables as replay read them, except those of the children
+                    // of a resize, which wait for finish_replay(). Must run after replay and
                     // before the memtable flush and the deletion of the old segments: the
                     // applied mutations still need flushing, and the rewritten tail makes
                     // the old segments expendable.
                     supervisor::notify("processing raft replay buffer");
                     raft_replay_buffer.invoke_on_all([&db, &qp](db::raft_commitlog_replay_buffer& buffer) mutable {
-                        return buffer.finish_replay(db.local(), qp.local());
+                        return buffer.finish_replay(db.local(), qp.local(), sys_ks.local());
                     }).get();
 
                     startlog.info("replaying commit log - flushing memtables");

@@ -166,6 +166,42 @@
                ]
             }
          ]
+      },
+      {
+         "path":"/raft/append_resize_marker/",
+         "operations":[
+            {
+               "method":"POST",
+               "summary":"For tests: appends a resize marker to the log of the parent group of a strongly consistent tablet resize and waits until this node applies it. Returns an error if this node does not lead the group.",
+               "type":"string",
+               "nickname":"append_resize_marker",
+               "produces":[
+                  "application/json"
+               ],
+               "parameters":[
+                  {
+                     "name":"group_id",
+                     "description":"The ID of the parent group",
+                     "required":true,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"marker",
+                     "description":"The marker to append",
+                     "required":true,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "enum":[
+                        "start_resize",
+                        "end_resize"
+                     ],
+                     "paramType":"query"
+                  }
+               ]
+            }
+         ]
       }
    ]
 }

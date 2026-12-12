@@ -373,7 +373,8 @@ Commitlog replayer (startup)
 
 Raft replay is a single pass. Nothing is collected and sorted afterwards; each batch is
 processed as it is read, which is what bounds how much is buffered: at most a group's
-uncommitted window, rather than everything the surviving segments hold.
+uncommitted window, rather than everything the surviving segments hold. The children of a
+resize are the exception, and the end of this section describes them.
 
 Startup first replays the same segments restricted to the system tables, so
 `system.raft_groups` holds its final row when `resolve_group()` reads it: the floor and
@@ -469,6 +470,27 @@ shard now, and skips the batch otherwise:
 A batch that passes both checks belongs to the group as it runs on this shard now, and
 that group has a row: the row is written before the group's first batch. A missing row
 is an internal error.
+
+A child of a resize must not apply anything on a replica before its parent has applied
+`end_resize` there (see "Tablet split"), and replay follows the same rule. The shard which
+hosts the parent hosts its children too, and checks their batches against the parent's
+cleanup record.
+
+The parent's `end_resize` may be in a later segment than the child's batches, so replay
+decides only in `finish_replay()`, once every segment is read. Until then, a header raises
+the child's `pending_commit_idx` rather than its floor, and every entry above the floor is
+buffered. `finish_replay()` then reads `end_resize` from the parent's row:
+
+- If the row records `end_resize`, the child's floor rises to `pending_commit_idx`, and
+  the entries under it are applied before any descriptor is written.
+- Otherwise the child's floor stays where its row had it, and its committed entries are
+  rewritten together with its tail. Raft gets them back as part of the log, and the child
+  applies them once its parent applies `end_resize`.
+
+Replay can also hold back a child whose parent applied `end_resize` shortly before the
+restart, because the marker's cell may have been only in a memtable, and the parent usually
+writes no later batch whose header declares `end_resize` committed. That is safe, because
+the parent applies `end_resize` again after the restart, and that lets the child apply.
 
 ### Shutdown behavior
 
@@ -639,6 +661,8 @@ The coordinator exports its metrics per scheduling group, under the
     the leader to be ready;
   - `stale_leader`: the local raft server names a leader that can't lead at the
     tablet's stage;
+  - `child_not_a_leader`: a child of a resize turned away a request handed off to it, so the
+    request went back to the parent;
   - `not_a_leader` and `dropped_entry`, writes only: `add_entry()` was refused.
 - `write_node_bounces`, `write_shard_bounces`, `read_node_bounces` and
   `read_shard_bounces`, the requests redirected to another node or shard.
@@ -712,6 +736,11 @@ machinery is meant to serve a tablet merge, where a child has several parents, h
 neutral name *resize* in the identifiers; merging is not implemented yet and no merge decision
 is emitted for a strongly consistent table.
 
+Two different components are called a coordinator here. The **topology coordinator**
+(`service::topology_coordinator`) is the cluster-wide one which drives the split. The **request
+coordinator** (`service::strong_consistency::coordinator`) is the per-request, replica-side one
+which serves a read or a write.
+
 The markers are ordinary entries in the parent's log, so they are replicated and applied in
 log order like any write. They are *not* carried as mutations, though: each marker is recorded
 as a column of the group's own row in `system.raft_groups`, whose partition key contains
@@ -729,6 +758,46 @@ entries are applied by commitlog replay rather than by `state_machine::apply()`,
 would record the markers. The state is created when the replica learns of the resize, from the
 tablet metadata or from the markers after a restart, and dropped by the teardown of the parent's
 Raft server.
+
+A child must not apply anything on a replica before the parent has applied its whole log there.
+Until the parent applies `end_resize` on a replica, the children therefore leave their committed
+entries unapplied there, and the parent lets them apply when it applies `end_resize`. After a
+restart, the parent might not apply `end_resize` again, so the children do not wait if the parent
+had applied `end_resize` before the restart.
+
+## Handing the token range over without a gap
+
+**A write either lands in the parent's log or is handed off.** The request coordinator decides
+whether to hand a write off, and submits it to the parent if it does not, without suspending in
+between. A write which found `start_resize` not yet applied is therefore submitted to the parent
+before `start_resize` is applied. The parent appends entries in the order in which they were
+submitted, and `end_resize` is appended only once `start_resize` is applied, so such a write ends
+up in the parent's log ahead of `end_resize`.
+
+A linearizable read checks whether the parent has applied `start_resize` after its read barrier
+on the parent, because the barrier may be what applies `start_resize`. Only then does the read
+move to the child and run the read barrier of the child, which covers the entries of the child.
+The barrier of the child is not sufficient on its own even when `start_resize` is already applied,
+because if no write was handed off to the child, the child has nothing to apply, and its barrier
+completes without waiting for the writes of the parent.
+
+**A handed-off write has to be ordered after everything already committed in the parent.**
+A handed-off write carries the timestamp it got from the parent, which is higher than the
+timestamps of the writes already in the log of the parent. The clock of the leader of the child
+is advanced past that timestamp before the child hands out a new one. The advance only takes
+effect on the node where it is made, so the child has to be led on the node which leads the
+parent, which the co-location of the leaders arranges. Until the leaders are on the same node,
+the child turns the request away. The request then goes back to the parent, because it has
+nowhere else to go. The request coordinator retries it there once the leadership of the parent
+or of the child changes on that node, since only such a change can bring the leaders together.
+
+**A request finds the child in the tablet map it resolved the parent from.** The topology
+coordinator has to record the children in the tablet map, and run a global token metadata
+barrier, before it appends `start_resize`. The barrier waits until no request holds an older
+version of the token metadata, so a request which finds `start_resize` applied holds a tablet map
+which names the children. The update which records the children has to advance the topology
+version, because the token metadata takes its version from the topology, and the barrier does not
+wait for a request which holds the current version.
 
 # Leader placement
 
@@ -844,9 +913,7 @@ stepdown replaces the handover and uses its own target and timeout.
 ## The children of a tablet resize
 
 While a resize is in progress, the leaders of the children are kept on the node which leads
-their parent. Requests will be handed off from the parent to its children, and a handed-off
-write will be timestamped by the leader of the child. Its timestamp has to come from the clock
-which timestamped the writes already in the parent's log.
+their parent, because a child serves the requests handed off from its parent only on that node.
 
 For as long as the resize is in progress, a child therefore has a single preferred leader, which
 is the leader of its parent. A child has no preferred leader while its parent has no leader.
@@ -866,5 +933,5 @@ their own, so the fiber no longer sets them.
 
 The guard which withdraws the list of a group whose leadership keeps moving back and forth
 skips the children. The leadership of a child without a preferred leader stays on the replica
-which holds it, and the hand-off of requests to the child will wait until the leaders of the
-child and of the parent are on the same node.
+which holds it, and the hand-off of requests to the child waits until the leaders of the child
+and of the parent are on the same node.

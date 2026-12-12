@@ -9,6 +9,7 @@
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/core/shared_future.hh>
 #include "state_machine.hh"
 #include "db/schema_tables.hh"
 #include "mutation/frozen_mutation.hh"
@@ -51,9 +52,13 @@ class state_machine : public raft_state_machine {
     db::system_keyspace& _sys_ks;
     raft_groups_storage& _persistence;
     raft_resize_tracker& _resize_tracker;
+    state_machine_map& _state_machines;
     lw_shared_ptr<state_machine_stats> _stats;
 
     abort_source _as;
+
+    // apply() waits until it is resolved.
+    shared_promise<> _enabled;
 
 public:
     state_machine(locator::global_tablet_id tablet,
@@ -63,6 +68,7 @@ public:
         db::system_keyspace& sys_ks,
         raft_groups_storage& persistence,
         raft_resize_tracker& resize_tracker,
+        state_machine_map& state_machines,
         lw_shared_ptr<state_machine_stats> stats)
         : _tablet(tablet)
         , _group_id(gid)
@@ -71,8 +77,35 @@ public:
         , _sys_ks(sys_ks)
         , _persistence(persistence)
         , _resize_tracker(resize_tracker)
+        , _state_machines(state_machines)
         , _stats(std::move(stats))
     {
+        if (!_resize_tracker.is_held_back(_group_id)) {
+            _enabled.set_value();
+        }
+        _state_machines.emplace(_group_id, this);
+    }
+
+    ~state_machine() {
+        _state_machines.erase(_group_id);
+    }
+
+    void enable() {
+        if (!_enabled.available()) {
+            _enabled.set_value();
+        }
+    }
+
+    // Enables the children of this group, if this group is the parent of a resize and has applied
+    // end_resize.
+    void maybe_enable_children() {
+        for (const auto child_gid : _resize_tracker.get_children(_group_id)) {
+            if (!_resize_tracker.is_held_back(child_gid)) {
+                if (auto it = _state_machines.find(child_gid); it != _state_machines.end()) {
+                    it->second->enable();
+                }
+            }
+        }
     }
 
     // Report a batch as applied when it never will be, because its table or
@@ -89,6 +122,11 @@ public:
     future<> apply(raft::log_entry_ptr_list command) override {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
         try {
+            if (!_enabled.available()) {
+                logger.debug("apply(): waiting for parent group to finish resizing before applying mutations for group {}", _group_id);
+                co_await _enabled.get_shared_future(_as);
+            }
+
             co_await utils::get_local_injector().inject("strong_consistency_state_machine_wait_before_apply", utils::wait_for_message(20min));
             logger.trace("Tablet {}, raft group {}, applies {} entries, indexes {} to {}.",
                 _tablet, _group_id, command.size(), command.front()->idx, command.back()->idx);
@@ -117,6 +155,9 @@ public:
                     co_await _db.apply_in_memory(m, m.schema()->table(),
                             _persistence.pin_raft_groups_for_apply(command[i]->idx), db::no_timeout);
                     _resize_tracker.mark_resize_phase(_group_id, *marker);
+                    if (marker->kind == resize_marker_kind::end_resize) {
+                        maybe_enable_children();
+                    }
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
@@ -174,7 +215,8 @@ public:
             logger.log(log_level::warn, rate_limit, "apply(): keyspace for table {} was already dropped, ignoring mutations", _tablet.table);
             note_batch_discarded(command);
         } catch (const abort_requested_exception& ex) {
-            // The exception can be thrown by schema_store::resolve_and_upgrade.
+            // The exception can be thrown by schema_store::resolve_and_upgrade, or by the wait for
+            // the state machine to be enabled above.
             // It means that the Raft group is being removed.
             //
             // No note_batch_discarded() here, unlike the two arms above. abort() is
@@ -327,9 +369,11 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     db::system_keyspace& sys_ks,
     raft_groups_storage& persistence,
     raft_resize_tracker& resize_tracker,
+    state_machine_map& state_machines,
     lw_shared_ptr<state_machine_stats> stats)
 {
-    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, state_machines,
+            std::move(stats));
 }
 
 future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
