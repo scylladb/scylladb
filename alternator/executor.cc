@@ -1601,7 +1601,7 @@ regular_column_transformation::result extract_from_attrs_column_computation::com
         on_internal_error(elogger, "extract_from_attrs_column_computation::compute_value() on a table without an attrs map");
     }
     // Look for the desired attribute _attr_name in the attrs_col map in row:
-    const atomic_cell_or_collection* attrs = row.cells().find_cell(attrs_col->id);
+    auto attrs = row.cells().find_cell(attrs_col->id);
     if (!attrs) {
         return regular_column_transformation::result();
     }
@@ -3488,8 +3488,8 @@ public:
     void del(const bytes& name, api::timestamp_type ts) {
         add(name, atomic_cell::make_dead(ts, gc_clock::now()));
     }
-    collection_mutation to_mut() {
-        collection_mutation_writer ret(tombstone{});
+    collection_mutation to_mut(tombstone tomb = {}) {
+        collection_mutation_writer ret(tomb);
         for (auto&& e : collected) {
             ret.push_back(bytes_view(e.first), std::move(e.second));
         }
@@ -3902,14 +3902,10 @@ mutation put_or_delete_item::build(schema_ptr schema, api::timestamp_type ts) co
         if (!cdef) {
             attrs_collector.put(c.column_name, c.value, ts);
         } else {
-            row.cells().apply(*cdef, atomic_cell::make_live(*cdef->type, ts, std::move(c.value)));
+            row.cells().apply(*schema, *cdef, atomic_cell::make_live(*cdef->type, ts, std::move(c.value)));
         }
     }
     auto attrs = attrs_column(*schema);
-    if (!attrs_collector.empty()) {
-        auto serialized_map = attrs_collector.to_mut();
-        row.cells().apply(attrs, std::move(serialized_map));
-    }
     // To allow creation of an item with no attributes, we need a row marker.
     row.apply(row_marker(ts));
     // PutItem is supposed to completely replace the old item, so we need to
@@ -3930,13 +3926,15 @@ mutation put_or_delete_item::build(schema_ptr schema, api::timestamp_type ts) co
     //    Scylla to handle collection replacements in CQL (see #6084, PR #6491,
     //    e.g. cql3::maps::setter::execute()) and we utilize it to avoid
     //    emitting the REMOVE event (resolving #6930).
-    row.cells().apply(attrs, collection_mutation_writer(tombstone{ts - 1, gc_clock::now()}).finish());
+    // The tombstone is written into the same cell as the collected
+    // attributes, so the cell is applied to the row only once.
+    row.cells().apply(*schema, attrs, attrs_collector.to_mut(tombstone{ts - 1, gc_clock::now()}));
     // Note that for old tables created with regular LSI and GSI key columns,
     // we must also delete the regular columns that are not part of the new
     // schema consisting of pk, ck, and :attrs.
     for (const auto& cdef : schema->regular_columns()) {
         if (cdef.name_as_text() != executor::ATTRS_COLUMN_NAME) {
-            row.cells().apply(cdef, atomic_cell::make_dead(ts - 1, gc_clock::now()));
+            row.cells().apply(*schema, cdef, atomic_cell::make_dead(ts - 1, gc_clock::now()));
         }
     }
     return m;
@@ -5339,7 +5337,7 @@ void update_item_operation::delete_attribute(bytes&& column_name, const std::uni
     }
     const column_definition* cdef = find_attribute(*_schema, column_name);
     if (cdef) {
-        row.cells().apply(*cdef, atomic_cell::make_dead(ts, gc_clock::now()));
+        row.cells().apply(*_schema, *cdef, atomic_cell::make_dead(ts, gc_clock::now()));
     } else {
         modified_attrs.del(std::move(column_name), ts);
     }
@@ -5384,7 +5382,7 @@ void update_item_operation::update_attribute(bytes&& column_name, const rjson::v
     const column_definition* cdef = find_attribute(*_schema, column_name);
     if (cdef) {
         bytes column_value = get_key_from_typed_value(json_value, *cdef);
-        row.cells().apply(*cdef, atomic_cell::make_live(*cdef->type, ts, column_value));
+        row.cells().apply(*_schema, *cdef, atomic_cell::make_live(*cdef->type, ts, column_value));
     } else {
         // This attribute may be a key column of one of the GSIs or LSIs,
         // in which case there are some limitations on the value.
@@ -5602,7 +5600,7 @@ std::optional<mutation> update_item_operation::apply(std::unique_ptr<rjson::valu
     }
     if (!modified_attrs.empty()) {
         auto serialized_map = modified_attrs.to_mut();
-        row.cells().apply(attrs_column(*_schema), std::move(serialized_map));
+        row.cells().apply(*_schema, attrs_column(*_schema), std::move(serialized_map));
     }
     // To allow creation of an item with no attributes, we need a row marker.
     // Note that unlike Scylla, even an "update" operation needs to add a row

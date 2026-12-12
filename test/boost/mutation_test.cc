@@ -568,7 +568,7 @@ SEASTAR_THREAD_TEST_CASE(test_large_collection_allocation) {
         mutation mut(schema, pk);
 
         row r;
-        r.apply(cdef, atomic_cell_or_collection(std::move(cmd)));
+        r.apply(*schema, cdef, atomic_cell_or_collection(std::move(cmd)));
         mut.apply(mutation_fragment(*schema, semaphore.make_permit(), clustering_row(clustering_key_prefix::make_empty(), {}, {}, std::move(r))));
 
         return mut;
@@ -993,7 +993,7 @@ SEASTAR_TEST_CASE(test_partition_with_no_live_data_is_absent_in_data_query_resul
 
         mutation m(s, partition_key::from_single_value(*s, "key1"));
         m.partition().apply(tombstone(1, gc_clock::now()));
-        m.partition().static_row().apply(*s->get_column_definition("sc1"),
+        m.partition().static_row().apply(*s, *s->get_column_definition("sc1"),
             atomic_cell::make_dead(2, gc_clock::now()));
         m.set_clustered_cell(clustering_key::from_single_value(*s, bytes_type->decompose(data_value(bytes("A")))),
             *s->get_column_definition("v"), atomic_cell::make_dead(2, gc_clock::now()));
@@ -1015,7 +1015,7 @@ SEASTAR_TEST_CASE(test_partition_with_live_data_in_static_row_is_present_in_the_
             .build();
 
         mutation m(s, partition_key::from_single_value(*s, "key1"));
-        m.partition().static_row().apply(*s->get_column_definition("sc1"),
+        m.partition().static_row().apply(*s, *s->get_column_definition("sc1"),
             atomic_cell::make_live(*bytes_type, 2, bytes_type->decompose(data_value(bytes("sc1:value")))));
 
         auto slice = partition_slice_builder(*s)
@@ -1079,7 +1079,7 @@ SEASTAR_TEST_CASE(test_row_counting) {
 
         BOOST_REQUIRE_EQUAL(1, m.live_row_count());
 
-        m.partition().static_row().apply(*s->get_column_definition("sc1"),
+        m.partition().static_row().apply(*s, *s->get_column_definition("sc1"),
             atomic_cell::make_live(*bytes_type, 2, bytes_type->decompose(data_value(bytes("sc1:value")))));
 
         BOOST_REQUIRE_EQUAL(1, m.live_row_count());
@@ -1088,7 +1088,7 @@ SEASTAR_TEST_CASE(test_row_counting) {
 
         BOOST_REQUIRE_EQUAL(1, m.live_row_count());
 
-        m.partition().static_row().apply(*s->get_column_definition("sc1"),
+        m.partition().static_row().apply(*s, *s->get_column_definition("sc1"),
             atomic_cell::make_dead(2, gc_clock::now()));
 
         BOOST_REQUIRE_EQUAL(0, m.live_row_count());
@@ -2670,6 +2670,27 @@ SEASTAR_TEST_CASE(test_continuity_merging_past_last_entry_in_evictable) {
     });
 }
 
+SEASTAR_THREAD_TEST_CASE(test_representation_independent_data_size) {
+    simple_schema s;
+    auto m = mutation(s.schema(), s.make_pkey(0));
+    auto ck = s.make_ckey(1);
+    const sstring value(100, 'v');
+    s.add_row(m, ck, value);
+    auto& row = m.partition().clustered_row(*s.schema(), ck);
+    const auto& v_def = *s.schema()->get_column_definition("v");
+    const auto cell_size = atomic_cell_type::live_serialized_size(v_def.type->decompose(value).size());
+    // add_row() doesn't add a row marker
+    BOOST_REQUIRE(row.marker().is_missing());
+    BOOST_REQUIRE_EQUAL(m.partition().representation_independent_data_size(*s.schema()), ck.representation().size() + cell_size);
+
+    row.apply(row_marker(1));
+    BOOST_REQUIRE_EQUAL(m.partition().representation_independent_data_size(*s.schema()), ck.representation().size() + cell_size + sizeof(api::timestamp_type));
+
+    // Independent of the in-memory representation: a copy has the same size.
+    auto m2 = mutation(m.schema(), m.decorated_key(), mutation_partition(*s.schema(), m.partition()));
+    BOOST_REQUIRE_EQUAL(m2.partition().representation_independent_data_size(*s.schema()), m.partition().representation_independent_data_size(*s.schema()));
+}
+
 class measuring_allocator final : public allocation_strategy {
     size_t _allocated_bytes = 0;
 public:
@@ -2691,6 +2712,124 @@ public:
     }
     size_t allocated_bytes() const { return _allocated_bytes; }
 };
+
+// row::cell_appender must produce the same row as append_cell(), whatever
+// the order of appends, and merge with cells already in the row.
+SEASTAR_THREAD_TEST_CASE(test_row_cell_appender) {
+    constexpr unsigned nr_columns = 3 * atomic_cell_or_collection_block_nr_cells + 1;
+    auto builder = schema_builder(this_smp_shard_count(), "ks", "cf")
+        .with_column("pk", bytes_type, column_kind::partition_key);
+    for (unsigned i = 0; i < nr_columns; ++i) {
+        builder.with_column(to_bytes(fmt::format("c{:02}", i)), bytes_type);
+    }
+    auto s = builder.build();
+
+    auto make_cell = [&] (column_id id) {
+        // Mix small cells with cells that don't fit a block's inline area.
+        auto size = id % 5 == 0 ? atomic_cell_or_collection_block_builder::inline_budget : id + 1;
+        return atomic_cell_or_collection(atomic_cell::make_live(*bytes_type, id, bytes(size, int8_t(id))));
+    };
+    auto expected_row = [&] (const std::vector<column_id>& ids) {
+        row r;
+        for (auto id : ids) {
+            r.append_cell(*s, column_kind::regular_column, id, make_cell(id));
+        }
+        return r;
+    };
+
+    std::vector<column_id> all_ids;
+    for (column_id id = 0; id < nr_columns; ++id) {
+        all_ids.push_back(id);
+    }
+    auto shuffled = all_ids;
+    std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937(nr_columns));
+    auto reversed = all_ids;
+    std::ranges::reverse(reversed);
+
+    for (const auto& order : {all_ids, shuffled, reversed}) {
+        row r;
+        row::cell_appender appender(r, *s, column_kind::regular_column);
+        for (auto id : order) {
+            appender.set_with_append_hint(id, make_cell(id));
+        }
+        appender.finish();
+        BOOST_REQUIRE(r.equal(column_kind::regular_column, *s, expected_row(all_ids), *s));
+        BOOST_REQUIRE_EQUAL(r.size(), nr_columns);
+        BOOST_REQUIRE_EQUAL(r.external_memory_usage(*s, column_kind::regular_column),
+                expected_row(all_ids).external_memory_usage(*s, column_kind::regular_column));
+    }
+
+    // Append to a row which already has cells, some in the same blocks.
+    {
+        std::vector<column_id> existing_ids;
+        std::vector<column_id> appended_ids;
+        for (auto id : all_ids) {
+            (id % 3 ? appended_ids : existing_ids).push_back(id);
+        }
+        auto r = expected_row(existing_ids);
+        row::cell_appender appender(r, *s, column_kind::regular_column);
+        for (auto id : appended_ids) {
+            // Exercise both the owning and the copying overloads.
+            if (id % 2) {
+                appender.set_with_append_hint(id, make_cell(id));
+            } else {
+                auto cell = make_cell(id);
+                appender.set_with_append_hint(id, atomic_cell_or_collection_view(cell));
+            }
+        }
+        appender.finish();
+        BOOST_REQUIRE(r.equal(column_kind::regular_column, *s, expected_row(all_ids), *s));
+        BOOST_REQUIRE_EQUAL(r.size(), nr_columns);
+    }
+
+    // Writing the serialized form directly.
+    {
+        row r;
+        row::cell_appender appender(r, *s, column_kind::regular_column);
+        for (auto id : all_ids) {
+            auto value = bytes(id + 1, int8_t(id));
+            appender.set_serialized_with_append_hint(id, atomic_cell_type::live_serialized_size(value.size()), [&] (managed_bytes_mutable_view out) {
+                atomic_cell_type::write_live(out, id, single_fragment_range(bytes_view(value)));
+            });
+        }
+        appender.finish();
+        row expected;
+        for (auto id : all_ids) {
+            expected.append_cell(*s, column_kind::regular_column, id, atomic_cell_or_collection(atomic_cell::make_live(*bytes_type, id, bytes(id + 1, int8_t(id)))));
+        }
+        BOOST_REQUIRE(r.equal(column_kind::regular_column, *s, expected, *s));
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_row_cell_range) {
+    auto make_cell = [] (column_id id) {
+        return atomic_cell_or_collection(atomic_cell::make_live(*bytes_type, id, bytes(id % 7 + 1, int8_t(id))));
+    };
+    // Sparse ids, spanning several blocks and tree levels.
+    for (const auto& ids : std::vector<std::vector<column_id>>{
+            {}, {0}, {5}, {0, 1, 7}, {0, 8, 9, 63, 64, 511, 512, 513, 4095, 40000}}) {
+        auto builder = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", bytes_type, column_kind::partition_key);
+        const column_id nr_columns = ids.empty() ? 1 : ids.back() + 1;
+        for (column_id i = 0; i < nr_columns; ++i) {
+            builder.with_column(to_bytes(fmt::format("c{:05}", i)), bytes_type);
+        }
+        auto s = builder.build();
+        row r;
+        for (auto id : ids) {
+            r.append_cell(*s, column_kind::regular_column, id, make_cell(id));
+        }
+        std::vector<std::pair<column_id, atomic_cell_or_collection_view>> expected;
+        r.for_each_cell([&] (column_id id, atomic_cell_or_collection_view c) {
+            expected.emplace_back(id, c);
+        });
+        BOOST_REQUIRE_EQUAL(expected.size(), ids.size());
+        BOOST_REQUIRE(std::ranges::equal(r.cell_range(), expected, [] (const row::cell_entry& e, const auto& id_and_cell) {
+            return e.id == id_and_cell.first && e.cell.data().linearize() == id_and_cell.second.data().linearize();
+        }));
+        BOOST_REQUIRE_EQUAL(std::ranges::distance(r.cell_range()), ids.size());
+    }
+}
 
 SEASTAR_THREAD_TEST_CASE(test_external_memory_usage) {
     measuring_allocator alloc;
@@ -2891,10 +3030,10 @@ SEASTAR_THREAD_TEST_CASE(test_row_size_is_immune_to_application_order) {
     auto value = utf8_type->decompose(data_value("value"));
 
     row r1;
-    r1.append_cell(7, make_atomic_cell(value));
+    r1.append_cell(*s, column_kind::regular_column, 7, make_atomic_cell(value));
 
     row r2;
-    r2.append_cell(8, make_atomic_cell(value));
+    r2.append_cell(*s, column_kind::regular_column, 8, make_atomic_cell(value));
 
     auto size1 = [&] {
         auto r3 = row(*s, column_kind::regular_column, r1);
@@ -3000,7 +3139,7 @@ private:
                 cell.deletion_time() < _gc_before &&
                 can_gc(tombstone(cell.timestamp(), cell.deletion_time()));
     }
-    void examine_cell(const column_definition& cdef, const atomic_cell_or_collection& cell_or_collection, const row_tombstone& tomb) {
+    void examine_cell(const column_definition& cdef, atomic_cell_or_collection_view cell_or_collection, const row_tombstone& tomb) {
         if (cdef.type->is_atomic()) {
             auto cell = cell_or_collection.as_atomic_cell(cdef);
             if constexpr (OnlyPurged) {
@@ -3023,7 +3162,7 @@ private:
         }
     }
     void examine_row(column_kind kind, const row& r, const row_tombstone& tomb) {
-        r.for_each_cell([&, this, kind] (column_id id, const atomic_cell_or_collection& cell) {
+        r.for_each_cell([&, this, kind] (column_id id, atomic_cell_or_collection_view cell) {
             examine_cell(_schema.column_at(kind, id), cell, tomb);
         });
     }
@@ -3253,16 +3392,16 @@ SEASTAR_THREAD_TEST_CASE(test_appending_hash_row_4567) {
         .build();
 
     auto r1 = row();
-    r1.append_cell(0, atomic_cell::make_live(*bytes_type, 1, bytes{}));
-    r1.append_cell(2, atomic_cell::make_live(*bytes_type, 1, to_bytes("aaa")));
+    r1.append_cell(*s, column_kind::regular_column, 0, atomic_cell::make_live(*bytes_type, 1, bytes{}));
+    r1.append_cell(*s, column_kind::regular_column, 2, atomic_cell::make_live(*bytes_type, 1, to_bytes("aaa")));
 
     auto r2 = row();
-    r2.append_cell(0, atomic_cell::make_live(*bytes_type, 1, bytes{}));
-    r2.append_cell(2, atomic_cell::make_live(*bytes_type, 1, to_bytes("bbb")));
+    r2.append_cell(*s, column_kind::regular_column, 0, atomic_cell::make_live(*bytes_type, 1, bytes{}));
+    r2.append_cell(*s, column_kind::regular_column, 2, atomic_cell::make_live(*bytes_type, 1, to_bytes("bbb")));
 
     auto r3 = row();
-    r3.append_cell(0, atomic_cell::make_live(*bytes_type, 1, bytes{}));
-    r3.append_cell(1, atomic_cell::make_live(*bytes_type, 1, to_bytes("bbb")));
+    r3.append_cell(*s, column_kind::regular_column, 0, atomic_cell::make_live(*bytes_type, 1, bytes{}));
+    r3.append_cell(*s, column_kind::regular_column, 1, atomic_cell::make_live(*bytes_type, 1, to_bytes("bbb")));
 
     BOOST_CHECK(!r1.equal(column_kind::regular_column, *s, r2, *s));
 
@@ -3645,7 +3784,7 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_range_tombstone_spanning_many_pages) {
 
         for (uint32_t ck = 0; ck < 10; ++ck) {
             auto row = clustering_row(ss.make_ckey(ck));
-            row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, row_ts, serialized("v")));
+            row.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, row_ts, serialized("v")));
             row.marker() = row_marker(marker_ts);
             frags.emplace_back(mutation_fragment_v2(*s, permit, std::move(row)));
         }
@@ -3838,7 +3977,7 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_partition_stats_of_partition_spanning_ma
 
         for (uint32_t ck = 0; ck < rows; ++ck) {
             auto row = clustering_row(ss.make_ckey(ck));
-            row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, row_ts, serialized("v")));
+            row.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, row_ts, serialized("v")));
             row.marker() = row_marker(marker_ts);
             frags.emplace_back(mutation_fragment_v2(*s, permit, std::move(row)));
         }
@@ -3919,7 +4058,7 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_detach_state) {
 
         for (uint32_t ck = 0; ck < 1; ++ck) {
             auto row = clustering_row(ss.make_ckey(ck));
-            row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, row_ts, serialized("v")));
+            row.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, row_ts, serialized("v")));
             row.marker() = row_marker(marker_ts);
             frags.emplace_back(mutation_fragment_v2(*s, permit, std::move(row)));
         }
@@ -4009,7 +4148,7 @@ SEASTAR_THREAD_TEST_CASE(test_compactor_validator) {
     auto make_cr = [&] (const clustering_key& ckey, api::timestamp_type ts) {
         const auto& v_def = *s->get_column_definition(to_bytes("v"));
         auto row = clustering_row(ckey);
-        row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized("v")));
+        row.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, ts, serialized("v")));
         row.marker() = row_marker(ts);
         return mutation_fragment_v2(*s, permit, std::move(row));
     };
@@ -4190,11 +4329,11 @@ SEASTAR_TEST_CASE(test_compact_and_expire_cell_stats) {
             row r;
             if (rc.atomic_column) {
                 const auto cdef = *s.get_column_definition(column_names.at(col_kind)[0]);
-                r.apply(cdef, atomic_cell_or_collection(atomic_cell(*int32_type, *rc.atomic_column)));
+                r.apply(s, cdef, atomic_cell_or_collection(atomic_cell(*int32_type, *rc.atomic_column)));
             }
             if (rc.collection_column) {
                 const auto cdef = *s.get_column_definition(column_names.at(col_kind)[1]);
-                r.apply(cdef, atomic_cell_or_collection(collection_mutation(*rc.collection_column)));
+                r.apply(s, cdef, atomic_cell_or_collection(collection_mutation(*rc.collection_column)));
             }
             auto res = r.compact_and_expire(s, col_kind, rt, now, always_gc, now);
             BOOST_REQUIRE_EQUAL(res, expected_res);
@@ -4285,7 +4424,7 @@ SEASTAR_THREAD_TEST_CASE(test_to_data_query_results_with_distinct_and_per_partit
         builder.consume_new_partition(pkey);
         for (uint32_t ck = 0; ck < 10; ck++) {
             auto row = clustering_row(ss.make_ckey(ck));
-            row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ss.new_timestamp(), value));
+            row.cells().apply(s, v_def, atomic_cell::make_live(*v_def.type, ss.new_timestamp(), value));
             builder.consume(std::move(row), {}, true);
         }
         builder.consume_end_of_partition();
@@ -4394,7 +4533,7 @@ SEASTAR_THREAD_TEST_CASE(test_mutation_compactor_sticky_max_purgeable) {
         row2.apply(tombstone(timestamp, deletion_time));
 
         auto row3 = clustering_row(ss.make_ckey(3));
-        row3.cells().apply(v_def, atomic_cell::make_live(*v_def.type, timestamp, value));
+        row3.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, timestamp, value));
 
         mut_compacted.apply(mutation_fragment(*s, permit, clustering_row(*s, row2)));
         mut_compacted.apply(mutation_fragment(*s, permit, clustering_row(*s, row3)));
@@ -4418,7 +4557,7 @@ SEASTAR_THREAD_TEST_CASE(test_mutation_compactor_sticky_max_purgeable) {
         row2.apply(shadowable_tombstone(timestamp, deletion_time));
 
         auto row3 = clustering_row(ss.make_ckey(3));
-        row3.cells().apply(v_def, atomic_cell::make_live(*v_def.type, timestamp, value));
+        row3.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, timestamp, value));
 
         mut_compacted.apply(mutation_fragment(*s, permit, clustering_row(*s, row1)));
         mut_compacted.apply(mutation_fragment(*s, permit, clustering_row(*s, row3)));

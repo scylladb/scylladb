@@ -448,7 +448,7 @@ mutation make_report_mutation(schema_ptr s, const row_shape& shape) {
     bytes value(bytes::initialized_later(), shape.value_size);
     std::ranges::fill(value, int8_t('v'));
     for (const auto& value_def : s->regular_columns()) {
-        row.cells().apply(value_def, atomic_cell::make_live(*value_def.type, ts, value));
+        row.cells().apply(*s, value_def, atomic_cell::make_live(*value_def.type, ts, value));
     }
     return m;
 }
@@ -976,7 +976,7 @@ private:
         auto& row = m.partition().clustered_row(*_schema, clustering_key::make_empty());
         row.apply(row_marker(ts));
         for (const auto& value_def : _schema->regular_columns()) {
-            row.cells().apply(value_def, atomic_cell::make_live(*value_def.type, ts, _value));
+            row.cells().apply(*_schema, value_def, atomic_cell::make_live(*value_def.type, ts, _value));
         }
         return m;
     }

@@ -1517,7 +1517,7 @@ SEASTAR_TEST_CASE(test_uncompressed_counters_read) {
         std::vector<mutation_reader_assertions::assert_function> assertions;
 
         assertions.push_back([&, timestamp, value, clock] (const column_definition& def,
-                                                           const atomic_cell_or_collection* cell) {
+                                                           std::optional<atomic_cell_or_collection_view> cell) {
             BOOST_REQUIRE(def.is_counter());
             {
                 counter_cell_view cv(cell->as_atomic_cell(def));
@@ -2433,7 +2433,7 @@ SEASTAR_TEST_CASE(test_uncompressed_deleted_cells_read) {
         std::vector<mutation_reader_assertions::assert_function> assertions;
 
         assertions.push_back([timestamp, deletion_time] (const column_definition& def,
-                                 const atomic_cell_or_collection* cell) {
+                                 std::optional<atomic_cell_or_collection_view> cell) {
             auto c = cell->as_atomic_cell(def);
             BOOST_REQUIRE(!c.is_live());
             BOOST_REQUIRE_EQUAL(timestamp, c.timestamp());
@@ -2902,7 +2902,7 @@ SEASTAR_TEST_CASE(test_uncompressed_collections_read) {
         std::vector<mutation_reader_assertions::assert_function> assertions;
 
         assertions.push_back([val = std::move(set_val)] (const column_definition& def,
-                                                         const atomic_cell_or_collection* cell) {
+                                                         std::optional<atomic_cell_or_collection_view> cell) {
             BOOST_REQUIRE(def.is_multi_cell());
             int idx = 0;
             for (const auto& entry : cell->as_collection_mutation()) {
@@ -2918,7 +2918,7 @@ SEASTAR_TEST_CASE(test_uncompressed_collections_read) {
         });
 
         assertions.push_back([val = std::move(list_val)] (const column_definition& def,
-                                                          const atomic_cell_or_collection* cell) {
+                                                          std::optional<atomic_cell_or_collection_view> cell) {
             BOOST_REQUIRE(def.is_multi_cell());
             int idx = 0;
             for (const auto& entry : cell->as_collection_mutation()) {
@@ -2934,7 +2934,7 @@ SEASTAR_TEST_CASE(test_uncompressed_collections_read) {
         });
 
         assertions.push_back([val = std::move(map_val)] (const column_definition& def,
-                                                         const atomic_cell_or_collection* cell) {
+                                                         std::optional<atomic_cell_or_collection_view> cell) {
             BOOST_REQUIRE(def.is_multi_cell());
             int idx = 0;
             for (const auto& entry : cell->as_collection_mutation()) {
@@ -3087,8 +3087,8 @@ SEASTAR_TEST_CASE(compact_deleted_row) {
     auto& cells = row.cells();
     auto& rc1 = *s->get_column_definition("rc1");
     auto& rc2 = *s->get_column_definition("rc2");
-    BOOST_REQUIRE(cells.find_cell(rc1.id) == nullptr);
-    BOOST_REQUIRE(cells.find_cell(rc2.id) != nullptr);
+    BOOST_REQUIRE(!cells.find_cell(rc1.id).has_value());
+    BOOST_REQUIRE(cells.find_cell(rc2.id).has_value());
   });
 }
 
@@ -6119,11 +6119,11 @@ SEASTAR_TEST_CASE(test_write_column_order) {
         const auto& cdef = *s->get_column_definition(to_bytes(name));
         auto& row = cdef.is_static() ? mut.partition().static_row().maybe_create() : mut.partition().clustered_row(*s, ckey).cells();
         if (cdef.is_atomic()) {
-            row.apply(cdef, atomic_cell::make_live(*int32_type, write_timestamp, int32_type->decompose(value)));
+            row.apply(*s, cdef, atomic_cell::make_live(*int32_type, write_timestamp, int32_type->decompose(value)));
         } else {
             collection_mutation_writer w(tombstone{});
             w.push_back(bytes_view(int32_type->decompose(value)), atomic_cell::make_live(*bytes_type, write_timestamp, bytes_view{}));
-            row.apply(cdef, std::move(w).finish());
+            row.apply(*s, cdef, std::move(w).finish());
         }
     };
     for (const auto& [name, value] : static_values) {

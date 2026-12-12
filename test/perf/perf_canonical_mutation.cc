@@ -24,7 +24,7 @@ static mutation make_mutation(schema_ptr s, const partition_key& key, int first_
         dr.apply(row_marker(ts));
         for (const sstring& cname : cnames) {
             const column_definition& col = *s->get_column_definition(to_bytes(cname));
-            dr.cells().apply(col, atomic_cell::make_live(*col.type, ts, value));
+            dr.cells().apply(*s, col, atomic_cell::make_live(*col.type, ts, value));
         }
     }
     return m;

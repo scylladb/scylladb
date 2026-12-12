@@ -70,8 +70,8 @@ public:
     void apply(const schema& s, const clustering_row& cr) {
         _row.apply(s, deletable_row(s, cr._row));
     }
-    void set_cell(const column_definition& def, atomic_cell_or_collection&& value) {
-        _row.cells().apply(def, std::move(value));
+    void set_cell(const schema& s, const column_definition& def, atomic_cell_or_collection&& value) {
+        _row.cells().apply(s, def, std::move(value));
     }
     void apply(row_marker rm) {
         _row.apply(std::move(rm));
@@ -152,8 +152,8 @@ public:
     void apply(const schema& s, static_row&& sr) {
         _cells.apply(s, column_kind::static_column, std::move(sr._cells));
     }
-    void set_cell(const column_definition& def, atomic_cell_or_collection&& value) {
-        _cells.apply(def, std::move(value));
+    void set_cell(const schema& s, const column_definition& def, atomic_cell_or_collection&& value) {
+        _cells.apply(s, def, std::move(value));
     }
 
     position_in_partition_view position() const;

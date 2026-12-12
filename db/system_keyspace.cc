@@ -2976,7 +2976,7 @@ mutation system_keyspace::make_group0_history_state_id_mutation(
     if (!description.empty()) {
         auto cdef = s->get_column_definition("description");
         SCYLLA_ASSERT(cdef);
-        row.cells().apply(*cdef, atomic_cell::make_live(*cdef->type, ts, cdef->type->decompose(description)));
+        row.cells().apply(*s, *cdef, atomic_cell::make_live(*cdef->type, ts, cdef->type->decompose(description)));
     }
     if (gc_older_than) {
         using namespace std::chrono;
@@ -3227,7 +3227,7 @@ future<service::topology_change_hint> get_topology_change_hint(const utils::chun
         size_t known_cells = 0;
         // A field already set by an earlier mutation can't be reconciled by vector order: full reload.
         auto set_if_live = [&] (const column_definition& cdef, std::optional<int64_t>& out) {
-            auto* cell = static_row.find_cell(cdef.id);
+            auto cell = static_row.find_cell(cdef.id);
             if (!cell) {
                 return true;
             }
@@ -3680,7 +3680,7 @@ future<> system_keyspace::sstables_registry_batch_update_entry_status(table_id t
     mutation m(s, partition_key::from_exploded(*s, {data_value(tid.id).serialize_nonnull(), data_value(node_owner.uuid()).serialize_nonnull()}));
     for (auto& gen : gens) {
         auto& row = m.partition().clustered_row(*s, clustering_key::from_singular(*s, data_value(gen)));
-        row.cells().apply(*status_cdef, atomic_cell::make_live(*status_cdef->type, ts, status_cdef->type->decompose(status)));
+        row.cells().apply(*s, *status_cdef, atomic_cell::make_live(*status_cdef->type, ts, status_cdef->type->decompose(status)));
     }
     utils::get_local_injector().inject("batch_update_entry_status_before_apply",
             [] { throw std::runtime_error("batch_update_entry_status_before_apply"); });

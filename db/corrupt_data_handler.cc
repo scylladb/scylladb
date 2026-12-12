@@ -77,14 +77,14 @@ future<corrupt_data_handler::entry_id> system_table_corrupt_data_handler::do_rec
         auto cdef = corrupt_data_schema->get_column_definition(cell_name);
         SCYLLA_ASSERT(cdef);
 
-        entry_row.cells().apply(*cdef, atomic_cell::make_live(*cdef->type, timestamp, cell_value, _entry_ttl));
+        entry_row.cells().apply(*corrupt_data_schema, *cdef, atomic_cell::make_live(*cdef->type, timestamp, cell_value, _entry_ttl));
     }; 
 
     auto set_cell = [this, &entry_row, &corrupt_data_schema, timestamp] (const char* cell_name, data_value cell_value) {
         auto cdef = corrupt_data_schema->get_column_definition(cell_name);
         SCYLLA_ASSERT(cdef);
 
-        entry_row.cells().apply(*cdef, atomic_cell::make_live(*cdef->type, timestamp, cell_value.serialize_nonnull(), _entry_ttl));
+        entry_row.cells().apply(*corrupt_data_schema, *cdef, atomic_cell::make_live(*cdef->type, timestamp, cell_value.serialize_nonnull(), _entry_ttl));
     };
 
     entry_row.apply(row_marker(timestamp, _entry_ttl, gc_clock::now() + _entry_ttl));

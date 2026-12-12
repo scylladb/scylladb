@@ -318,7 +318,7 @@ static mutation make_discovery_mutation(discovery::peer_list peers) {
     for (auto& p: peers) {
         auto& row = m.partition().clustered_row(*s, clustering_key::from_singular(*s, data_value(p.ip_addr)));
         row.apply(row_marker(ts));
-        row.cells().apply(*raft_id_cdef, atomic_cell::make_live(*raft_id_cdef->type, ts, raft_id_cdef->type->decompose(p.id.id)));
+        row.cells().apply(*s, *raft_id_cdef, atomic_cell::make_live(*raft_id_cdef->type, ts, raft_id_cdef->type->decompose(p.id.id)));
     }
 
     return m;

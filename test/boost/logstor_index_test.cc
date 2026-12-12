@@ -78,7 +78,7 @@ mutation make_mutation(schema_ptr schema, sstring pk, sstring value) {
     auto& row = m.partition().clustered_row(*schema, clustering_key::make_empty());
     row.apply(row_marker(ts));
     const auto& v_def = *schema->get_column_definition("v");
-    row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized(std::move(value))));
+    row.cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, ts, serialized(std::move(value))));
     return m;
 }
 
@@ -1150,7 +1150,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_row_partition_round_trips_every_par
     {
         auto& row = expiring.partition().clustered_row(*schema, clustering_key::make_empty());
         row.apply(row_marker(ts, std::chrono::hours(1), now + std::chrono::hours(1)));
-        row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("v0")),
+        row.cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("v0")),
                 now + std::chrono::hours(1), std::chrono::hours(1)));
     }
     ms.push_back(std::move(expiring));

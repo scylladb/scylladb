@@ -1053,7 +1053,7 @@ static void add_committed_by_group0_flag(utils::chunked_vector<mutation>& schema
         SCYLLA_ASSERT(cdef);
 
         for (auto& cr: mut.partition().clustered_rows()) {
-            cr.row().cells().apply(*cdef, atomic_cell::make_live(
+            cr.row().cells().apply(scylla_tables_schema, *cdef, atomic_cell::make_live(
                     *cdef->type, timestamp, cdef->type->decompose(true)));
         }
     }

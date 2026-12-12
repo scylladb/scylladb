@@ -567,10 +567,10 @@ mutation make_multi_column_mutation(schema_ptr schema, sstring pk, api::timestam
     const auto& v_def = *schema->get_column_definition("v");
     const auto& w_def = *schema->get_column_definition("w");
     const auto& x_def = *schema->get_column_definition("x");
-    row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("value"))));
-    row.cells().apply(w_def, atomic_cell::make_live(*w_def.type, ts, serialized(int32_t(42)),
+    row.cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("value"))));
+    row.cells().apply(*schema, w_def, atomic_cell::make_live(*w_def.type, ts, serialized(int32_t(42)),
             gc_clock::now() + std::chrono::hours(1), std::chrono::hours(1)));
-    row.cells().apply(x_def, atomic_cell::make_dead(ts, gc_clock::now()));
+    row.cells().apply(*schema, x_def, atomic_cell::make_dead(ts, gc_clock::now()));
     return m;
 }
 
@@ -632,8 +632,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_value_decodes_under_another_schema_
     assert_that(decoded).is_equal_to(oracle.to_mutation(with_dropped));
     // Of the three cells written, the one of the dropped column is gone.
     const auto& cells = decoded.partition().clustered_row(*with_dropped, clustering_key::make_empty()).cells();
-    BOOST_REQUIRE(cells.find_cell(with_dropped->get_column_definition("v")->id) != nullptr);
-    BOOST_REQUIRE(cells.find_cell(with_dropped->get_column_definition("x")->id) != nullptr);
+    BOOST_REQUIRE(cells.find_cell(with_dropped->get_column_definition("v")->id).has_value());
+    BOOST_REQUIRE(cells.find_cell(with_dropped->get_column_definition("x")->id).has_value());
     BOOST_REQUIRE_EQUAL(cells.size(), 2u);
 }
 
@@ -686,7 +686,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_frozen_record_value_matches_the_unfrozen_o
     {
         auto& m = add("pk4");
         const auto& v_def = *schema->get_column_definition("v");
-        row(m).cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("value"))));
+        row(m).cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("value"))));
         m.partition().apply(tombstone(ts, gc_clock::now()));
     }
 
@@ -716,7 +716,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_timestamp_requires_a_marker_or_a_to
     {
         auto& row = cells_only.partition().clustered_row(*schema, clustering_key::make_empty());
         const auto& v_def = *schema->get_column_definition("v");
-        row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, api::timestamp_type(51), serialized(sstring("v"))));
+        row.cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, api::timestamp_type(51), serialized(sstring("v"))));
     }
     BOOST_REQUIRE_THROW(record_timestamp(cells_only), std::runtime_error);
     BOOST_REQUIRE_THROW(record_timestamp(freeze(cells_only)), std::runtime_error);
@@ -3761,7 +3761,7 @@ static std::vector<mutation> make_partition_shapes(schema_ptr schema) {
         auto& row = expiring.partition().clustered_row(*schema, clustering_key::make_empty());
         row.apply(row_marker(ts, std::chrono::hours(1), now + std::chrono::hours(1)));
         const auto& v_def = *schema->get_column_definition("v");
-        row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("expiring")),
+        row.cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, ts, serialized(sstring("expiring")),
                 now + std::chrono::hours(1), std::chrono::hours(1)));
     }
     ms.push_back(std::move(expiring));

@@ -42,7 +42,7 @@ inline mutation make_kv_mutation(schema_ptr schema, const partition_key& key, ss
     auto& row = m.partition().clustered_row(*schema, clustering_key::make_empty());
     row.apply(row_marker(ts));
     const auto& v_def = *schema->get_column_definition("v");
-    row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, ts, serialized(value)));
+    row.cells().apply(*schema, v_def, atomic_cell::make_live(*v_def.type, ts, serialized(value)));
     return m;
 }
 

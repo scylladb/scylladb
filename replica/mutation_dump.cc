@@ -53,7 +53,7 @@ private:
     static void set_cell(const ::schema& schema, row& cr, const column_definition& cdef, data_value value) {
         auto ts = api::new_timestamp();
         if (!value.is_null()) {
-            cr.apply(cdef, atomic_cell::make_live(*cdef.type, ts, value.serialize_nonnull()));
+            cr.apply(schema, cdef, atomic_cell::make_live(*cdef.type, ts, value.serialize_nonnull()));
         }
     }
     static void set_cell(const ::schema& schema, row& cr, const bytes& column_name, data_value value) {
@@ -322,7 +322,7 @@ private:
 
         writer.writer().StartObject();
 
-        value->for_each_cell([this, kind, &writer] (column_id id, const atomic_cell_or_collection& cell) {
+        value->for_each_cell([this, kind, &writer] (column_id id, atomic_cell_or_collection_view cell) {
             auto& cdef = _underlying_schema->column_at(kind, id);
             writer.writer().Key(cdef.name_as_text());
             if (cdef.is_atomic()) {
