@@ -3109,8 +3109,11 @@ protected:
     }
 
     virtual future<compaction_manager::compaction_stats_opt>  do_run() override {
+        // Cleanups are serialized among themselves, but not with the other maintenance
+        // operations: queueing behind those, FIFO, would stall a topology operation for
+        // as long as the user keeps the shard busy with them.
         switch_state(state::pending);
-        auto maintenance_permit = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        auto cleanup_permit = co_await acquire_semaphore(_cm._cleanup_sem);
 
         while (!_pending_cleanup_jobs.empty() && can_proceed()) {
             auto active_job = std::move(_pending_cleanup_jobs.back());
