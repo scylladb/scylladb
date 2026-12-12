@@ -3,7 +3,7 @@ Encryption: Data in Transit Node to Node
 
 Communication between all or some nodes can be encrypted. The controlling parameter is :code:`server_encryption_options`.
 
-Once enabled, all communication between the nodes is transmitted over TLS/SSL.
+Once enabled, all communication between the nodes is transmitted over TLS.
 The libraries used by ScyllaDB for OpenSSL are FIPS 140-2 certified.
 
 To build a self-signed certificate chain, see :doc:`generating a self-signed certificate chain using openssl </operating-scylla/security/generate-certificate/>`.
@@ -27,7 +27,7 @@ To build a self-signed certificate chain, see :doc:`generating a self-signed cer
    * ``truststore`` - Optional path to a PEM format certificate store of trusted CAs. If not provided, ScyllaDB will attempt to use the system trust store to authenticate certificates.
    * ``certficate_revocation_list`` - The path to a PEM-encoded certificate revocation list (CRL) - a list of issued certificates that have been revoked before their expiration date.
    * ``require_client_auth`` - Set to ``True`` to require client side authorization. ``False`` by default.
-   * ``priority_string`` - Specifies session's handshake algorithms and options to use. By default there are none.
+   * ``priority_string`` - Specifies session's handshake algorithms and options to use. The default is ``SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048`` (TLS 1.3 only).
      For information on priority strings, refer to this `guide <https://gnutls.org/manual/html_node/Priority-Strings.html>`_.
 
    scylla.yaml example:
@@ -76,4 +76,3 @@ See Also
 * :doc:`Encryption Data in Transit Client to Node </operating-scylla/security/client-node-encryption/>`
 * :doc:`Generating a self-signed Certificate Chain Using openssl </operating-scylla/security/generate-certificate/>`
 * :doc:`Authorization</operating-scylla/security/authorization/>`
-* :doc:`Invalid SSL Protocol Error </troubleshooting/error-messages/invalid-ssl-prot-error>`

@@ -7,6 +7,7 @@
  */
 
 #include "truststore.hh"
+#include "db/config.hh"
 #include <seastar/core/smp.hh>
 
 namespace vector_search {
@@ -65,6 +66,9 @@ seastar::future<seastar::tls::credentials_builder> truststore::create_builder() 
         co_await builder.set_system_trust();
     }
     builder.set_session_resume_mode(seastar::tls::session_resume_mode::TLS13_SESSION_TICKET);
+    const auto& opts = _options.get();
+    auto prio = opts.find("priority_string");
+    builder.set_priority_string(prio != opts.end() ? prio->second : db::config::default_tls_priority);
     co_return builder;
 }
 

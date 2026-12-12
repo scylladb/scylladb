@@ -381,10 +381,10 @@ internode_compression controls whether traffic between nodes is compressed.
 * rack - traffic between different racks is compressed.
 * none - nothing is compressed (default).
 
-Configuring TLS/SSL in scylla.yaml
-----------------------------------
+Configuring TLS in scylla.yaml
+------------------------------
 
-ScyllaDB supports encryption between nodes and between client and node. See the ScyllaDB :doc:`ScyllaDB TLS/SSL guide: </operating-scylla/security/index>` for configuration settings.
+ScyllaDB supports encryption between nodes and between client and node. See the ScyllaDB :doc:`ScyllaDB TLS guide: </operating-scylla/security/index>` for configuration settings.
 
 .. _cqlsh-networking:
 

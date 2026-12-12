@@ -1457,7 +1457,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "Keepalive can't detect an unreachable node in less than 2 seconds, so with a smaller value it uses 2 seconds.")
     , vector_store_encryption_options(this, "vector_store_encryption_options", value_status::Used, {},
         "Options for encrypted connections to the vector store. These options are used for HTTPS URIs in `vector_store_primary_uri` and `vector_store_secondary_uri`. The available options are:\n"
-        "* truststore: (Default: <not set, use system truststore>) Location of the truststore containing the trusted certificate for authenticating remote servers.")
+        "* truststore: (Default: <not set, use system truststore>) Location of the truststore containing the trusted certificate for authenticating remote servers.\n"
+        "* priority_string: (Default: SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048, i.e. TLS 1.3 only) GnuTLS priority string controlling TLS algorithms used/allowed.")
     , enable_cassio_compatibility(this, "enable_cassio_compatibility", liveness::LiveUpdate, value_status::Used, false,
             "When enabled, ScyllaDB rewrites CassIO's SAI index DDL on map entries "
             "(e.g. CREATE CUSTOM INDEX ... ON table(ENTRIES(col)) USING 'StorageAttachedIndex') "
@@ -1516,7 +1517,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "\n"
         "The advanced settings are:\n"
         "\n"
-        "* priority_string: (Default: not set, use default) GnuTLS priority string controlling TLS algorithms used/allowed.\n"
+        "* priority_string: (Default: SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048, i.e. TLS 1.3 only) GnuTLS priority string controlling TLS algorithms used/allowed.\n"
         "* require_client_auth: (Default: false) Controls peer certificate verification. Valid values: true (require a peer certificate), false (no peer certificate), optional (request but do not require a peer certificate).\n"
         "\n"
         "Related information: Node-to-node encryption")
@@ -1530,7 +1531,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "\n"
         "The advanced settings are:\n"
         "\n"
-        "* priority_string: (Default: not set, use default) GnuTLS priority string controlling TLS algorithms used/allowed.\n"
+        "* priority_string: (Default: SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048, i.e. TLS 1.3 only) GnuTLS priority string controlling TLS algorithms used/allowed.\n"
         "* require_client_auth: (Default: false) Controls client certificate verification. Valid values: true (require a client certificate), false (no client certificate), optional (request but do not require a client certificate; clients may authenticate via certificate or fall back to other mechanisms, e.g., password for CQL CertificateOrPasswordAuthenticator).\n"
         "* enable_session_tickets: (Default: true) Enables or disables TLS1.3 session tickets.\n"
         "\n"
@@ -1543,7 +1544,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "\n"
         "The advanced settings are:\n"
         "\n"
-        "* priority_string: GnuTLS priority string controlling TLS algorithms used/allowed.\n"
+        "* priority_string: (Default: SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048, i.e. TLS 1.3 only) GnuTLS priority string controlling TLS algorithms used/allowed.\n"
         "* require_client_auth: (Default: false) Controls client certificate verification. Valid values: true (require a client certificate), false (no client certificate), optional (request but do not require a client certificate; clients may authenticate via certificate or fall back to SigV4 signatures in requests).\n"
         "* enable_session_tickets: (Default: true) Enables or disables TLS1.3 session tickets.")
     , alternator_force_read_before_write(this, "alternator_force_read_before_write", liveness::LiveUpdate, value_status::Used, false, "Forces Alternator to perform Read Before Write. Used for better DynamoDB compatibility in WCU calculation")
@@ -2088,8 +2089,6 @@ future<std::optional<sstring>> db::config::value_as_json_string_for_name(sstring
     });
 }
 
-const sstring db::config::default_tls_priority("SECURE128:-VERS-TLS1.0");
-
 template <>
 struct fmt::formatter<db::seed_provider_type> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
@@ -2436,7 +2435,7 @@ sstring config_value_as_json(const std::unordered_map<sstring, log_level>& v) {
 }
 
 future<> configure_tls_creds_builder(seastar::tls::credentials_builder& creds, db::config::string_map options) {
-    creds.set_dh_level(seastar::tls::dh_params::level::MEDIUM);
+    creds.set_dh_level(seastar::tls::dh_params::level::HIGH);
     creds.set_priority_string(db::config::default_tls_priority);
 
     if (options.contains("priority_string")) {
