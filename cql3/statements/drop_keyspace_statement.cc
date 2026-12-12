@@ -18,6 +18,7 @@
 #include "service/storage_proxy.hh"
 #include "transport/event.hh"
 #include "mutation/mutation.hh"
+#include "unimplemented.hh"
 
 namespace cql3 {
 

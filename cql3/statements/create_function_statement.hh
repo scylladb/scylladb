@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cql3/statements/function_statement.hh"
-#include "audit/audit.hh"
+#include "audit/audit_info.hh"
 #include "cql3/cql3_type.hh"
 
 namespace cql3 {

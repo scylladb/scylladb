@@ -14,6 +14,7 @@
 #include "service/migration_manager.hh"
 #include "cql3/query_processor.hh"
 #include "mutation/mutation.hh"
+#include "auth/service.hh"
 
 namespace cql3 {
 
@@ -54,7 +55,7 @@ audit::statement_category drop_aggregate_statement::category() const {
 
 audit::audit_info_ptr
 drop_aggregate_statement::audit_info() const {
-    return audit::audit::create_audit_info(category(), sstring(), sstring());
+    return audit::create_audit_info(category(), sstring(), sstring());
 }
 
 }

@@ -16,13 +16,16 @@
 #include "bytes.hh"
 #include "db/consistency_level_type.hh"
 #include "db/timeout_clock.hh"
-#include "service/query_state.hh"
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
 #include "utils/result.hh"
 #include "utils/small_vector.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "locator/tablet_types.hh"
+
+namespace service {
+class query_state;
+}
 
 namespace cql3 {
 
@@ -216,10 +219,7 @@ public:
     /**  Return serial consistency for conditional updates. Throws if the consistency is not set. */
     utils::result_with_exception_ptr<db::consistency_level> check_serial_consistency() const;
 
-    api::timestamp_type get_timestamp(service::query_state& state) const {
-        auto tstamp = get_specific_options().timestamp;
-        return tstamp != api::missing_timestamp ? tstamp : state.get_timestamp();
-    }
+    api::timestamp_type get_timestamp(service::query_state& state) const;
 
     const query_options::specific_options& get_specific_options() const {
         return _options;

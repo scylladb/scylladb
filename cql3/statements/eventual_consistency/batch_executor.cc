@@ -23,6 +23,7 @@
 #include "utils/error_injection.hh"
 #include "utils/result.hh"
 #include "utils/unique_view.hh"
+#include "transport/messages/result_message.hh"
 
 #include <ranges>
 

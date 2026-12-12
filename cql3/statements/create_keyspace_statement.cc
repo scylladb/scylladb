@@ -26,6 +26,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
+#include "auth/service.hh"
 
 #include <boost/regex.hpp>
 #include <stdexcept>

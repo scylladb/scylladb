@@ -75,7 +75,7 @@ create_function_statement::category() const {
 
 audit::audit_info_ptr
 create_function_statement::audit_info() const {
-    return audit::audit::create_audit_info(category(), sstring(), sstring());
+    return audit::create_audit_info(category(), sstring(), sstring());
 }
 
 std::unique_ptr<prepared_statement> create_function_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {

@@ -31,12 +31,14 @@
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
 #include "cql3/util.hh"
 #include "cql3/untyped_result_set.hh"
+#include "transport/messages/result_message.hh"
 #include "db/config.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "utils/hashers.hh"
 #include "utils/error_injection.hh"
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"
+#include "audit/audit.hh"
 
 namespace cql3 {
 
@@ -656,6 +658,12 @@ std::optional<service::pager::query_plan> query_processor::pinned_plan_from_pagi
 }
 
 future<::shared_ptr<result_message>>
+query_processor::execute_direct(utils::chunked_string_view query_string, service::query_state& query_state, dialect d, query_options& options) {
+    return execute_direct_without_checking_exception_message(query_string, query_state, d, options)
+            .then(cql_transport::messages::propagate_exception_as_future<::shared_ptr<result_message>>);
+}
+
+future<::shared_ptr<result_message>>
 query_processor::execute_direct_without_checking_exception_message(utils::chunked_string_view query_string, service::query_state& query_state, dialect d, query_options& options) {
     log.trace("execute_direct: \"{}\"", query_string);
     tracing::trace(query_state.get_trace_state(), "Parsing a statement");
@@ -714,6 +722,24 @@ query_processor::do_execute_direct(
     }
     co_await audit::inspect(statement, query_state, options, is_error);
     co_return std::move(m);
+}
+
+future<::shared_ptr<result_message>>
+query_processor::execute_prepared(
+        statements::prepared_statement::checked_weak_ptr statement,
+        cql3::prepared_cache_key_type cache_key,
+        service::query_state& query_state,
+        const query_options& options,
+        bool needs_authorization) {
+    auto cql_statement = statement->statement;
+    return execute_prepared_without_checking_exception_message(
+            query_state,
+            std::move(cql_statement),
+            options,
+            std::move(statement),
+            std::move(cache_key),
+            needs_authorization)
+            .then(cql_transport::messages::propagate_exception_as_future<::shared_ptr<result_message>>);
 }
 
 future<::shared_ptr<result_message>>

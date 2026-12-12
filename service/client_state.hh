@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "auth/service.hh"
+#include "auth/command_desc.hh"
 #include "exceptions/exceptions.hh"
 #include "timeout_config.hh"
 #include "mutation/timestamp.hh"
@@ -25,6 +25,7 @@
 
 namespace auth {
 class resource;
+class service;
 }
 
 namespace data_dictionary {
@@ -72,22 +73,7 @@ private:
     client_state(const client_state* cs,
         seastar::sharded<auth::service>* auth_service,
         seastar::sharded<qos::service_level_controller>* sl_controller,
-        abort_source* as)
-            : _keyspace(cs->_keyspace)
-            , _user(cs->_user)
-            , _auth_state(cs->_auth_state)
-            , _user_connection(cs->_user_connection)
-            , _is_internal(cs->_is_internal)
-            , _bypass_auth_checks(cs->_bypass_auth_checks)
-            , _remote_address(cs->_remote_address)
-            , _auth_service(auth_service ? &auth_service->local() : nullptr)
-            , _sl_controller(sl_controller ? &sl_controller->local() : nullptr)
-            , _default_timeout_config(cs->_default_timeout_config)
-            , _timeout_config(cs->_timeout_config)
-            , _as(as)
-            , _enabled_protocol_extensions(cs->_enabled_protocol_extensions)
-            , _original_shard(cs->_original_shard)
-    {}
+        abort_source* as);
     friend client_state_for_another_shard;
 private:
     sstring _keyspace;
@@ -229,19 +215,7 @@ public:
                  timeout_config timeout_config,
                  const socket_address& remote_address = socket_address(),
                  bool bypass_auth_checks = false,
-                 abort_source* as = nullptr)
-            : _is_internal(false)
-            , _bypass_auth_checks(bypass_auth_checks)
-            , _remote_address(remote_address)
-            , _auth_service(&auth_service)
-            , _sl_controller(sl_controller)
-            , _default_timeout_config(timeout_config)
-            , _timeout_config(timeout_config)
-            , _as(as) {
-        if (!auth_service.underlying_authenticator().require_authentication()) {
-            _user = auth::authenticated_user();
-        }
-    }
+                 abort_source* as = nullptr);
 
     gms::inet_address get_client_address() const {
         return gms::inet_address(_remote_address);

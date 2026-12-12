@@ -81,6 +81,7 @@
 #include "service/storage_service.hh"
 #include "sstables/dictionary_service.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "audit/audit.hh"
 
 using namespace std::chrono_literals;
 

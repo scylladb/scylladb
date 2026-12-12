@@ -36,6 +36,7 @@ class database;
 
 namespace db {
 class batchlog_manager;
+class system_keyspace;
 class raft_commitlog_replay_buffer;
 class cluster_config_manager;
 class system_distributed_keyspace;
@@ -48,6 +49,7 @@ class view_update_generator;
 }
 
 namespace auth {
+class cache;
 class service;
 }
 
@@ -88,6 +90,7 @@ namespace service {
 class client_state;
 class storage_service;
 class migration_manager;
+class migration_notifier;
 class raft_group0_client;
 class raft_group_registry;
 class group0_batch;

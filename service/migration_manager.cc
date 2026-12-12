@@ -52,6 +52,7 @@
 #include "cql3/functions/function_name.hh"
 #include "unimplemented.hh"
 #include "idl/migration_manager.dist.hh"
+#include "db/commitlog/commitlog.hh"
 
 namespace service {
 

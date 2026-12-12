@@ -19,6 +19,7 @@
 #include "replica/database.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
+#include "transport/messages/result_message.hh"
 
 static logging::logger tlogger("table_helper");
 

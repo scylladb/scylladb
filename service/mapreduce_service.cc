@@ -51,6 +51,8 @@
 #include "locator/tablets.hh"
 #include "cql3/selection/selector.hh"
 
+using namespace std::chrono_literals;
+
 namespace service {
 
 static constexpr int DEFAULT_INTERNAL_PAGING_SIZE = 10000;

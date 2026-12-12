@@ -23,6 +23,7 @@
 #include "test/lib/log.hh"
 #include "types/types.hh"
 #include "utils/error_injection.hh"
+#include "db/commitlog/commitlog.hh"
 
 // A schema change is committed shard by shard, shard 0 first (see schema_applier::commit()).
 // The tests below pause the applier in between and send requests built on shard 0 to shard 1

@@ -51,6 +51,7 @@
 #include "gms/feature_service.hh"
 #include "idl/migration_manager.dist.hh"
 #include "build_mode.hh"
+#include "db/commitlog/commitlog.hh"
 
 namespace service {
 

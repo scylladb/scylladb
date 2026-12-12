@@ -50,6 +50,7 @@
 
 #include "idl/group0.dist.hh"
 #include "idl/migration_manager.dist.hh"
+#include "db/commitlog/commitlog.hh"
 
 // Used to implement 'wait for any task to finish'.
 //
