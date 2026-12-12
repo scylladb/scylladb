@@ -70,7 +70,6 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
             config_options=suite_config.cfg.get("extra_scylla_config_options", {}),
             append_env=base_env,
             scylla_exe=scylla_binary,
-            save_log_on_success=options.save_log_on_success,
         )
         testpy_logger.info("Created Scylla cluster %s for test %s", cluster, test_name)
         try:
@@ -178,7 +177,7 @@ def pytest_runtest_makereport(item: pytest.Item):
     # cluster may be the one that failed, and not at exit either, so that a
     # long run doesn't keep the directories of thousands of clusters on disk.
     for cluster in recycled:
-        if not cluster.save_log_on_success:
+        if not item.config.getoption("--save-log-on-success"):
             for server in cluster.servers.values():
                 shutil.rmtree(server.workdir, ignore_errors=True)
                 try:

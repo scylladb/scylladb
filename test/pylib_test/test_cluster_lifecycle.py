@@ -208,8 +208,6 @@ class LogWritingCluster:
 
     Records the cluster's lifecycle calls, and the server logs already on disk when each cluster is created.
     """
-    save_log_on_success = False
-
     def __init__(self, events: list[str], exit_status: int | None, logger, vardir: pathlib.Path, **kwargs) -> None:
         self.events = events
         self.exit_status = exit_status
@@ -241,10 +239,17 @@ class LogWritingCluster:
             server.cmd.returncode = -signal.SIGKILL if self.exit_status is None else self.exit_status
 
 
-def run_with_stub_clusters(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, exit_status: int | None = None,
-                           **modules: str) -> tuple[pytest.RunResult, list[str], pathlib.Path]:
-    """Run the modules against the harness, with every server ending with exit_status when recycled, or with
-    SIGKILL's if it is None; return the result, the cluster events and the failed_test dir."""
+def run_with_stub_clusters(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    *options: str,
+    exit_status: int | None = None,
+    **modules: str,
+) -> tuple[pytest.RunResult, list[str], pathlib.Path]:
+    """Run the modules against the harness with the options; return the result, the cluster events and the failed_test dir.
+
+    Every server ends with exit_status when recycled, or with SIGKILL's if it is None.
+    """
     events = []
     monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
     pytester.makeconftest(HARNESS_CONFTEST)
@@ -257,7 +262,7 @@ def run_with_stub_clusters(pytester: pytest.Pytester, monkeypatch: pytest.Monkey
     pytester.makepyfile(**modules)
     tmpdir = pytester.path / "testlog"
     (tmpdir / "pytest_tests_logs").mkdir(parents=True)
-    return pytester.runpytest(f"--tmpdir={tmpdir}"), events, tmpdir / "dev" / "failed_test"
+    return pytester.runpytest(f"--tmpdir={tmpdir}", *options), events, tmpdir / "dev" / "failed_test"
 
 
 def test_failed_teardown_keeps_the_logs_of_a_recycled_cluster(pytester: pytest.Pytester,
@@ -307,3 +312,15 @@ def test_module_whose_server_exited_on_its_own_fails(pytester: pytest.Pytester,
     result.stdout.fnmatch_lines(["E *RuntimeError: namespace(*) exited with status code -6"])
     assert (failed_test_dir / "test_c" / "test_c.log").read_text() == "server log\n"
     assert sorted(p.name for p in failed_test_dir.parent.iterdir()) == ["failed_test"]
+
+
+def test_save_log_on_success_keeps_the_files_of_a_recycled_cluster(pytester: pytest.Pytester,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """With --save-log-on-success, a passing module's recycled cluster keeps its server directory and log.
+
+    The first test above is the twin without the option.
+    """
+    result, _, failed_test_dir = run_with_stub_clusters(pytester, monkeypatch, "--save-log-on-success", test_a="def test_a(scylla_cluster): pass\n")
+
+    result.assert_outcomes(passed=1)
+    assert sorted(p.name for p in failed_test_dir.parent.iterdir()) == ["test_a", "test_a.log"]

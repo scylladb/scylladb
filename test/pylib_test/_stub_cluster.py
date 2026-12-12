@@ -31,8 +31,6 @@ def recorded_events() -> list[str]:
 class StubCluster:
     """Records the calls it gets in events.log, in order, and answers them from attributes a test can set."""
 
-    save_log_on_success = False
-
     def __init__(self, test_name: str, logger: logging.Logger, vardir: pathlib.Path, mode: str, **kwargs: Any) -> None:
         self.name = f"cluster{sum(' created for ' in event for event in recorded_events()) + 1}"
         self.test_name = test_name
