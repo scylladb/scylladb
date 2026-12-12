@@ -676,6 +676,12 @@ public:
     add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
                                       std::function<future<>(sstables::shared_sstable)> on_add);
 
+    // Hands the streamed sstables of the tablets in the token range over to compaction: moves
+    // them from the maintenance set into the main set, without reshaping them, and triggers
+    // compaction. To be called when the streaming of the tablet completes.
+    // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+    future<> integrate_streamed_sstables(dht::token_range tr);
+
     future<> move_sstables_from_staging(std::vector<sstables::shared_sstable>);
     sstables::shared_sstable make_sstable();
     void set_truncation_time(db_clock::time_point truncated_at) noexcept {

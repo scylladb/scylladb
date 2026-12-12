@@ -4709,7 +4709,14 @@ future<> storage_service::process_tablet_split_candidate(table_id table) noexcep
             } else {
                 release_guard(std::move(guard));
                 co_await split_all_compaction_groups();
+                // Don't spin on tablets which can't be split yet, e.g. while they are streamed.
+                if (!co_await all_compaction_groups_split()) {
+                    co_await sleep_abortable(std::chrono::seconds(1), _group0_as);
+                }
             }
+        } catch (const seastar::sleep_aborted& ex) {
+            slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);
+            break;
         } catch (const locator::no_such_tablet_map& ex) {
             slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);
             break;
@@ -5663,7 +5670,8 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
             throw std::runtime_error(fmt::format("Table {}.{} uses logstor, which requires file streaming to be enabled", table.schema()->ks_name(), table.schema()->cf_name()));
         }
 
-        if (file_stream_enabled && (transition != locator::tablet_transition_kind::intranode_migration || table.uses_logstor())) {
+        const bool use_file_stream = file_stream_enabled && (transition != locator::tablet_transition_kind::intranode_migration || table.uses_logstor());
+        if (use_file_stream) {
             co_await utils::get_local_injector().inject("migration_streaming_wait", utils::wait_for_message{std::chrono::minutes(2)});
 
             auto dst_node = trinfo->pending_replica->host;
@@ -5760,6 +5768,18 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
                 slogger.info("pause_after_streaming_tablet_before_fetch_column_mappings: message received");
             }
         });
+
+        utils::get_local_injector().inject("stream_tablet_fail_after_streaming", [] {
+            throw std::runtime_error("stream_tablet failed after streaming due to error injection");
+        });
+
+        // All the sstables arrived, from all the source replicas. Not reached if streaming
+        // fails: the sstables then wait for the retry, or for cleanup to delete them.
+        if (use_file_stream) {
+            co_await _db.invoke_on(pending_replica->shard, [table_id = tablet.table, range] (replica::database& db) {
+                return db.find_column_family(table_id).integrate_streamed_sstables(range);
+            });
+        }
 
         // After streaming completes, sync column mapping history from the source replicas
         // to the destination. This ensures that if the migrated $paxos tablet contains

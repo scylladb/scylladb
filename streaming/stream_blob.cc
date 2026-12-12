@@ -87,6 +87,10 @@ static sstables::sstable_state sstable_state(const streaming::stream_blob_meta& 
     return meta.sstable_state.value_or(sstables::sstable_state::normal);
 }
 
+// Keeps the stream operation from completing on this shard.
+// Throws if it is not in progress, e.g. if it failed already.
+static gate::holder hold_tablet_stream(file_stream_id ops_id);
+
 static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard) {
     auto& sharded_vbw = vbw.container();
     co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id] (replica::database& db) -> future<> {
@@ -107,7 +111,15 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
         // registry entry — the registry entry is still in "creating" state at this point,
         // as left by clone() on the caller side.
         co_await sst->load(sharder, cfg);
-        auto on_add = [sst, &sstm] (sstables::shared_sstable loading_sst) -> future<> {
+        // Held back from compaction until the streaming of the tablet completes.
+        // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+        const bool defer_compaction = state == sstables::sstable_state::normal;
+        gate::holder tablet_stream_op;
+        auto on_add = [sst, &sstm, ops_id, &tablet_stream_op] (sstables::shared_sstable loading_sst) -> future<> {
+            // A request of an attempt which was given up must not add sstables, which nothing
+            // would hand over to compaction. The sstable is unlinked if this throws.
+            tablet_stream_op = hold_tablet_stream(ops_id);
+            co_await utils::get_local_injector().inject("stream_sstables_pause_before_adding_sstable", utils::wait_for_message(std::chrono::minutes(5)));
             if (loading_sst == sst) {
                 auto cfg = sstm.configure_writer(sst->get_origin());
                 // seal_sstable() transitions the registry entry from "creating" to "sealed",
@@ -117,7 +129,8 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
             }
             co_return;
         };
-        auto new_sstables = co_await t.add_new_sstable_and_update_cache(sst, on_add);
+        auto new_sstables = co_await t.add_new_sstable_and_update_cache(sst, on_add, sstables::offstrategy(defer_compaction));
+        tablet_stream_op.release();
         blogger.info("stream_sstables[{}] Loaded sstable {} successfully", ops_id, sst->toc_filename());
 
         if (state == sstables::sstable_state::staging) {
@@ -142,6 +155,8 @@ static utils::pretty_printed_throughput get_bw(size_t total_size, std::chrono::s
 class tablet_stream_status {
 public:
     bool finished = false;
+    // Held by the requests which add sstables.
+    seastar::gate adding_sstables;
     void check_valid_stream();
 };
 
@@ -161,17 +176,27 @@ future<> mark_tablet_stream_start(file_stream_id ops_id) {
 }
 
 future<> mark_tablet_stream_done(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
+    return seastar::smp::invoke_on_all([ops_id] () -> future<> {
         auto it = tablet_streams.find(ops_id);
         if (it == tablet_streams.end()) {
-            return;
+            co_return;
         }
         auto status = it->second;
+        tablet_streams.erase(it);
         if (status) {
             status->finished = true;
+            co_await status->adding_sstables.close();
         }
-        tablet_streams.erase(ops_id);
     });
+}
+
+static gate::holder hold_tablet_stream(file_stream_id ops_id) {
+    // get_tablet_stream() leaves a null entry behind for an operation it doesn't find.
+    auto it = tablet_streams.find(ops_id);
+    if (it == tablet_streams.end() || !it->second) {
+        throw std::runtime_error(format("stream_sstables[{}] The stream is not in progress", ops_id));
+    }
+    return it->second->adding_sstables.hold();
 }
 
 lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {

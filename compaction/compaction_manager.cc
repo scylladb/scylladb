@@ -946,6 +946,13 @@ future<> compaction_manager::await_ongoing_compactions(compaction_group_view* t)
     }
 }
 
+future<seastar::semaphore_units<>>
+compaction_manager::get_sstable_set_lock(compaction::compaction_group_view& t) {
+    compaction::compaction_state& cs = get_compaction_state(&t);
+    auto gh = hold_compaction_state_gate(cs);
+    co_return co_await get_units(cs.sstable_set_lock, 1);
+}
+
 future<seastar::rwlock::holder>
 compaction_manager::get_incremental_repair_read_lock(compaction::compaction_group_view& t, const sstring& reason) {
     if (!reason.empty()) {

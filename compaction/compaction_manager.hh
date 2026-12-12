@@ -558,6 +558,10 @@ public:
     future<seastar::rwlock::holder> get_incremental_repair_read_lock(compaction::compaction_group_view& t, const sstring& reason);
     future<seastar::rwlock::holder> get_incremental_repair_write_lock(compaction::compaction_group_view& t, const sstring& reason);
 
+    // Serializes a move of sstables between the sstable sets of T with whoever captures them,
+    // see compaction_state::sstable_set_lock.
+    future<seastar::semaphore_units<>> get_sstable_set_lock(compaction::compaction_group_view& t);
+
     // Run a function with compaction temporarily disabled for a table T.
     future<> run_with_compaction_disabled(compaction::compaction_group_view& t, std::function<future<> ()> func, sstring reason = "custom operation");
 
