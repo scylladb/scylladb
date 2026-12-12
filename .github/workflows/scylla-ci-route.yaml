@@ -1038,8 +1038,9 @@ jobs:
             exit 1
           fi
 
-          # Extract queue URL from Location header
-          QUEUE_URL=$(echo "$RESPONSE" | grep -i "^Location:" | sed 's/Location: //;s/\r//')
+          # Extract queue URL from Location header. Over HTTP/2 the header
+          # name is lowercase ("location:"), so strip it whatever its case.
+          QUEUE_URL=$(echo "$RESPONSE" | grep -i "^Location:" | sed 's/^[^:]*: *//;s/\r//')
           echo "Jenkins queue URL: $QUEUE_URL"
 
           # Poll queue to get the build URL
