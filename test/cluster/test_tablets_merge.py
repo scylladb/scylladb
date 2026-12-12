@@ -176,7 +176,6 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
         '--logger-log-level', 'raft_topology=info',
         '--logger-log-level', 'group0_raft_sm=info',
         '--logger-log-level', 'load_balancer=info',
-        '--target-tablet-size-in-bytes', '30000',
     ]
     config = {
         'tablet_load_stats_refresh_interval_in_seconds': 1
@@ -190,7 +189,7 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
     keyspace_opts = storage_config.get_keyspace_opts(
         "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}")
     async with new_test_keyspace(manager, keyspace_opts) as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH gc_grace_seconds=0 AND bloom_filter_fp_chance=1 AND tablets = {{'max_tablet_count': 8}};")
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH bloom_filter_fp_chance=1;")
 
         async def perform_topology_ops():
             logger.info("Topology ops in background")
@@ -208,11 +207,10 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
             await manager.disable_tablet_balancing()
 
             logger.info("Inserting data")
-            # Initial average table size of (400k + metadata_overhead). Enough to trigger a few splits.
             total_keys = 200
             keys = range(total_keys)
             insert = cql.prepare(f"INSERT INTO {ks}.test(pk, c) VALUES(?, ?)")
-            await asyncio.gather(*[cql.run_async(insert, [pk, random.randbytes(2000)]) for pk in keys])
+            await asyncio.gather(*[cql.run_async(insert, [pk, random.randbytes(10)]) for pk in keys])
 
             async def check():
                 logger.info("Checking table")
@@ -235,6 +233,8 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
             s1_log = await manager.server_open_log(servers[0].server_id)
             s1_mark = await s1_log.mark()
 
+            await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 4}}")
+
             logger.info("Enabling balancing")
             # Now there's a split and migration need, so they'll potentially run concurrently.
             await manager.enable_tablet_balancing()
@@ -245,17 +245,11 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
 
             logger.info("Waiting for split")
             await disable_injection_on(manager, "tablet_allocator_shuffle", servers)
-            await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+            # Waits for the first split. The split to 4 tablets may still be running.
+            await s1_log.wait_for(f'Detected tablet split for table {ks}.test, increasing from 1 to 2 tablets', from_mark=s1_mark)
 
             logger.info("Waiting for topology ops")
             await topology_ops_task
-
-            # The table is capped at 8 tablets, so this is its last split. Without the cap, the average size
-            # of its 8 tablets could exceed twice the 30000 target, and the table could split again after this
-            # wait. A major compaction of a tablet which is still being split cannot drop the rows deleted
-            # below, see SCYLLADB-6203.
-            logger.info("Waiting for the last split")
-            await s1_log.wait_for(f'Detected tablet split for table {ks}.test, increasing from 4 to 8 tablets', from_mark=s1_mark)
 
             await check()
 
@@ -270,27 +264,17 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
             # balancer won't break co-location.
             await inject_error_on(manager, "tablet_merge_completion_bypass", servers)
 
-            logger.info("Deleting data")
-            # Delete almost all keys, enough to trigger a few merges.
-            delete_keys = range(total_keys - 1)
-            await asyncio.gather(*[cql.run_async(f"DELETE FROM {ks}.test WHERE pk={k};") for k in delete_keys])
-            keys = range(total_keys - 1, total_keys)
+            # Merges down to a single tablet, revoking the split to 4 tablets if it's still pending.
+            logger.info("Lowering min_tablet_count")
+            s1_mark = await s1_log.mark()
+            await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 1}}")
 
             await disable_injection_on(manager, "tablet_allocator_shuffle", servers)
-
-            # To avoid race of major with migration
-            await manager.disable_tablet_balancing()
-
-            logger.info("Flushing keyspace and performing major")
-            for server in servers:
-                await manager.api.flush_keyspace(server.ip_addr, ks)
-                await manager.api.keyspace_compaction(server.ip_addr, ks)
-            await manager.enable_tablet_balancing()
 
             logger.info("Waiting for merge decision")
             await s1_log.wait_for("Emitting resize decision of type merge", from_mark=s1_mark)
             # Waits for balancer to co-locate sibling tablets
-            await s1_log.wait_for("All sibling tablets are co-located")
+            await s1_log.wait_for("All sibling tablets are co-located", from_mark=s1_mark)
             # Do some shuffling to make sure balancer works with co-located tablets
             await inject_error_on(manager, "tablet_allocator_shuffle", servers)
 
@@ -302,14 +286,15 @@ async def test_tablet_split_and_merge_with_concurrent_topology_changes(manager: 
             await disable_injection_on(manager, "tablet_merge_completion_bypass", servers)
             await disable_injection_on(manager, "tablet_allocator_shuffle", servers)
 
-            await s1_log.wait_for('Detected tablet merge for table', from_mark=s1_mark)
+            # The next cycle starts from a single tablet.
+            await s1_log.wait_for(f'Detected tablet merge for table {ks}.test, decreasing from 2 to 1 tablets', from_mark=s1_mark)
             await s1_log.wait_for('Merge completion fiber finished', from_mark=s1_mark)
 
             logger.info("Waiting for topology ops")
             await topology_ops_task
 
             tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
-            assert tablet_count < old_tablet_count
+            assert tablet_count == 1
             logger.info("Merge decreased number of tablets from {} to {}".format(old_tablet_count, tablet_count))
             await check()
 
