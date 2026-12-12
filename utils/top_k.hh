@@ -44,13 +44,17 @@
 */
 
 #include <cstdio>
+#include <functional>
 #include <list>
 #include <optional>
 #include <unordered_map>
 #include <tuple>
 #include <assert.h>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 
@@ -70,7 +74,7 @@ private:
         unsigned count = 0;
         unsigned error = 0;
 
-        counter(T item, unsigned count = 0, unsigned error = 0) : item(item), count(count), error(error) {}
+        counter(T item, unsigned count = 0, unsigned error = 0) : item(std::move(item)), count(count), error(error) {}
     };
 
     using counter_ptr = lw_shared_ptr<counter>;
@@ -78,7 +82,16 @@ private:
     using counters = std::list<counter_ptr>;
     using counters_iterator = typename counters::iterator;
 
-    using counters_map = std::unordered_map<T, counters_iterator, Hash, KeyEqual>;
+    // Keyed by a reference to the counter's own item, so each item is stored once. A counter is
+    // heap-allocated (counter_ptr), so the item does not move while it is in the map.
+    using item_ref = std::reference_wrapper<const T>;
+    struct item_ref_hash {
+        size_t operator()(item_ref r) const { return Hash()(r.get()); }
+    };
+    struct item_ref_equal {
+        bool operator()(item_ref a, item_ref b) const { return KeyEqual()(a.get(), b.get()); }
+    };
+    using counters_map = std::unordered_map<item_ref, counters_iterator, item_ref_hash, item_ref_equal>;
     using counters_map_iterator = typename counters_map::iterator;
 
     struct bucket {
@@ -91,7 +104,7 @@ private:
         }
 
         bucket(T item, unsigned count, unsigned error) {
-            counters.push_back(make_lw_shared<counter>(item, count, error));
+            counters.push_back(make_lw_shared<counter>(std::move(item), count, error));
             this->count = count;
         }
     };
@@ -117,6 +130,8 @@ public:
     }
 
     bool valid() const { return _valid; }
+    // For a failure to produce an item to append, which must be reported like a failed append.
+    void invalidate() noexcept { _valid = false; }
 
     // returns true if item is a new one
     bool append(T item, unsigned inc = 1, unsigned err = 0) {
@@ -134,7 +149,7 @@ public:
             return {false, std::optional<T>()};
         }
         try {
-            counters_map_iterator cmap_it = _counters_map.find(item);
+            counters_map_iterator cmap_it = _counters_map.find(std::cref(item));
             bool is_new_item = cmap_it == _counters_map.end();
             std::optional<T> dropped_item;
             counters_iterator counter_it;
@@ -150,13 +165,16 @@ public:
                     counter_it = min_bucket->counters.begin();
                     SCYLLA_ASSERT(counter_it != min_bucket->counters.end());
                     counter_ptr ctr = *counter_it;
-                    _counters_map.erase(ctr->item);
+                    _counters_map.erase(std::cref(ctr->item));
                     dropped_item = std::exchange(ctr->item, std::move(item));
                     ctr->error = min_bucket->count + err;
                 }
-                _counters_map[item] = std::move(counter_it);
+                // item may have been moved from above.
+                _counters_map[std::cref((*counter_it)->item)] = std::move(counter_it);
             } else {
                 counter_it = cmap_it->second;
+                // Merging another sampler's entry adds its error as well as its count.
+                (*counter_it)->error += err;
             }
 
             increment_counter(counter_it, inc);
@@ -200,7 +218,7 @@ private:
             bi_next = _buckets.insert(std::next(bi_prev), std::move(buck));
         }
         ctr->bucket_it = bi_next;
-        _counters_map[ctr->item] = std::move(counter_it);
+        _counters_map[std::cref(ctr->item)] = std::move(counter_it);
 
         if (old_buck.counters.empty()) {
             _buckets.erase(old_bucket_it);
@@ -238,6 +256,29 @@ public:
         return list;
     }
 
+    // Like top(), but yields between entries, so *this must not change until it resolves.
+    future<results> top_gently(unsigned k) const {
+        if (!_valid) {
+            co_return seastar::coroutine::exception(std::make_exception_ptr(std::runtime_error("space_saving_top_k state is invalid")));
+        }
+        results list;
+        for (auto b_it = _buckets.rbegin(); b_it != _buckets.rend(); ++b_it) {
+            for (auto& c : b_it->counters) {
+                if (list.size() == k) {
+                    co_return list;
+                }
+                list.emplace_back(result{c->item, c->count, c->error});
+                co_await seastar::coroutine::maybe_yield();
+            }
+        }
+        co_return list;
+    }
+
+    bool contains(const T& item) const {
+        // After a failed append, the map may refer to freed counters.
+        return _valid && _counters_map.contains(std::cref(item));
+    }
+
     void append(const results& res) {
         for (auto& r: res) {
             append(r.item, r.count, r.error);
@@ -269,7 +310,7 @@ template <class T>
 std::ostream& operator<<(std::ostream& out, const typename space_saving_top_k<T>::counters_map& counters_map) {
     out << "{\n";
     for (auto const& [item, counter_i]: counters_map) {
-        out << item << " => " << **counter_i << "\n";
+        out << item.get() << " => " << **counter_i << "\n";
     }
     out << "}\n";
     return out;

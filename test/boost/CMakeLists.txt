@@ -312,7 +312,7 @@ add_scylla_test(tagged_integer_test
 add_scylla_test(token_metadata_test
   KIND SEASTAR)
 add_scylla_test(top_k_test
-  KIND BOOST)
+  KIND SEASTAR)
 add_scylla_test(transport_test
   KIND SEASTAR)
 add_scylla_test(bti_index_test

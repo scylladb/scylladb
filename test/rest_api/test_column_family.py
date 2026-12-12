@@ -195,3 +195,17 @@ def test_sstables_total_disk_space_sanity(cql, this_dc, rest_api):
             live_size = int(resp.json())
             print(f'Reported live size : {live_size}')
             assert live_size <= total_real_size
+
+# capacity=0 would trip space_saving_top_k's assertion, so it is rejected; one above the
+# maximum (10000) is clamped rather than rejected, as capacity used to be ignored.
+@pytest.mark.parametrize("capacity,status", [("0", 400), ("100000", 200)])
+@pytest.mark.parametrize("path", ["column_family/toppartitions/{ks}:{cf}", "storage_service/toppartitions"])
+def test_toppartitions_capacity_bounds(cql, this_dc, rest_api, path, capacity, status):
+    ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
+    with new_test_keyspace(cql, ksdef) as ks:
+        with new_test_table(cql, ks, "pk int PRIMARY KEY") as t:
+            cf = t.split('.')[1]
+            resp = rest_api.send("GET", path.format(ks=ks, cf=cf), {"duration": "100", "capacity": capacity, "table_filters": f"{ks}:{cf}"})
+            assert resp.status_code == status
+            if status == 400:
+                assert "capacity must be positive" in resp.text

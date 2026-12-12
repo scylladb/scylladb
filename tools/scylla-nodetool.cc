@@ -3989,6 +3989,9 @@ void toppartitions_operation(scylla_rest_client& client, const bpo::variables_ma
     if (list_size >= capacity) {
         throw std::invalid_argument("TopK count (-k) option must be smaller than the summary capacity (-s)");
     }
+    // The server uses a capacity of at most 10000; keep -k below it, as checked above.
+    capacity = std::min(capacity, 10000);
+    list_size = std::min(list_size, capacity - 1);
     std::vector<std::string> operations;
     {
         // the API of /storage_service/toppartition/ does not use samplers, but
@@ -5650,7 +5653,8 @@ For more information, see: {}
                     typed_option<int>("duration,d", 5000, "Duration in milliseconds"),
                     typed_option<sstring>("ks-filters", "Comma separated list of keyspaces to include in the query (Default: all)"),
                     typed_option<sstring>("cf-filters", "", "Comma separated list of column families to include in the query in the form of 'ks:cf' (Default: all)"),
-                    typed_option<int>("capacity,s", 256, "Capacity of stream summary, closer to the actual cardinality of partitions will yield more accurate results (Default: 256)"),
+                    typed_option<int>("capacity,s", 256, "Capacity of stream summary, closer to the actual cardinality of partitions will yield more accurate results "
+                            "(Default: 256, at most 10000)"),
                     typed_option<int>("size,k", 10, "Number of the top partitions to list (Default: 10)"),
                     typed_option<sstring>("samplers,a", "READS,WRITES", "Comma separated list of samplers to use (Default: all)"),
                 },
