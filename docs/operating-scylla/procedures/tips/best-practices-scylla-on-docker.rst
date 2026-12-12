@@ -78,7 +78,7 @@ To start an interactive session, run the following command:
 .. code-block:: console
 
  docker exec -it some-scylla cqlsh
- Connected to Test Cluster at 172.17.0.2:9042.
+ Connected to  at 172.17.0.2:9042.
  [cqlsh 5.0.1 | Cassandra 2.1.8 | CQL spec 3.2.1 | Native protocol v3]
  Use HELP for help.
 
@@ -90,9 +90,12 @@ and then run CQL queries against the cluster:
 
  cluster_name
  --------------
- Test Cluster
+
 
  (1 rows)
+
+The cluster name is empty because ``cluster_name`` is not set in the default ``scylla.yaml``.
+To set the cluster name, start the node with the ``--cluster-name`` option. See `--cluster-name NAME`_.
 
 Starting a Cluster
 ++++++++++++++++++
@@ -149,7 +152,7 @@ Then launch ScyllaDB instances using Docker’s ``--volume`` command line option
 
 Overriding scylla.yaml with a Master File
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Sometimes, it’s not possible to adjust ScyllaDB-specific settings (including non-network properties, like ``cluster_name`` ) directly from the command line when ScyllaDB is running within Docker.
+Sometimes, it’s not possible to adjust ScyllaDB-specific settings directly from the command line when ScyllaDB is running within Docker.
 
 Instead, it may be necessary to incrementally override ``scylla.yaml`` settings by passing an external, master ScyllaDB.yaml file when starting the Docker container for the node.
 
@@ -209,9 +212,21 @@ For example, to configure ScyllaDB to run with the seed node ``192.168.0.100``, 
 
 See :doc:`ScyllaDB Seed Nodes </kb/seed-nodes>` for details.
 
+--cluster-name NAME
+-------------------
+The ``--cluster-name`` command line option configures the name of the cluster. All nodes in a cluster must use the same name. If no ``--cluster-name`` option is specified and ``cluster_name`` is not set in ``scylla.yaml``, the cluster name is empty.
+
+For example, to configure ScyllaDB to use the cluster name ``my-cluster``:
+
+.. code-block:: console
+
+  docker run --name some-scylla -d scylladb/scylla --cluster-name my-cluster
+
 --listen-address ADDR
 ---------------------
-The ``--listen-address`` command line option configures the IP address the ScyllaDB instance listens for client connections.
+The ``--listen-address`` command line option configures the IP address the ScyllaDB instance listens on for connections from other ScyllaDB nodes in the cluster. If no ``--listen-address`` option is specified, ScyllaDB uses the IP address of the container.
+
+The listen address is also the default for ``--rpc-address``, and the RPC address is the default for ``--api-address``. As a result, if you set only ``--listen-address``, ScyllaDB uses this address for inter-node, CQL client, and REST API connections.
 
 For example, to configure ScyllaDB to use listen address ``10.0.0.5``:
 
@@ -219,9 +234,31 @@ For example, to configure ScyllaDB to use listen address ``10.0.0.5``:
 
   docker run --name some-scylla -d scylladb/scylla --listen-address 10.0.0.5
 
+--rpc-address ADDR
+------------------
+The ``--rpc-address`` command line option configures the IP address the ScyllaDB instance listens on for CQL client connections. If no ``--rpc-address`` option is specified, ScyllaDB uses the listen address.
+
+For example, to configure ScyllaDB to accept CQL client connections on all interfaces of the container:
+
+.. code-block:: console
+
+  docker run --name some-scylla -d scylladb/scylla --rpc-address 0.0.0.0 --broadcast-rpc-address 10.0.0.5
+
+If you set ``--rpc-address`` to ``0.0.0.0``, you must also set ``--broadcast-rpc-address`` to the address that clients use to connect to the node.
+
+--api-address ADDR
+------------------
+The ``--api-address`` command line option configures the IP address the ScyllaDB instance listens on for REST API connections (port 10000), which ``nodetool`` uses. If no ``--api-address`` option is specified, ScyllaDB uses the RPC address.
+
+For example, to configure ScyllaDB to use REST API address ``10.0.0.5``:
+
+.. code-block:: console
+
+  docker run --name some-scylla -d scylladb/scylla --api-address 10.0.0.5
+
 --broadcast-address ADDR
 ------------------------
-The ``--broadcast-address`` command line option configures the IP address the ScyllaDB instance tells other ScyllaDB nodes in the cluster to connect to.
+The ``--broadcast-address`` command line option configures the IP address the ScyllaDB instance tells other ScyllaDB nodes in the cluster to connect to. If no ``--broadcast-address`` option is specified, ScyllaDB uses the listen address. Set it when other nodes cannot reach the node at its listen address, for example, when the nodes run on different hosts.
 
 For example, to configure ScyllaDB to use broadcast address ``10.0.0.5``:
 
@@ -231,7 +268,7 @@ For example, to configure ScyllaDB to use broadcast address ``10.0.0.5``:
 
 --broadcast-rpc-address ADDR
 ----------------------------
-The ``--broadcast-rpc-address`` command line option configures the IP address the ScyllaDB instance tells clients to connect to.
+The ``--broadcast-rpc-address`` command line option configures the IP address the ScyllaDB instance tells clients to connect to. If no ``--broadcast-rpc-address`` option is specified, ScyllaDB uses the RPC address. Set it when clients cannot reach the node at its RPC address.
 
 For example, to configure ScyllaDB to use broadcast RPC address ``10.0.0.5``:
 
