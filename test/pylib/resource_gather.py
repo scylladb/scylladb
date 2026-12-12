@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import atexit
 import getpass
 import logging
 import os
@@ -13,6 +14,7 @@ import platform
 import shlex
 import sqlite3
 import subprocess
+import threading
 import time
 from abc import ABC
 from concurrent.futures.thread import ThreadPoolExecutor
@@ -37,6 +39,7 @@ from test.pylib.db.writer import (
     HOST_INFO_TABLE,
     METRICS_TABLE,
     RESOURCE_UTILIZATION_TABLE,
+    SQLITE_BUSY_TIMEOUT,
     SYSTEM_RESOURCE_METRICS_TABLE,
     TESTS_TABLE,
     SQLiteWriter,
@@ -73,6 +76,14 @@ CGROUP_INITIAL = get_cgroup()
 CGROUP_TESTS = CGROUP_INITIAL.parent / 'tests'
 
 
+@lru_cache(maxsize=None)
+def get_sqlite_writer(db_path: Path) -> SQLiteWriter:
+    """Return the process-wide telemetry writer, creating it on first use."""
+    writer = SQLiteWriter(db_path)
+    atexit.register(writer.close)
+    return writer
+
+
 class ResourceGather(ABC):
 
     def setup_test_tracking(self) -> None:
@@ -107,7 +118,7 @@ class ResourceGatherRecord(ResourceGather):
         self.test = test
         self.worker_id = worker_id or "master"
         self.db_path = temp_dir / DEFAULT_DB_NAME
-        self.sqlite_writer = SQLiteWriter(self.db_path)
+        self.sqlite_writer = get_sqlite_writer(self.db_path)
         self.logger = logging.getLogger(__name__)
 
         directory_path = str(test.suite.suite_path.relative_to(TOP_SRC_DIR))
@@ -141,8 +152,140 @@ class ResourceGatherRecord(ResourceGather):
         metrics.success = success
         self.sqlite_writer.write_row(metrics, METRICS_TABLE)
 
-    def teardown_test_tracking(self) -> None:
-        self.sqlite_writer.close()
+
+SAMPLE_INTERVAL = 1.0
+# Must outlast a write blocked on the SQLite busy timeout, or stop() returns before rows land.
+FLUSH_TIMEOUT = SQLITE_BUSY_TIMEOUT + 5.0
+
+
+class CgroupMonitor:
+    """Samples the worker's cgroup memory once per second for the worker's lifetime.
+
+    A sample is also taken at start() and stop(), so every test gets at least
+    one row. Rows are written by the sampler thread, which owns the SQLite
+    connection; stop() and shutdown() wait until it has flushed them.
+    """
+
+    @classmethod
+    @lru_cache(maxsize=None)
+    def get_shared(cls, cgroup_path: Path, db_path: Path) -> "CgroupMonitor":
+        """Return the monitor for ``cgroup_path``, starting it on first use."""
+        return cls(cgroup_path, db_path)
+
+    def __init__(self, cgroup_path: Path, db_path: Path, sample_interval: float = SAMPLE_INTERVAL):
+        self.cgroup_path = cgroup_path
+        self.db_path = db_path
+        self._sample_interval = sample_interval
+        self._active_test_id: int | None = None
+        self._pending: list[CgroupMetric] = []
+        self._flush_waiters: list[Event] = []
+        self._lock = threading.Lock()
+        self._wake = Event()
+        self._stop_event = Event()
+        self._thread = threading.Thread(target=self._run, name=f"cgroup-monitor-{cgroup_path.name}", daemon=True)
+        self._thread.start()
+        atexit.register(self.shutdown)
+
+    def start(self, test_id: int) -> None:
+        """Attribute subsequent samples to ``test_id``."""
+        with self._lock:
+            self._active_test_id = test_id
+            self._sample()
+
+    def stop(self) -> None:
+        """Take a last sample, stop attributing samples to the test and wait until its rows are written."""
+        flushed = Event()
+        with self._lock:
+            self._sample()
+            self._active_test_id = None
+            if self._thread.is_alive():
+                self._flush_waiters.append(flushed)
+                self._wake.set()
+            else:
+                logger.warning("Cgroup monitor for %s is not running; dropping its queued rows", self.cgroup_path)
+                self._pending.clear()
+                flushed.set()
+        if not flushed.wait(FLUSH_TIMEOUT):
+            logger.warning("Timed out flushing cgroup memory rows for %s", self.cgroup_path)
+
+    def shutdown(self) -> None:
+        """Stop the sampler thread, flushing queued rows, and wait for it to finish."""
+        self._stop_event.set()
+        self._wake.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=FLUSH_TIMEOUT)
+            if self._thread.is_alive():
+                logger.warning("Cgroup monitor for %s did not stop in time; queued rows may be lost", self.cgroup_path)
+
+    def _run(self) -> None:
+        # Created lazily inside the loop so the connection is owned by the
+        # sampling thread, and so a transient failure to initialize it does
+        # not permanently kill the thread (it is retried on the next tick).
+        writer: SQLiteWriter | None = None
+        init_failed_before = False
+        try:
+            while True:
+                self._wake.wait(self._sample_interval)
+                if writer is None:
+                    try:
+                        writer = SQLiteWriter(self.db_path)
+                    except Exception as e:
+                        # Warn once; the retry on every tick would otherwise flood the log.
+                        logger.log(
+                            logging.DEBUG if init_failed_before else logging.WARNING,
+                            "Could not initialize cgroup metrics writer for %s: %s",
+                            self.db_path,
+                            e,
+                        )
+                        init_failed_before = True
+                # Sample under the lock so a stop()/start() can't misattribute it.
+                with self._lock:
+                    self._wake.clear()
+                    # Read under the lock so a shutdown() after clear() is seen, not lost.
+                    stopping = self._stop_event.is_set()
+                    if not stopping:
+                        try:
+                            self._sample()
+                        except Exception:
+                            logger.exception("Cgroup monitor sampling failed for %s", self.cgroup_path)
+                    pending, self._pending = self._pending, []
+                    waiters, self._flush_waiters = self._flush_waiters, []
+                try:
+                    # Without a writer the rows are dropped, so the queue can't grow.
+                    if writer is not None:
+                        for record in pending:
+                            self._write_sample(writer, record)
+                except Exception:
+                    logger.exception("Cgroup monitor flush failed for %s", self.cgroup_path)
+                finally:
+                    for waiter in waiters:
+                        waiter.set()
+                if stopping:
+                    break
+        finally:
+            if writer is not None:
+                writer.close()
+
+    def _sample(self) -> None:
+        """Queue a reading for the active test; the caller holds the lock."""
+        if self._active_test_id is None:
+            return
+        memory = self._read_memory()
+        if memory is not None:
+            self._pending.append(CgroupMetric(test_id=self._active_test_id, memory=memory, timestamp=datetime.now()))
+
+    def _read_memory(self) -> int | None:
+        try:
+            return int((self.cgroup_path / 'memory.current').read_text().strip())
+        except Exception as e:
+            logger.debug("Could not read cgroup memory for %s: %s", self.cgroup_path, e)
+            return None
+
+    def _write_sample(self, writer: SQLiteWriter, record: CgroupMetric) -> None:
+        try:
+            writer.write_row(record, CGROUP_MEMORY_METRICS_TABLE)
+        except Exception as e:
+            logger.warning("Could not write cgroup memory for %s: %s", self.cgroup_path, e)
 
 
 class ResourceGatherOn(ResourceGatherRecord):
@@ -154,40 +297,16 @@ class ResourceGatherOn(ResourceGatherRecord):
 
     def __init__(self, temp_dir: Path, test: SimpleNamespace, worker_id: str | None = None):
         super().__init__(temp_dir, test, worker_id)
-        self.pool = ThreadPoolExecutor(max_workers=1)
-        self.future = None
-        self.stop_event = Event()
         self.cgroup_path = CGROUP_TESTS / self.worker_id
         self._memory_peak_fd: IO | None = None
         self._cpu_stat_start: dict[str, float] | None = None
+        self._monitor = CgroupMonitor.get_shared(self.cgroup_path, self.db_path)
 
     def stop_monitoring(self) -> None:
-        self.stop_event.set()
-        if self.future is not None:
-            self.future.result()
-            self.pool.shutdown(wait=True)
+        self._monitor.stop()
 
     def cgroup_monitor(self) -> None:
-        self.future = self.pool.submit(self._monitor_cgroup)
-
-    def _monitor_cgroup(self) -> None:
-        """Continuously monitors cgroup memory utilization every second."""
-        memory_current = self.cgroup_path / 'memory.current'
-        sqlite_writer = SQLiteWriter(self.db_path)
-        try:
-            while not self.stop_event.is_set():
-                try:
-                    timeline_record = CgroupMetric(
-                        test_id=self.test_id,
-                        memory=int(memory_current.read_text().strip()),
-                        timestamp=datetime.now()
-                    )
-                    sqlite_writer.write_row(timeline_record, CGROUP_MEMORY_METRICS_TABLE)
-                except Exception as e:
-                    self.logger.debug(f"Could not read cgroup memory for {self.cgroup_path}: {e}")
-                self.stop_event.wait(1)
-        finally:
-            sqlite_writer.close()
+        self._monitor.start(self.test_id)
 
     def setup_test_tracking(self) -> None:
         # memory.peak's per-FD tracker is reset by *writing* a non-empty string to the
