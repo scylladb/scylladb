@@ -14,6 +14,7 @@
 #include "service/migration_manager.hh"
 #include "cql3/query_processor.hh"
 #include "mutation/mutation.hh"
+#include "auth/service.hh"
 
 namespace cql3 {
 

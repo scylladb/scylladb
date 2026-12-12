@@ -34,6 +34,7 @@ namespace gms {
 
 namespace service {
 class storage_proxy;
+class migration_manager;
 }
 namespace db { class system_keyspace; }
 

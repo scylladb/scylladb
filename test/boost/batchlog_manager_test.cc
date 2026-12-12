@@ -36,6 +36,8 @@
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
 
+using namespace std::chrono_literals;
+
 BOOST_AUTO_TEST_SUITE(batchlog_manager_test)
 
 static atomic_cell make_atomic_cell(data_type dt, bytes value) {
