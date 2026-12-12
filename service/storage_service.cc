@@ -486,6 +486,16 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
 
     std::vector<future<>> sys_ks_futures;
 
+    // Set by a transition node that needs the topology change info. Computed once after all nodes are
+    // processed, since update_normal_tokens() of a later node drops an info computed earlier.
+    sstring topology_change_reason;
+    auto add_topology_change_reason = [&] (const sstring& reason) {
+        if (!topology_change_reason.empty()) {
+            topology_change_reason += "; ";
+        }
+        topology_change_reason += reason;
+    };
+
     auto process_left_node = [&] (raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, bool notify) -> future<> {
         if (ip) {
             sys_ks_futures.push_back(_sys_ks.local().remove_endpoint(*ip));
@@ -533,7 +543,7 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                     co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
                 } else {
                     tmptr->add_bootstrap_tokens(rs.ring.value().tokens, host_id);
-                    co_await update_topology_change_info(tmptr, ::format("bootstrapping node {}/{}", id, ip));
+                    add_topology_change_reason(::format("bootstrapping node {}/{}", id, ip));
                 }
             }
             break;
@@ -556,7 +566,7 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             update_topology(host_id, rs);
             co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
             tmptr->add_leaving_endpoint(host_id);
-            co_await update_topology_change_info(tmptr, ::format("{} {}/{}", rs.state, id, ip));
+            add_topology_change_reason(::format("{} {}/{}", rs.state, id, ip));
             break;
         case node_state::replacing: {
             if (!_topology_state_machine._topology.req_param.contains(id)) {
@@ -569,7 +579,7 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             tmptr->add_replacing_endpoint(replaced_host_id, host_id);
             if (rs.ring.has_value()) {
                 update_topology(host_id, rs);
-                co_await update_topology_change_info(tmptr, ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip));
+                add_topology_change_reason(::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip));
             }
         }
             break;
@@ -607,6 +617,10 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
         if (ip) {
             sys_ks_futures.push_back(raft_topology_update_ip(host_id, *ip, id_to_ip_map, nullptr));
         }
+    }
+    // A ringless replacing node doesn't set the reason, so it doesn't by itself trigger computing the info.
+    if (!topology_change_reason.empty()) {
+        co_await update_topology_change_info(tmptr, std::move(topology_change_reason));
     }
     for (auto id : t.excluded_tablet_nodes) {
         tmptr->set_node_flag(locator::host_id(id.uuid()), locator::node::flag::excluded, true);
@@ -4125,24 +4139,17 @@ future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr
     }
 }
 
-future<> storage_service::update_topology_change_info(sstring reason, acquire_merge_lock acquire_merge_lock) {
-    return mutate_token_metadata([this, reason = std::move(reason)] (mutable_token_metadata_ptr tmptr) mutable {
-        return update_topology_change_info(std::move(tmptr), std::move(reason));
-    }, acquire_merge_lock);
-}
-
 future<> storage_service::keyspace_changed(const sstring& ks_name) {
     // The keyspace_changed notification is called on all shards
     // after any keyspace schema change, but we need to mutate_token_metadata
     // once after all shards are done with database::update_keyspace.
-    // mutate_token_metadata (via update_topology_change_info) will update the
-    // token metadata and effective_replication_map on all shards.
+    // mutate_token_metadata will update the token metadata and
+    // effective_replication_map on all shards.
     if (this_shard_id() != 0) {
         return make_ready_future<>();
     }
-    // Update pending ranges since keyspace can be changed after we calculate pending ranges.
-    sstring reason = ::format("keyspace {}", ks_name);
-    return update_topology_change_info(reason, acquire_merge_lock::no);
+    // No-op mutator: the clone keeps the topology change info, this only rebuilds the maps.
+    return mutate_token_metadata([] (mutable_token_metadata_ptr) { return make_ready_future<>(); }, acquire_merge_lock::no);
 }
 
 future<locator::mutable_token_metadata_ptr> storage_service::prepare_tablet_metadata(const locator::tablet_metadata_change_hint& hint, mutable_token_metadata_ptr pending_token_metadata) {
@@ -4783,7 +4790,16 @@ future<> storage_service::snitch_reconfigured() {
     co_await mutate_token_metadata([&snitch] (mutable_token_metadata_ptr tmptr) -> future<> {
         // re-read local rack and DC info
         tmptr->update_topology(tmptr->get_my_id(), snitch->get_location());
-        return make_ready_future<>();
+        if (!tmptr->get_topology_change_info()) {
+            co_return;
+        }
+        // The target ring copies this node's location from tmptr, so rebuild it.
+        // Racks come from tmptr, not raft: this path doesn't hold the group0 read_apply_mutex.
+        locator::dc_rack_fn get_dc_rack([&tm = *tmptr] (locator::host_id id) -> std::optional<locator::endpoint_dc_rack> {
+            const auto* node = tm.get_topology().find_node(id);
+            return node ? std::optional(node->dc_rack()) : std::nullopt;
+        });
+        co_await tmptr->update_topology_change_info(get_dc_rack);
     });
 
     if (_gossiper.is_enabled()) {

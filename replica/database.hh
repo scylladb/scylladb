@@ -2048,7 +2048,9 @@ public:
     bool vnodes_cleanup_allowed() const noexcept { return _vnodes_cleanup_allowed; }
 
     // Load the schema definitions kept in schema tables from disk and initialize in-memory schema data structures
-    // (keyspace/table definitions, column mappings etc.)
+    // (keyspace/table definitions, column mappings etc.). parse_keyspaces() must run on shard 0 first, then the other
+    // shards, under the token_metadata lock (see distributed_loader::init_non_system_keyspaces()), before parse_system_tables().
+    future<> parse_keyspaces(sharded<service::storage_proxy>&, std::optional<service::storage_mode> storage_mode);
     future<> parse_system_tables(sharded<service::storage_proxy>&, sharded<db::system_keyspace>&, std::optional<service::storage_mode> storage_mode);
 
     database(const db::config&, database_config dbcfg, service::migration_notifier& mn, gms::feature_service& feat, locator::shared_token_metadata& stm,

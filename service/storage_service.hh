@@ -393,7 +393,6 @@ private:
     // Should be serialized under token_metadata_lock.
     // Must be called on shard 0.
     future<> update_topology_change_info(mutable_token_metadata_ptr tmptr, sstring reason);
-    future<> update_topology_change_info(sstring reason, acquire_merge_lock aml = acquire_merge_lock::yes);
     future<> keyspace_changed(const sstring& ks_name);
     void register_metrics();
     future<> snitch_reconfigured();

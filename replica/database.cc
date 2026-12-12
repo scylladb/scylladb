@@ -1001,7 +1001,7 @@ bool database::is_in_critical_disk_utilization_mode() const {
     return false;
 }
 
-future<> database::parse_system_tables(sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks, std::optional<service::storage_mode> storage_mode) {
+future<> database::parse_keyspaces(sharded<service::storage_proxy>& proxy, std::optional<service::storage_mode> storage_mode) {
     using namespace db::schema_tables;
     _boot_storage_mode = storage_mode;
     co_await do_parse_schema_tables(proxy, db::schema_tables::KEYSPACES, coroutine::lambda([&] (schema_result_value_type &v) -> future<> {
@@ -1012,6 +1012,10 @@ future<> database::parse_system_tables(sharded<service::storage_proxy>& proxy, s
         insert_keyspace(std::move(ks));
         co_return;
     }));
+}
+
+future<> database::parse_system_tables(sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks, std::optional<service::storage_mode> storage_mode) {
+    using namespace db::schema_tables;
     co_await do_parse_schema_tables(proxy, db::schema_tables::TYPES, coroutine::lambda([&] (schema_result_value_type &v) -> future<> {
         auto& ks = this->find_keyspace(v.first);
         auto&& user_types = co_await create_types_from_schema_partition(*ks.metadata(), v.second, "loading types at startup");
