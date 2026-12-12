@@ -18,7 +18,7 @@
 # both.
 #
 # Except test_like_common_patterns, these tests were translated from
-# scylla-dtest's like_operator_test.py.
+# scylla-dtest's like_operator_test.py or test/boost/cql_query_like_test.cc.
 #############################################################################
 
 import pytest
@@ -285,11 +285,18 @@ def test_like_unsupported_and_supported_types(cql, test_keyspace, scylla_only):
             values = ', '.join(v[i + 1] for v in UNSUPPORTED_TYPES_AND_VALUES.values())
             cql.execute(f"INSERT INTO {table} (pk, cl_text, {columns}) VALUES ('text_{i}', 'text%{i}', {values})")
         for t in types:
-            for where in [f"cl_{t} LIKE '%'", f"cl_{t} LIKE '_'", f"cl_{t} LIKE '_' AND cl_text LIKE '%1%'"]:
+            for where in [f"cl_{t} LIKE '%'", f"cl_{t} LIKE '_'", f"cl_{t} LIKE '_' AND cl_text LIKE '%1%'", f"cl_{t} LIKE 123"]:
                 with pytest.raises(InvalidRequest, match='LIKE is allowed only on string types'):
                     select(cql, table, where)
         assert select(cql, table, "cl_text LIKE '%1%'", 'pk') == [('text_1',)]
         assert sorted(select(cql, table, "pk LIKE 'text%'", 'cl_text')) == [('text%0',), ('text%1',)]
+
+# Test that LIKE is rejected on a counter column. Counters can't be mixed
+# with other non-key columns, so this needs its own table.
+def test_like_counter(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, k counter') as table:
+        with pytest.raises(InvalidRequest, match='only on string types'):
+            select(cql, table, 'k LIKE 123')
 
 # Test LIKE on a static column, including escaped wildcards which must match
 # the "_" or "%" character itself.
@@ -543,3 +550,76 @@ def test_like_local_index(cql, test_keyspace, scylla_only):
         cql.execute(f'CREATE INDEX {local_index} ON {table} ((name), city)')
         wait_for_index(cql, test_keyspace, local_index)
         check_like_on_indexed_city(cql, table)
+
+# The tests below were translated from test/boost/cql_query_like_test.cc.
+
+def test_like_regular_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, s text') as table:
+        assert select(cql, table, "s LIKE 'abc'", 's') == []
+        cql.execute(f"INSERT INTO {table} (p, s) VALUES (1, 'abc')")
+        assert select(cql, table, "s LIKE 'abc'", 's') == [('abc',)]
+        assert select(cql, table, "s LIKE 'ab_'", 's') == [('abc',)]
+        cql.execute(f"INSERT INTO {table} (p, s) VALUES (2, 'abb')")
+        assert sorted(select(cql, table, "s LIKE 'ab_'", 's')) == [('abb',), ('abc',)]
+        assert select(cql, table, "s LIKE '%c'", 's') == [('abc',)]
+        assert select(cql, table, "s LIKE 'aaa'", 's') == []
+
+# Partition key filtering may depend on the replication strategy, so check both.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_like_whole_and_partial_partition_key(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 's text PRIMARY KEY') as table:
+        cql.execute(f"INSERT INTO {table} (s) VALUES ('abc')")
+        assert select(cql, table, "s LIKE 'a__'", 's') == [('abc',)]
+        cql.execute(f"INSERT INTO {table} (s) VALUES ('acc')")
+        assert sorted(select(cql, table, "s LIKE 'a__'", 's')) == [('abc',), ('acc',)]
+    # LIKE on one component of a composite partition key
+    with new_test_table(cql, test_keyspace, 's1 text, s2 text, PRIMARY KEY ((s1, s2))') as table:
+        cql.execute(f"INSERT INTO {table} (s1, s2) VALUES ('abc', 'abc')")
+        assert select(cql, table, "s2 LIKE 'a%'", 's2') == [('abc',)]
+        cql.execute(f"INSERT INTO {table} (s1, s2) VALUES ('aba', 'aba')")
+        assert sorted(select(cql, table, "s2 LIKE 'a%'", 's2')) == [('aba',), ('abc',)]
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_like_clustering_key_with_partition_key(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, s text, PRIMARY KEY (p, s)') as table:
+        cql.execute(f"INSERT INTO {table} (p, s) VALUES (1, 'abc')")
+        assert select(cql, table, "s LIKE '%c'", 's') == [('abc',)]
+        cql.execute(f"INSERT INTO {table} (p, s) VALUES (2, 'acc')")
+        assert sorted(select(cql, table, "s LIKE '%c'", 's')) == [('abc',), ('acc',)]
+        cql.execute(f"INSERT INTO {table} (p, s) VALUES (2, 'acd')")
+        assert select(cql, table, "p = 2 AND s LIKE '%c'", 's') == [('acc',)]
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_like_conjunction(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 's1 text PRIMARY KEY, s2 text') as table:
+        cql.execute(f"INSERT INTO {table} (s1, s2) VALUES ('abc', 'ABC')")
+        cql.execute(f"INSERT INTO {table} (s1, s2) VALUES ('a', 'A')")
+        assert select(cql, table, "s1 LIKE 'a%' AND s2 LIKE '__C'") == [('abc', 'ABC')]
+        assert select(cql, table, "s1 LIKE 'a%' AND s1 LIKE '__C'") == []
+        assert select(cql, table, "s1 LIKE 'a%' AND s1 LIKE '_'", 's1') == [('a',)]
+        assert sorted(select(cql, table, "s1 LIKE 'a%' AND s1 LIKE '%'", 's1')) == [('a',), ('abc',)]
+        assert select(cql, table, "s1 LIKE 'a%' AND s1 LIKE '_b_' AND s1 LIKE '%c'", 's1') == [('abc',)]
+        assert select(cql, table, "s1 LIKE 'a%' AND s1 = 'abc'", 's1') == [('abc',)]
+
+# A partition with only a static row has no clustering rows for "c LIKE" to match.
+def test_like_static_column_only(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c text, s text STATIC, PRIMARY KEY (p, c)') as table:
+        assert select(cql, table, "s LIKE '%c'", 's') == []
+        cql.execute(f"INSERT INTO {table} (p, s) VALUES (1, 'abc')")
+        assert select(cql, table, "s LIKE '%c'", 's') == [('abc',)]
+        assert select(cql, table, "c LIKE '%'") == []
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_like_bind_marker(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 's text PRIMARY KEY') as table:
+        cql.execute(f"INSERT INTO {table} (s) VALUES ('abc')")
+        stmt = cql.prepare(f'SELECT s FROM {table} WHERE s LIKE ? ALLOW FILTERING')
+        assert list(cql.execute(stmt, ['_b_'])) == [('abc',)]
+        assert list(cql.execute(stmt, ['%g'])) == []
+        assert list(cql.execute(stmt, ['%c'])) == [('abc',)]
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_like_on_token(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 's text PRIMARY KEY') as table:
+        with pytest.raises(InvalidRequest, match='LIKE cannot be used with the token function'):
+            select(cql, table, "token(s) LIKE 'abc'")
