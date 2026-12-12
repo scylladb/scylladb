@@ -21,6 +21,9 @@ Prerequisites
   for details about supported versions and architecture)
 * Root or ``sudo`` access to the system
 * Open :ref:`ports used by ScyllaDB <networking-ports>`
+* Access to the OS package repositories, so that ``scylla_setup`` can install the
+  :ref:`system packages it needs <system-requirements-software>`. Alternatively,
+  install these packages in advance.
 * (CentOS and RHEL only) Removing Automatic Bug Reporting Tool (ABRT) if installed before installing ScyllaDB, 
   as it may conflict with ScyllaDB coredump configuration:
 
