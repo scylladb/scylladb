@@ -5034,6 +5034,8 @@ protected:
     timer<storage_proxy::clock_type> _timeout;
     schema_ptr _schema;
     size_t _failed = 0;
+    // Live replicas which the read has not contacted and which can take the place of a failed target.
+    size_t _spare_target_count = 0;
     // Cancels the requests to the targets which haven't replied when the request
     // fails, times out or reaches its consistency level. Their callbacks keep the
     // read executor, and with it its effective replication map, alive.
@@ -5064,14 +5066,19 @@ public:
         _timeout.arm(timeout);
     }
     virtual ~abstract_read_resolver() {};
-    virtual void on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) = 0;
+    // Returns true when a spare target must take the place of the failed target.
+    virtual bool on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) = 0;
     abort_source& get_abort_source() noexcept {
         return _abort_source;
     }
     bool stopped() const noexcept {
         return _stopped;
     }
-    void error(locator::host_id ep, std::exception_ptr eptr) {
+    void set_spare_target_count(size_t count) noexcept {
+        _spare_target_count = count;
+    }
+    // Returns true when the caller must send the read to a spare target in place of `ep`.
+    bool error(locator::host_id ep, std::exception_ptr eptr) {
         sstring why;
         error_kind kind = error_kind::FAILURE;
         if (try_catch<replica::rate_limit_exception>(eptr)) {
@@ -5082,13 +5089,13 @@ public:
             kind = error_kind::DISCONNECT;
         } else if (try_catch<rpc::timeout_error>(eptr)) {
             // do not report timeouts, the whole operation will timeout and be reported
-            return; // also do not report timeout as replica failure for the same reason
+            return false; // also do not report timeout as replica failure for the same reason
         } else if (try_catch<semaphore_timed_out>(eptr)) {
             // do not report timeouts, the whole operation will timeout and be reported
-            return; // also do not report timeout as replica failure for the same reason
+            return false; // also do not report timeout as replica failure for the same reason
         } else if (try_catch<timed_out_error>(eptr)) {
             // do not report timeouts, the whole operation will timeout and be reported
-            return; // also do not report timeout as replica failure for the same reason
+            return false; // also do not report timeout as replica failure for the same reason
         } else if (try_catch<abort_requested_exception>(eptr)) {
             // do not report aborts, they are triggered by shutdown, timeouts or the read reaching its consistency level
         } else if (try_catch<gate_closed_exception>(eptr)) {
@@ -5103,8 +5110,9 @@ public:
         }
 
         if (!_stopped) { // errors are ignored once the request stopped
-            on_error(ep, kind, failure_reason_of(std::move(eptr)));
+            return on_error(ep, kind, failure_reason_of(std::move(eptr)));
         }
+        return false;
     }
 };
 
@@ -5207,21 +5215,25 @@ private:
             }
         }
     }
-    void on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) override {
+    bool on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) override {
         _failed++;
         _failed_replicas.add(ep, reason);
         if (kind == error_kind::DISCONNECT && _on_disconnect) {
             _on_disconnect();
         }
+        if (kind != error_kind::RATE_LIMIT && _block_for + _failed > _target_count_for_cl && _spare_target_count) {
+            // The targets left cannot reach CL, so a spare target takes the place of the failed one.
+            _spare_target_count--;
+            _target_count_for_cl++;
+            return true;
+        }
         if (kind == error_kind::DISCONNECT && _block_for == _target_count_for_cl) {
             // if the error is because of a connection disconnect and there are
             // no extra targets in _targets to speculate with, wait for timeout
             // in hope that the client will issue a retry.
-            // FIXME: resolver should have access to all replicas and try
-            // another one in this case.
             fail_request(read_failure_exception_with_timeout(_schema->ks_name(), _schema->cf_name(), _cl, _cl_responses, _failed, _block_for, _data_result, _timeout.get_timeout(),
                     std::move(_failed_replicas)));
-            return;
+            return false;
         }
         if (_block_for + _failed > _target_count_for_cl) {
             switch (kind) {
@@ -5234,6 +5246,7 @@ private:
                 break;
             }
         }
+        return false;
     }
 
 public:
@@ -5547,7 +5560,7 @@ public:
             }
         }
     }
-    void on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) override {
+    bool on_error(locator::host_id ep, error_kind kind, exceptions::request_failure_reason reason) override {
         switch (kind) {
         case error_kind::RATE_LIMIT:
             fail_request(exceptions::rate_limit_exception(_schema->ks_name(), _schema->cf_name(), db::operation_type::read, false));
@@ -5555,12 +5568,18 @@ public:
         case error_kind::DISCONNECT:
         case error_kind::FAILURE:
         {
+            if (_spare_target_count) {
+                // The read waits for a reply from each target, so a spare target takes the place of the failed one.
+                _spare_target_count--;
+                return true;
+            }
             exceptions::replica_failure_map failed_replicas;
             failed_replicas.add(ep, reason);
             fail_request(read_failure_exception(_schema->ks_name(), _schema->cf_name(), _cl, response_count(), 1, _targets_count, response_count() != 0, std::move(failed_replicas)));
         }
             break;
         }
+        return false;
     }
     uint32_t max_live_count() const {
         return _max_live_count;
@@ -5809,6 +5828,9 @@ protected:
     dht::partition_range _partition_range;
     size_t _block_for;
     host_id_vector_replica_set _targets;
+    // Live replicas which count towards CL and are not in _targets.
+    // A spare replica takes the place of a failed target when the other targets cannot reach CL.
+    host_id_vector_replica_set _spare_targets;
     // Targets that were successfully used for a data or digest request
     host_id_vector_replica_set _used_targets;
     promise<result<foreign_ptr<lw_shared_ptr<query::result>>>> _result_promise;
@@ -5831,10 +5853,10 @@ public:
     abstract_read_executor(schema_ptr s, lw_shared_ptr<replica::column_family> cf, shared_ptr<storage_proxy> proxy,
             locator::effective_replication_map_ptr ermp,
             lw_shared_ptr<query::read_command> cmd, dht::partition_range pr, db::consistency_level cl, size_t block_for,
-            host_id_vector_replica_set targets, tracing::trace_state_ptr trace_state, service_permit permit, db::per_partition_rate_limit::info rate_limit_info) :
+            host_id_vector_replica_set targets, host_id_vector_replica_set spare_targets, tracing::trace_state_ptr trace_state, service_permit permit, db::per_partition_rate_limit::info rate_limit_info) :
                            _schema(std::move(s)), _proxy(std::move(proxy))
                          , _effective_replication_map_ptr(std::move(ermp))
-                         , _cmd(std::move(cmd)), _partition_range(std::move(pr)), _block_for(block_for), _targets(std::move(targets)), _trace_state(std::move(trace_state)),
+                         , _cmd(std::move(cmd)), _partition_range(std::move(pr)), _block_for(block_for), _targets(std::move(targets)), _spare_targets(std::move(spare_targets)), _trace_state(std::move(trace_state)),
                            _cf(std::move(cf)), _permit(std::move(permit)), _rate_limit_info(rate_limit_info), _cl(cl),
                            _native_reversed_queries_enabled(_proxy->features().native_reverse_queries) {
         _proxy->get_stats().reads++;
@@ -5907,11 +5929,22 @@ protected:
             return _proxy->remote().send_read_digest(ep, timeout, as, _trace_state, *cmd, _partition_range, digest_algorithm(*_proxy), _rate_limit_info, fence);
         }
     }
+    // Puts the first spare target in the place of the failed target `ep` and returns its position.
+    targets_iterator replace_failed_target(locator::host_id ep) {
+        auto it = std::ranges::find(_targets, ep);
+        if (it == _targets.end() || _spare_targets.empty()) {
+            on_internal_error(slogger, seastar::format("cannot replace the failed read target {}: targets {}, spare targets {}", ep, _targets, _spare_targets));
+        }
+        *it = _spare_targets.front();
+        _spare_targets.erase(_spare_targets.begin());
+        tracing::trace(_trace_state, "Read from /{} failed, sending it to /{}", ep, *it);
+        return it;
+    }
     void make_mutation_data_requests(lw_shared_ptr<query::read_command> cmd, data_resolver_ptr resolver, targets_iterator begin, targets_iterator end, clock_type::time_point timeout) {
         auto start = latency_clock::now();
         for (const locator::host_id& ep : std::ranges::subrange(begin, end)) {
             // Waited on indirectly, shared_from_this keeps `this` alive
-            (void)make_mutation_data_request(cmd, ep, timeout, resolver->get_abort_source()).then_wrapped([this, resolver, ep, start, exec = shared_from_this()] (future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> f) {
+            (void)make_mutation_data_request(cmd, ep, timeout, resolver->get_abort_source()).then_wrapped([this, cmd, resolver, ep, start, timeout, exec = shared_from_this()] (future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> f) {
                 std::exception_ptr ex;
                 try {
                   if (!f.failed()) {
@@ -5930,15 +5963,27 @@ protected:
                 }
 
                 ++_proxy->get_stats().mutation_data_read_errors.get_ep_stat(get_topology(), ep);
-                resolver->error(ep, std::move(ex));
+                if (resolver->error(ep, std::move(ex))) {
+                    auto spare = replace_failed_target(ep);
+                    make_mutation_data_requests(cmd, resolver, spare, spare + 1, timeout);
+                }
             });
+        }
+    }
+    // Sends the read to a spare target in the place of the failed target `ep`.
+    void make_spare_request(digest_resolver_ptr resolver, locator::host_id ep, clock_type::time_point timeout) {
+        auto spare = replace_failed_target(ep);
+        if (resolver->has_data()) {
+            make_digest_requests(resolver, spare, spare + 1, timeout);
+        } else {
+            make_data_requests(resolver, spare, spare + 1, timeout, true);
         }
     }
     void make_data_requests(digest_resolver_ptr resolver, targets_iterator begin, targets_iterator end, clock_type::time_point timeout, bool want_digest) {
         auto start = latency_clock::now();
         for (const locator::host_id& ep : std::ranges::subrange(begin, end)) {
             // Waited on indirectly, shared_from_this keeps `this` alive
-            (void)make_data_request(ep, timeout, resolver->get_abort_source(), want_digest).then_wrapped([this, resolver, ep, start, exec = shared_from_this()] (future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> f) {
+            (void)make_data_request(ep, timeout, resolver->get_abort_source(), want_digest).then_wrapped([this, resolver, ep, start, timeout, exec = shared_from_this()] (future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> f) {
                 std::exception_ptr ex;
                 try {
                   if (!f.failed()) {
@@ -5964,7 +6009,9 @@ protected:
                 } else {
                     ++_proxy->get_stats().data_read_errors.get_ep_stat(get_topology(), ep);
                 }
-                resolver->error(ep, std::move(ex));
+                if (resolver->error(ep, std::move(ex))) {
+                    make_spare_request(resolver, ep, timeout);
+                }
             });
         }
     }
@@ -5972,7 +6019,7 @@ protected:
         auto start = latency_clock::now();
         for (const locator::host_id& ep : std::ranges::subrange(begin, end)) {
             // Waited on indirectly, shared_from_this keeps `this` alive
-            (void)make_digest_request(ep, timeout, resolver->get_abort_source()).then_wrapped([this, resolver, ep, start, exec = shared_from_this()] (future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>> f) {
+            (void)make_digest_request(ep, timeout, resolver->get_abort_source()).then_wrapped([this, resolver, ep, start, timeout, exec = shared_from_this()] (future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>> f) {
                 std::exception_ptr ex;
                 try {
                   if (!f.failed()) {
@@ -5998,7 +6045,9 @@ protected:
                 } else {
                     ++_proxy->get_stats().digest_read_errors.get_ep_stat(get_topology(), ep);
                 }
-                resolver->error(ep, std::move(ex));
+                if (resolver->error(ep, std::move(ex))) {
+                    make_spare_request(resolver, ep, timeout);
+                }
             });
         }
     }
@@ -6020,8 +6069,8 @@ protected:
     }
     virtual void adjust_targets_for_reconciliation() {}
     void reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
-        adjust_targets_for_reconciliation();
         data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), timeout);
+        data_resolver->set_spare_target_count(_spare_targets.size());
         auto exec = shared_from_this();
 
         if (_proxy->features().empty_replica_mutation_pages) {
@@ -6171,6 +6220,8 @@ protected:
         return cmd;
     }
     void reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout) {
+        // Only once: a retry round must keep the spare targets which replaced failed targets.
+        adjust_targets_for_reconciliation();
         reconcile(cl, timeout, make_reconcile_command());
     }
 
@@ -6182,6 +6233,7 @@ public:
             return make_ready_future<result<foreign_ptr<lw_shared_ptr<query::result>>>>(make_foreign(make_lw_shared(query::result())));
         }
         digest_resolver_ptr digest_resolver = ::make_shared<digest_read_resolver>(_schema, _cl, _block_for, _targets.size(), timeout);
+        digest_resolver->set_spare_target_count(_spare_targets.size());
         auto exec = shared_from_this();
 
         make_requests(digest_resolver, timeout);
@@ -6275,9 +6327,9 @@ class never_speculating_read_executor : public abstract_read_executor {
 public:
     never_speculating_read_executor(schema_ptr s, lw_shared_ptr<replica::column_family> cf, shared_ptr<storage_proxy> proxy,
             locator::effective_replication_map_ptr ermp,
-            lw_shared_ptr<query::read_command> cmd, dht::partition_range pr, db::consistency_level cl, host_id_vector_replica_set targets, tracing::trace_state_ptr trace_state, service_permit permit,
-            db::per_partition_rate_limit::info rate_limit_info) :
-                                        abstract_read_executor(std::move(s), std::move(cf), std::move(proxy), std::move(ermp), std::move(cmd), std::move(pr), cl, 0, std::move(targets), std::move(trace_state), std::move(permit), rate_limit_info) {
+            lw_shared_ptr<query::read_command> cmd, dht::partition_range pr, db::consistency_level cl, host_id_vector_replica_set targets, host_id_vector_replica_set spare_targets,
+            tracing::trace_state_ptr trace_state, service_permit permit, db::per_partition_rate_limit::info rate_limit_info) :
+                                        abstract_read_executor(std::move(s), std::move(cf), std::move(proxy), std::move(ermp), std::move(cmd), std::move(pr), cl, 0, std::move(targets), std::move(spare_targets), std::move(trace_state), std::move(permit), rate_limit_info) {
         _block_for = _targets.size();
     }
 };
@@ -6359,6 +6411,15 @@ public:
     }
 };
 
+// The live replicas of a read which count towards `cl` and which are neither a target nor the extra replica.
+static host_id_vector_replica_set spare_replicas_for_read(db::consistency_level cl, const locator::topology& topology,
+        const host_id_vector_replica_set& live_replicas, const host_id_vector_replica_set& targets, std::optional<locator::host_id> extra_replica) {
+    const bool local_only = db::is_datacenter_local(cl);
+    return live_replicas | std::views::filter([&] (const locator::host_id& ep) {
+        return std::ranges::find(targets, ep) == targets.end() && ep != extra_replica && (!local_only || topology.get_datacenter(ep) == topology.get_datacenter());
+    }) | std::ranges::to<host_id_vector_replica_set>();
+}
+
 result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd,
         locator::effective_replication_map_ptr erm,
         schema_ptr schema,
@@ -6412,16 +6473,18 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
         slogger.trace("Operation is not rate limited");
     }
 
+    host_id_vector_replica_set spare_replicas = spare_replicas_for_read(cl, erm->get_topology(), all_replicas, target_replicas, extra_replica);
+
     // Speculative retry is disabled *OR* there are simply no extra replicas to speculate.
     if (retry_type == speculative_retry::type::NONE || block_for == all_replicas.size()) {
         tracing::trace(trace_state, "Creating never_speculating_read_executor - speculative retry is disabled or there are no extra replicas to speculate with");
-        return ::make_shared<never_speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, std::move(target_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
+        return ::make_shared<never_speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, std::move(target_replicas), std::move(spare_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
     }
 
     if (!extra_replica) {
         slogger.trace("read executor no extra target to speculate");
         tracing::trace(trace_state, "Creating never_speculating_read_executor - there are no extra replicas to speculate with");
-        return ::make_shared<never_speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, std::move(target_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
+        return ::make_shared<never_speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, std::move(target_replicas), std::move(spare_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
     }
     target_replicas.push_back(*extra_replica);
     slogger.trace("creating read executor with extra target {}", *extra_replica);
@@ -6429,10 +6492,10 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
 
     if (retry_type == speculative_retry::type::ALWAYS) {
         tracing::trace(trace_state, "Creating always_speculating_read_executor");
-        return ::make_shared<always_speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, block_for, std::move(target_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
+        return ::make_shared<always_speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, block_for, std::move(target_replicas), std::move(spare_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
     } else {// PERCENTILE or CUSTOM.
         tracing::trace(trace_state, "Creating speculating_read_executor");
-        return ::make_shared<speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, block_for, std::move(target_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
+        return ::make_shared<speculating_read_executor>(schema, cf, shared_from_this(), std::move(erm), cmd, std::move(partition_range), cl, block_for, std::move(target_replicas), std::move(spare_replicas), std::move(trace_state), std::move(permit), rate_limit_info);
     }
 }
 
@@ -6795,7 +6858,8 @@ storage_proxy::query_partition_key_range_concurrent(storage_proxy::clock_type::t
                 throw;
             }
 
-            exec.push_back(::make_shared<never_speculating_read_executor>(schema, cf, p, erm, cmd, std::move(range), cl, std::move(filtered_endpoints), trace_state, permit, std::monostate()));
+            host_id_vector_replica_set spare_endpoints = spare_replicas_for_read(cl, erm->get_topology(), live_endpoints, filtered_endpoints, std::nullopt);
+            exec.push_back(::make_shared<never_speculating_read_executor>(schema, cf, p, erm, cmd, std::move(range), cl, std::move(filtered_endpoints), std::move(spare_endpoints), trace_state, permit, std::monostate()));
             ranges_per_exec.emplace(exec.back().get(), std::move(merged_ranges));
         }
 
