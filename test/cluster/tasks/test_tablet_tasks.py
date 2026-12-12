@@ -554,7 +554,7 @@ async def test_tablet_resize_task(manager: ScyllaClusterManager):
 async def test_tablet_resize_list(manager: ScyllaClusterManager):
     module_name = "tablets"
     tm = TaskManagerClient(manager.api)
-    servers = [await manager.server_add(cmdline=cmdline, config={
+    servers = [await manager.server_add(cmdline=extra_scylla_cmdline_options, config={
         'tablet_load_stats_refresh_interval_in_seconds': 1
     })]
 
@@ -563,11 +563,13 @@ async def test_tablet_resize_list(manager: ScyllaClusterManager):
     cql = manager.get_cql()
     table1 = "test1"
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as keyspace:
-        await cql.run_async(f"CREATE TABLE {keyspace}.{table1} (pk int PRIMARY KEY, c blob) WITH gc_grace_seconds=0 AND bloom_filter_fp_chance=1;")
+        await cql.run_async(f"CREATE TABLE {keyspace}.{table1} (pk int PRIMARY KEY, c blob) WITH bloom_filter_fp_chance=1;")
 
         total_keys = 60
         keys = range(total_keys)
+        # The split compaction needs an sstable to rewrite for split_sstable_rewrite to hold it.
         await prepare_split(manager, servers[0], keyspace, table1, keys)
+        await cql.run_async(f"ALTER TABLE {keyspace}.{table1} WITH tablets = {{'min_tablet_count': 2}}")
 
         injection = "tablet_split_finalization_postpone"
         compaction_injection = "split_sstable_rewrite"
@@ -583,7 +585,7 @@ async def test_tablet_resize_list(manager: ScyllaClusterManager):
         # Now add the second server while the split compaction is held by the
         # injection. The split is already in progress so the coordinator won't
         # schedule a migration for this tablet.
-        servers.append(await manager.server_add(cmdline=cmdline, config={
+        servers.append(await manager.server_add(cmdline=extra_scylla_cmdline_options, config={
             'tablet_load_stats_refresh_interval_in_seconds': 1
         }))
         await manager.api.enable_injection(servers[1].ip_addr, injection, False)
