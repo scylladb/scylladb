@@ -582,14 +582,6 @@ async def test_repair_same_timestamp_tombstone_wins(manager: ScyllaClusterManage
         await check_converged(cql, hosts, f"{ks}.test", {1: Deleted(1000)})
 
 
-# Logstor installs a write over a stored record with the same timestamp by
-# replacing it, so a replica keeps whichever tied write reached it last, and a
-# replayed write undoes a repair. The test below passes once the logstor write
-# path merges a write with a stored record of equal timestamp and writes nothing
-# when the stored record already contains it.
-LOGSTOR_TIE_GAP = "SCYLLADB-6194: logstor replaces a record on an equal timestamp instead of merging with it"
-
-
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_same_timestamp_write_replayed_after_repair(manager: ScyllaClusterManager):
     """A same-timestamp write that reaches a replica after repair must not undo the repair.
@@ -604,10 +596,7 @@ async def test_repair_same_timestamp_write_replayed_after_repair(manager: Scylla
     The records are moved out of the active segment before the replay, so a record
     the replay writes lands in a segment of its own and shows in log_segments().
 
-    The test is an expected failure until SCYLLADB-6194 is fixed. Only the checks
-    after the replay are expected to fail, so a failure in the setup or in the
-    repair fails the test. A pass also fails the test, so that the expected
-    failure is removed when SCYLLADB-6194 is fixed.
+    Reproduces SCYLLADB-6194.
     """
     servers, cql, hosts = await create_logstor_cluster(manager)
 
@@ -628,20 +617,12 @@ async def test_repair_same_timestamp_write_replayed_after_repair(manager: Scylla
         await write_only_on(manager, servers, cql, hosts, ks, "test", 0, [write_a])
         await write_only_on(manager, servers, cql, hosts, ks, "test", 1, [write_b])
 
-        failure = None
-        try:
-            records = await check_converged(cql, hosts, f"{ks}.test", {1: {'v': 'b'}})
-            assert records[1].cell_timestamps() == {'v': 1000}
-            after = await read_all_records(cql, hosts, f"{ks}.test")
-            for host, before_records, after_records in zip(hosts, before, after):
-                assert log_segments(after_records) == log_segments(before_records), \
-                    f"the replay rewrote the repaired record on {host}"
-        except AssertionError as e:
-            failure = e
-
-    if failure is not None:
-        pytest.xfail(f"{LOGSTOR_TIE_GAP}: {failure}")
-    pytest.fail("The replay did not undo the repair. If SCYLLADB-6194 is fixed, remove the expected failure.")
+        records = await check_converged(cql, hosts, f"{ks}.test", {1: {'v': 'b'}})
+        assert records[1].cell_timestamps() == {'v': 1000}
+        after = await read_all_records(cql, hosts, f"{ks}.test")
+        for host, before_records, after_records in zip(hosts, before, after):
+            assert log_segments(after_records) == log_segments(before_records), \
+                f"the replay rewrote the repaired record on {host}"
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -1533,6 +1514,10 @@ async def test_read_repair_converges_divergent_replicas(manager: ScyllaClusterMa
                                        {1: {'v': 'a'}, 2: {'v': 'new'}, 3: Deleted(2000)})
         assert records[1].marker_timestamp == 2000
         assert records[2].marker_timestamp == 2000
+        # Read repair sends the compacted partition, so the row that the deletion covers
+        # is not stored on either node.
+        assert records[3].marker_timestamp is None and records[3].cell_timestamps() == {}, \
+            f"pk 3 keeps the row that its tombstone covers: {records[3]}"
 
         # For pk 1 and pk 2 the reconciled partition equals what node1 already
         # stores, so read repair must not have written to node1 at all.

@@ -181,6 +181,11 @@ public:
     // the table are removed and no write, separator record, stream or read of the table is left.
     void drop_table_state(table_id table) noexcept;
 
+    // Returns the sequence of the latest use of a segment. A segment gets a new sequence each time
+    // that it is used, and nothing writes over a segment while it is in use, so a record location
+    // together with the sequence of its segment identifies one record.
+    segment_sequence segment_seq(log_segment_id) const noexcept;
+
     void on_add_record(record_location location) noexcept override;
     void on_free_record(record_location location) noexcept override;
     void on_move_record(record_location from, record_location to) noexcept override;

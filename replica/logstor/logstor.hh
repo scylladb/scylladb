@@ -146,6 +146,12 @@ class logstor {
 
     struct stats {
         uint64_t write_failures{0};
+        // The writes that found a stored record of their key with their timestamp.
+        uint64_t tied_writes{0};
+        // The tied writes that stored nothing, because the stored record had their content.
+        uint64_t tied_writes_contained{0};
+        // The tied writes that stored the merge of their record and the stored record.
+        uint64_t tied_writes_merged{0};
     };
 
     segment_manager _segment_manager;
@@ -230,6 +236,27 @@ private:
 
     future<> do_write(const schema&, dht::decorated_key, api::timestamp_type, record_value,
             write_target target, db::timeout_clock::time_point timeout);
+
+    // Writes `incoming` over `stored`, the index value of a record of its key with the same
+    // timestamp. The content of the two records decides what the index keeps:
+    // - If the stored record contains `incoming`, the write stores nothing.
+    // - If `incoming` contains the stored record, the write stores `incoming`.
+    // - If each has content that the other one does not have, the write stores their merge.
+    // So the value of a key does not depend on the order in which records with one timestamp
+    // arrive.
+    // Returns true when the index holds the content of `incoming`. Returns false when the index
+    // stopped holding `stored` during the read or the append, and then the caller must look the key
+    // up again.
+    // Returns the critical_disk_utilization_exception of the space check as an error, not as a
+    // failed future, because write_failures does not count the writes that the space level rejects.
+    // Fails when the merge is larger than the maximum record size.
+    // `incoming_mapping` is the column mapping of the schema version of `incoming`, and `key` is the
+    // index key of `incoming`.
+    // `pending` holds the pending frame of the write. try_write_tied() replaces it with the frame of
+    // a merge, and destroys it in the continuation that installs a record.
+    future<std::expected<bool, std::exception_ptr>> try_write_tied(const log_record& incoming, const schema_mapping& incoming_mapping,
+            const primary_index_key& key, index_entry stored,
+            const write_target& target, db::timeout_clock::time_point timeout, std::optional<space_check::pending_frame>& pending);
 };
 
 } // namespace logstor

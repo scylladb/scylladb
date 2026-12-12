@@ -697,6 +697,10 @@ public:
         return _cfg.segment_size;
     }
 
+    segment_sequence segment_seq(log_segment_id segment_id) const noexcept {
+        return _segment_descs[segment_id.value].seq;
+    }
+
     uint64_t live_padded_record_bytes() const noexcept {
         return _stats.live_padded_record_bytes;
     }
@@ -2789,6 +2793,10 @@ const compaction_manager& segment_manager::get_compaction_manager() const noexce
 
 uint64_t segment_manager::get_segment_size() const noexcept {
     return _impl->get_segment_size();
+}
+
+segment_sequence segment_manager::segment_seq(log_segment_id segment_id) const noexcept {
+    return _impl->segment_seq(segment_id);
 }
 
 uint64_t segment_manager::live_padded_record_bytes() const noexcept {

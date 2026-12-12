@@ -295,16 +295,20 @@ only, so a partition is one row at the empty clustering key, or a partition
 tombstone, or both.
 
 - A logstor write *replaces* the partition. The index keeps the record with the
-highest record timestamp, and two records of the same key are never merged.
+highest record timestamp. Only two records of one key with equal timestamps are
+merged, by the rule that the LSM storage engine uses (see "Which Record the
+Index Keeps" in `docs/dev/logstor.md`).
 
 - By design, logstor does not support partial writes, so a write sets all
 the columns of the row, or deletes the partition.
 
 The LSM storage engine merges all the mutations of a partition at cell level.
 Because a write sets all the columns, this merge and the replacement rule of
-logstor give the same result, which is the version with the newer timestamp. The
-two rules give different results only for versions with equal timestamps (see
-"Known limitations" below).
+logstor give the same result, which is the version with the newer timestamp.
+For versions with equal timestamps, a logstor write merges the two records, so
+the write path also gives the same result. Recovery and the receiver of a
+segment stream do not merge yet (see "Which Record the Index Keeps" in
+`docs/dev/logstor.md`).
 
 Repair still has to reconcile whole partitions, because a partition can produce
 two repair rows, the partition tombstone and the row. Normal row level repair
@@ -373,10 +377,6 @@ The sink consumes the fragment stream and, per partition:
 `logstor::write()`
 
 ### Known limitations
-
-- Equal timestamps (SCYLLADB-6194): repair merges two versions that have the
-same timestamp cell by cell, but the index replaces a record with a new record of
-an equal timestamp, so a retried or replayed write can undo the repair.
 
 - Large merged partitions (SCYLLADB-6644): when the merged partition is larger
 than the maximum record size, the write fails, so repair of the tablet fails on
