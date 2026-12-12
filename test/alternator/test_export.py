@@ -169,6 +169,29 @@ def enable_pitr(table, timeout=120):
     raise TimeoutError(f"PITR did not become ENABLED on {table.name} within {timeout}s")
 
 
+# Helper: return an (ExportFromTime, ExportToTime) pair for an incremental export, in whole seconds
+# and `period_seconds` apart. DynamoDB requires both times inside the table's PITR window.
+# The window starts when PITR is enabled, and LatestRestorableDateTime is usually about five minutes
+# behind the current time. So this function waits until the window is long enough.
+# Call it only on DynamoDB: Alternator reports no PITR window, so there the call times out.
+def wait_for_incremental_export_period(table, period_seconds, timeout=40 * 60):
+    client = table.meta.client
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        pitr = client.describe_continuous_backups(TableName=table.name)['ContinuousBackupsDescription']['PointInTimeRecoveryDescription']
+        earliest = pitr.get('EarliestRestorableDateTime')
+        latest = pitr.get('LatestRestorableDateTime')
+        if earliest and latest:
+            # The period starts at the first whole second after the window start. It must end at or
+            # before the last whole second of the window.
+            export_from = int(earliest.timestamp()) + 1
+            if export_from + period_seconds <= int(latest.timestamp()):
+                return export_from, export_from + period_seconds
+        # The wait takes many minutes, so frequent checks give no benefit.
+        time.sleep(30)
+    raise TimeoutError(f"The PITR window of {table.name} did not reach {period_seconds}s within {timeout}s")
+
+
 # Helper: wait for an export to reach a terminal status (COMPLETED or FAILED).
 # My actual tests show export takes approximately 10-12 minutes on AWS hence hefty timeout.
 def wait_for_export(client, export_arn):
@@ -798,13 +821,17 @@ def test_export_client_token_changed_incremental_export_spec_fields(dynamodb, te
     table_arn2 = get_table_arn(test_table_s_2)
     s3 = make_s3_client(dynamodb)
     token = str(uuid.uuid4())
-    export_time = int(datetime.datetime.now().timestamp())
-    min_export_time_diff = 1
 
     if is_aws(client1):
-        min_export_time_diff = 15 * 60
-        # Amazon requires from and to times to be at least 15 minutes apart and we can't set to time in the future, so we need to wait.
-        time.sleep(min_export_time_diff + 1)
+        # DynamoDB requires ExportFromTime and ExportToTime to be at least 15 minutes apart. Two
+        # requests below shorten the period by one second. The 10 extra seconds keep them at 15
+        # minutes or more.
+        export_from, export_to = wait_for_incremental_export_period(test_table_s, 15 * 60 + 10)
+    else:
+        export_from = int(datetime.datetime.now().timestamp())
+        # Two seconds keep ExportFromTime before ExportToTime in each request below that reuses the
+        # ClientToken.
+        export_to = export_from + 2
 
     with new_s3_bucket(s3) as bucket:
         client1.export_table_to_point_in_time(
@@ -813,8 +840,8 @@ def test_export_client_token_changed_incremental_export_spec_fields(dynamodb, te
             ClientToken=token,
             ExportType='INCREMENTAL_EXPORT',
             IncrementalExportSpecification={
-                'ExportFromTime': export_time,
-                'ExportToTime': export_time + min_export_time_diff + 1,
+                'ExportFromTime': export_from,
+                'ExportToTime': export_to,
                 'ExportViewType': 'NEW_IMAGE',
             }
         )
@@ -826,8 +853,8 @@ def test_export_client_token_changed_incremental_export_spec_fields(dynamodb, te
                 ClientToken=token,
                 ExportType='INCREMENTAL_EXPORT',
                 IncrementalExportSpecification={
-                    'ExportFromTime': export_time + 1,
-                    'ExportToTime': export_time + min_export_time_diff + 1,
+                    'ExportFromTime': export_from + 1,
+                    'ExportToTime': export_to,
                     'ExportViewType': 'NEW_IMAGE',
                 }
             )
@@ -840,8 +867,8 @@ def test_export_client_token_changed_incremental_export_spec_fields(dynamodb, te
                 ClientToken=token,
                 ExportType='INCREMENTAL_EXPORT',
                 IncrementalExportSpecification={
-                    'ExportFromTime': export_time,
-                    'ExportToTime': export_time + min_export_time_diff,
+                    'ExportFromTime': export_from,
+                    'ExportToTime': export_to - 1,
                     'ExportViewType': 'NEW_IMAGE',
                 }
             )
@@ -854,8 +881,8 @@ def test_export_client_token_changed_incremental_export_spec_fields(dynamodb, te
                 ClientToken=token,
                 ExportType='INCREMENTAL_EXPORT',
                 IncrementalExportSpecification={
-                    'ExportFromTime': export_time,
-                    'ExportToTime': export_time + min_export_time_diff + 1,
+                    'ExportFromTime': export_from,
+                    'ExportToTime': export_to,
                     'ExportViewType': 'NEW_AND_OLD_IMAGES',
                 }
             )
