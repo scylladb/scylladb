@@ -53,12 +53,25 @@ The `column_mapping_registry` keeps in memory the column mapping of each schema 
 **Write Path:**
 1. Application writes mutation to logstor
 2. Mutation is converted to a log record
-3. Record is written to write buffer
-4. The buffer is switched, sealed into a chunk, and the chunk is appended to the active segment.
-5. Index is updated with new record locations
-6. Old record locations (for overwrites) are marked as free
+3. The write looks its key up in the index. When the index has a record of the key with a higher timestamp, the write appends nothing and succeeds, because that record is on disk and recovery also keeps it. When the index has a record of the key with the same timestamp, the write continues as **Which Record the Index Keeps** below says.
+4. Record is written to write buffer
+5. The buffer is switched, sealed into a chunk, and the chunk is appended to the active segment.
+6. Index is updated with new record locations
+7. Old record locations (for overwrites) are marked as free
 
-Only step 4 writes to the disk - all other steps only update in-memory metadata.
+Only step 5 writes to the disk - all other steps only update in-memory metadata.
+
+**Which Record the Index Keeps:**
+
+Of two records of one key, the index keeps the record with the higher timestamp. Of two records with the same timestamp, the index keeps their merge, by the rules that reconcile two versions of a partition in the rest of ScyllaDB (`mutation::apply()`). The merge uses the compacted form of each record (`mutation::compacted()`), so it is equal to the record that a repair writes. A write with the same timestamp as the stored record does one of these:
+
+- If the stored record has all the content of the write, the write appends nothing and succeeds.
+- If the write has all the content of the stored record, and more, the record of the write replaces the stored record.
+- Otherwise, the write appends the merge of the two records, and the merge replaces the stored record.
+
+So the value of a key does not depend on the order in which its writes arrive, and a hint or a retry that arrives again after a repair does not undo the repair. Of two values of one column with one timestamp, the larger value stays, and a deletion wins against a row, as in a read that merges the answers of two replicas.
+
+To compare the two records, the write reads the stored record from the disk. Two writes of one key that are in flight together can both find no stored record in step 3. Then the second write finds the tie when it updates the index, and it continues as above. A record that loses at the index update stays on disk with no index entry.
 
 **Read Path:**
 1. Application requests data for a partition key
