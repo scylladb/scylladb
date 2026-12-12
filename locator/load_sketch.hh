@@ -157,9 +157,24 @@ private:
         return tablet_size_opt;
     }
 
-    future<> populate_table(table_id table, const tablet_map& tmap, std::optional<host_id> host, std::optional<sstring> only_dc) {
+    // Populates load with the replicas of a co-location group. The tables of a group
+    // share the tablet map, tmap.
+    // The load of a replica is the sum of its sizes in the tables of the group. Without
+    // load stats, or in capacity-based mode, it is a single tablet, which is what the load
+    // balancer moves.
+    future<> populate_group(const table_group_set& group, const tablet_map& tmap, std::optional<host_id> host, std::optional<sstring> only_dc) {
         const topology& topo = _tm->get_topology();
-        const bool sizes_optional = _sizes_optional && _sizes_optional(table);
+        struct member {
+            table_id table;
+            bool sizes_optional;
+        };
+        const bool count_tablets = !_load_stats || _force_capacity_based_load;
+        utils::small_vector<member, 2> members;
+        if (!count_tablets) {
+            for (auto table : group) {
+                members.emplace_back(table, _sizes_optional && _sizes_optional(table));
+            }
+        }
         co_await tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& ti) -> future<> {
             auto trinfo = tmap.get_tablet_transition_info(tid);
             for (auto&& replica : get_replicas_for_tablet_load(ti, trinfo)) {
@@ -179,16 +194,24 @@ private:
                 }
                 node_load& n = _nodes.at(replica.host);
                 if (replica.shard < n._shards.size()) {
-                    const range_based_tablet_id rb_tid {table, tmap.get_token_range(tid)};
-                    auto tablet_size_opt = get_tablet_size(replica.host, rb_tid, ti, trinfo);
-                    if (!tablet_size_opt && _load_stats && !sizes_optional) {
-                        n._has_all_tablet_sizes = false;
+                    uint64_t tablet_size = 0;
+                    if (count_tablets) {
+                        tablet_size = std::max(_default_tablet_size, _minimal_tablet_size);
+                    } else {
+                        const auto range = tmap.get_token_range(tid);
+                        for (const member& m : members) {
+                            const range_based_tablet_id rb_tid {m.table, range};
+                            auto tablet_size_opt = get_tablet_size(replica.host, rb_tid, ti, trinfo);
+                            if (!tablet_size_opt && !m.sizes_optional) {
+                                n._has_all_tablet_sizes = false;
+                            }
+                            tablet_size += std::max(tablet_size_opt.value_or(_default_tablet_size), _minimal_tablet_size);
+                        }
                     }
-                    const uint64_t tablet_size = std::max(tablet_size_opt.value_or(_default_tablet_size), _minimal_tablet_size);
                     n._du.used += tablet_size;
-                    n._tablet_count++;
+                    n._tablet_count += group.size();
                     n._shards[replica.shard].du.used += tablet_size;
-                    n._shards[replica.shard].tablet_count++;
+                    n._shards[replica.shard].tablet_count += group.size();
                     // Note: as an optimization, _shards_by_load is populated later in populate_shards_by_load()
                 }
             }
@@ -234,11 +257,11 @@ public:
         if (only_table) {
             if (_tm->tablets().has_tablet_map(*only_table)) {
                 auto& tmap = _tm->tablets().get_tablet_map(*only_table);
-                co_await populate_table(*only_table, tmap, host, only_dc);
+                co_await populate_group({*only_table}, tmap, host, only_dc);
             }
         } else {
-            for (const auto& [table, tmap] : _tm->tablets().all_tables_ungrouped()) {
-                co_await populate_table(table, *tmap, host, only_dc);
+            for (const auto& [table, group] : _tm->tablets().all_table_groups()) {
+                co_await populate_group(group, _tm->tablets().get_tablet_map(table), host, only_dc);
             }
         }
 

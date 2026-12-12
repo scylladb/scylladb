@@ -4435,7 +4435,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_colocated_tablets) {
     {
         load_sketch load(stm.get());
         load.populate().get();
-        BOOST_REQUIRE_EQUAL(load.get_load(host1), 4);
+        BOOST_REQUIRE_EQUAL(load.get_load(host1), 2);
         BOOST_REQUIRE_EQUAL(load.get_load(host2), 0);
     }
 
@@ -4447,8 +4447,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_colocated_tablets) {
         load_sketch load(stm.get());
         load.populate().get();
 
-        BOOST_REQUIRE_EQUAL(load.get_load(host1), 2);
-        BOOST_REQUIRE_EQUAL(load.get_load(host2), 2);
+        BOOST_REQUIRE_EQUAL(load.get_load(host1), 1);
+        BOOST_REQUIRE_EQUAL(load.get_load(host2), 1);
 
         auto& tmap1 = stm.get()->tablets().get_tablet_map(table1);
         auto& tmap2 = stm.get()->tablets().get_tablet_map(table2);
@@ -5157,6 +5157,150 @@ SEASTAR_THREAD_TEST_CASE(test_drain_with_forced_capacity_based_balancing_with_in
             BOOST_REQUIRE_EQUAL(load.get_avg_tablet_count(h), 2); // 16 tablets / 8 shards = 2 tablets / shard
             BOOST_REQUIRE_EQUAL(load.get_shard_tablet_count_imbalance(h), 0);
         }
+    }, std::move(cfg)).get();
+}
+
+// Shard 1 holds a co-location group (base + child), which load balancing treats as a
+// single tablet per replica. The intra-node plan picks the destination shard from the
+// load sketch, so the sketch has to weigh the group the same way.
+SEASTAR_THREAD_TEST_CASE(test_intranode_balancing_with_colocated_tables) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->force_capacity_based_balancing.set(true);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        auto host1 = topo.add_node(node_state::normal, 2);
+        topo.get_shared_load_stats().set_capacity(host1, 2 * default_target_tablet_size * 100);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 4);
+        auto base = add_table(e, ks_name).get();
+        auto child = add_table(e, ks_name).get();
+        auto plain1 = add_table(e, ks_name).get();
+        auto plain2 = add_table(e, ks_name).get();
+
+        auto make_tmap = [&] (size_t tablet_count, shard_id shard) {
+            tablet_map tmap(tablet_count);
+            for (auto tid : tmap.tablet_ids()) {
+                tmap.set_tablet(tid, tablet_info {
+                    tablet_replica_set {
+                        tablet_replica {host1, shard},
+                    }
+                });
+            }
+            return tmap;
+        };
+
+        // Load per shard, counting a co-location group once:
+        //   shard 0: plain1 (4) + plain2 (2) = 6
+        //   shard 1: base+child (4)           = 4
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tmeta.set_tablet_map(base, make_tmap(4, 1));
+            co_await tmeta.set_colocated_table(child, base);
+            tmeta.set_tablet_map(plain1, make_tmap(4, 0));
+            tmeta.set_tablet_map(plain2, make_tmap(2, 0));
+        });
+
+        auto& stm = e.shared_token_metadata().local();
+        auto& talloc = e.get_tablet_allocator().local();
+        auto plan = talloc.balance_tablets(stm.get(), &e.get_topology_state_machine().local()._topology,
+                                           &e.get_system_keyspace().local(), topo.get_shared_load_stats().get()).get();
+
+        for (auto&& mig : plan.migrations()) {
+            testlog.info("Migration: {}", mig);
+        }
+
+        // One tablet from shard 0 to shard 1 balances the node at 5 + 5.
+        BOOST_REQUIRE(std::ranges::any_of(plan.migrations(), [&] (const tablet_migration_info& mig) {
+            return mig.kind == tablet_transition_kind::intranode_migration
+                && mig.src == tablet_replica{host1, 0}
+                && mig.dst == tablet_replica{host1, 1};
+        }));
+    }, std::move(cfg)).get();
+}
+
+// Tablet allocation for a new table has to count a co-location group as load balancing
+// does, once per replica. Otherwise it places the new tablets in a way the load balancer
+// then has to correct.
+SEASTAR_THREAD_TEST_CASE(test_new_table_allocation_with_colocated_tables) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->force_capacity_based_balancing.set(true);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        const unsigned shard_count = 3;
+        auto host1 = topo.add_node(node_state::normal, shard_count);
+        topo.get_shared_load_stats().set_capacity(host1, shard_count * default_target_tablet_size * 100);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 4);
+        auto base = add_table(e, ks_name).get();
+        auto child = add_table(e, ks_name).get();
+        auto plain1 = add_table(e, ks_name).get();
+        auto plain2 = add_table(e, ks_name).get();
+        auto new_table = add_table(e, ks_name).get();
+
+        auto make_tmap = [&] (std::vector<shard_id> shards) {
+            tablet_map tmap(shards.size());
+            for (auto tid : tmap.tablet_ids()) {
+                tmap.set_tablet(tid, tablet_info {
+                    tablet_replica_set {
+                        tablet_replica {host1, shards[tid.value()]},
+                    }
+                });
+            }
+            return tmap;
+        };
+
+        // Load per shard, counting a co-location group once:
+        //   shard 0: base+child (2)         = 2
+        //   shard 1: plain1 (3)             = 3
+        //   shard 2: plain1 (1) + plain2 (2) = 3
+        // new_table loses the tablet map add_table() gave it, so it starts out as a new table.
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tmeta.set_tablet_map(base, make_tmap({0, 0}));
+            co_await tmeta.set_colocated_table(child, base);
+            tmeta.set_tablet_map(plain1, make_tmap({1, 1, 1, 2}));
+            tmeta.set_tablet_map(plain2, make_tmap({2, 2}));
+            tmeta.drop_tablet_map(new_table);
+        });
+
+        auto& stm = e.shared_token_metadata().local();
+        auto s = e.local_db().find_schema(new_table);
+        auto* tablet_rs = e.local_db().find_keyspace(ks_name).get_replication_strategy().maybe_as_tablet_aware();
+        BOOST_REQUIRE(tablet_rs);
+        auto new_tmap = tablet_rs->allocate_tablets_for_new_table(s, stm.get(), 4).get();
+
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tmeta.set_tablet_map(new_table, std::move(new_tmap));
+            co_return;
+        });
+
+        std::vector<size_t> shard_load(shard_count);
+        for (auto&& [table, tables] : stm.get()->tablets().all_table_groups()) {
+            stm.get()->tablets().get_tablet_map(table).for_each_tablet([&] (tablet_id, const tablet_info& ti) {
+                for (auto&& r : ti.replicas) {
+                    if (r.host == host1) {
+                        shard_load[r.shard]++;
+                    }
+                }
+                return make_ready_future<>();
+            }).get();
+        }
+        testlog.info("Shard load: {}", shard_load);
+
+        // 12 tablets over 3 shards.
+        for (shard_id shard = 0; shard < shard_count; ++shard) {
+            BOOST_REQUIRE_EQUAL(shard_load[shard], 4);
+        }
+
+        auto& talloc = e.get_tablet_allocator().local();
+        auto plan = talloc.balance_tablets(stm.get(), &e.get_topology_state_machine().local()._topology,
+                                           &e.get_system_keyspace().local(), topo.get_shared_load_stats().get()).get();
+        for (auto&& mig : plan.migrations()) {
+            testlog.info("Migration: {}", mig);
+        }
+        BOOST_REQUIRE(plan.migrations().empty());
     }, std::move(cfg)).get();
 }
 
@@ -6283,8 +6427,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_stats_complete_for_colocated_tables_after_mig
         {
             load_sketch load(stm.get());
             load.populate().get();
-            BOOST_REQUIRE_EQUAL(load.get_load(host1), 2);
-            BOOST_REQUIRE_EQUAL(load.get_load(host2), 2);
+            BOOST_REQUIRE_EQUAL(load.get_load(host1), 1);
+            BOOST_REQUIRE_EQUAL(load.get_load(host2), 1);
         }
 
         BOOST_CHECK(load_stats_complete(stm.get(), load_stats, {table1, table2, table3, table4}));
