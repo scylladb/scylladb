@@ -51,7 +51,9 @@ Run scylla_setup
 
 Before running ScyllaDB, it is critical that the scylla_setup script has been executed.
 ScyllaDB doesn't require manual optimization &emdash; it is the task of the scylla_setup script to determine the optimal configuration.
-But, if ``scylla_setup`` has not run, the system won’t be configured optimally. Refer to the :doc:`System Configuration </getting-started/system-configuration/>` guide for details.
+But, if ``scylla_setup`` has not run, the system won’t be configured optimally.
+ScyllaDB cloud images run the script automatically only for the recommended instance types. For other instance types, run it yourself.
+Refer to the :doc:`System Configuration </getting-started/system-configuration/>` guide for details.
 
 Benchmarking Best Practices
 ---------------------------
