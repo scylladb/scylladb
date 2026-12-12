@@ -451,7 +451,7 @@ future<mutable_static_effective_replication_map_ptr> calculate_vnode_effective_r
     const auto& sorted_tokens = tmptr->sorted_tokens();
     replication_map.reserve(depend_on_token ? sorted_tokens.size() : 1);
     if (const auto& topology_changes = tmptr->get_topology_change_info(); topology_changes) {
-        const auto& all_tokens = topology_changes->all_tokens;
+        const auto& all_tokens = *topology_changes->all_tokens;
         const auto& current_tokens = tmptr->get_token_to_endpoint();
         for (size_t i = 0, size = all_tokens.size(); i < size; ++i) {
             co_await coroutine::maybe_yield();

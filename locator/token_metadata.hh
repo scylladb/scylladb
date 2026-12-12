@@ -389,7 +389,8 @@ private:
 
 struct topology_change_info {
     lw_shared_ptr<token_metadata> target_token_metadata;
-    utils::chunked_vector<dht::token> all_tokens;
+    // Immutable, so it can be shared across shards.
+    foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens;
     token_metadata::read_new_t read_new;
 
     topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
