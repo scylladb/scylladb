@@ -12,6 +12,9 @@
 #include <fmt/ranges.h>
 #include <algorithm>
 #include <functional>
+#include <generator>
+#include <memory>
+#include <ranges>
 #include <sstream>
 
 #include "utils/small_vector.hh"
@@ -491,4 +494,36 @@ BOOST_AUTO_TEST_CASE(from_range) {
     auto stream_view = std::ranges::istream_view<int>(stream);
     // Verify that copies are needed if the range is (only) an input_range.
     BOOST_REQUIRE_GT(do_test_from_range(stream_view, iota_view), 10);
+}
+
+// Like the standard containers' container-compatible-range, the from_range
+// constructor is constrained on the range's reference type, not its value type,
+// so that a range of lvalue move-only elements is rejected by overload
+// resolution instead of failing to compile inside the constructor body.
+using unique_ptr_vector = utils::small_vector<std::unique_ptr<int>, 4>;
+static_assert(!std::constructible_from<unique_ptr_vector, std::from_range_t, std::vector<std::unique_ptr<int>>&>);
+static_assert(std::constructible_from<unique_ptr_vector, std::from_range_t,
+        std::ranges::as_rvalue_view<std::ranges::owning_view<std::vector<std::unique_ptr<int>>>>>);
+
+static std::generator<std::unique_ptr<int>> generate_unique_ptrs(int n) {
+    for (int i = 0; i < n; ++i) {
+        co_yield std::make_unique<int>(i);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_from_range_moves_elements) {
+    std::vector<std::unique_ptr<int>> source;
+    for (int i = 0; i < 10; ++i) {
+        source.push_back(std::make_unique<int>(i));
+    }
+    // Forward range
+    auto from_forward = std::move(source) | std::views::as_rvalue | std::ranges::to<unique_ptr_vector>();
+    // Input range
+    auto from_input = generate_unique_ptrs(10) | std::ranges::to<unique_ptr_vector>();
+    BOOST_REQUIRE_EQUAL(from_forward.size(), 10);
+    BOOST_REQUIRE_EQUAL(from_input.size(), 10);
+    for (int i = 0; i < 10; ++i) {
+        BOOST_REQUIRE_EQUAL(*from_forward[i], i);
+        BOOST_REQUIRE_EQUAL(*from_input[i], i);
+    }
 }
