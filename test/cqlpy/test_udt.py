@@ -227,6 +227,19 @@ def test_udt_clustering_key_desc(cql, test_keyspace):
             stmt = cql.prepare(f"SELECT v FROM {table} WHERE p = ? AND c >= {{a: ?, b: ?}}")
             assert [r.v for r in cql.execute(stmt, [p, 2, 'y'])] == [3, 2]
 
+# Test that a string or integer constant can't be written to a frozen UDT
+# clustering column. This used to work for a DESC clustering column, whose
+# type is "reversed": the constant was parsed as the UDT's string
+# representation, so '1:x' was read as {a: 1, b: 'x'}.
+@pytest.mark.parametrize('order', ['ASC', 'DESC'])
+def test_udt_clustering_key_rejects_constant(cql, test_keyspace, order):
+    with new_type(cql, test_keyspace, '(a int, b text)') as typ:
+        schema = f'p int, c frozen<{typ}>, v int, PRIMARY KEY (p, c)'
+        with new_test_table(cql, test_keyspace, schema, f'WITH CLUSTERING ORDER BY (c {order})') as table:
+            for constant in ["'1:x'", '5']:
+                with pytest.raises(InvalidRequest, match='constant'):
+                    cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (0, {constant}, 1)')
+
 #############################################################################
 # The following tests were translated from scylla-dtest's user_types_test.py.
 #############################################################################

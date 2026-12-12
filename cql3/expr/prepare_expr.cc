@@ -949,7 +949,9 @@ assignment_testable::test_result
 untyped_constant_test_assignment(const untyped_constant& uc, data_dictionary::database db, const sstring& keyspace, const column_specification& receiver)
 {
     bool uc_is_null = uc.partial_type == untyped_constant::type_class::null;
-    auto receiver_type = receiver.type->as_cql3_type();
+    // A DESC clustering column has a reversed type, so we need to look at its
+    // underlying type to find a user type.
+    auto receiver_type = receiver.type->underlying_type()->as_cql3_type();
     if ((receiver_type.is_collection() || receiver_type.is_user_type() || receiver_type.is_vector()) && !uc_is_null) {
         return assignment_testable::test_result::NOT_ASSIGNABLE;
     }
