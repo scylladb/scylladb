@@ -65,7 +65,7 @@ def select_non_coordinator_replica_pair(base_by_rack, view_by_rack, coord_serv):
 
 
 @pytest.mark.tier2
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_mv_replica_pairing_during_replace(manager: ScyllaClusterManager, scale_timeout: Callable[[int | float], int | float]):
     """
     Verifies that view replica pairing is stable in the case of node replace.

@@ -441,13 +441,13 @@ async def test_tablet_rebuild_incremental_repair(manager: ScyllaClusterManager):
     no repair state behind."""
     await do_tablet_rebuild_incremental_repair(manager, compact_during_repair=False)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_rebuild_incremental_repair_with_compaction(manager: ScyllaClusterManager):
     """Check that a major compaction of the sstables a tablet rebuild repair is reading neither
     waits for the repair nor loses data."""
     await do_tablet_rebuild_incremental_repair(manager, compact_during_repair=True)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_error(manager: ScyllaClusterManager):
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
     token = -1
@@ -655,7 +655,7 @@ async def do_test_tablet_incremental_repair_with_split_and_merge(manager, do_spl
     link="https://github.com/scylladb/scylladb/issues/24153",
     reason="token_group_based_splitting_mutation_writer - Token group id cannot go backwards, current=0, previous=1",
 )
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_with_split_and_merge(manager: ScyllaClusterManager):
     await do_test_tablet_incremental_repair_with_split_and_merge(manager, do_split=True, do_merge=True)
 
@@ -663,11 +663,11 @@ async def test_tablet_incremental_repair_with_split_and_merge(manager: ScyllaClu
     link="https://github.com/scylladb/scylladb/issues/24153",
     reason="token_group_based_splitting_mutation_writer - Token group id cannot go backwards, current=0, previous=1 ",
 )
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_with_split(manager: ScyllaClusterManager):
     await do_test_tablet_incremental_repair_with_split_and_merge(manager, do_split=True, do_merge=False)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_with_merge(manager: ScyllaClusterManager):
     await do_test_tablet_incremental_repair_with_split_and_merge(manager, do_split=False, do_merge=True)
 
@@ -694,7 +694,7 @@ async def test_tablet_incremental_repair_existing_and_repair_produced_sstable(ma
 
     await verify_repaired_and_unrepaired_keys(manager, scylla_path, servers, ks, repaired_keys, unrepaired_keys)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_merge_higher_repaired_at_number(manager):
     nr_keys = 100
     servers, cql, hosts, ks, table_id, logs, repaired_keys, unrepaired_keys, current_key, token = await prepare_cluster_for_incremental_repair(manager, nr_keys)
@@ -731,7 +731,7 @@ async def test_tablet_incremental_repair_merge_higher_repaired_at_number(manager
 
     await verify_repaired_and_unrepaired_keys(manager, scylla_path, servers, ks, repaired_keys, unrepaired_keys)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_merge_correct_repaired_at_number_after_merge(manager):
     nr_keys = 100
     servers, cql, hosts, ks, table_id, logs, repaired_keys, unrepaired_keys, current_key, token = await prepare_cluster_for_incremental_repair(manager, nr_keys)
@@ -805,11 +805,11 @@ async def do_test_tablet_incremental_repair_merge_error(manager, error):
 
     await verify_repaired_and_unrepaired_keys(manager, scylla_path, servers, ks, repaired_keys, unrepaired_keys)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_merge_error_in_merge_finalization(manager):
     await do_test_tablet_incremental_repair_merge_error(manager, 'handle_tablet_resize_finalization_for_merge_error')
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_merge_error_in_merge_completion_fiber(manager):
     await do_test_tablet_incremental_repair_merge_error(manager, 'merge_completion_fiber_error')
 
@@ -872,7 +872,7 @@ async def test_incremental_repair_tablet_time_metrics(manager: ScyllaClusterMana
     assert time2 > 0
 
 # Reproducer for https://github.com/scylladb/scylladb/issues/26346
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_incremental_repair_finishes_when_tablet_skips_end_repair_stage(manager):
     # The retry after the stepdown waits for the load balancer, woken by the
     # periodic load stats refresh.
@@ -899,7 +899,7 @@ async def test_incremental_repair_finishes_when_tablet_skips_end_repair_stage(ma
             await manager.api.disable_injection(coord_serv.ip_addr, "delay_end_repair_update")
             await manager.api.wait_task(servers[0].ip_addr, task_id)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_incremental_repair_rejoin_do_tablet_operation(manager):
     cmdline = ['--logger-log-level', 'raft_topology=debug']
     servers = await manager.servers_add(3, auto_rack_dc="dc1", cmdline=cmdline)
@@ -946,7 +946,7 @@ async def test_incremental_repair_rejoin_do_tablet_operation(manager):
                 await manager.api.disable_injection(s.ip_addr, "repair_finish_wait")
             await coord_log.wait_for("Finished tablet repair")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_incremental_retry_end_repair_stage(manager):
     config = {'tablet_load_stats_refresh_interval_in_seconds': 1}
     servers = await manager.servers_add(3, auto_rack_dc="dc1", config=config)
@@ -1047,7 +1047,7 @@ async def test_repair_sigsegv_with_diff_shard_count(manager: ScyllaClusterManage
 
 # Reproducer for https://github.com/scylladb/scylladb/issues/27365
 # Incremental repair vs table drop
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_table_drop_compaction_group_gone(manager: ScyllaClusterManager):
     cmdline = ['--logger-log-level', 'repair=debug']
     servers, cql, hosts, ks, table_id, logs, _, _, _, _ = await prepare_cluster_for_incremental_repair(manager, cmdline=cmdline)
@@ -1078,7 +1078,7 @@ async def test_tablet_incremental_repair_table_drop_compaction_group_gone(manage
     await drop_future
 
 # Reproducer for https://scylladb.atlassian.net/browse/SCYLLADB-6655
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_incremental_repair_table_drop_while_taking_repair_lock(manager: ScyllaClusterManager):
     """
     Check that DROP TABLE completes when a replica takes the incremental repair
@@ -1390,7 +1390,7 @@ async def _do_race_window_promotes_unrepaired_data(manager, servers, cql, ks, to
         f"Wrongly promoted (first 10): {sorted(wrongly_promoted)[:10]}"
     return current_key
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_incremental_repair_race_window_promotes_unrepaired_data(manager: ScyllaClusterManager):
     cmdline = ['--hinted-handoff-enabled', '0']
     servers, cql, hosts, _, _, _, _, _, _, _ = \
@@ -1513,7 +1513,7 @@ async def _assert_key_deleted(cql, ks, key, hosts, *, msg=""):
         assert not rows, f"Key {key} unexpectedly visible on host {h} — data resurrection! {msg}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_no_resurrection_basic_ordering(manager: ScyllaClusterManager):
     """Verify that the ordering guarantee prevents premature tombstone GC.
 
@@ -1560,7 +1560,7 @@ async def test_tombstone_gc_no_resurrection_basic_ordering(manager: ScyllaCluste
     logger.info("test_tombstone_gc_no_resurrection_basic_ordering: PASSED")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_no_resurrection_repair_completing_mid_compaction(manager: ScyllaClusterManager):
     """Verify that a repair completing while a repaired compaction runs cannot make it purge a
     tombstone over data that the repair promoted to repaired.
@@ -1698,7 +1698,7 @@ async def test_tombstone_gc_no_resurrection_repair_completing_mid_compaction(man
     logger.info("test_tombstone_gc_no_resurrection_repair_completing_mid_compaction: PASSED")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_no_resurrection_hints_flush_failure(manager: ScyllaClusterManager):
     """Verify that repair_time stays at epoch when hints flush fails, so tombstones
     are never GC-eligible after such a repair and data resurrection cannot occur.
@@ -1757,7 +1757,7 @@ async def test_tombstone_gc_no_resurrection_hints_flush_failure(manager: ScyllaC
     logger.info("test_tombstone_gc_no_resurrection_hints_flush_failure: PASSED")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_no_resurrection_propagation_delay(manager: ScyllaClusterManager):
     """Verify the ordering guarantee when D arrives via hint flush just before repair.
 
@@ -1825,7 +1825,7 @@ async def test_tombstone_gc_no_resurrection_propagation_delay(manager: ScyllaClu
     logger.info("test_tombstone_gc_no_resurrection_propagation_delay: PASSED")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_no_resurrection_full_repair_demotes_repaired(manager: ScyllaClusterManager):
     """Verify that a full incremental repair doesn't take previously repaired data
     out of the repaired set, which would allow repaired compaction to purge a
@@ -1914,7 +1914,7 @@ async def test_tombstone_gc_no_resurrection_full_repair_demotes_repaired(manager
     assert not rows, "Data resurrection: T was GC'd while D was demoted out of the repaired set by full repair"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_mv_optimization_safe_via_hints(manager: ScyllaClusterManager):
     """Verify the repaired-only tombstone GC optimization is safe for non-co-located MVs
     when view hints deliver the shadowing row before the MV repair snapshot.
@@ -2017,7 +2017,7 @@ async def test_tombstone_gc_mv_optimization_safe_via_hints(manager: ScyllaCluste
     logger.info("test_tombstone_gc_mv_optimization_safe_via_hints: PASSED")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_mv_safe_staging_processor_delay(manager: ScyllaClusterManager):
     """Verify no resurrection when the view-update-generator staging processor is delayed
     past the point where T_mv has been GC'd from the repaired set.
@@ -2298,7 +2298,7 @@ async def check_no_toc_less_sstables(manager, servers, ks, stopped_ids=()):
 # tests is_repaired() before is_being_repaired(), and that view is neither compaction-disabled
 # nor covered by the repair write lock.  Every replica is affected.
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_full_incremental_repair_with_repaired_view_compaction_leaves_no_toc_less_sstables(manager: ScyllaClusterManager):
     nr_keys = 1000
     cmdline = ['--hinted-handoff-enabled', 'false', '--logger-log-level', 'compaction=debug']

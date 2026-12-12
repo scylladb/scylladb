@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 SERVICE_LEVEL = "unfinished_write_sl"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_unfinished_audit_write_during_topology_change(manager: ScyllaClusterManager) -> None:
     """An audit write whose replica never answers must not block a topology change.
 

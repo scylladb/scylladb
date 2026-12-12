@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 INJECTION = "block_raft_io_fiber_commit_past_start"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("with_non_voter", [False, True], ids=["sole_member", "with_non_voter"])
 async def test_sole_voter_loads_table_from_uncommitted_log_tail(manager: ScyllaClusterManager, with_non_voter: bool):
     """Regression test for https://scylladb.atlassian.net/browse/SCYLLADB-5280.

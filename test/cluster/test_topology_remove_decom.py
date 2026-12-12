@@ -35,7 +35,7 @@ async def test_remove_node_add_column(manager: ScyllaClusterManager, random_tabl
     await random_tables.verify_schema()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_node_add_column(manager: ScyllaClusterManager, random_tables: RandomTables):
     """Add a node, remove an original node, add a column"""
     table = await random_tables.add_table(ncolumns=5)
@@ -189,7 +189,7 @@ async def test_concurrent_removenode_two_initiators_two_dead_nodes(manager: Scyl
     await asyncio.gather(*[manager.remove_node(servers[0].server_id, servers[2].server_id, ignore_dead=ignore_nodes),
             manager.remove_node(servers[3].server_id, servers[1].server_id, ignore_dead=ignore_nodes)])
 
-@pytest.mark.skip_mode(mode='release', reason='error injection is not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_left_token_ring_retry(manager: ScyllaClusterManager):
     """
     Tests the execution flow in case of performing decommission node

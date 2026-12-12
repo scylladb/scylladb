@@ -66,7 +66,7 @@ async def create_table(cql, ks: str, columns: str = "c int") -> None:
     await cql.run_async(f"INSERT INTO {ks}.t (pk, c) VALUES (1, 0) IF NOT EXISTS")
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_learn_consistency_survives_an_unmet_condition(manager: ScyllaClusterManager, scale_timeout):
     """A CAS whose condition was unmet on a first try is still learned at its own consistency level.
 

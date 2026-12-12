@@ -836,7 +836,7 @@ async def test_registry_cleanup_on_all_nodes(manager: ScyllaClusterManager, obje
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_stream_sink_abort_on_object_storage(manager: ScyllaClusterManager, object_storage):
     """Verify that aborting a blob stream on object storage cleans up
     partial SSTable components instead of leaving orphaned S3 objects.
@@ -1411,7 +1411,7 @@ async def test_registry_survives_restart(manager: ScyllaClusterManager, s3_stora
         assert {r.name: r.value for r in res} == rows, 'Unexpected table content after restart'
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize('stop', ['graceful', 'kill'])
 async def test_registry_sealed_state_survives_ungraceful_restart(manager: ScyllaClusterManager, s3_storage, stop):
     """A complete sstable must not lose its objects to the startup garbage collector.

@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 @pytest.mark.skip_bug(link="https://scylladb.atlassian.net/browse/SCYLLADB-2784", reason="can't make it work with the new join procedure, without error recovery")
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_blocked_bootstrap(manager: ScyllaClusterManager):
     """
     Scenario:

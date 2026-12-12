@@ -12,7 +12,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_prepare_fails_if_cached_statement_is_invalidated_mid_prepare(manager: ScyllaClusterManager):
     server = await manager.server_add()
     cql = manager.get_cql()

@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # While the writes are in progress, we add then decommission a node in the cluster.
 # The test verifies that no node crashes as a result of the topology change combined
 # with the writes.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_topology_change(manager: ScyllaClusterManager):
     cfg = {'tablets_mode_for_new_keyspaces': 'disabled',
            'error_injections_at_startup': ['delay_before_get_view_natural_endpoint']}
@@ -96,7 +96,7 @@ async def test_mv_topology_change(manager: ScyllaClusterManager):
 # With the parameter intranode=True it's the same except the tablet
 # is migrating between two shards on the same node.
 @pytest.mark.parametrize("intranode", [True, False])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_update_on_pending_replica(manager: ScyllaClusterManager, intranode):
     cfg = {'tablets_mode_for_new_keyspaces': 'enabled'}
     cmd = ['--smp', '2']
@@ -259,7 +259,7 @@ async def test_mv_pairing_during_replace(manager: ScyllaClusterManager):
     link="https://github.com/scylladb/scylladb/issues/26540",
     reason="Test doesn't work with the configuration option rf_rack_valid_keyspaces",
 )
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_rf_change(manager: ScyllaClusterManager, delayed_replica: str, altered_dc: str):
     servers = []
     servers.append(await manager.server_add(config={'rf_rack_valid_keyspaces': False}, property_file={'dc': f'dc1', 'rack': 'myrack1'}))
@@ -327,7 +327,7 @@ async def test_mv_rf_change(manager: ScyllaClusterManager, delayed_replica: str,
 
 # The same scenario as in the test above, but the RF change affects the first replica in a DC
 @pytest.mark.parametrize("delayed_replica", ["base", "mv"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_first_replica_in_dc(manager: ScyllaClusterManager, delayed_replica: str):
     servers = []
     # If we run the test with more than 1 shard and the tablet for the view table gets allocated on the same shard as the tablet of the base table,
@@ -390,7 +390,7 @@ async def test_mv_first_replica_in_dc(manager: ScyllaClusterManager, delayed_rep
 # Checks for issues of view update generation during migration.
 # Reproduces #24292
 @pytest.mark.parametrize("migration_type", ["tablets_internode", "tablets_intranode", "vnodes"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_write_during_migration(manager: ScyllaClusterManager, migration_type: str):
     # RF=1 and fast boot options with streaming don't play well together, so force RBNO for bootstrap
     cmdline = ['--smp', '2', '--logger-log-level', 'raft_topology=debug', "--allowed-repair-based-node-ops", "replace,removenode,rebuild,bootstrap,decommission"]
@@ -481,7 +481,7 @@ async def test_mv_write_during_migration(manager: ScyllaClusterManager, migratio
 # on the topology coordinator, but the joining node is delayed in applying the group0 state.
 # The joining node receives base mutations from the other nodes to apply as the new replica,
 # and it also should generate view updates for them while in a joining state.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_write_during_node_join(manager: ScyllaClusterManager):
     cmdline = ['--logger-log-level', 'storage_service=debug', '--logger-log-level', 'raft_topology=debug']
     servers = await manager.servers_add(1, cmdline=cmdline)
@@ -521,7 +521,7 @@ async def test_mv_write_during_node_join(manager: ScyllaClusterManager):
 # while we're already shutting down. This code should not reference any objects destroyed
 # earlier in the shutdown sequence. The test passes if the server doesn't crash during shutdown.
 # Reproduces issue SCYLLADB-2301
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_no_crash_on_shutdown_with_pending_remote_view_update(manager: ScyllaClusterManager) -> None:
     node_count = 2
     servers = await manager.servers_add(node_count, config={'tablets_mode_for_new_keyspaces': 'enabled'})
@@ -563,7 +563,7 @@ async def test_no_crash_on_shutdown_with_pending_remote_view_update(manager: Scy
         pytest.param(False, False, id="vnodes_without_rbno"),
     ],
 )
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_mv_resurrected_rows_after_decommission_interrupt(
         manager: ScyllaClusterManager, tablets_enabled: bool, enable_repair_based_node_ops: bool | None) -> None:
     """Verify an interrupted decommission cannot resurrect base or MV rows (SCYLLADB-3805).

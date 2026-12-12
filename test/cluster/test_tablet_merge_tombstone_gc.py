@@ -36,7 +36,7 @@ async def sstable_partition_tombstone(cql: Session, ks: str, key: int, host: Hos
     return any(src.startswith("sstable:") for src in await partition_tombstone_sources(cql, ks, key, host))
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_merge_does_not_advance_tombstone_gc_of_unrepaired_sibling(manager: ScyllaClusterManager):
     """
     Two sibling tablets L and R. R holds a key whose deletion reached only two of

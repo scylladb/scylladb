@@ -18,7 +18,7 @@ from test.pylib.util import wait_for_feature
 # 2. Check that creating a local full-text index fails on the second node, while a global one is created.
 # 3. Restart the first node with the feature, as if it is upgraded.
 # 4. Wait until the cluster enables the feature, then check that the local index is created.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_local_fulltext_index_rolling_upgrade(manager: ScyllaClusterManager) -> None:
     old_config = {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'LOCAL_FULLTEXT_INDEX'}]}
     servers = [await manager.server_add(config=old_config), await manager.server_add()]

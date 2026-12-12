@@ -205,7 +205,7 @@ async def test_row_ttl_multinode_expiration(manager: ScyllaClusterManager, with_
                 await asyncio.sleep(0.1)
             assert 0 == len(list(await cql.run_async(SimpleStatement(f'SELECT p FROM {table}', consistency_level=ConsistencyLevel.QUORUM))))
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_row_ttl_upgrade(manager: ScyllaClusterManager):
     """This test verifies that a rolling upgrade works as designed for the
        the CQL per-row TTL feature:

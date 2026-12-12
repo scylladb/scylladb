@@ -15,7 +15,7 @@ from test.pylib.util import unique_name, wait_for
 from test.cluster.auth_cluster import extra_scylla_config_options as auth_config
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_create_role_visible_on_all_nodes(manager: ScyllaClusterManager) -> None:
     """After CREATE ROLE returns, the role should be immediately visible
     on every node thanks to the group0 read barrier broadcast.
@@ -53,7 +53,7 @@ async def test_create_role_visible_on_all_nodes(manager: ScyllaClusterManager) -
 
 
 @pytest.mark.parametrize("create", ["ROLE", "SERVICE_LEVEL"])
-@pytest.mark.skip_mode(mode='release', reason='error injection is disabled in release mode')
+@pytest.mark.requires_error_injection
 async def test_noop_create_does_not_block_apply(manager: ScyllaClusterManager, create: str) -> None:
     """Reproduces SCYLLADB-6047: a no-op CREATE ... IF NOT EXISTS kept its
     group0 guard while it sent the read barrier to all live nodes. The

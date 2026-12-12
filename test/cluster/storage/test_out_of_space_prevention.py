@@ -252,7 +252,7 @@ async def test_autotoggle_compaction(manager: ScyllaClusterManager, volumes_fact
                 await log.wait_for(rf"Major {ks}\.{table} .* Compacted .* sstables to .*", from_mark=mark)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_critical_utilization_during_decommission(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     """
     Test that decommission fails when the target node reaches critical disk utilization level during streaming.
@@ -304,7 +304,7 @@ async def test_critical_utilization_during_decommission(manager: ScyllaClusterMa
 
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_reject_split_compaction(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline) as servers:
         cql, _ = await manager.get_ready_cql(servers)
@@ -548,7 +548,7 @@ async def test_node_restart_while_tablet_split(manager: ScyllaClusterManager, vo
                 await assert_resize_task_info(table_id, lambda response: len(response) == 2 and all(r.resize_task_info is None for r in response))
 
 # Verify that new sstable produced by repair cannot be split, if disk utilization level is critical.
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     cmd = [*global_cmdline,
            "--logger-log-level", "compaction=debug"]
@@ -647,7 +647,7 @@ global_cmdline_with_disabled_monitor = [
     # "Rate-limit: suppressed N backtraces" line with no backtrace (SCYLLADB-3850).
     "--blocked-reactor-reports-per-minute", "60",
 ]
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_sstables_incrementally_released_during_streaming(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     """
     Test that source node will not run out of space if major compaction rewrites the sstables being streamed.
@@ -728,7 +728,7 @@ async def test_sstables_incrementally_released_during_streaming(manager: ScyllaC
                     await decomm_task
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_load_and_stream_rejected_on_critical_disk(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     """
     Test that load-and-stream (nodetool refresh --load-and-stream) is blocked

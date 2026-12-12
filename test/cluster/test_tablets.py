@@ -221,7 +221,7 @@ async def test_reshape_with_tablets(manager: ScyllaClusterManager):
         assert len(sstable_info[0]['sstables']) == number_of_tablets
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_stop_reshape_aborts_all_compaction_groups(manager: ScyllaClusterManager):
     """Verify that stop RESHAPE aborts reshape across all tables and compaction groups.
 
@@ -605,7 +605,7 @@ async def test_alter_tablets_rf_dc_drop(request: pytest.FixtureRequest, manager:
         await cql.run_async(f"alter keyspace {ks} with durable_writes = true")
         await check_rf(ks=ks, expected_dc1_rf=2, expected_dc2_rf=0)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_numeric_rf_to_rack_list_conversion(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def get_replication_options(ks: str, host, ip_addr):
         await read_barrier(manager.api, ip_addr)
@@ -708,7 +708,7 @@ async def test_numeric_rf_to_rack_list_conversion(request: pytest.FixtureRequest
     assert len(repl['dc2']) == 1
     assert repl['dc2'][0] == 'rack2a'
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def get_replication_options(ks: str, host, ip_addr):
         await read_barrier(manager.api, ip_addr)
@@ -961,7 +961,7 @@ async def test_multi_rf_change_0_N(request: pytest.FixtureRequest, manager: Scyl
         for r in replicas:
             assert len(r.replicas) == 2
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting a 0->N RF increase (adding a new DC)."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
@@ -1036,7 +1036,7 @@ async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manag
         for rep in t.replicas:
             assert rep[0] in dc1_host_ids
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting an N->0 RF decrease (removing a DC). Abort should not be allowed."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
@@ -1105,7 +1105,7 @@ async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manag
         for rep in t.replicas:
             assert rep[0] in dc1_host_ids
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_multi_rf_of_many_keyspaces_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test concurrent 0->N RF changes across multiple keyspaces."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
@@ -1177,7 +1177,7 @@ async def test_multi_rf_of_many_keyspaces_0_N(request: pytest.FixtureRequest, ma
             for host_id in dc2_host_ids:
                 assert host_id in [r[0] for r in t.replicas]
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting an RF change that involves both 0->N increase and N->0 decrease across DCs."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
@@ -1262,7 +1262,7 @@ async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequ
             assert rep[0] in host_ids[0:3]
         assert all(host in [r[0] for r in t.replicas] for host in host_ids[0:3])
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def get_replication_options(ks: str, host, ip_addr):
         await read_barrier(manager.api, ip_addr)
@@ -1325,7 +1325,7 @@ async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureR
     repl = await get_replication_options("ks1", host, servers[0].ip_addr)
     assert repl['dc1'] == '1'
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def alter_keyspace(new_rf):
         await cql.run_async(f"alter keyspace ks1 with replication = {{'class': 'NetworkTopologyStrategy', {new_rf}}};")
@@ -1376,7 +1376,7 @@ async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, 
 
     await alter_keyspace("'dc1': ['rack1a', 'rack1b', 'rack1c']")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterManager) -> None:
     async def alter_keyspace(new_rf):
         await cql.run_async(f"alter keyspace ks1 with replication = {{'class': 'NetworkTopologyStrategy', {new_rf}}};")
@@ -1423,7 +1423,7 @@ async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterM
 # instead of livelocking with the request endlessly bouncing between
 # paused and resumed states.
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_rack_list_colocation_livelock_no_target_nodes(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     async def get_replication_options(ks: str, host=None):
         res = await cql.run_async(f"SELECT * FROM system_schema.keyspaces WHERE keyspace_name = '{ks}'", host=host)
@@ -1594,7 +1594,7 @@ async def test_saved_readers_tablet_migration(manager: ScyllaClusterManager, bui
 #   6) tablet's update_effective_replication_map() is not refreshing tablet sstable set (for new tablet migrating in)
 #   7) so read on step 5 is not being able to find sstable set for tablet migrating in
 @pytest.mark.parametrize("with_cache", ['false', 'true'])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_read_of_pending_replica_during_migration(manager: ScyllaClusterManager, with_cache):
     logger.info("Bootstrapping cluster")
     cfg = {'enable_user_defined_functions': False, 'tablets_mode_for_new_keyspaces': 'enabled'}
@@ -1716,7 +1716,7 @@ async def test_keyspace_creation_cql_vs_config_sanity(manager: ScyllaClusterMana
     assert not failures, "\n".join(failures)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_streaming_with_unbuilt_view(manager: ScyllaClusterManager):
     """
     Reproducer for https://github.com/scylladb/scylladb/issues/21564
@@ -1781,7 +1781,7 @@ async def test_tablet_streaming_with_unbuilt_view(manager: ScyllaClusterManager)
         rows = await cql.run_async(f"SELECT c from {ks}.mv1")
         assert len(list(rows)) == num_of_rows
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_streaming_with_staged_sstables(manager: ScyllaClusterManager):
     """
     Reproducer for https://github.com/scylladb/scylladb/issues/19149
@@ -2004,7 +2004,7 @@ async def test_excludenode(manager: ScyllaClusterManager):
         # Check that removenode succeeds on the node which is excluded
         await manager.remove_node(live_node.server_id, server_id=node_to_remove.server_id)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_excludenode_shrink_rf(manager: ScyllaClusterManager):
     """
     Verifies that ALTER keyspace removing replicas from a DC succeeds when the only
@@ -2306,7 +2306,7 @@ async def test_replace_after_losing_all_tablet_replicas(manager: ScyllaClusterMa
         await asyncio.gather(*[cql.run_async(stmt, [k, k]) for k in doomed_keys])
         assert {r.pk for r in await cql.run_async(query)} == set(keys)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_keyspace_while_split(manager: ScyllaClusterManager):
 
     # Reproducer for: https://github.com/scylladb/scylladb/issues/22431
@@ -2356,7 +2356,7 @@ async def test_drop_keyspace_while_split(manager: ScyllaClusterManager):
     await manager.api.message_injection(servers[0].ip_addr, "truncate_compaction_disabled_wait")
     await drop_ks_task
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_with_tablet_migration_cleanup(manager: ScyllaClusterManager):
 
     # Reproducer for https://github.com/scylladb/scylladb/issues/25706
@@ -2410,7 +2410,7 @@ async def test_drop_with_tablet_migration_cleanup(manager: ScyllaClusterManager)
         await drop_future
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_two_tablets_concurrent_repair_and_migration(manager: ScyllaClusterManager):
     injection = "repair_shard_repair_task_impl_do_repair_ranges"
     servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
@@ -2437,7 +2437,7 @@ async def test_two_tablets_concurrent_repair_and_migration(manager: ScyllaCluste
 
     await asyncio.gather(repair_task(), migration_task())
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_split_finalization_with_migrations(manager: ScyllaClusterManager):
     """
     Reproducer for https://github.com/scylladb/scylladb/issues/21762
@@ -2517,7 +2517,7 @@ async def test_tablet_split_finalization_with_migrations(manager: ScyllaClusterM
     logger.info("Waiting for migrations to complete")
     await log.wait_for("Tablet load balancer did not make any plan", from_mark=migration_mark)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_two_tablets_concurrent_repair_and_migration_repair_writer_level(manager: ScyllaClusterManager):
     injection = "repair_writer_impl_create_writer_wait"
     cmdline = [
@@ -2625,11 +2625,11 @@ async def check_tablet_rebuild_with_repair(manager: ScyllaClusterManager, fail: 
 async def test_tablet_rebuild(manager: ScyllaClusterManager):
     await check_tablet_rebuild_with_repair(manager, False)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_rebuild_failure(manager: ScyllaClusterManager):
     await check_tablet_rebuild_with_repair(manager, True)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_repair_with_invalid_session_id(manager: ScyllaClusterManager):
     injection = "handle_tablet_migration_repair_random_session"
     token = -1
@@ -2724,7 +2724,7 @@ async def test_moving_replica_within_single_rack(manager: ScyllaClusterManager):
         dst_shard=0,
         token=tablet_token)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disabling_balancing_preempts_balancer(manager: ScyllaClusterManager):
     servers = await manager.servers_add(2, auto_rack_dc="dc1")
     coord_srv = servers[0]
@@ -2743,7 +2743,7 @@ async def test_disabling_balancing_preempts_balancer(manager: ScyllaClusterManag
         await manager.disable_tablet_balancing()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_table_creation_wakes_up_balancer(manager: ScyllaClusterManager):
     """
     Reproduces both https://github.com/scylladb/scylladb/issues/25163 and https://github.com/scylladb/scylladb/issues/27958
@@ -2892,7 +2892,7 @@ async def test_rf_extend_abort_with_down_node(request: pytest.FixtureRequest, ma
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_completion_with_data_in_main_cg(manager: ScyllaClusterManager):
     """Verifies that set_split_mode() is called on storage groups when a node
     catches up on a resize decision it missed while down (SCYLLADB-1867).
@@ -3089,7 +3089,7 @@ async def test_rf_reduction_preserves_quorum_writes(manager: ScyllaClusterManage
             logger.info(f"Confirmed: pk=2 is present on {label}")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_shutdown_during_tablet_stream_seal(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     A node receiving a tablet migration seals the streamed sstable from a
@@ -3145,7 +3145,7 @@ async def test_shutdown_during_tablet_stream_seal(manager: ScyllaClusterManager,
         assert sorted((r.pk, r.v) for r in rows) == [(k, k) for k in range(10)]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_shutdown_during_counter_update_on_pending_shard(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
     During an intranode tablet migration a counter update is applied to the

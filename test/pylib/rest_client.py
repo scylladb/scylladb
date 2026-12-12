@@ -22,6 +22,7 @@ from cassandra.pool import Host                          # type: ignore # pylint
 from multidict import MultiDict
 
 from test.pylib.internal_types import IPAddress, HostID
+from test.pylib.skip_types import error_injection_enabled
 
 
 logger = logging.getLogger(__name__)
@@ -276,15 +277,15 @@ class ScyllaRESTAPIClient:
         return data
 
     def _fail_if_injections_unavailable(self, injection: str) -> None:
-        """Fail the test if error injections are compiled out, i.e. in release mode.
+        """Fail the test if its build mode compiles error injections out.
 
            Does nothing when the client was not told the build mode, since then
            there is nothing to check against.
         """
-        if self.build_mode == "release":
+        if not error_injection_enabled(self.build_mode):
             pytest.fail(f"The error injection {injection} cannot be enabled because error "
-                        "injections are disabled in release mode, so the test must be marked "
-                        "with skip_mode(mode='release')")
+                        f"injections are disabled in {self.build_mode} mode, so the test must be marked "
+                        "with @pytest.mark.requires_error_injection")
 
     async def enable_injection(self, node_ip: str, injection: str, one_shot: bool, parameters: dict[str, Any] = {}) -> None:
         """Enable error injection named `injection` on `node_ip`. Depending on `one_shot`,
@@ -935,8 +936,8 @@ class InjectionHandler():
 @asynccontextmanager
 async def inject_error(api: ScyllaRESTAPIClient, node_ip: IPAddress, injection: str,
                        parameters: dict[str, Any] = {}) -> AsyncIterator[InjectionHandler]:
-    """Attempts to inject an error. Works only in specific build modes: debug,dev,sanitize.
-       It will fail a test that asks for an injection in release mode.
+    """Attempts to inject an error. Works only in build modes with error injection
+       (see skip_types.error_injection_enabled()), and fails a test that asks for one otherwise.
        Intended for suites that start their own Scylla (e.g. cluster), so the build mode
        is known. Suites that can run against a foreign server (e.g. cqlpy) should keep
        their own skipping helper.
@@ -947,7 +948,7 @@ async def inject_error(api: ScyllaRESTAPIClient, node_ip: IPAddress, injection: 
     await api.enable_injection(node_ip, injection, False, parameters)
     enabled = await api.get_enabled_injections(node_ip)
     logging.info(f"Error injections enabled on {node_ip}: {enabled}")
-    # Sanity check for non-release modes.
+    # Sanity check that the node enabled the injection.
     if injection not in enabled:
         pytest.fail(f"Enabling the error injection {injection} on {node_ip} had no effect. "
                     f"Error injections enabled on the node: {enabled}")
@@ -959,8 +960,8 @@ async def inject_error(api: ScyllaRESTAPIClient, node_ip: IPAddress, injection: 
 
 
 async def inject_error_one_shot(api: ScyllaRESTAPIClient, node_ip: IPAddress, injection: str, parameters: dict[str, Any] = {}) -> InjectionHandler:
-    """Attempts to inject an error. Works only in specific build modes: debug,dev,sanitize.
-       It will fail a test that asks for an injection in release mode.
+    """Attempts to inject an error. Works only in build modes with error injection
+       (see skip_types.error_injection_enabled()), and fails a test that asks for one otherwise.
        Intended for suites that start their own Scylla (e.g. cluster), so the build mode
        is known. Suites that can run against a foreign server (e.g. cqlpy) should keep
        their own skipping helper.

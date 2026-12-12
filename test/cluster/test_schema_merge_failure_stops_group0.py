@@ -62,7 +62,7 @@ async def start_cluster_with_nts_system_distributed(manager: ScyllaClusterManage
     return servers, hosts, states
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_joining_node_stops_group0_on_schema_merge_failure(manager: ScyllaClusterManager) -> None:
     """Verify that a failure in schema_applier::update() after the schema
     mutations are persisted stops group 0 on a joining node.
@@ -91,7 +91,7 @@ async def test_joining_node_stops_group0_on_schema_merge_failure(manager: Scylla
         assert await get_system_distributed_state(cql, host) == state
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_node_with_stopped_group0_fails_new_schema_requests_fast(manager: ScyllaClusterManager) -> None:
     """Verify that a node that failed to update its in-memory schema while
     applying a group 0 command stops group 0 and fails requests that use the
@@ -136,7 +136,7 @@ async def test_node_with_stopped_group0_fails_new_schema_requests_fast(manager: 
         await cql.run_async(insert(3, ConsistencyLevel.ALL), host=hosts[0])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_failed_state_machine_rejects_snapshot_transfer(manager: ScyllaClusterManager) -> None:
     """Verify that after a snapshot transfer fails to update the in-memory schema,
     no other snapshot transfer is applied on the node, even before its group 0

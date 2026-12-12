@@ -188,7 +188,7 @@ def _get_supported(host: str) -> dict[str, list[str]]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_failure_reason_map(manager: ScyllaClusterManager):
     servers = await manager.servers_add(2, auto_rack_dc="dc1")
     ip0, ip1 = str(servers[0].ip_addr), str(servers[1].ip_addr)
