@@ -266,7 +266,8 @@ private:
     void register_forwarding_and_error_metrics();
     std::optional<failure_reason_map> make_failure_reason_map(const exceptions::request_failure_exception& ex, const service::client_state& client_state) const;
     future<foreign_ptr<std::unique_ptr<cql_transport::response>>> forward_cql(locator::host_id target_host, unsigned target_shard, seastar::lowres_clock::time_point timeout,
-            bool is_write, db::consistency_level cl, uint16_t stream, tracing::trace_state_ptr trace_state, forward_cql_execute_request req, seastar::abort_source& as,
+            bool is_write, db::consistency_level cl, int32_t required_replicas, uint16_t stream, tracing::trace_state_ptr trace_state,
+            forward_cql_execute_request req, seastar::abort_source& as,
             const locator::host_id_or_exception_callback& on_forwarding_finished = {});
 };
 

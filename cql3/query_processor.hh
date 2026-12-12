@@ -564,6 +564,7 @@ public:
             seastar::lowres_clock::time_point timeout,
             bool is_write,
             db::consistency_level cl,
+            int32_t required_replicas,
             locator::host_id_or_exception_callback on_forwarding_finished = {});
 
     void update_authorized_prepared_cache_config();

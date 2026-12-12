@@ -226,6 +226,9 @@ async def test_no_quorum_times_out_and_relaxed_read_answers(manager: ScyllaClust
     Once the majority is back, the only value is the one acknowledged before the outage:
     with no leader to append it, a timed-out write leaves nothing behind.
 
+    Both timeouts require 2 replicas, a majority of the 3 voters, also when the non-replica
+    forwards the request and either node may time it out first (SCYLLADB-6612).
+
     This is the steady state. With a follower as the survivor, the first seconds after
     the leader's death look different: the survivor still names it, the coordinator
     redirects there, and the redirect fails at once with WriteFailure/ReadFailure
@@ -273,10 +276,12 @@ async def test_no_quorum_times_out_and_relaxed_read_answers(manager: ScyllaClust
             await wait_for(no_leader, time.time() + 60, label=f"{alive} to report no leader of group {group_id}")
 
             for coordinator in (host_of[alive], host_of[non_replica]):
-                _, elapsed = await expect_error(cql, write, coordinator, WriteTimeout)
+                e, elapsed = await expect_error(cql, write, coordinator, WriteTimeout)
                 assert elapsed >= 2.5, f"the write via {coordinator} failed after {elapsed:.1f}s, before its timeout"
-                _, elapsed = await expect_error(cql, quorum_read, coordinator, ReadTimeout)
+                assert (e.required_responses, e.received_responses) == (2, 0)
+                e, elapsed = await expect_error(cql, quorum_read, coordinator, ReadTimeout)
                 assert elapsed >= 2.5, f"the QUORUM read via {coordinator} failed after {elapsed:.1f}s, before its timeout"
+                assert (e.consistency, e.required_responses, e.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
                 # Returning the row at all shows that the read didn't wait for a leader: there is
                 # none, so such a read could only time out. Its latency isn't checked, as an
                 # overloaded node (e.g., in debug mode) can take over a second even for this read.

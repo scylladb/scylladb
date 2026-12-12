@@ -909,6 +909,9 @@ async def test_forward_cql_cache_invalidation(manager: ScyllaClusterManager):
 async def test_forward_cql_exception_passthrough(manager: ScyllaClusterManager):
     """
     Verify that coordinator exception returned on the target replica is correctly returned to the client.
+
+    A timeout of the forwarding RPC reports the request's consistency level and the replicas the
+    request requires: a majority of the voters, or 1 for a read at ONE (SCYLLADB-6612).
     """
     cmdline = DEFAULT_CMDLINE + [
         '--logger-log-level', 'cql_server=trace',
@@ -965,15 +968,19 @@ async def test_forward_cql_exception_passthrough(manager: ScyllaClusterManager):
             with pytest.raises(WriteTimeout) as e:
                 await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, value) VALUES (1, 1) USING TIMEOUT 500ms",
                                                     consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy()), host=non_leader_replica_host)
-            assert e.value.consistency == ConsistencyLevel.QUORUM
-            assert e.value.received_responses < e.value.required_responses
+            assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
 
             await manager.api.enable_injection(non_leader_replica_host.address, "wait_before_handling_forwarded_request", one_shot=False)
             with pytest.raises(ReadTimeout) as e:
                 await cql.run_async(SimpleStatement(f"SELECT * FROM {table} WHERE pk = 1 USING TIMEOUT 500ms",
                                                     consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy()), host=non_replica_host)
-            assert e.value.consistency == ConsistencyLevel.QUORUM
-            assert e.value.received_responses < e.value.required_responses
+            assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
+
+            logger.info("Verify that a forwarded read at ONE that times out requires 1 replica")
+            with pytest.raises(ReadTimeout) as e:
+                await cql.run_async(SimpleStatement(f"SELECT * FROM {table} WHERE pk = 1 USING TIMEOUT 500ms",
+                                                    consistency_level=ConsistencyLevel.ONE, retry_policy=FallthroughRetryPolicy()), host=non_replica_host)
+            assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.ONE, 1, 0)
 
             await manager.api.message_injection(leader_host.address, "wait_before_handling_forwarded_request")
             await manager.api.message_injection(non_leader_replica_host.address, "wait_before_handling_forwarded_request")
@@ -2584,7 +2591,7 @@ async def test_write_in_raft_log_of_dropped_table_is_write_failure(manager: Scyl
                 await asyncio.wait_for(write, timeout=15)
             e = error.value
             assert (e.consistency, e.required_responses, e.received_responses, e.failures, e.write_type) == \
-                (ConsistencyLevel.LOCAL_QUORUM, 1, 0, 1, WriteType.SIMPLE)
+                (ConsistencyLevel.LOCAL_QUORUM, 2, 0, 1, WriteType.SIMPLE)
         finally:
             await manager.api.disable_injection(leader.ip_addr, injection)
             await manager.api.disable_injection(follower.ip_addr, drop_entries)

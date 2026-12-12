@@ -45,19 +45,19 @@ static logging::logger logger("sc_coordinator");
 // dedicated error code for strongly consistent writes (SCYLLADB-5717), use it
 // instead of mutation_write_timeout_exception.
 struct write_timeout : public exceptions::mutation_write_timeout_exception {
-    write_timeout(std::string_view ks, std::string_view cf, db::consistency_level cl)
+    write_timeout(std::string_view ks, std::string_view cf, db::consistency_level cl, int32_t required_replicas)
         : exceptions::mutation_write_timeout_exception(
             seastar::format("Query timed out for {}.{}", ks, cf),
-            cl, 0, 1, db::write_type::SIMPLE
+            cl, 0, required_replicas, db::write_type::SIMPLE
         )
     {}
 };
 
 struct read_timeout : public exceptions::read_timeout_exception {
-    read_timeout(std::string_view ks, std::string_view cf, db::consistency_level cl)
+    read_timeout(std::string_view ks, std::string_view cf, db::consistency_level cl, int32_t required_replicas)
         : exceptions::read_timeout_exception(
             seastar::format("Query timed out for {}.{}", ks, cf),
-            cl, 0, 1, false
+            cl, 0, required_replicas, false
         )
     {}
 };
@@ -359,6 +359,12 @@ public:
         return raft::configuration::voter_count(expected_raft_config(_tablet_info, _trinfo)) / 2 + 1;
     }
 
+    // How many replicas a request requires: a majority of the voters if it needs the
+    // leader, and 1 if any replica holding the tablet's data can serve it.
+    int32_t required_replicas(bool needs_leader) const {
+        return needs_leader ? quorum() : 1;
+    }
+
     // The live replica the request may be served by that is closest to this node,
     // preferring the same rack. Nullopt if none is alive: there is no node worth
     // forwarding to.
@@ -414,7 +420,7 @@ public:
 };
 
 struct coordinator::operation_ctx {
-    replica_selector replicas;
+    replica_selector& replicas;
     raft_server raft_server;
 };
 
@@ -422,9 +428,10 @@ static std::exception_ptr make_table_dropped_error(const schema& s) {
     return std::make_exception_ptr(exceptions::table_not_defined_exception(s.ks_name(), s.cf_name()));
 }
 
-static need_redirect redirect_to_leader(locator::tablet_replica target, groups_manager& gm, raft::group_id group_id) {
+static need_redirect redirect_to_leader(locator::tablet_replica target, groups_manager& gm, raft::group_id group_id, int32_t required_replicas) {
     return {
         .target = target,
+        .required_replicas = required_replicas,
         // The `local()` here is needed to update the cache on the shard handling
         // the client request which may be different from the shard currently
         // executing the statement.
@@ -440,9 +447,9 @@ static need_redirect redirect_to_leader(locator::tablet_replica target, groups_m
     };
 }
 
-static need_redirect redirect_to_replica(locator::tablet_replica target) {
+static need_redirect redirect_to_replica(locator::tablet_replica target, int32_t required_replicas) {
     // When redirecting to a replica, there's no need to update the leader cache
-    return { .target = target };
+    return { .target = target, .required_replicas = required_replicas };
 }
 
 // Returns the error of the abort if one was requested or the deadline has passed, null otherwise. The clock
@@ -458,7 +465,7 @@ static std::exception_ptr check_aborted(abort_on_expiry<db::timeout_clock>& aoe,
 }
 
 auto coordinator::create_operation_ctx(const schema& schema, const dht::token& token, db::consistency_level cl,
-        abort_source& as, bool needs_leader,
+        abort_source& as, bool needs_leader, std::optional<replica_selector>& selected_replicas,
         const tracing::trace_state_ptr& trace_state)
     -> future<value_or_redirect<operation_ctx>>
 {
@@ -481,7 +488,7 @@ auto coordinator::create_operation_ctx(const schema& schema, const dht::token& t
                 schema.ks_name(), schema.cf_name()));
     }
 
-    replica_selector replicas(std::move(erm), schema.id(), token);
+    auto& replicas = selected_replicas.emplace(std::move(erm), schema.id(), token);
 
     if (!replicas.may_serve_here()) {
         const auto group_id = replicas.group_id();
@@ -493,7 +500,7 @@ auto coordinator::create_operation_ctx(const schema& schema, const dht::token& t
                     tracing::trace(trace_state, "This shard isn't a serving replica of tablet {} of raft group {}{}, redirecting to the cached leader {}",
                             replicas.tablet_id(), group_id, replicas.stage_suffix(), *target);
                     return make_ready_future<value_or_redirect<operation_ctx>>(
-                        redirect_to_leader(*target, _groups_manager, group_id));
+                        redirect_to_leader(*target, _groups_manager, group_id, replicas.required_replicas(needs_leader)));
                 }
                 // Cached leader is no longer a replica/alive, evict it.
                 tracing::trace(trace_state, "The cached leader {} of raft group {} is not a live serving replica, evicting it",
@@ -503,16 +510,15 @@ auto coordinator::create_operation_ctx(const schema& schema, const dht::token& t
         }
         const auto target = replicas.closest_replica(_gossiper);
         if (!target) {
-            const int32_t required = needs_leader ? replicas.quorum() : 1;
             return make_exception_future<value_or_redirect<operation_ctx>>(exceptions::unavailable_exception(
-                    format("All replicas of tablet {} are down", replicas.tablet_id()), cl, required, 0));
+                    format("All replicas of tablet {} are down", replicas.tablet_id()), cl, replicas.required_replicas(needs_leader), 0));
         }
         tracing::trace(trace_state, "This shard isn't a serving replica of tablet {} of raft group {}{}, "
                 "redirecting to the closest serving replica {}{}",
                 replicas.tablet_id(), group_id, replicas.stage_suffix(), *target, needs_leader ? " to find the leader" : "");
         return make_ready_future<value_or_redirect<operation_ctx>>(needs_leader
-                ? redirect_to_leader(*target, _groups_manager, group_id)
-                : redirect_to_replica(*target));
+                ? redirect_to_leader(*target, _groups_manager, group_id, replicas.required_replicas(needs_leader))
+                : redirect_to_replica(*target, replicas.required_replicas(needs_leader)));
     }
 
     tracing::trace(trace_state, "This shard serves tablet {} of raft group {}{}",
@@ -522,9 +528,9 @@ auto coordinator::create_operation_ctx(const schema& schema, const dht::token& t
         "sc_coordinator_wait_before_acquire_server", utils::wait_for_message(5min)
     ).then([this, tid = schema.id(), group_id = replicas.group_id(), &as] {
         return _groups_manager.acquire_server(tid, group_id, as);
-    }).then([replicas = std::move(replicas)] (raft_server server) mutable {
+    }).then([&replicas] (raft_server server) {
         return make_ready_future<value_or_redirect<operation_ctx>>(operation_ctx {
-            .replicas = std::move(replicas),
+            .replicas = replicas,
             .raft_server = std::move(server),
         });
     });
@@ -594,12 +600,14 @@ auto coordinator::mutate(schema_ptr schema,
         }
     });
 
+    std::optional<replica_selector> replicas;
+
     auto outcome_unknown_error = [&] (std::string_view reason) {
         exceptions::replica_failure_map failed_replicas;
         failed_replicas.add(locator::host_id{op->raft_server.server().id().uuid()}, exceptions::request_failure_reason::UNKNOWN);
         return std::make_exception_ptr(exceptions::mutation_write_failure_exception(
                 seastar::format("Write to {}.{} may or may not have been applied: {}.", schema->ks_name(), schema->cf_name(), reason),
-                cl, 0, 1, 1, db::write_type::SIMPLE, std::move(failed_replicas)));
+                cl, 0, 1, replicas.value().required_replicas(true), db::write_type::SIMPLE, std::move(failed_replicas)));
     };
 
     auto table_dropped_error = [&] {
@@ -631,7 +639,7 @@ auto coordinator::mutate(schema_ptr schema,
             logger.debug("mutate(): request timed out with error {}, table {}.{}, token {}, {}",
                 ex, schema->ks_name(), schema->cf_name(), token, state_fmt);
             count_error([] (auto& s) { ++s.write_errors_timeout; });
-            return std::make_exception_ptr(write_timeout(schema->ks_name(), schema->cf_name(), cl));
+            return std::make_exception_ptr(write_timeout(schema->ks_name(), schema->cf_name(), cl, replicas.value().required_replicas(true)));
         } else if (try_catch<raft::commit_status_unknown>(ex)) {
             logger.debug("mutate(): add_entry, got commit_status_unknown {}, table {}.{}, {}",
                 ex, schema->ks_name(), schema->cf_name(), state_fmt);
@@ -667,7 +675,7 @@ auto coordinator::mutate(schema_ptr schema,
     };
 
     auto op_result_future = co_await coroutine::as_future(
-            create_operation_ctx(*schema, token, cl, aoe.abort_source(), true, trace_state));
+            create_operation_ctx(*schema, token, cl, aoe.abort_source(), true, replicas, trace_state));
 
     if (op_result_future.failed()) {
         co_await coroutine::return_exception_ptr(filter_error(std::move(op_result_future).get_exception()));
@@ -736,7 +744,7 @@ auto coordinator::mutate(schema_ptr schema,
                     op->replicas.group_id(), *target);
             // A redirected request is timed where it is executed.
             mark_write_latency.cancel();
-            co_return redirect_to_leader(*target, _groups_manager, op->replicas.group_id());
+            co_return redirect_to_leader(*target, _groups_manager, op->replicas.group_id(), op->replicas.required_replicas(true));
         }
         if (auto* wait_for_leader = get_if<raft_server::need_wait_for_leader>(&disposition)) {
             ++get_stats().write_retries_wait_for_leader;
@@ -863,6 +871,8 @@ auto coordinator::query(schema_ptr schema,
         rtype == read_type::linearizable ? "linearizable" : "non-linearizable",
         schema->ks_name(), schema->cf_name(), ranges[0].start()->value().token());
 
+    std::optional<replica_selector> replicas;
+
     auto filter_error = [&] (std::exception_ptr ex) -> std::exception_ptr {
         tracing::trace(trace_state, "The strongly consistent read failed: {}", ex);
         // Unfortunately, timeouts can materialize in different forms depending
@@ -886,7 +896,8 @@ auto coordinator::query(schema_ptr schema,
             logger.debug("query(): request timed out with error {}, table {}.{}, read cmd {}",
                 ex, schema->ks_name(), schema->cf_name(), cmd);
             count_error([] (auto& s) { ++s.read_errors_timeout; });
-            return std::make_exception_ptr(read_timeout(schema->ks_name(), schema->cf_name(), cl));
+            return std::make_exception_ptr(read_timeout(schema->ks_name(), schema->cf_name(), cl,
+                    replicas.value().required_replicas(rtype == read_type::linearizable)));
         } else if (try_catch<exceptions::unavailable_exception>(ex)) {
             logger.trace("query(): no live replica, table {}.{}, read cmd {}", schema->ks_name(), schema->cf_name(), cmd);
             ++get_stats().read_errors_unavailable;
@@ -912,6 +923,7 @@ auto coordinator::query(schema_ptr schema,
         cl,
         aoe.abort_source(),
         rtype == read_type::linearizable,
+        replicas,
         trace_state));
 
     if (op_result_future.failed()) {
@@ -963,7 +975,7 @@ auto coordinator::query(schema_ptr schema,
                         op.replicas.group_id(), *target);
                 // A redirected request is timed where it is executed.
                 mark_read_latency.cancel();
-                co_return redirect_to_leader(*target, _groups_manager, op.replicas.group_id());
+                co_return redirect_to_leader(*target, _groups_manager, op.replicas.group_id(), op.replicas.required_replicas(true));
             }
             if (auto* wait_for_leader = get_if<raft_server::need_wait_for_leader>(&disposition)) {
                 ++get_stats().read_retries_wait_for_leader;
