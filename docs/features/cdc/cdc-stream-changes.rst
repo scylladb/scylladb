@@ -32,7 +32,22 @@ This is the mapping used to decide on which stream IDs to use when making writes
 When CDC generations change
 ---------------------------
 
-When you start a fresh cluster, the first generation is created. It has a timestamp chosen using the local clock of the node; it is stored in the ``time`` column of the ``system_distributed.cdc_generation_timestamps`` table. The stream IDs used in this generation are stored in the ``streams`` column of the ``system_distributed.cdc_streams_descriptions_v2`` table. Whenever you bootstrap a new node, you will see a new row appear in ``cdc_generation_timestamps`` containing the new generation's timestamp and a new partition in ``cdc_streams_descriptions_v2`` containing the stream IDs of that new generation.
+When you start a fresh cluster, the first generation is created. It has a timestamp chosen using the local clock of the node; it is stored in the ``time`` column of the ``system_distributed.cdc_generation_timestamps`` table. The stream IDs used in this generation are stored in the ``streams`` column of the ``system_distributed.cdc_streams_descriptions_v2`` table. Whenever you bootstrap a new node (with the exception described in the note below), you will see a new row appear in ``cdc_generation_timestamps`` containing the new generation's timestamp and a new partition in ``cdc_streams_descriptions_v2`` containing the stream IDs of that new generation.
+
+.. _cdc-generations-tablets-enforced:
+
+.. note::
+    When ``tablets_mode_for_new_keyspaces`` is set to ``enforced`` and no table in a vnode-based keyspace has CDC enabled, bootstrapping a node does not create a new generation: nothing would use it, and creating it slows down every node join. Set the option to ``enforced`` on every node; the node coordinating the bootstrap decides. A cluster that still has CDC-enabled tables in vnode-based keyspaces gets a new generation on every bootstrap, as before.
+
+    The newest generation may then not include the token ranges of nodes that joined since. If a table in a vnode-based keyspace later starts using CDC, run :doc:`nodetool checkAndRepairCdcStreams </operating-scylla/nodetool-commands/checkandrepaircdcstreams>` once afterwards to create a generation that matches the current token ring. Run it when no node is joining (``nodetool status`` shows no node as ``UJ``): the command ignores the tokens of joining nodes, so if a node is joining, run it again after the node has joined. This applies to any of:
+
+    * creating a table with CDC enabled, or enabling CDC on an existing table,
+    * creating a vector index on a table,
+    * enabling Alternator Streams on a table,
+
+    in a vnode-based keyspace, whether the keyspace existed before (for example, in a cluster upgraded from vnodes) or was created later on a node where tablets are not enforced.
+
+    Until the new generation takes effect, CDC keeps working, but some log entries are written to replicas other than those of their base partitions. Such writes need the log replicas as well as the base replicas to meet the requested consistency level, so they can fail even when all base replicas are up. The command returns once the new generation is committed; the generation takes effect at its timestamp, about a minute later, and CDC readers see it once it appears in ``system_distributed.cdc_generation_timestamps``. To avoid both effects, run the command before writing to the table.
 
 The ``cdc_generation_timestamps`` table is a single-partition table; all timestamps are stored in the ``key = 'timestamps'`` partition.
 

@@ -12,6 +12,7 @@ import typing
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.rest_client import read_barrier, ScyllaMetrics
+from test.cluster.util import live_update_config
 from cassandra.cluster import ConsistencyLevel, Session as CassandraSession
 
 logger = logging.getLogger(__name__)
@@ -37,10 +38,6 @@ async def get_shard_total_memory(manager: ScyllaClusterManager, server: ServerIn
     value = metrics.get('scylla_memory_total_memory', {'shard': 0})
     assert value is not None and value > 0
     return int(value)
-
-async def live_update_config(manager: ScyllaClusterManager, servers: list[ServerInfo], key: str, value: str):
-    cql, hosts = await manager.get_ready_cql(servers)
-    await asyncio.gather(*[cql.run_async("UPDATE system.config SET value=%s WHERE name=%s", [value, key], host=host) for host in hosts])
 
 async def populate_with_repeated_blob(ks: str, cf: str, blob: bytes, pk_range, cql: CassandraSession):
     insert = cql.prepare(f"INSERT INTO {ks}.{cf} (pk, c) VALUES (?, ?);")

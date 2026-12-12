@@ -30,6 +30,7 @@
 #include "cdc/cdc_options.hh"
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -979,6 +980,25 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             gen_table_schema, gen_uuid, gen_desc, mutation_size_threshold, guard.write_timestamp());
 
         co_return std::pair{gen_uuid, std::move(gen_mutations)};
+    }
+
+    // With enforced tablets, a vnode-based CDC generation serves only CDC tables of vnode-based
+    // keyspaces (the keyspace decides, as in cdc/log.cc). If there are none, bootstrap can skip it.
+    bool can_skip_cdc_generation_on_bootstrap() const {
+        if (!_db.get_config().enforce_tablets() || _topo_sm._topology.committed_cdc_generations.empty()) {
+            return false;
+        }
+        for (const auto& [ks_name, ks] : _db.get_keyspaces()) {
+            if (ks->uses_tablets()) {
+                continue;
+            }
+            for (const auto& [cf_name, schema] : ks->metadata()->cf_meta_data()) {
+                if (cdc::cdc_enabled(*schema)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     // Broadcasts all mutations returned from `prepare_new_cdc_generation_data` except the last one.
@@ -4964,7 +4984,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
                         // A node has just been accepted. If it is a zero-token node, we can
                         // instantly move its state to normal. Otherwise, we need to assign
-                        // random tokens and prepare a new CDC generation.
+                        // random tokens and, if needed, prepare a new CDC generation.
                         if (num_tokens == 0 && tokens_string.empty()) {
                             topology_request_tracking_mutation_builder rtbuilder(node.rs->request_id);
                             finish_node_transition(builder);
@@ -4995,14 +5015,24 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                             break;
                         }
 
+                        builder.with_node(node.id)
+                               .set("tokens", bootstrap_tokens);
+                        if (can_skip_cdc_generation_on_bootstrap()) {
+                            // Like replace: skip `commit_cdc_generation`.
+                            builder.set_transition_state(topology::transition_state::write_both_read_old)
+                                   .set_session(session_id(guard.new_group0_state_id()))
+                                   .set_version(_topo_sm._topology.version + 1);
+                            auto reason = ::format("bootstrap: insert tokens for {}, no CDC generation needed", node.id);
+                            co_await update_topology_state(std::move(guard), {builder.build()}, reason);
+                            break;
+                        }
+
                         auto [gen_uuid, guard_, mutation] = co_await prepare_and_broadcast_cdc_generation_data(
                                 tmptr, std::move(guard), bootstrapping_info{bootstrap_tokens, *node.rs});
 
                         // Write the new CDC generation data through raft.
                         builder.set_transition_state(topology::transition_state::commit_cdc_generation)
-                               .set_new_cdc_generation_data_uuid(gen_uuid)
-                               .with_node(node.id)
-                               .set("tokens", bootstrap_tokens);
+                               .set_new_cdc_generation_data_uuid(gen_uuid);
                         auto reason = ::format(
                             "bootstrap: insert tokens and CDC generation data (UUID: {})", gen_uuid);
                         co_await update_topology_state(std::move(guard_), {std::move(mutation), builder.build()}, reason);
