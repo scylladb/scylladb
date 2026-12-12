@@ -90,6 +90,7 @@ namespace service {
 class client_state;
 class storage_service;
 class migration_manager;
+class migration_notifier;
 class raft_group0_client;
 class raft_group_registry;
 class group0_batch;

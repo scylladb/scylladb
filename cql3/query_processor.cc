@@ -38,6 +38,7 @@
 #include "utils/error_injection.hh"
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"
+#include "audit/audit.hh"
 
 namespace cql3 {
 

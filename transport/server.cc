@@ -83,6 +83,7 @@
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/error_injection.hh"
+#include "audit/audit.hh"
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;

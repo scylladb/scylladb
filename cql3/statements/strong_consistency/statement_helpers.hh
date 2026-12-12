@@ -13,6 +13,10 @@
 #include "db/consistency_level_type.hh"
 #include "locator/tablets.hh"
 
+namespace data_dictionary {
+class database;
+}
+
 namespace service::strong_consistency { struct stats; }
 
 namespace cql3::statements::strong_consistency {

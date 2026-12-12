@@ -15,6 +15,7 @@
 #include "permission_altering_statement.hh"
 #include "cql3/role_name.hh"
 #include "gms/feature_service.hh"
+#include "service/client_state.hh"
 
 static auth::permission_set filter_applicable_permissions(const auth::permission_set& ps, const auth::resource& r) {
     auto const filtered_permissions = auth::permission_set::from_mask(ps.mask() & r.applicable_permissions().mask());

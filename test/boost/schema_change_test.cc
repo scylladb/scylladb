@@ -39,6 +39,7 @@
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
+#include "service/migration_listener.hh"
 
 BOOST_AUTO_TEST_SUITE(schema_change_test)
 
