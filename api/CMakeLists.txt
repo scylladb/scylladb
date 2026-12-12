@@ -108,6 +108,7 @@ target_link_libraries(api
     Seastar::seastar
     xxHash::xxhash
   PRIVATE
+    utils
     idl
     wasmtime_bindings
     absl::headers)

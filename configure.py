@@ -2160,14 +2160,20 @@ def conan_libraries():
     Seastar consumes and Scylla does not ("seastar_dependency: true"). Scylla
     picks the latter up through seastar.pc, so they are kept out of its own
     compile and link flags; configure_seastar() points Seastar at them.
+
+    A header-only package has nothing to link and no pkg-config name. It is
+    left out of the first dict, and its name in the second is None.
     """
     with open(Path(curdir) / CONAN_DATA_FILE) as conan_data_file:
         requirements = yaml.safe_load(conan_data_file)['requirements']
     scylla_libraries = {}
     seastar_libraries = {}
     for requirement in requirements:
-        libraries = seastar_libraries if requirement.get('seastar_dependency', False) else scylla_libraries
-        libraries[requirement['name']] = requirement['library']
+        library = requirement.get('library')
+        if requirement.get('seastar_dependency', False):
+            seastar_libraries[requirement['name']] = library
+        elif library:
+            scylla_libraries[requirement['name']] = library
     return scylla_libraries, seastar_libraries
 
 
@@ -2848,8 +2854,7 @@ def query_seastar_flags(pc_file, use_shared_libs, link_static_cxx=False):
             'seastar_libs': libs,
             'seastar_testing_libs': testing_libs}
 
-pkgs = ['libsystemd',
-        'jsoncpp']
+pkgs = ['libsystemd']
 # Lua can be provided by lua53 package on Debian-like
 # systems and by Lua on others.
 pkgs.append('lua53' if have_pkg('lua53') else 'lua')

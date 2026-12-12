@@ -23,11 +23,11 @@
 #include <seastar/testing/linux_perf_event.hh>
 #include <seastar/util/defer.hh>
 #include "reader_permit.hh"
+#include "utils/rjson.hh"
 
 #include <chrono>
 #include <iosfwd>
 #include <vector>
-#include <json/json.h>
 
 template <typename Func>
 void time_it(Func func, int iterations = 5, int iterations_between_clock_readings = 1000) {
@@ -416,8 +416,13 @@ std::tuple<int, char**> cut_arg(int ac, char** av, std::string name, int num_arg
 
 // The members of extra_stats are added to the stats of the result, for the numbers a test reports
 // beyond the ones aggregated_perf_results aggregates.
-void write_json_result(const std::string& filename, const aggregated_perf_results& agg, const Json::Value& params, const std::string& test_type,
-        const Json::Value& extra_stats = Json::Value());
+void write_json_result(const std::string& filename, const aggregated_perf_results& agg, const rjson::value& params, const std::string& test_type,
+        const rjson::value& extra_stats = rjson::empty_object());
+
+// Converts the JSON value to a string, indented for the people who read the result files.
+// The members of an object are written sorted by name.
+// NaN is written as null and infinity as 1e+9999, as jsoncpp wrote them.
+std::string pretty_print_json(const rjson::value& value);
 
 future<> run_standalone(std::function<void(sharded<abort_source>*)> fun);
 

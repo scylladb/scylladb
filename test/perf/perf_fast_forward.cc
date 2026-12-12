@@ -14,7 +14,6 @@
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/range/irange.hpp>
 #include <boost/range/algorithm_ext.hpp>
-#include <json/json.h>
 #include <fmt/ranges.h>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -355,8 +354,7 @@ std::string get_run_date_time() {
 class json_output_writer final
     : public output_writer {
 private:
-    Json::Value _root;
-    Json::Value _tg_properties;
+    rjson::value _tg_properties;
     std::string _current_dir;
     std::optional<std::pair<sstring, sstring>> _static_param; // .first = name, .second = description
     std::unordered_map<std::string, uint32_t> _test_count;
@@ -368,14 +366,14 @@ private:
     };
     metadata _metadata;
 
-    Json::Value get_json_metadata() {
-        Json::Value versions{Json::objectValue};
-        Json::Value scylla_server{Json::objectValue};
-        scylla_server["version"] = _metadata.version;
-        scylla_server["date"] = _metadata.date;
-        scylla_server["commit_id"] = _metadata.commit_id;
-        scylla_server["run_date_time"] = _metadata.run_date_time;
-        versions["scylla-server"] = scylla_server;
+    rjson::value get_json_metadata() {
+        rjson::value versions = rjson::empty_object();
+        rjson::value scylla_server = rjson::empty_object();
+        rjson::add(scylla_server, "version", _metadata.version);
+        rjson::add(scylla_server, "date", _metadata.date);
+        rjson::add(scylla_server, "commit_id", _metadata.commit_id);
+        rjson::add(scylla_server, "run_date_time", _metadata.run_date_time);
+        rjson::add(versions, "scylla-server", std::move(scylla_server));
         return versions;
     }
 
@@ -411,19 +409,18 @@ public:
     void write_common_test_group(const std::string& name, const std::string& message, const dataset& ds) {
         _static_param = std::nullopt;
         _test_count.clear();
-        _root = Json::Value{Json::objectValue};
-        _tg_properties = Json::Value{Json::objectValue};
+        _tg_properties = rjson::empty_object();
         _current_dir = output_dir + "/" + name + "/" + ds.name() + "/";
         fs::create_directories(_current_dir);
-        _tg_properties["name"] = name;
-        _tg_properties["message"] = message;
-        _tg_properties["dataset"] = ds.name();
+        rjson::add(_tg_properties, "name", name);
+        rjson::add(_tg_properties, "message", message);
+        rjson::add(_tg_properties, "dataset", ds.name());
     }
 
     void write_test_group(const test_group& group, const dataset& ds, bool running) override {
         write_common_test_group(group.name, group.message, ds);
-        _tg_properties["partition_type"] = group.partition_type == test_group::large_partition ? "large" : "small";
-        _tg_properties["needs_cache"] = (group.needs_cache == test_group::requires_cache::yes);
+        rjson::add(_tg_properties, "partition_type", rjson::from_string(group.partition_type == test_group::large_partition ? "large" : "small"));
+        rjson::add(_tg_properties, "needs_cache", (group.needs_cache == test_group::requires_cache::yes));
     }
 
     void write_dataset_population(const dataset& ds) override {
@@ -437,40 +434,30 @@ public:
         _static_param = std::pair(name, description);
     }
 
-    // Helpers to workaround issue with ambiguous typedefs in older versions of JsonCpp - see #3208.
-    template <typename T>
-    void assign_to(Json::Value& value, const T& t) {
-        value = t;
-    }
-
-    inline void assign_to(Json::Value& value, uint64_t u) {
-        value = static_cast<Json::UInt64>(u);
-    }
-
     template <std::size_t... Is>
-    void write_test_values_impl(Json::Value& stats_value,
+    void write_test_values_impl(rjson::value& stats_value,
             const output_items& stats_names, const stats_values& values, std::index_sequence<Is...>) {
-        (assign_to(stats_value[stats_names.at(Is).value], std::get<Is>(values)), ...);
+        (rjson::replace_with_string_name(stats_value, stats_names.at(Is).value, rjson::value(std::get<Is>(values))), ...);
     }
     template <typename... Ts>
-    void write_test_values_impl(Json::Value& stats_value,
+    void write_test_values_impl(rjson::value& stats_value,
             const output_items& stats_names, const std::tuple<Ts...>& values) {
         write_test_values_impl(stats_value, stats_names, values, std::index_sequence_for<Ts...>{});
     }
 
     void write_test_values_common(const sstring_vec& params, const std::vector<stats_values>& values,
             const output_items& param_names, const output_items& stats_names, bool summary_result) {
-        Json::Value root{Json::objectValue};
-        root["test_group_properties"] = _tg_properties;
-        Json::Value params_value{Json::objectValue};
+        rjson::value root = rjson::empty_object();
+        rjson::add(root, "test_group_properties", rjson::copy(_tg_properties));
+        rjson::value params_value = rjson::empty_object();
         for (size_t i = 0; i < param_names.size(); ++i) {
             const sstring& param_name = param_names.at(i).value;
             if (!param_name.empty()) {
-                params_value[param_names.at(i).value.c_str()] = params.at(i).c_str();
+                rjson::replace_with_string_name(params_value, param_names.at(i).value, rjson::from_string(params.at(i)));
             }
         }
         if (_static_param) {
-            params_value[_static_param->first.c_str()] = _static_param->second.c_str();
+            rjson::replace_with_string_name(params_value, _static_param->first, rjson::from_string(_static_param->second));
         }
         std::string all_params_names = param_names
                     | std::views::transform([](const output_item& item) { return item.value; })
@@ -496,12 +483,13 @@ public:
         }
 
         const std::string test_run_count_name = "test_run_count";
-        params_value[test_run_count_name.c_str()] = test_run_count;
+        rjson::replace_with_string_name(params_value, test_run_count_name, rjson::value(test_run_count));
         if (!all_params_names.empty()) {
-            params_value[all_params_names + "," + test_run_count_name] = all_params_values + std::string(format(",{:d}", test_run_count));
+            rjson::replace_with_string_name(params_value, all_params_names + "," + test_run_count_name,
+                    rjson::from_string(all_params_values + std::string(format(",{:d}", test_run_count))));
         }
 
-        Json::Value stats_value;
+        rjson::value stats_value = summary_result ? rjson::empty_object() : rjson::empty_array();
       if (summary_result) {
         SCYLLA_ASSERT(values.size() == 1);
         for (size_t i = 0; i < stats_names.size(); ++i) {
@@ -509,26 +497,26 @@ public:
         }
       } else {
         for (auto& vs : values) {
-            Json::Value v{Json::objectValue};
+            rjson::value v = rjson::empty_object();
             for (size_t i = 0; i < stats_names.size(); ++i) {
                 write_test_values_impl(v, stats_names, vs);
             }
-            stats_value.append(std::move(v));
+            rjson::push_back(stats_value, std::move(v));
         }
       }
-        Json::Value result_value{Json::objectValue};
-        result_value["parameters"] = params_value;
-        result_value["stats"] = stats_value;
-        root["results"] = result_value;
+        rjson::value result_value = rjson::empty_object();
+        rjson::add(result_value, "parameters", std::move(params_value));
+        rjson::add(result_value, "stats", std::move(stats_value));
+        rjson::add(root, "results", std::move(result_value));
 
-        root["versions"] = get_json_metadata();
+        rjson::add(root, "versions", get_json_metadata());
 
         std::string filename = boost::algorithm::replace_all_copy(all_params_values, ",", "-") +
                 "." + std::to_string(test_run_count) + (summary_result ? ".json" : ".all.json");
 
         filename = sanitize_filename(filename);
         std::ofstream result_file{(_current_dir + filename).c_str()};
-        result_file << root;
+        result_file << perf::pretty_print_json(root);
     }
 
     void write_all_test_values(const sstring_vec& params, const std::vector<stats_values>& values,

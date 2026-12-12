@@ -149,6 +149,7 @@ target_include_directories(cql3
     ${CMAKE_BINARY_DIR})
 target_link_libraries(cql3
   PUBLIC
+    utils
     idl
     wasmtime_bindings
     Seastar::seastar

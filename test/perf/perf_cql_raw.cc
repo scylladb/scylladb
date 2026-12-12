@@ -773,20 +773,20 @@ static void workload_main(const raw_cql_test_config& cfg, sharded<abort_source>*
     aggregated_perf_results agg(results);
     std::cout << agg << std::endl;
     if (!cfg.json_result_file.empty()) {
-        Json::Value params;
-        params["workload"] = cfg.workload;
-        params["partitions"] = cfg.partitions;
-        params["tables"] = cfg.tables;
-        params["duration"] = cfg.duration_in_seconds;
-        params["operations_per_shard"] = cfg.operations_per_shard;
-        params["concurrency_per_connection"] = cfg.concurrency_per_connection;
-        params["connections_per_shard"] = cfg.connections_per_shard;
-        params["username"] = cfg.username;
-        params["remote_host"] = cfg.remote_host;
-        params["connection_per_request"] = cfg.connection_per_request;
-        params["use_prepared"] = cfg.use_prepared;
-        params["create_non_superuser"] = cfg.create_non_superuser;
-        params["cpus"] = this_smp_shard_count();
+        rjson::value params = rjson::empty_object();
+        rjson::add(params, "workload", cfg.workload);
+        rjson::add(params, "partitions", cfg.partitions);
+        rjson::add(params, "tables", cfg.tables);
+        rjson::add(params, "duration", cfg.duration_in_seconds);
+        rjson::add(params, "operations_per_shard", cfg.operations_per_shard);
+        rjson::add(params, "concurrency_per_connection", cfg.concurrency_per_connection);
+        rjson::add(params, "connections_per_shard", cfg.connections_per_shard);
+        rjson::add(params, "username", cfg.username);
+        rjson::add(params, "remote_host", cfg.remote_host);
+        rjson::add(params, "connection_per_request", cfg.connection_per_request);
+        rjson::add(params, "use_prepared", cfg.use_prepared);
+        rjson::add(params, "create_non_superuser", cfg.create_non_superuser);
+        rjson::add(params, "cpus", this_smp_shard_count());
 
         perf::write_json_result(cfg.json_result_file, agg, params, cfg.workload);
     }

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 from conan import ConanFile
+from conan.errors import ConanInvalidConfiguration
 from conan.tools.cmake import CMakeDeps
 from conan.tools.gnu import PkgConfigDeps
 
@@ -19,7 +20,10 @@ def check_conandata(conan_data: dict) -> None:
         if not isinstance(requirement, dict):
             errors.append(f"{requirement}: must be a mapping")
             continue
-        for key in ("name", "version", "library"):
+        # A package without a "library" is header-only: it has nothing to link,
+        # and so no "shared" option. generate() checks it with Conan.
+        header_only = "library" not in requirement
+        for key in ("name", "version") if header_only else ("name", "version", "library"):
             value = requirement.get(key)
             if key == "version" and isinstance(value, (int, float)) and not isinstance(value, bool):
                 # YAML reads an unquoted 1.10 as the number 1.1.
@@ -27,7 +31,7 @@ def check_conandata(conan_data: dict) -> None:
             elif not isinstance(value, str) or not value:
                 errors.append(f'{requirement}: "{key}" must be a non-empty string')
         options = requirement.get("options")
-        if not isinstance(options, dict) or not isinstance(options.get("shared"), bool):
+        if not header_only and (not isinstance(options, dict) or not isinstance(options.get("shared"), bool)):
             errors.append(f'{requirement}: "options" must have "shared: true" or "shared: false"')
         if not isinstance(requirement.get("seastar_dependency", False), bool):
             errors.append(f'{requirement}: "seastar_dependency" must be true or false')
@@ -44,10 +48,18 @@ class ScyllaBuildDependencies(ConanFile):
         """Require the packages that conandata.yml lists, with their options."""
         check_conandata(self.conan_data)
         for requirement in self.conan_data["requirements"]:
-            self.requires(f"{requirement['name']}/{requirement['version']}", options=requirement["options"])
+            self.requires(f"{requirement['name']}/{requirement['version']}", options=requirement.get("options"))
 
     def generate(self) -> None:
         """Generate metadata for Scylla's selected build system."""
+        # conandata.yml marks a header-only package by its missing "library".
+        # Conan knows what the package really is.
+        for requirement in self.conan_data["requirements"]:
+            package_type = str(self.dependencies[requirement["name"]].package_type)
+            if (package_type == "header-library") != ("library" not in requirement):
+                raise ConanInvalidConfiguration(
+                    f'conandata.yml: {requirement["name"]} is a {package_type}: '
+                    'a package has no "library" if, and only if, it is header-only')
         generator = self.conf.get("user.scylla:generator", default="pkg-config")
         if generator == "cmake":
             cmake_deps = CMakeDeps(self)

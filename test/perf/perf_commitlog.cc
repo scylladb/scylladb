@@ -11,7 +11,6 @@
 #include <fmt/ranges.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/classification.hpp>
-#include <json/json.h>
 
 #include <seastar/core/app-template.hh>
 #include <seastar/core/coroutine.hh>
@@ -47,37 +46,39 @@ struct test_config {
 using clperf_result = perf_result_with_aio_writes;
 
 static void write_json_result(std::string result_file, const test_config& cfg, clperf_result median, double mad, double max, double min) {
-    Json::Value results;
+    rjson::value results = rjson::empty_object();
 
-    Json::Value params;
-    params["concurrency"] = cfg.concurrency;
-    params["cpus"] = this_smp_shard_count();
-    params["duration"] = cfg.duration_in_seconds;
+    rjson::value params = rjson::empty_object();
+    rjson::add(params, "concurrency", cfg.concurrency);
+    rjson::add(params, "cpus", this_smp_shard_count());
+    rjson::add(params, "duration", cfg.duration_in_seconds);
 
-    params["min-data-size"] = cfg.min_data_size;
-    params["max-data-size"] = cfg.max_data_size;
-    params["min-flush-delay-in-ms"] = cfg.min_flush_delay_in_ms;
-    params["max-flush-delay-in-ms"] = cfg.max_flush_delay_in_ms;
+    rjson::add(params, "min-data-size", cfg.min_data_size);
+    rjson::add(params, "max-data-size", cfg.max_data_size);
+    rjson::add(params, "min-flush-delay-in-ms", cfg.min_flush_delay_in_ms);
+    rjson::add(params, "max-flush-delay-in-ms", cfg.max_flush_delay_in_ms);
 
-    params["concurrency,cpus,duration"] = fmt::format("{},{},{}", cfg.concurrency, this_smp_shard_count(), cfg.duration_in_seconds);
-    results["parameters"] = std::move(params);
+    rjson::add(params, "concurrency,cpus,duration", fmt::format("{},{},{}", cfg.concurrency, this_smp_shard_count(), cfg.duration_in_seconds));
+    rjson::add(results, "parameters", std::move(params));
 
-    Json::Value stats;
-    stats["median tps"] = median.throughput;
-    stats["allocs_per_op"] = median.mallocs_per_op;
-    stats["logallocs_per_op"] = median.logallocs_per_op;
-    stats["tasks_per_op"] = median.tasks_per_op;
-    stats["instructions_per_op"] = median.instructions_per_op;
-    stats["cpu_cycles_per_op"] = median.cpu_cycles_per_op;
-    stats["aio_writes"] = median.aio_writes;
-    stats["aio_write_bytes"] = median.aio_write_bytes;
-    stats["mad tps"] = mad;
-    stats["max tps"] = max;
-    stats["min tps"] = min;
-    results["stats"] = std::move(stats);
+    rjson::value stats = rjson::empty_object();
+    rjson::add(stats, "median tps", median.throughput);
+    rjson::add(stats, "allocs_per_op", median.mallocs_per_op);
+    rjson::add(stats, "logallocs_per_op", median.logallocs_per_op);
+    rjson::add(stats, "tasks_per_op", median.tasks_per_op);
+    rjson::add(stats, "instructions_per_op", median.instructions_per_op);
+    rjson::add(stats, "cpu_cycles_per_op", median.cpu_cycles_per_op);
+    rjson::add(stats, "aio_writes", median.aio_writes);
+    rjson::add(stats, "aio_write_bytes", median.aio_write_bytes);
+    rjson::add(stats, "mad tps", mad);
+    rjson::add(stats, "max tps", max);
+    rjson::add(stats, "min tps", min);
+    rjson::add(results, "stats", std::move(stats));
 
     std::string test_type = "commitlog_write";
-    results["test_properties"]["type"] = test_type;
+    rjson::value test_properties = rjson::empty_object();
+    rjson::add(test_properties, "type", test_type);
+    rjson::add(results, "test_properties", std::move(test_properties));
 
     // <version>-<release>
     auto version_components = std::vector<std::string>{};
@@ -87,22 +88,24 @@ static void write_json_result(std::string result_file, const test_config& cfg, c
     auto release_components = std::vector<std::string>{};
     boost::algorithm::split(release_components, version_components[1], boost::is_any_of("."));
 
-    Json::Value version;
-    version["commit_id"] = release_components[2];
-    version["date"] = release_components[1];
-    version["version"] = version_components[0];
+    rjson::value version = rjson::empty_object();
+    rjson::add(version, "commit_id", release_components[2]);
+    rjson::add(version, "date", release_components[1]);
+    rjson::add(version, "version", version_components[0]);
 
     // It'd be nice to have std::chrono::format(), wouldn't it?
     auto current_time = std::time(nullptr);
     char time_str[100];
     ::tm time_buf;
     std::strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", ::localtime_r(&current_time, &time_buf));
-    version["run_date_time"] = time_str;
+    rjson::add(version, "run_date_time", rjson::from_string(time_str));
 
-    results["versions"]["scylla-server"] = std::move(version);
+    rjson::value versions = rjson::empty_object();
+    rjson::add(versions, "scylla-server", std::move(version));
+    rjson::add(results, "versions", std::move(versions));
 
     auto out = std::ofstream(result_file);
-    out << results;
+    out << perf::pretty_print_json(results);
 }
 
 struct commitlog_service {

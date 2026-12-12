@@ -276,7 +276,6 @@
 #include <vector>
 
 #include <fmt/ranges.h>
-#include <json/json.h>
 
 #include <seastar/core/align.hh>
 #include <seastar/core/app-template.hh>
@@ -1117,25 +1116,25 @@ std::vector<perf_result_with_io> run_test(sharded<logstor_bench>& bench, test_ki
 
 void write_json_result(const std::string& file, const test_config& cfg, test_kind kind, const aggregated_perf_results& agg,
         const perf_result_with_io& median, size_t frame_size, size_t payload_bytes) {
-    Json::Value params;
-    params["partitions"] = cfg.partitions;
-    params["columns"] = cfg.columns;
-    params["value_size"] = cfg.value_size;
-    params["select_columns"] = cfg.select_columns;
-    params["concurrency"] = cfg.concurrency;
-    params["cpus"] = this_smp_shard_count();
-    params["duration"] = cfg.duration_in_seconds;
-    params["segment_size"] = Json::UInt64(cfg.segment_size);
-    params["disk_size"] = Json::UInt64(cfg.disk_size);
-    params["compaction"] = cfg.compaction;
+    rjson::value params = rjson::empty_object();
+    rjson::add(params, "partitions", cfg.partitions);
+    rjson::add(params, "columns", cfg.columns);
+    rjson::add(params, "value_size", cfg.value_size);
+    rjson::add(params, "select_columns", cfg.select_columns);
+    rjson::add(params, "concurrency", cfg.concurrency);
+    rjson::add(params, "cpus", this_smp_shard_count());
+    rjson::add(params, "duration", cfg.duration_in_seconds);
+    rjson::add(params, "segment_size", cfg.segment_size);
+    rjson::add(params, "disk_size", cfg.disk_size);
+    rjson::add(params, "compaction", cfg.compaction);
 
-    Json::Value extra_stats;
-    extra_stats["reads_per_op"] = median.reads;
-    extra_stats["read_bytes_per_op"] = median.read_bytes;
-    extra_stats["writes_per_op"] = median.writes;
-    extra_stats["write_bytes_per_op"] = median.write_bytes;
-    extra_stats["frame_size"] = Json::UInt64(frame_size);
-    extra_stats["payload_bytes"] = Json::UInt64(payload_bytes);
+    rjson::value extra_stats = rjson::empty_object();
+    rjson::add(extra_stats, "reads_per_op", median.reads);
+    rjson::add(extra_stats, "read_bytes_per_op", median.read_bytes);
+    rjson::add(extra_stats, "writes_per_op", median.writes);
+    rjson::add(extra_stats, "write_bytes_per_op", median.write_bytes);
+    rjson::add(extra_stats, "frame_size", frame_size);
+    rjson::add(extra_stats, "payload_bytes", payload_bytes);
 
     perf::write_json_result(file, agg, params, fmt::format("logstor_{}", name_of(kind)), extra_stats);
 }

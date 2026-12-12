@@ -17,9 +17,13 @@
 #include "schema/schema.hh"
 #include "utils/logalloc.hh"
 #include "release.hh"
+#include <algorithm>
 #include <boost/algorithm/string.hpp>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
+#include <string_view>
+#include <rapidjson/prettywriter.h>
 #include "tracing/trace_state.hh"
 
 
@@ -218,73 +222,136 @@ std::tuple<int, char**> cut_arg(int ac, char** av, std::string name, int num_arg
     return std::make_tuple(ac, av);
 }
 
-void write_json_result(const std::string& filename, const aggregated_perf_results& agg, const Json::Value& params, const std::string& test_type,
-        const Json::Value& extra_stats) {
-    Json::Value results;
+void write_json_result(const std::string& filename, const aggregated_perf_results& agg, const rjson::value& params, const std::string& test_type,
+        const rjson::value& extra_stats) {
+    rjson::value results = rjson::empty_object();
 
-    results["parameters"] = params;
+    rjson::add(results, "parameters", rjson::copy(params));
 
-    Json::Value stats;
+    rjson::value stats = rjson::empty_object();
     auto med = agg.median_by_throughput;
-    stats["median tps"] = med.throughput;
-    stats["allocs_per_op"] = med.mallocs_per_op;
-    stats["logallocs_per_op"] = med.logallocs_per_op;
-    stats["tasks_per_op"] = med.tasks_per_op;
-    stats["polls_per_op"] = med.polls_per_op;
-    stats["instructions_per_op"] = med.instructions_per_op;
-    stats["cpu_cycles_per_op"] = med.cpu_cycles_per_op;
+    rjson::add(stats, "median tps", med.throughput);
+    rjson::add(stats, "allocs_per_op", med.mallocs_per_op);
+    rjson::add(stats, "logallocs_per_op", med.logallocs_per_op);
+    rjson::add(stats, "tasks_per_op", med.tasks_per_op);
+    rjson::add(stats, "polls_per_op", med.polls_per_op);
+    rjson::add(stats, "instructions_per_op", med.instructions_per_op);
+    rjson::add(stats, "cpu_cycles_per_op", med.cpu_cycles_per_op);
     const auto& tps = agg.stats.at("throughput");
-    stats["mad tps"] = tps.median_absolute_deviation;
-    stats["max tps"] = tps.max;
-    stats["min tps"] = tps.min;
+    rjson::add(stats, "mad tps", tps.median_absolute_deviation);
+    rjson::add(stats, "max tps", tps.max);
+    rjson::add(stats, "min tps", tps.min);
     // The spread of a counter over the iterations, so that the difference between two runs can be
     // compared with the noise within one.
     auto write_spread = [&] (const std::string& name) {
         const auto& s = agg.stats.at(name);
-        stats["median " + name] = s.median;
-        stats["mad " + name] = s.median_absolute_deviation;
-        stats["min " + name] = s.min;
-        stats["max " + name] = s.max;
+        rjson::add_with_string_name(stats, "median " + name, rjson::value(s.median));
+        rjson::add_with_string_name(stats, "mad " + name, rjson::value(s.median_absolute_deviation));
+        rjson::add_with_string_name(stats, "min " + name, rjson::value(s.min));
+        rjson::add_with_string_name(stats, "max " + name, rjson::value(s.max));
     };
     write_spread("instructions_per_op");
     write_spread("cpu_cycles_per_op");
-    for (const auto& name : extra_stats.getMemberNames()) {
-        stats[name] = extra_stats[name];
+    for (auto it = extra_stats.MemberBegin(); it != extra_stats.MemberEnd(); ++it) {
+        rjson::replace_with_string_name(stats, rjson::to_string_view(it->name), rjson::copy(it->value));
     }
-    results["stats"] = std::move(stats);
+    rjson::add(results, "stats", std::move(stats));
 
-    results["test_properties"]["type"] = test_type;
+    rjson::value test_properties = rjson::empty_object();
+    rjson::add(test_properties, "type", test_type);
+    rjson::add(results, "test_properties", std::move(test_properties));
 
     // <version>-<release>
     auto version_components = std::vector<std::string>{};
     auto sver = scylla_version();
     boost::algorithm::split(version_components, sver, boost::is_any_of("-"));
 
-    Json::Value version;
+    rjson::value version = rjson::empty_object();
     if (version_components.size() >= 2) {
         // <scylla-build>.<date>.<git-hash>
         auto release_components = std::vector<std::string>{};
         boost::algorithm::split(release_components, version_components[1], boost::is_any_of("."));
 
         if (release_components.size() >= 3) {
-            version["commit_id"] = release_components[2];
-            version["date"] = release_components[1];
+            rjson::add(version, "commit_id", release_components[2]);
+            rjson::add(version, "date", release_components[1]);
         }
-        version["version"] = version_components[0];
+        rjson::add(version, "version", version_components[0]);
     } else {
-        version["version"] = sver;
+        rjson::add(version, "version", sver);
     }
 
     auto current_time = std::time(nullptr);
     char time_str[100];
     ::tm time_buf;
     std::strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", ::localtime_r(&current_time, &time_buf));
-    version["run_date_time"] = time_str;
+    rjson::add(version, "run_date_time", rjson::from_string(time_str));
 
-    results["versions"]["scylla-server"] = std::move(version);
+    rjson::value versions = rjson::empty_object();
+    rjson::add(versions, "scylla-server", std::move(version));
+    rjson::add(results, "versions", std::move(versions));
 
     auto out = std::ofstream(filename);
-    out << results;
+    out << pretty_print_json(results);
+}
+
+namespace {
+
+// JSON has no NaN and no infinity, and rapidjson refuses to write them. They are written as
+// jsoncpp wrote them, which is what the readers of the result files have been getting: NaN as
+// null, and infinity as a number too large for a double, which parsers read back as infinity.
+class pretty_writer : public rapidjson::PrettyWriter<rjson::string_buffer, rjson::encoding, rjson::encoding, rjson::allocator> {
+public:
+    using PrettyWriter::PrettyWriter;
+
+    bool Double(double d) {
+        if (std::isnan(d)) {
+            return Null();
+        }
+        if (std::isinf(d)) {
+            const std::string_view number = d > 0 ? "1e+9999" : "-1e+9999";
+            return RawValue(number.data(), number.size(), rapidjson::kNumberType);
+        }
+        return PrettyWriter::Double(d);
+    }
+};
+
+// Writes the value with the members of every object sorted by name, which is the order jsoncpp
+// kept them in, so that the result files do not depend on the order the members were added in.
+void write_sorted(const rjson::value& value, pretty_writer& writer) {
+    if (value.IsObject()) {
+        std::vector<const rjson::value::Member*> members;
+        members.reserve(value.MemberCount());
+        for (const auto& member : value.GetObject()) {
+            members.push_back(&member);
+        }
+        std::ranges::sort(members, {}, [] (const rjson::value::Member* member) { return rjson::to_string_view(member->name); });
+        writer.StartObject();
+        for (const auto* member : members) {
+            const auto name = rjson::to_string_view(member->name);
+            writer.Key(name.data(), name.size());
+            write_sorted(member->value, writer);
+        }
+        writer.EndObject(members.size());
+    } else if (value.IsArray()) {
+        writer.StartArray();
+        for (const auto& element : value.GetArray()) {
+            write_sorted(element, writer);
+        }
+        writer.EndArray(value.Size());
+    } else {
+        value.Accept(writer);
+    }
+}
+
+}
+
+std::string pretty_print_json(const rjson::value& value) {
+    rjson::string_buffer buffer;
+    pretty_writer writer(buffer);
+    writer.SetIndent(' ', 2);
+    write_sorted(value, writer);
+    return std::string(buffer.GetString(), buffer.GetSize());
 }
 
 future<> run_standalone(std::function<void(sharded<abort_source>*)> fun) {

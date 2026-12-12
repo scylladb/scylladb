@@ -23,6 +23,7 @@ target_include_directories(mutation
     ${CMAKE_SOURCE_DIR})
 target_link_libraries(mutation
   PUBLIC
+    utils
     idl
     Seastar::seastar
     xxHash::xxhash
