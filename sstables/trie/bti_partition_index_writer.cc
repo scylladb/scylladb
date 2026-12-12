@@ -51,7 +51,7 @@ public:
     // partition has an intra-partition index) or to the partition itself in Data.db.
     // The bit-negation that distinguishes the two on disk is applied here during
     // serialization.
-    void add(const schema&, dht::decorated_key, const utils::hashed_key&, bti_partition_index_target pos);
+    void add(const schema&, dht::decorated_key, const utils::hashed_key&, bti_partition_index_target pos, uint32_t mark);
     std::optional<bti_partitions_db_footer> finish(
         const sstables::key& first_key,
         const sstables::key& last_key);
@@ -108,6 +108,9 @@ private:
     // (variable-width pre-compression position). This is a per-sstable property,
     // so it is fixed at construction rather than derived from each payload.
     bti_position_encoding _encoding;
+    // The marks of _last_key, and of the key before it (see add()).
+    uint32_t _last_mark = 0;
+    uint32_t _mark_before_last = 0;
 };
 
 bti_partition_index_writer_impl::bti_partition_index_writer_impl(sstable_version_types sst_ver, canonical_nans_and_varints canonical, bti_node_sink& out,
@@ -300,7 +303,7 @@ void bti_partition_index_writer_impl::write_last_key(size_t needed_prefix, bool 
         if (i + frag.size() < needed_prefix) [[unlikely]] {
             _wr.add_partial(i, frag);
         } else {
-            _wr.add(i, frag.subspan(0, needed_prefix - i), payload);
+            _wr.add(i, frag.subspan(0, needed_prefix - i), payload, std::max(_last_mark, _mark_before_last));
             break;
         }
 
@@ -308,7 +311,8 @@ void bti_partition_index_writer_impl::write_last_key(size_t needed_prefix, bool 
     }
 }
 
-void bti_partition_index_writer_impl::add(const schema& s, dht::decorated_key dk, const utils::hashed_key& murmur_hash, bti_partition_index_target pos_payload) {
+void bti_partition_index_writer_impl::add(const schema& s, dht::decorated_key dk, const utils::hashed_key& murmur_hash, bti_partition_index_target pos_payload,
+        uint32_t mark) {
     uint8_t hash_bits = static_cast<uint8_t>(murmur_hash.hash()[1]);
     if (auto* data_pos = pos_payload.data_db()) {
         _encoding.check_kind(*data_pos);
@@ -335,6 +339,8 @@ void bti_partition_index_writer_impl::add(const schema& s, dht::decorated_key dk
     std::swap(_last_key, _tmp_key);
     _last_pos_payload = pos_payload;
     _last_hash_bits = hash_bits;
+    _mark_before_last = _last_mark;
+    _last_mark = mark;
 }
 
 std::optional<bti_partitions_db_footer> bti_partition_index_writer_impl::finish(
@@ -399,8 +405,12 @@ bti_partition_index_writer::bti_partition_index_writer(sstable_version_types sst
         bti_position_encoding encoding)
     : _impl(std::make_unique<impl>(sst_ver, canonical, fw, std::move(encoding)))
 {}
-void bti_partition_index_writer::add(const schema& s, dht::decorated_key dk, const utils::hashed_key& murmur_hash, bti_partition_index_target pos) {
-    _impl->add(s, std::move(dk), murmur_hash, pos);
+void bti_partition_index_writer::add(const schema& s, dht::decorated_key dk, const utils::hashed_key& murmur_hash, bti_partition_index_target pos,
+        uint32_t mark) {
+    _impl->add(s, std::move(dk), murmur_hash, pos, mark);
+}
+void bti_partition_index_writer::set_mark_observer(std::function<void(uint64_t pos, uint32_t mark)> observer) {
+    _impl->set_mark_observer(std::move(observer));
 }
 std::optional<bti_partitions_db_footer> bti_partition_index_writer::finish(
     const sstables::key& first_key,

@@ -39,6 +39,8 @@
 #include "test/lib/tmpdir.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "db/object_storage_endpoint_param.hh"
+#include "utils/http_idle_streams.hh"
+#include <seastar/core/abort_on_expiry.hh>
 #include "sstables/object_storage_client.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/assert.hh"
@@ -378,6 +380,344 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_whole_object_reply, l
         BOOST_REQUIRE_EQUAL(e.code().value(), EIO);
         BOOST_REQUIRE(std::string(e.what()).contains("answered the whole object"));
     }
+}
+
+// create_ranged_download_source() reads exactly the requested range, and
+// checks the reply: a reply which carries the whole object rather than the
+// range, or which is shorter than the range, fails the read, rather than
+// returning the wrong bytes or ending the data early. Only error injection can
+// produce such replies -- fake-gcs answers the range it was asked for, so the
+// injections ask for no range, or for a shorter one.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& c = client();
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    constexpr size_t object_size = 8*1024*1024 + 1024;
+
+    objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(c, bucket, name, object_size, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+    auto read_range = [&] (uint64_t offset, uint64_t length) -> future<std::string> {
+        auto is = seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, offset, length));
+        std::string result;
+        std::exception_ptr ex;
+        try {
+            while (auto buf = co_await is.read()) {
+                result.append(buf.get(), buf.size());
+            }
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        // A source must be closed even after it failed, to wait for its request.
+        co_await is.close();
+        if (ex) {
+            std::rethrow_exception(ex);
+        }
+        co_return result;
+    };
+
+    testlog.info("A range is read exactly");
+    BOOST_REQUIRE(co_await read_range(1000, object_size - 2000) == content.substr(1000, object_size - 2000));
+    BOOST_REQUIRE(co_await read_range(0, 5000) == content.substr(0, 5000));
+    BOOST_REQUIRE(co_await read_range(5000, 0) == "");
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+    for (auto [injection, error] : {std::pair{"gcp_source_whole_object_reply", "answered the whole object"},
+                                    std::pair{"gcp_source_short_range", "answered fewer bytes"}}) {
+        testlog.info("A read fails with injection {}", injection);
+        utils::get_local_injector().enable(injection);
+        auto disable = seastar::defer([injection] () noexcept {
+            utils::get_local_injector().disable(injection);
+        });
+        try {
+            co_await read_range(1000, 5000);
+            BOOST_ERROR(fmt::format("the read should have failed with injection {}", injection));
+        } catch (const storage_io_error& e) {
+            // Check which error it is - a bare type check would also pass for
+            // a missing bucket or a refused credential.
+            BOOST_REQUIRE_EQUAL(e.code().value(), EIO);
+            BOOST_REQUIRE(std::string(e.what()).contains(error));
+        }
+    }
+#endif
+}
+
+// Creates an object for a test, of 1 MiB by default, and returns its name and
+// content.
+static future<std::pair<std::string, std::string>> create_test_object(const local_gcs_wrapper& gcs, size_t size = 1024*1024) {
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    gcs.objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(gcs.client(), gcs.bucket, name, size, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+    co_return std::pair(std::move(name), std::move(content));
+}
+
+// Counts the GET requests which a client sends: those which its users make,
+// and those which its transport sends again.
+class get_request_counter {
+    storage::client& _client;
+    uint64_t _requests;
+    uint64_t _retries;
+public:
+    explicit get_request_counter(storage::client& c) : _client(c) {
+        _client.register_metrics({.type = "gs", .endpoint = "test", .class_name = "all"});
+        _requests = gs_metric("total_get_requests");
+        _retries = gs_metric("total_get_retries");
+    }
+    ~get_request_counter() {
+        _client.unregister_metrics();
+    }
+    uint64_t requests() const {
+        return gs_metric("total_get_requests") - _requests;
+    }
+    uint64_t retries() const {
+        return gs_metric("total_get_retries") - _retries;
+    }
+};
+
+// Reads a stream to its end, calling after_buffer() after each buffer, and
+// closes it - also after it failed, to wait for its request.
+static future<std::string> read_and_close(input_stream<char> is, std::function<void()> after_buffer = [] {}) {
+    std::string result;
+    std::exception_ptr ex;
+    try {
+        while (auto buf = co_await is.read()) {
+            result.append(buf.get(), buf.size());
+            after_buffer();
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await is.close();
+    if (ex) {
+        std::rethrow_exception(ex);
+    }
+    co_return result;
+}
+
+// When the body of the reply fails to read in the middle, the source sends a
+// new request for the rest of the range - and the transport doesn't send the
+// first request again: that would run its reply handler again, after the
+// handler handed the reply's body out, and the handler would use the empty
+// optional through which it hands the body out.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_body_breaks, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    auto [name, content] = co_await create_test_object(*this);
+    get_request_counter gets(client());
+    auto disable = seastar::defer([] () noexcept {
+        utils::get_local_injector().disable("gcp_ranged_source_break_body");
+    });
+    // Break the body after each of the first buffers, as long as the range
+    // goes on. Arming a one-shot injection which is still armed doesn't add a
+    // failure, so arm it again only after the previous failure happened.
+    constexpr unsigned breaks = 3;
+    unsigned armed = 0;
+    auto result = co_await read_and_close(input_stream<char>(client().create_ranged_download_source(bucket, name, 1000, content.size() - 2000)), [&] {
+        if (armed < breaks && !utils::get_local_injector().is_enabled("gcp_ranged_source_break_body")) {
+            utils::get_local_injector().enable("gcp_ranged_source_break_body", true);
+            ++armed;
+        }
+    });
+    // Check that the source read the whole range anyway.
+    BOOST_REQUIRE(result == content.substr(1000, content.size() - 2000));
+    // Check that the body broke each time, and that each break was followed by
+    // one request for the rest of the range, and by no retry of the transport.
+    BOOST_REQUIRE_EQUAL(armed, breaks);
+    BOOST_REQUIRE(!utils::get_local_injector().is_enabled("gcp_ranged_source_break_body"));
+    BOOST_REQUIRE_EQUAL(gets.requests(), 1 + breaks);
+    BOOST_REQUIRE_EQUAL(gets.retries(), 0);
+}
+
+// When a request fails before its body is handed out - here, its reply has a
+// status which is retried - the source sends it again, as the transport
+// doesn't retry its requests.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_request_fails, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    auto [name, content] = co_await create_test_object(*this);
+    get_request_counter gets(client());
+    // Fails the first reply with 401 Unauthorized.
+    utils::get_local_injector().enable("s3_client_fail_authorization", true);
+    auto disable = seastar::defer([] () noexcept {
+        utils::get_local_injector().disable("s3_client_fail_authorization");
+    });
+    auto result = co_await read_and_close(input_stream<char>(client().create_ranged_download_source(bucket, name, 1000, content.size() - 2000)));
+    // Check that the injected failure happened, and that the source read the
+    // whole range anyway, with one more request, which the transport didn't
+    // retry.
+    BOOST_REQUIRE(!utils::get_local_injector().is_enabled("s3_client_fail_authorization"));
+    BOOST_REQUIRE(result == content.substr(1000, content.size() - 2000));
+    BOOST_REQUIRE_EQUAL(gets.requests(), 2);
+    BOOST_REQUIRE_EQUAL(gets.retries(), 0);
+}
+
+// A source which is closed before it read its whole range closes without
+// sending its request again.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_closed_early, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto [name, content] = co_await create_test_object(*this);
+    get_request_counter gets(client());
+    const size_t length = content.size() - 2000;
+    auto is = input_stream<char>(client().create_ranged_download_source(bucket, name, 1000, length));
+    // The source is closed also when the read fails, before it is destroyed.
+    temporary_buffer<char> buf;
+    std::exception_ptr ex;
+    try {
+        buf = co_await is.read();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await is.close();
+    if (ex) {
+        std::rethrow_exception(ex);
+    }
+    // Check that the source was closed before the end of the range, and that
+    // only one request was sent.
+    BOOST_REQUIRE(!buf.empty());
+    BOOST_REQUIRE_LT(buf.size(), length);
+    BOOST_REQUIRE(std::string_view(buf.get(), buf.size()) == std::string_view(content).substr(1000, buf.size()));
+    BOOST_REQUIRE_EQUAL(gets.requests(), 1);
+    BOOST_REQUIRE_EQUAL(gets.retries(), 0);
+}
+
+// A reply which carries the whole object rather than the range - which a range
+// at the object's beginning accepts - still has the rest of the object to read
+// when the range ends. The source then fails its request, so that the
+// transport drops the connection, rather than read the rest of the reply to
+// use the connection again - for as long as the server takes to send it.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_whole_object_reply, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    // The rest of the object is less than the transport reads to use the
+    // connection again (128 KiB).
+    auto [name, content] = co_await create_test_object(*this, 64*1024);
+    get_request_counter gets(client());
+    // Leaves an idle connection in the client's pool, which the next request
+    // uses.
+    BOOST_REQUIRE(co_await read_and_close(input_stream<char>(client().create_ranged_download_source(bucket, name, 0, 4096))) == content.substr(0, 4096));
+    auto connections = gs_metric("nr_connections");
+    utils::get_local_injector().enable("gcp_source_whole_object_reply", true);
+    auto disable = seastar::defer([] () noexcept {
+        utils::get_local_injector().disable("gcp_source_whole_object_reply");
+    });
+    auto result = co_await read_and_close(input_stream<char>(client().create_ranged_download_source(bucket, name, 0, 4096)));
+    // Check that the reply carried the whole object, that the source read the
+    // range from it, and that the transport read the rest of the object to use
+    // the connection again.
+    BOOST_REQUIRE(!utils::get_local_injector().is_enabled("gcp_source_whole_object_reply"));
+    BOOST_REQUIRE(result == content.substr(0, 4096));
+    BOOST_REQUIRE_EQUAL(gs_metric("nr_connections"), connections);
+    BOOST_REQUIRE_EQUAL(gets.requests(), 2);
+    BOOST_REQUIRE_EQUAL(gets.retries(), 0);
+}
+
+// When the source is aborted while it waits to retry a failure, the read fails
+// with the client's usual storage_io_error, as other requests of the client
+// do, rather than with the abort's exception.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_aborted_before_retry, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    auto [name, content] = co_await create_test_object(*this);
+    abort_source as;
+    auto disable = seastar::defer([] () noexcept {
+        utils::get_local_injector().disable("gcp_ranged_source_break_body");
+    });
+    auto is = input_stream<char>(client().create_ranged_download_source(bucket, name, 1000, content.size() - 2000, &as));
+    std::exception_ptr ex;
+    temporary_buffer<char> first;
+    try {
+        first = co_await is.read();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        // A source must be closed even after it failed, to wait for its request.
+        co_await is.close();
+        std::rethrow_exception(ex);
+    }
+    BOOST_REQUIRE(!first.empty());
+    // The next read fails, and its retry waits for the abort source, which is
+    // aborted already.
+    as.request_abort();
+    utils::get_local_injector().enable("gcp_ranged_source_break_body", true);
+    try {
+        co_await is.read();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await is.close();
+    // Check that the read failed with the client's usual error.
+    BOOST_REQUIRE(ex);
+    BOOST_REQUIRE_EXCEPTION(std::rethrow_exception(ex), storage_io_error, [] (const storage_io_error& e) {
+        return e.code().value() == EIO;
+    });
+}
+
+// A ranged download holds its connection while its reader doesn't read it, so
+// two downloads which are read in turns, with one connection for both, must
+// end each other's replies, rather than wait forever for the connection which
+// the other one holds.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_downloads_share_one_connection, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& c = client();
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    constexpr size_t object_size = 1024 * 1024;
+    objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(c, bucket, name, object_size, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+
+    co_await c.set_stream_connections(1);
+    std::exception_ptr ex;
+    std::array<std::string, 2> read;
+    // Fails the downloads, rather than let them wait forever, if one of them
+    // waits for a connection which the other holds.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(30));
+    std::array<seastar::input_stream<char>, 2> ins = {
+        seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, 0, object_size, &deadline.abort_source())),
+        seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, 0, object_size, &deadline.abort_source())),
+    };
+    try {
+        std::array<bool, 2> done = {false, false};
+        while (!done[0] || !done[1]) {
+            for (size_t i = 0; i < 2; i++) {
+                if (done[i]) {
+                    continue;
+                }
+                auto buf = co_await ins[i].read();
+                done[i] = buf.empty();
+                read[i].append(buf.get(), buf.size());
+            }
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await ins[0].close();
+    co_await ins[1].close();
+    co_await c.set_stream_connections(utils::http::default_stream_connections);
+    if (ex) {
+        std::rethrow_exception(ex);
+    }
+    // Check that both read all the data.
+    BOOST_REQUIRE(read[0] == content);
+    BOOST_REQUIRE(read[1] == content);
 }
 
 // A reply that carried the whole object instead of the range delivers the right

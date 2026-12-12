@@ -90,7 +90,12 @@ struct framed_chunk {
     // chunk in Data.db; it is used only in the error message.
     template <ChecksumUtils Checksum>
     uint32_t verify_checksum(uint64_t file_offset) const {
-        auto actual = compute_checksum<Checksum>();
+        return verify_checksum(file_offset, compute_checksum<Checksum>());
+    }
+
+    // Like verify_checksum(file_offset), for the checksum of the chunk which
+    // compute_checksum() returned: `actual`.
+    uint32_t verify_checksum(uint64_t file_offset, uint32_t actual) const {
         if (actual != stored_checksum) {
             throw_checksum_mismatch(file_offset, actual);
         }

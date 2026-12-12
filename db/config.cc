@@ -1915,7 +1915,11 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , object_storage_connections(this, "object_storage_connections", liveness::LiveUpdate, value_status::Used, {},
         "Maximum number of S3 connections per shard for each connection pool, as a map from the pool name to a positive count. "
         "A scheduling group uses the pool named after it, except that every service-level group uses service_levels and a group "
-        "with no pool of its own uses general, which logs a warning naming that group. Entries override the built-in values.")
+        "with no pool of its own uses general, which logs a warning naming that group. Besides, each pool has a counterpart for the "
+        "streaming downloads of its groups, which hold their connections while their readers don't read them, and the streams entry caps each "
+        "of these pools (default 1024). Entries override the built-in values. GCS endpoints have a single pool for all requests "
+        "but their streaming downloads, and a single pool for these, which all the groups share, so they honor only the streams "
+        "entry, which caps that one pool.")
     , object_storage_connections_per_shard(this, "object_storage_connections_per_shard", liveness::LiveUpdate, value_status::Used, 128,
         "Deprecated, superseded by object_storage_connections. This set one budget for the whole shard, which was "
         "split across the scheduling groups by their shares. Setting it at all is still honored as a shard ceiling: "

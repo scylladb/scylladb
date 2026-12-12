@@ -22,6 +22,7 @@
 #include "db/config.hh"
 #include "db/extensions.hh"
 #include "db/system_keyspace.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/schema_tables.hh"
 #include "service/raft/raft_group0_client.hh"
@@ -43,7 +44,7 @@
 extern logging::logger dblog;
 
 static const std::unordered_set<std::string_view> system_keyspaces = {
-                db::system_keyspace::NAME, db::schema_tables::NAME,
+                db::system_keyspace::NAME, db::schema_tables::NAME, db::object_storage_page_cache_table::SYSTEM_CACHE,
 };
 
 bool is_system_keyspace(std::string_view name) {
@@ -54,6 +55,7 @@ static const std::unordered_set<std::string_view> internal_keyspaces = {
         db::system_distributed_keyspace::NAME,
         db::system_keyspace::NAME,
         db::schema_tables::NAME,
+        db::object_storage_page_cache_table::SYSTEM_CACHE,
         auth::meta::legacy::AUTH_KS,
         tracing::trace_keyspace_helper::KEYSPACE_NAME,
         encryption::replicated_key_provider_factory::KSNAME
@@ -596,6 +598,29 @@ future<> distributed_loader::init_system_keyspace(sharded<db::system_keyspace>& 
     });
 }
 
+future<> distributed_loader::check_no_user_keyspace_with_system_name(sharded<replica::database>& db) {
+    // Only exact names are reserved for system keyspaces, so a user could
+    // create a keyspace with the name of a system keyspace which a later
+    // version added - such as system_cache. Its schema would then not be
+    // loaded, because the schema of a system keyspace isn't loaded from the
+    // schema tables, and the user's tables would silently disappear. So the
+    // node refuses to start instead.
+    //
+    // The schema of the system keyspaces is not in the schema tables - except
+    // that of system and system_schema, which save_system_schema() writes
+    // there - so a row there of another system keyspace is a user keyspace's.
+    auto rs = co_await db::system_keyspace::query(db, db::schema_tables::NAME, db::schema_tables::KEYSPACES);
+    for (const auto& row : rs->rows()) {
+        auto name = row.get_nonnull<sstring>("keyspace_name");
+        if (is_system_keyspace(name) && name != db::system_keyspace::NAME && name != db::schema_tables::NAME) {
+            throw std::runtime_error(fmt::format("A user keyspace named {} exists, but this version of Scylla uses "
+                    "this name for a system keyspace, so it can't load the user keyspace. Start the previous version "
+                    "of Scylla again, copy the keyspace's data to a keyspace with another name, and drop it, before "
+                    "upgrading.", name));
+        }
+    }
+}
+
 future<> distributed_loader::init_non_system_keyspaces(sharded<replica::database>& db,
         sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks,
         service::raft_group0_client& group0_client, abort_source& as) {
@@ -631,6 +656,8 @@ future<> distributed_loader::init_non_system_keyspaces(sharded<replica::database
         } else if (storage_mode) {
             dblog.info("Using intended storage mode '{}' recorded in system.topology", recorded_mode);
         }
+
+        check_no_user_keyspace_with_system_name(db).get();
 
         db.invoke_on_all([&proxy, &sys_ks, &storage_mode] (replica::database& db) {
             return db.parse_system_tables(proxy, sys_ks, storage_mode);

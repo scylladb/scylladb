@@ -25,6 +25,7 @@
 #include "sstables/shared_sstable.hh"
 #include "sstables/table_storage_handle.hh"
 #include "sstables/component_type.hh"
+#include "sstables/data_rereader.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
 #include "locator/host_id.hh"
@@ -37,11 +38,14 @@ class storage_options;
 
 namespace db { class config; }
 
+class reader_permit;
+
 namespace sstables {
 
 enum class sstable_state;
 class delayed_commit_changes;
 class object_storage_client;
+class object_storage_page_cache;
 class object_name;
 class sstable;
 class sstables_manager;
@@ -188,8 +192,28 @@ public:
     // returned, so the atomic deletion keeps its record of the batch.
     virtual future<> wipe(sstable& sst, const atomic_deletion* deletion = nullptr) noexcept = 0;
     virtual future<file> open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) = 0;
+    // Opens an index component for reading like open_component() does, but with
+    // an object storage page cache layer which doesn't populate the cache, for
+    // the reads which must not populate it (see populate_disk_cache). Returns
+    // nothing if open_component() opens the component without the object
+    // storage page cache.
+    virtual future<std::optional<file>> open_non_populating_component(const sstable& sst, component_type type) {
+        return make_ready_future<std::optional<file>>();
+    }
+    // Opens a component for reading like open_component() does, but without
+    // the object storage page cache (see bypass_disk_cache). Returns nothing
+    // if open_component() opens the component without the cache.
+    virtual future<std::optional<file>> open_uncached_component(const sstable& sst, component_type type) {
+        return make_ready_future<std::optional<file>>();
+    }
     virtual future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) = 0;
-    virtual future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const = 0;
+    // Reads the byte range [offset, offset + len) of the component - through
+    // the object storage page cache, for a keyspace with the 'disk_cache'
+    // storage option, which it populates only with populate_disk_cache::yes.
+    // f is the component's file, tracked by the read's permit, which also
+    // tracks the buffers of a source which doesn't read through f.
+    virtual future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
+            populate_disk_cache populate, reader_permit permit) const = 0;
     virtual future<data_source> make_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const = 0;
     virtual future<data_sink> make_component_sink(sstable& sst, component_type type, open_flags oflags, file_output_stream_options options) = 0;
     // Called when the last reference to the sstable is dropped. Deletes the
@@ -213,7 +237,42 @@ public:
     // Returns true if this storage backend uses object storage (S3/GCS).
     // Used to decide per-SSTable whether to clone or byte-stream during tablet migration.
     virtual bool is_object_storage() const = 0;
+
+    // Returns true if the sstables read through the object storage page
+    // cache (the 'disk_cache': 'pages' keyspace storage option).
+    virtual bool caches_pages() const noexcept {
+        return false;
+    }
+
+    // The object storage page cache through which the reads of the sstable's
+    // Data component which read its chunks one by one - its reversed reads -
+    // read them, if its cached pages are its chunks, but its readers don't
+    // know where they start (a compressed sstable of the `mu` format, see
+    // framed_chunk_page_geometry); or nullptr.
+    virtual object_storage_page_cache* chunk_page_cache(const sstable&) const {
+        return nullptr;
+    }
+
+    // Reads the byte range [offset, offset + len) of the sstable's Data again,
+    // for a reader which found that bytes which it read there failed their
+    // checksum (see data_rereader): from the object store, rather than from
+    // the object storage page cache - caching the bytes it reads, if the
+    // reader may populate the cache, so they replace the cached pages which
+    // hold the range, which may be corrupt. A reader which may not - such as
+    // compaction's - leaves them to a later read which may: caching them
+    // could wait for memtable memory, while a flush which holds it may be
+    // waiting for the compaction.
+    // Returns nothing if the sstable's Data isn't read through the cache.
+    virtual future<std::optional<temporary_buffer<char>>> reread_data(sstable& sst, uint64_t offset, uint64_t len,
+            reader_permit permit, populate_disk_cache populate) const;
 };
+
+// A data_rereader of the sstable's Data (see storage::reread_data()), for its
+// readers which check its checksums - or an empty one if the sstable's reads
+// don't go through the object storage page cache, so that the bytes which
+// fail their checksum came from where the sstable is stored. "populate" is
+// whether the readers may populate the cache.
+data_rereader make_data_rereader(shared_sstable sst, reader_permit permit, populate_disk_cache populate);
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
 future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid);

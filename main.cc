@@ -21,6 +21,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sstring.hh>
 #include "clocks-impl.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/view/view_building_worker.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/inet_address.hh"
@@ -1618,6 +1619,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_sys_ks = defer_verbose_shutdown("system keyspace", [] {
                 sys_ks.stop().get();
             });
+            // The object storage page cache, which the database creates when
+            // the system keyspace is plugged into it, follows the local
+            // disk's usage (see object_storage_page_cache_table::apply_disk_space()).
+            if (auto* cache = db.local().get_object_storage_page_cache()) {
+                cache->plug_disk_space_monitor(*disk_space_monitor_shard0);
+            }
 
             // Initialization of a keyspace is done by shard 0 only. For system
             // keyspace, the procedure  will go through the hardcoded column
@@ -2071,6 +2078,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 compaction_cluster_config_listener.stop().get();
             });
 
+            db.invoke_on_all([] (replica::database& db) {
+                db.plug_cluster_config(cluster_config_manager.local());
+            }).get();
+            auto unplug_cluster_config = defer_verbose_shutdown("database's cluster config", [&db] {
+                db.invoke_on_all(&replica::database::unplug_cluster_config).get();
+            });
+
             static sharded<std::optional<db::cluster_config_manager::config_callback_registration>> scrub_period_registrations;
             scrub_period_registrations.start(std::nullopt).get();
             auto stop_scrub_period_registrations = defer_verbose_shutdown("auto scrub config callbacks", [] {
@@ -2389,6 +2403,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "loading non-system sstables");
             replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source()).get();
+
+            checkpoint(stop_signal, "evicting orphan pages from the object storage page cache");
+            db.invoke_on_all([] (replica::database& db) {
+                return db.get_user_sstables_manager().evict_orphans_from_page_cache();
+            }).get();
 
             checkpoint(stop_signal, "recovering logstor");
             db.invoke_on_all([] (replica::database& db) {

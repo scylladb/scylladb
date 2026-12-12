@@ -16,6 +16,7 @@
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"
+#include "sstables/object_storage_page_cache_compaction.hh"
 #include "mutation/atomic_cell.hh"
 #include "utils/assert.hh"
 #include "utils/exceptions.hh"
@@ -608,12 +609,41 @@ private:
         sstables::key partition_key;
         dht::decorated_key dk;
         utils::hashed_key murmur_hash;
+        // The number of the next block of the partition's row index.
+        uint64_t next_block = 0;
     };
     std::optional<indexed_partition> _indexed_partition;
+    // With an object storage page cache output (see _page_cache_output): the
+    // marks of the index entries, which encode the hotness of the partitions
+    // and of their blocks of rows, which the output decided, and which
+    // weren't passed to the index writers yet - the blocks', in order, as soon
+    // as each is decided, and each partition's, with the number of its
+    // blocks, after its blocks' (see
+    // page_cache_compaction_output::on_partition_end()). An index write is
+    // passed to the index writers only after its mark is decided. A partition
+    // with one block has no row index, so the marks of its blocks which the
+    // row index didn't use are dropped at its end.
+    struct decided_partition {
+        uint32_t mark;
+        uint64_t blocks;
+    };
+    std::deque<uint32_t> _decided_block_marks;
+    std::deque<decided_partition> _decided_partitions;
 
     // Position of the Data writer at the moment of the last
     // `consume_new_partition` call.
     uint64_t _current_partition_position = 0;
+    // For an output of a compaction which uses the object storage page
+    // cache, which tells where the data of each fragment is written (see
+    // object_storage_page_cache_compaction.hh), or null; and the key of the
+    // partition being written.
+    shared_ptr<page_cache_compaction_output> _page_cache_output;
+    std::optional<dht::decorated_key> _page_cache_key;
+    void page_cache_fragment(position_in_partition_view pos) {
+        if (_page_cache_output) {
+            _page_cache_output->on_data_fragment(*_page_cache_key, pos, _data_writer->offset());
+        }
+    }
     // If true, we don't build the bloom filter during the main pass
     // (when Data.db is written), but we instead write the murmur hashes
     // of keys to a temporary file, and later (after Data.db is written,
@@ -779,9 +809,13 @@ private:
 
     void maybe_add_summary_entry(const dht::token& token, bytes_view key) {
       if (_index_writer) {
-        return sstables::maybe_add_summary_entry(
+        auto entries = _sst._components->summary.entries.size();
+        sstables::maybe_add_summary_entry(
             _sst._components->summary, token, key, get_data_offset(),
             _index_writer->offset(), _index_sampling_state);
+        if (_page_cache_output && _sst._components->summary.entries.size() != entries) {
+            _page_cache_output->on_index_interval(_index_writer->offset());
+        }
       }
     }
 
@@ -1007,7 +1041,16 @@ public:
         _physical_index_positions = _sst.uses_physical_positions();
         _index_position_resolver = index_position_resolver(_physical_index_positions);
         _delayed_filter = _sst.has_component(component_type::Filter) && !_sst.has_component(component_type::Index);
+        if (auto* output = _cfg.monitor->page_cache_output()) {
+            _page_cache_output = output->shared_from_this();
+        }
         init_file_writers();
+        if (_page_cache_output && _bti_partition_index_writer) {
+            _page_cache_output->set_block_mark_receiver([this] (uint32_t mark) {
+                _decided_block_marks.push_back(mark);
+                flush_ready_index_writes();
+            });
+        }
         _sst._shards = { shard };
 
         _cfg.monitor->on_write_started(_data_writer->offset_tracker());
@@ -1044,6 +1087,10 @@ writer::~writer() {
     if (_rows_writer && _bti_row_index_writer) {
         _bti_row_index_writer->abandon();
     }
+    if (_page_cache_output) {
+        // Its partitions which wait to be added to the index refer to this.
+        _page_cache_output->abandon();
+    }
     auto close_writer = [](auto& writer) {
         if (writer) {
             try {
@@ -1063,6 +1110,9 @@ writer::~writer() {
 void writer::maybe_set_pi_first_clustering(const clustering_info& info, tombstone preceding_range_tombstone) {
     uint64_t pos = _data_writer->offset();
     if (!_pi_write_m.first_clustering) {
+        if (_page_cache_output) {
+            _page_cache_output->on_row_index_block(pos);
+        }
         _pi_write_m.first_clustering = info;
         _pi_write_m.range_tombstone_preceding_current_block = preceding_range_tombstone;
         _pi_write_m.block_start_offset = pos;
@@ -1135,7 +1185,10 @@ void writer::init_file_writers() {
                 // A deterministic seed lets a test failure be reproduced.
                 std::hash<generation_type>{}(_sst.generation()),
                 // Only a physically indexed sstable needs the chunks, to compute the
-                // positions of the buffered index writes.
+                // positions of the buffered index writes - and, if the object
+                // storage page cache copies its pages, to know which data each
+                // page holds, because its compression doesn't keep the offsets
+                // of all of its chunks.
                 !_physical_index_positions ? compressed_chunk_observer() :
                 [this] (uint64_t post_compression_pos, uint64_t pre_compression_pos, uint64_t size, uint64_t uncompressed_size) {
                     _index_position_resolver.add_chunk(index_position_resolver::chunk{
@@ -1144,7 +1197,15 @@ void writer::init_file_writers() {
                         .chunk_start = post_compression_pos,
                         .extent = size,
                     });
+                    if (_page_cache_output) {
+                        _page_cache_output->on_data_chunk(post_compression_pos, post_compression_pos + size);
+                    }
                 }), _sst.get_filename());
+    }
+
+    if (_page_cache_output) {
+        _page_cache_output->set_data_compression(_compression_enabled ? &_sst._components->compression : nullptr,
+                _physical_index_positions);
     }
 
     if (_sst.has_component(component_type::Index)) {
@@ -1164,6 +1225,14 @@ void writer::init_file_writers() {
         out = _sst._storage->make_data_or_index_sink(_sst, component_type::Partitions).get();
         _partitions_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, component_name(_sst, component_type::Partitions));
         _bti_partition_index_writer = trie::bti_partition_index_writer(_sst.get_version(), canonical, *_partitions_writer, position_encoding);
+        if (_page_cache_output) {
+            _bti_row_index_writer->set_mark_observer([output = _page_cache_output] (uint64_t pos, uint32_t mark) {
+                output->on_trie_node(component_type::Rows, pos, mark);
+            });
+            _bti_partition_index_writer->set_mark_observer([output = _page_cache_output] (uint64_t pos, uint32_t mark) {
+                output->on_trie_node(component_type::Partitions, pos, mark);
+            });
+        }
     }
     if (_delayed_filter) {
         file_output_stream_options options;
@@ -1211,6 +1280,18 @@ void writer::flush_ready_index_writes() {
     SCYLLA_ASSERT(_bti_partition_index_writer);
     while (!_buffered_index_writes.empty()) {
         auto& w = _buffered_index_writes.front();
+        if (_page_cache_output) {
+            // A row index block's entry waits for its mark - unless the
+            // partition's mark is decided, after all of its blocks' (a
+            // partition's end, for its mark, can't be before its start) - and
+            // a partition's entry for the partition's mark.
+            if (std::holds_alternative<index_row_block>(w) && _decided_block_marks.empty() && _decided_partitions.empty()) {
+                break;
+            }
+            if (std::holds_alternative<index_partition_end>(w) && _decided_partitions.empty()) {
+                break;
+            }
+        }
         auto pos = _index_position_resolver.resolve(index_write_position(w));
         if (!pos) {
             break;
@@ -1227,17 +1308,43 @@ void writer::flush_ready_index_writes() {
             },
             [&] (index_row_block& block) {
                 SCYLLA_ASSERT(_indexed_partition);
+                auto n = _indexed_partition->next_block++;
+                uint32_t mark = 0;
+                // If the partition's mark is decided, the marks of all of its
+                // blocks were decided before it, so a block without a mark
+                // has none.
+                bool partition_decided = !_decided_partitions.empty();
+                if (_page_cache_output && !_decided_block_marks.empty()
+                        && (!partition_decided || n < _decided_partitions.front().blocks)) {
+                    mark = _decided_block_marks.front();
+                    _decided_block_marks.pop_front();
+                }
                 _bti_row_index_writer->add(
                     _schema,
                     block.first,
                     block.last,
                     _indexed_partition->start,
                     *pos,
-                    block.preceding_range_tombstone
+                    block.preceding_range_tombstone,
+                    mark
                 );
             },
             [&] (index_partition_end& end) {
                 SCYLLA_ASSERT(_indexed_partition);
+                uint32_t mark = 0;
+                if (_page_cache_output) {
+                    auto p = _decided_partitions.front();
+                    _decided_partitions.pop_front();
+                    mark = p.mark;
+                    // Drop the marks of the partition's blocks which the row
+                    // index didn't use.
+                    for (auto n = _indexed_partition->next_block; n < p.blocks && !_decided_block_marks.empty(); n++) {
+                        _decided_block_marks.pop_front();
+                    }
+                }
+                if (_page_cache_output) {
+                    _page_cache_output->on_rows_entry_start(_bti_row_index_writer->pos());
+                }
                 auto partitions_db_payload = _bti_row_index_writer->finish(
                     _schema,
                     _indexed_partition->start,
@@ -1245,11 +1352,19 @@ void writer::flush_ready_index_writes() {
                     _indexed_partition->partition_key,
                     end.partition_tombstone
                 );
+                if (_page_cache_output) {
+                    // The header of the partition's entry in Rows, if it has
+                    // one, which a read of the partition reads first.
+                    auto rows_db = partitions_db_payload.rows_db();
+                    _page_cache_output->on_rows_entry_end(rows_db ? std::optional<uint64_t>(rows_db->value) : std::nullopt,
+                            _bti_row_index_writer->pos(), mark);
+                }
                 _bti_partition_index_writer->add(
                     _schema,
                     std::move(_indexed_partition->dk),
                     _indexed_partition->murmur_hash,
-                    partitions_db_payload
+                    partitions_db_payload,
+                    mark
                 );
                 _indexed_partition.reset();
             },
@@ -1265,6 +1380,9 @@ void writer::flush_ready_index_writes() {
 
 void writer::close_index_writer() {
     if (_index_writer) {
+        if (_page_cache_output) {
+            _page_cache_output->on_index_end(_index_writer->offset());
+        }
         _sst.get_components_digests().map[component_type::Index] = close_digest_writer(_index_writer);
     }
 }
@@ -1286,6 +1404,10 @@ void writer::close_rows_writer() {
 }
 
 void writer::consume_new_partition(const dht::decorated_key& dk) {
+    if (_page_cache_output) {
+        _page_cache_key = dk;
+        page_cache_fragment(position_in_partition_view::for_partition_start());
+    }
     _c_stats.start_offset = _data_writer->offset();
     _prev_row_start = _data_writer->offset();
 
@@ -1754,6 +1876,7 @@ void writer::write_static_row(const row& static_row, column_kind kind) {
 
 stop_iteration writer::consume(static_row&& sr) {
     ensure_tombstone_is_written();
+    page_cache_fragment(position_in_partition_view::for_static_row());
     write_static_row(sr.cells(), column_kind::static_column);
     return stop_iteration::no;
 }
@@ -1833,6 +1956,7 @@ void writer::record_corrupt_row(clustering_row&& clustered_row) {
 stop_iteration writer::consume(clustering_row&& cr) {
     if (_write_regular_as_static) {
         ensure_tombstone_is_written();
+        page_cache_fragment(cr.position());
         write_static_row(cr.cells(), column_kind::regular_column);
         return stop_iteration::no;
     }
@@ -1843,6 +1967,7 @@ stop_iteration writer::consume(clustering_row&& cr) {
 
     ensure_tombstone_is_written();
     ensure_static_row_is_written_if_needed();
+    page_cache_fragment(cr.position());
     write_clustered(cr, _current_tombstone);
 
     auto can_split_partition_at_clustering_boundary = [this] {
@@ -1948,6 +2073,7 @@ stop_iteration writer::consume(range_tombstone_change&& rtc) {
     if (!_current_tombstone && !rtc.tombstone()) {
         return stop_iteration::no;
     }
+    page_cache_fragment(pos);
     tombstone prev_tombstone = std::exchange(_current_tombstone, rtc.tombstone());
     if (!prev_tombstone) { // start bound
         auto bv = pos.as_start_bound_view();
@@ -1975,6 +2101,7 @@ stop_iteration writer::consume_end_of_partition() {
     ensure_static_row_is_written_if_needed();
 
     uint64_t end_of_partition_position = _data_writer->offset();
+    page_cache_fragment(position_in_partition_view::after_all_clustered_rows());
 
     auto write_end_of_partition = [&] {
         write(_sst.get_version(), *_data_writer, row_flags::end_of_partition);
@@ -2002,8 +2129,20 @@ stop_iteration writer::consume_end_of_partition() {
             .partition_tombstone = _pi_write_m.partition_tombstone,
         });
     }
-
     write_promoted_index();
+
+    if (_bti_partition_index_writer && _page_cache_output) {
+        // The partition's index writes are passed to the index writers once
+        // the output decides their marks - whether the partition and its blocks
+        // are hot - which may be after the partition ends (see
+        // flush_ready_index_writes()).
+        _page_cache_output->on_partition_end(_data_writer->offset(), [this] (uint32_t mark, uint64_t blocks) {
+            _decided_partitions.push_back(decided_partition{mark, blocks});
+            flush_ready_index_writes();
+        });
+    } else if (_page_cache_output) {
+        _page_cache_output->on_partition_end(_data_writer->offset());
+    }
 
     // compute size of the current row.
     _c_stats.partition_size = _data_writer->offset() - _c_stats.start_offset;
@@ -2029,6 +2168,9 @@ stop_iteration writer::consume_end_of_partition() {
 }
 
 void writer::consume_end_of_stream() {
+    if (_page_cache_output) {
+        _page_cache_output->on_data_end(_data_writer->offset());
+    }
     _cfg.monitor->on_data_write_completed();
 
   if (_sst._components->summary) {

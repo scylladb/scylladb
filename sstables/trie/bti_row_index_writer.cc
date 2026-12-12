@@ -29,7 +29,7 @@ public:
     row_index_writer_impl(row_index_writer_impl&&) = delete;
 private:
     // Writes _last_key to the trie.
-    void flush_last_key(size_t mismatch, size_t last_key_size, const trie_payload& payload);
+    void flush_last_key(size_t mismatch, size_t last_key_size, const trie_payload& payload, uint32_t mark);
     trie_payload make_payload(
         sstable_position partition_data_start,
         sstable_position block_start,
@@ -41,7 +41,8 @@ public:
         const sstables::clustering_info& last_ck,
         sstable_position partition_data_start,
         sstable_position block_start,
-        sstables::deletion_time range_tombstone_before_first_ck);
+        sstables::deletion_time range_tombstone_before_first_ck,
+        uint32_t mark);
     bti_partition_index_target finish(
         const schema&,
         sstable_position partition_data_start,
@@ -59,6 +60,10 @@ private:
     // Selects the payload format, and checks the kind of the positions given to us.
     bti_position_encoding _encoding;
     size_t _added_blocks = 0;
+    // The mark of the last block added, and the largest mark of the
+    // partition's blocks (see bti_row_index_writer::set_mark_observer()).
+    uint32_t _last_block_mark = 0;
+    uint32_t _max_block_mark = 0;
     // Storage for _last_key, _last_separator and _tmp_key.
     // 
     // They are pointers to an array of lazy_comparable_bytes_from_rpv
@@ -92,7 +97,7 @@ row_index_writer_impl::row_index_writer_impl(sstable_version_types sst_ver, cano
 row_index_writer_impl::~row_index_writer_impl() {
 }
 
-void row_index_writer_impl::flush_last_key(size_t mismatch, size_t last_key_size, const trie_payload& payload) {
+void row_index_writer_impl::flush_last_key(size_t mismatch, size_t last_key_size, const trie_payload& payload, uint32_t mark) {
     size_t i = 0;
     // We find the first fragment of `_last_key` that contains the mismatch position,
     // and then insert the `last_key_size - mismatch` bytes starting from that point
@@ -112,7 +117,7 @@ void row_index_writer_impl::flush_last_key(size_t mismatch, size_t last_key_size
         if (i + frag.size() < last_key_size) {
             _wr.add_partial(i, frag);
         } else {
-            _wr.add(i, frag, payload);
+            _wr.add(i, frag, payload, mark);
             break;
         }
 
@@ -224,7 +229,8 @@ void row_index_writer_impl::add(
     const sstables::clustering_info& last_ck_info,
     sstable_position partition_data_start,
     sstable_position block_start,
-    sstables::deletion_time range_tombstone_before_first_ck
+    sstables::deletion_time range_tombstone_before_first_ck,
+    uint32_t mark
 ) {
     expensive_log("row_index_writer_impl::add() this={} first_ck={},{} last_ck={},{} partition_data_start={} block_start={} range_tombstone_before_first_ck={}",
         fmt::ptr(this),
@@ -238,13 +244,16 @@ void row_index_writer_impl::add(
     _tmp_key->emplace(s, std::move(last_ck_info), _canonical);
 
     auto payload = make_payload(partition_data_start, block_start, range_tombstone_before_first_ck);
+    auto payload_mark = std::max(mark, _last_block_mark);
+    _last_block_mark = mark;
+    _max_block_mark = std::max(_max_block_mark, mark);
 
     if (_added_blocks == 0) {
         // For the first separator, which points to the first clustering key,
         // we use an empty string.
         // This is an arbitrary choice. (Mirrored from Cassandra).
         // If you wish to change this, adjust the `_added_blocks == 1` branch in `finish()` accordingly.
-        _wr.add(0, {}, payload);
+        _wr.add(0, {}, payload, payload_mark);
     } else {
         auto [separator_mismatch_idx, separator_mismatch_ptr] = lcb_mismatch(first_ck.begin(), (**_last_key).begin());
         // We assume a prefix-free encoding here.
@@ -281,7 +290,7 @@ void row_index_writer_impl::add(
         (**_last_key).trim(separator_mismatch_idx + 1);
 
         size_t mismatch = _added_blocks > 1 ? lcb_mismatch((**_last_key).begin(), (**_last_separator).begin()).first : 0;
-        flush_last_key(mismatch, separator_mismatch_idx + 1, payload);
+        flush_last_key(mismatch, separator_mismatch_idx + 1, payload, payload_mark);
     }
 
     _added_blocks += 1;
@@ -437,12 +446,14 @@ bti_partition_index_target row_index_writer_impl::finish(
         // and offset_within_chunk are carried from `partition_data_end`.
         auto final_payload = make_payload(partition_data_start, partition_data_end, sstables::deletion_time::make_live());
         expensive_log("row_index_writer_impl::finish() final_payload: {}", partition_data_end);
-        flush_last_key(mismatch_idx, nudge_idx + 1, final_payload);
+        flush_last_key(mismatch_idx, nudge_idx + 1, final_payload, _max_block_mark);
     }
 
     auto result = _wr.finish();
     auto added_blocks_for_header = _added_blocks;
     _added_blocks = 0;
+    _last_block_mark = 0;
+    _max_block_mark = 0;
     _last_separator->reset();
     _last_key->reset();
     _tmp_key->reset();
@@ -518,9 +529,18 @@ void bti_row_index_writer::add(
     const sstables::clustering_info& last_ck,
     sstable_position partition_data_start,
     sstable_position block_start,
-    const sstables::deletion_time& range_tombstone_before_first_ck
+    const sstables::deletion_time& range_tombstone_before_first_ck,
+    uint32_t mark
 ) {
-    return _impl->add(s, first_ck, last_ck, partition_data_start, block_start, range_tombstone_before_first_ck);
+    return _impl->add(s, first_ck, last_ck, partition_data_start, block_start, range_tombstone_before_first_ck, mark);
+}
+
+void bti_row_index_writer::set_mark_observer(std::function<void(uint64_t pos, uint32_t mark)> observer) {
+    _impl->set_mark_observer(std::move(observer));
+}
+
+uint64_t bti_row_index_writer::pos() const {
+    return _impl->pos().value;
 }
 
 } // namespace sstables::trie

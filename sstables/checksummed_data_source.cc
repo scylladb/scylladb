@@ -32,6 +32,7 @@ class checksummed_file_data_source_impl : public data_source_impl {
     const checksum& _checksum;
     [[no_unique_address]] digest_members<check_digest> _digests;
     integrity_error_handler _error_handler;
+    data_rereader _reread;
     uint64_t _chunk_size_trailing_zeros;
     uint64_t _file_len;
     uint64_t _underlying_pos;
@@ -43,9 +44,10 @@ public:
                 const checksum& checksum, uint64_t pos, size_t len,
                 file_input_stream_options options,
                 std::optional<uint32_t> digest,
-                integrity_error_handler error_handler)
+                integrity_error_handler error_handler, data_rereader reread)
             : _checksum(checksum)
             , _error_handler(error_handler)
+            , _reread(std::move(reread))
             , _file_len(file_len)
             , _pos(pos)
             , _beg_pos(pos)
@@ -128,6 +130,18 @@ public:
         }
         auto expected_checksum = _checksum.checksums[chunk_index];
         auto actual_checksum = ChecksumType::checksum(buf.get(), buf.size());
+        if (expected_checksum != actual_checksum && _reread) {
+            // The chunk may have been read from a corrupt page of the object
+            // storage page cache: read it again from the object store.
+            auto reread = co_await _reread(_underlying_pos, buf.size());
+            if (reread && reread->size() == buf.size()) {
+                auto reread_checksum = ChecksumType::checksum(reread->get(), reread->size());
+                if (reread_checksum == expected_checksum) {
+                    buf = std::move(*reread);
+                    actual_checksum = reread_checksum;
+                }
+            }
+        }
         if (expected_checksum != actual_checksum) {
             _error_handler(seastar::format(
                     "Checksummed chunk of size {} at file offset {} failed checksum: expected={}, actual={}",
@@ -190,10 +204,10 @@ class checksummed_file_data_source : public data_source {
 public:
     checksummed_file_data_source(stream_creator_fn stream_creator, uint64_t file_len, const checksum& checksum,
             uint64_t offset, size_t len, file_input_stream_options options,
-            std::optional<uint32_t> digest, integrity_error_handler error_handler)
+            std::optional<uint32_t> digest, integrity_error_handler error_handler, data_rereader reread)
         : data_source(std::make_unique<checksummed_file_data_source_impl<ChecksumType, check_digest>>(
                 std::move(stream_creator), file_len, checksum, offset, len, std::move(options), digest,
-                error_handler))
+                error_handler, std::move(reread)))
     {}
 };
 
@@ -201,33 +215,33 @@ template <ChecksumUtils ChecksumType>
 inline input_stream<char> make_checksummed_file_input_stream(
         stream_creator_fn stream_creator, uint64_t file_len, const checksum& checksum, uint64_t offset,
         size_t len, file_input_stream_options options, std::optional<uint32_t> digest,
-        integrity_error_handler error_handler)
+        integrity_error_handler error_handler, data_rereader reread)
 {
     if (digest) {
         return input_stream<char>(checksummed_file_data_source<ChecksumType, true>(
             std::move(stream_creator), file_len, checksum, offset, len, std::move(options), digest,
-            error_handler));
+            error_handler, std::move(reread)));
     }
     return input_stream<char>(checksummed_file_data_source<ChecksumType, false>(
-        std::move(stream_creator), file_len, checksum, offset, len, std::move(options), digest, error_handler));
+        std::move(stream_creator), file_len, checksum, offset, len, std::move(options), digest, error_handler, std::move(reread)));
 }
 
 input_stream<char> make_checksummed_file_k_l_format_input_stream(
         stream_creator_fn stream_creator, uint64_t file_len, const checksum& checksum, uint64_t offset,
         size_t len, file_input_stream_options options, std::optional<uint32_t> digest,
-        integrity_error_handler error_handler)
+        integrity_error_handler error_handler, data_rereader reread)
 {
     return make_checksummed_file_input_stream<adler32_utils>(std::move(stream_creator), file_len,
-            checksum, offset, len, std::move(options), digest, error_handler);
+            checksum, offset, len, std::move(options), digest, error_handler, std::move(reread));
 }
 
 input_stream<char> make_checksummed_file_m_format_input_stream(
         stream_creator_fn stream_creator, uint64_t file_len, const checksum& checksum, uint64_t offset,
         size_t len, file_input_stream_options options, std::optional<uint32_t> digest,
-        integrity_error_handler error_handler)
+        integrity_error_handler error_handler, data_rereader reread)
 {
     return make_checksummed_file_input_stream<crc32_utils>(std::move(stream_creator), file_len,
-            checksum, offset, len, std::move(options), digest, error_handler);
+            checksum, offset, len, std::move(options), digest, error_handler, std::move(reread));
 }
 
 void throwing_integrity_error_handler(sstring msg) {

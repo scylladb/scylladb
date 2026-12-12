@@ -365,6 +365,29 @@ Available options
      - The most the rate-matching compaction controller can change the shares of regular
        compaction by in one update, as a factor, either way. Range: greater than 1.
        Default: ``2``.
+   * - ``object_storage_page_cache_size_in_mb``
+     - integer
+     - ``CLUSTER``
+     - The size, in MiB, of each node's object storage page cache. Each shard's cache
+       is limited to its share of this size. The cache takes more disk space than this, about 1.5
+       times as much. ``0`` means no limit. Default: ``10240`` (10 GiB). See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_max_remembered_hits``
+     - integer
+     - ``CLUSTER``
+     - For how many pages, at most, each shard of the object storage page cache
+       remembers that it recorded their reads, in about 1.2 bytes of memory per page, so that it
+       records each page's read only once in a round of eviction. ``0`` records every read.
+       Default: ``10000000``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_populate_on_flush``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Whether memtable flushes of a table whose keyspace uses the object storage
+       page cache (``'disk_cache': 'pages'``) cache the pages of the SSTables which they write.
+       This multiplies the writes to the local disk, so enable it only for tables which mostly
+       read recently written data. Default: ``false``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
 
 .. _cql-cluster-config-yaml-options:
 

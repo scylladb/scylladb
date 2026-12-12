@@ -70,6 +70,7 @@
 #include "utils/cross-shard-barrier.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/table_storage_handle.hh"
+#include "sstables/object_storage_page_cache_stats.hh"
 #include "db/rate_limiter.hh"
 #include "db/operation_type.hh"
 #include "locator/tablet_types.hh"
@@ -162,6 +163,8 @@ class large_data_handler;
 class system_table_corrupt_data_handler;
 class nop_corrupt_data_handler;
 class system_keyspace;
+class object_storage_page_cache_table;
+class cluster_config_manager;
 
 struct snapshot_entries;
 
@@ -594,6 +597,12 @@ private:
     db::rate_limiter::label _rate_limiter_label_for_reads;
 
     void set_metrics();
+    // The statistics of this table's reads through the object storage page
+    // cache, if its keyspace has the 'disk_cache' option. The reads which are
+    // still running hold them too, so they outlive the table if it is dropped
+    // while they run. They are declared before _metrics, which reports them, so
+    // that _metrics is destroyed first.
+    lw_shared_ptr<sstables::object_storage_page_cache_table_stats> _page_cache_stats;
     seastar::metrics::metric_groups _metrics;
 
     // holds average cache hit rate of all shards
@@ -892,7 +901,8 @@ private:
                                         streamed_mutation::forwarding fwd,
                                         mutation_reader::forwarding fwd_mr,
                                         const sstables::sstable_predicate& = sstables::default_sstable_predicate(),
-                                        sstables::integrity_check integrity = sstables::integrity_check::no) const;
+                                        sstables::integrity_check integrity = sstables::integrity_check::no,
+                                        sstables::populate_disk_cache populate = sstables::populate_disk_cache::no) const;
 
     lw_shared_ptr<const sstables::sstable_set> make_compound_sstable_set() const;
     // Compound sstable set must be refreshed whenever any of its managed sets are changed
@@ -1867,6 +1877,9 @@ private:
 
     reader_concurrency_semaphore _streaming_concurrency_sem;
     reader_concurrency_semaphore _compaction_concurrency_sem;
+    // For the reads of the object storage page cache's tables (see
+    // object_storage_page_cache_semaphore()).
+    reader_concurrency_semaphore _object_storage_page_cache_sem;
     reader_concurrency_semaphore _system_read_concurrency_sem;
 
     // The view update read concurrency semaphores used for view updates coming from user writes.
@@ -1920,6 +1933,13 @@ private:
     std::unique_ptr<db::nop_corrupt_data_handler> _nop_corrupt_data_handler;
 
     std::unique_ptr<sstables::sstables_manager> _user_sstables_manager;
+    // The object storage page cache, which the user sstables manager uses. It
+    // is created and started when the system keyspace is plugged, before any
+    // user sstable is loaded; drained when it is unplugged, before the query
+    // processor stops; and stopped and destroyed in stop(), after the user
+    // sstables manager was closed - so after all user sstables, and their
+    // readers, were released.
+    std::unique_ptr<db::object_storage_page_cache_table> _object_storage_page_cache;
     std::unique_ptr<sstables::sstables_manager> _system_sstables_manager;
 
     query::result_memory_limiter _result_memory_limiter;
@@ -1976,6 +1996,10 @@ public:
 
     void plug_system_keyspace(db::system_keyspace& sys_ks) noexcept;
     future<> unplug_system_keyspace() noexcept;
+    // Lets the object storage page cache follow, and read, its cluster config
+    // options, after the manager starts and until it stops.
+    void plug_cluster_config(db::cluster_config_manager& ccm);
+    future<> unplug_cluster_config() noexcept;
 
     void plug_view_update_generator(db::view::view_update_generator& generator) noexcept;
     void unplug_view_update_generator() noexcept;
@@ -2036,6 +2060,12 @@ public:
 
     // FIXME: incremental backups are deprecated; remove support for them in a future release (SCYLLADB-5498).
     void set_enable_incremental_backups(bool val) { _enable_incremental_backups = val; }
+    // Whether the tables of the given keyspace, with the given storage, may
+    // be backed up incrementally: not those on object storage, nor those of
+    // the object storage page cache, which evicts its pages and compacts
+    // their sstables away all the time - their backups would keep all of
+    // them on the local disk.
+    static bool incremental_backups_allowed(std::string_view ks_name, const storage_options& so) noexcept;
 
     void enable_autocompaction_toggle() noexcept { _enable_autocompaction_toggle = true; }
     friend class api::autocompaction_toggle_guard;
@@ -2416,9 +2446,21 @@ public:
     // query class, which is deduced from the current scheduling group.
     query::max_result_size get_query_max_result_size() const;
 
+    // This shard's object storage page cache, or nullptr before the system
+    // keyspace is plugged (see plug_system_keyspace()).
+    db::object_storage_page_cache_table* get_object_storage_page_cache() noexcept {
+        return _object_storage_page_cache.get();
+    }
     // Get the reader concurrency semaphore, appropriate for the query class,
     // which is deduced from the current scheduling group.
     reader_concurrency_semaphore& get_reader_concurrency_semaphore();
+    // A semaphore without limits, for the lookups of the object storage page
+    // cache: a lookup is part of an sstable read which already holds a permit
+    // of its own semaphore, so it must not wait for admission or for memory -
+    // possibly behind the read waiting for it.
+    reader_concurrency_semaphore& object_storage_page_cache_semaphore() noexcept {
+        return _object_storage_page_cache_sem;
+    }
 
     // Convenience method to obtain an admitted permit. See reader_concurrency_semaphore::obtain_permit().
     future<reader_permit> obtain_reader_permit(table& tbl, const char* const op_name, db::timeout_clock::time_point timeout, tracing::trace_state_ptr trace_ptr);

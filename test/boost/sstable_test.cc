@@ -15,8 +15,11 @@
 #include <seastar/core/smp.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
+#include <seastar/util/memory-data-source.hh>
 
 #include "sstables/checksum_utils.hh"
+#include "sstables/checksummed_data_source.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/sstables.hh"
 #include "sstables/key.hh"
@@ -908,6 +911,117 @@ SEASTAR_TEST_CASE(test_skipping_in_compressed_stream) {
         expect_eof(in);
       }
       }
+    });
+}
+
+// Reads the corrupt stored copy of a file through the logical-position
+// readers which verify checksums - the compressed reader (whose chunks have
+// checksums), and the reader of an uncompressed file with a CRC component -
+// given a data_rereader, as a read through the object storage page cache is.
+// The reader must read the corrupt chunk, and only it, again with the
+// rereader. It must return the file's data if the rereader returns the intact
+// chunk, and fail the read if the rereader returns nothing, or a chunk which is
+// corrupt too.
+SEASTAR_TEST_CASE(test_logical_readers_reread_corrupt_chunk) {
+    return seastar::async([] {
+        tests::reader_concurrency_semaphore_wrapper semaphore;
+
+        // A compressed file of two chunks.
+        tmpdir tmp;
+        auto file_path = (tmp.path() / "test").string();
+        compression_parameters cp({
+            { compression_parameters::SSTABLE_COMPRESSION, "LZ4Compressor" },
+            { compression_parameters::CHUNK_LENGTH_KB, "4" },
+        });
+        sstables::compression c;
+        {
+            auto f = open_file_dma(file_path, open_flags::create | open_flags::wo).get();
+            auto os = make_file_output_stream(f, file_output_stream_options()).get();
+            auto out = make_compressed_file_m_format_output_stream(std::move(os), &c, sstable_version_types::me, cp,
+                    make_lz4_sstable_compressor_for_tests(), 0);
+            for (char fill : {'a', 'b'}) {
+                std::string chunk(c.uncompressed_chunk_length(), fill);
+                out.write(chunk.data(), chunk.size()).get();
+            }
+            out.close().get();
+        }
+        const auto compressed_size = seastar::file_size(file_path).get();
+        c.update(compressed_size);
+        temporary_buffer<char> compressed(compressed_size);
+        {
+            auto f = open_file_dma(file_path, open_flags::ro).get();
+            auto in = make_file_input_stream(f);
+            auto close_in = deferred_close(in);
+            compressed = in.read_exactly(compressed_size).get();
+        }
+        const std::string uncompressed = std::string(c.uncompressed_chunk_length(), 'a') + std::string(c.uncompressed_chunk_length(), 'b');
+        const auto second_chunk = c.locate(c.uncompressed_chunk_length(), c.offsets.get_accessor());
+
+        // An uncompressed file of three chunks, and its CRC component.
+        constexpr uint32_t crc_chunk_size = 16;
+        const std::string plain = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ";
+        utils::chunked_vector<uint32_t> checksums;
+        for (size_t pos = 0; pos < plain.size(); pos += crc_chunk_size) {
+            const auto len = std::min<size_t>(crc_chunk_size, plain.size() - pos);
+            checksums.push_back(crc32_utils::checksum(plain.data() + pos, len));
+        }
+        const sstables::checksum crc(crc_chunk_size, std::move(checksums));
+
+        enum class reread_kind { intact, nothing, corrupt };
+        for (bool is_compressed : {true, false}) {
+            for (auto reread : {reread_kind::intact, reread_kind::nothing, reread_kind::corrupt}) {
+                BOOST_TEST_CONTEXT("compressed=" << is_compressed << " reread=" << int(reread)) {
+                    const temporary_buffer<char> intact = is_compressed ? compressed.clone() : temporary_buffer<char>(plain.data(), plain.size());
+                    // The chunk which is corrupt: the second one.
+                    const uint64_t chunk_start = is_compressed ? second_chunk.chunk_start : crc_chunk_size;
+                    const uint64_t chunk_len = is_compressed ? second_chunk.chunk_len : crc_chunk_size;
+                    auto stored = intact.clone();
+                    stored.get_write()[chunk_start + 1] ^= 1;
+                    const auto corrupt = stored.clone();
+
+                    std::vector<std::pair<uint64_t, uint64_t>> rereads;
+                    sstables::data_rereader rereader = [&] (uint64_t offset, uint64_t length) {
+                        rereads.emplace_back(offset, length);
+                        std::optional<temporary_buffer<char>> result;
+                        if (reread == reread_kind::intact) {
+                            result.emplace(intact.get() + offset, length);
+                        } else if (reread == reread_kind::corrupt) {
+                            result.emplace(corrupt.get() + offset, length);
+                        }
+                        return make_ready_future<std::optional<temporary_buffer<char>>>(std::move(result));
+                    };
+                    auto stream_creator = [&stored] (uint64_t pos, uint64_t len, file_input_stream_options) {
+                        len = std::min<uint64_t>(len, stored.size() - pos);
+                        return make_ready_future<input_stream<char>>(input_stream<char>(data_source(
+                                std::make_unique<seastar::util::temporary_buffer_data_source>(stored.share(pos, len)))));
+                    };
+                    const auto& expected = is_compressed ? uncompressed : plain;
+                    auto in = is_compressed
+                            ? make_compressed_file_m_format_input_stream(stream_creator, &c, sstable_version_types::me,
+                                    sstables::disk_read_range(sstables::sstable_position::from_logical(0),
+                                            sstables::sstable_position::from_logical(expected.size())),
+                                    file_input_stream_options(), semaphore.make_permit(), std::nullopt, std::move(rereader))
+                            : make_checksummed_file_m_format_input_stream(stream_creator, plain.size(), crc, 0, plain.size(),
+                                    file_input_stream_options(), std::nullopt, throwing_integrity_error_handler, std::move(rereader));
+                    auto close_in = deferred_close(in);
+                    // Check that the read returns the file's data only if the
+                    // rereader returns the intact chunk - and then doesn't fail
+                    // before reading the chunk again: the check aborts on any
+                    // failure, as Scylla does in debug and dev builds (see
+                    // abort_on_malformed_sstable_error).
+                    if (reread == reread_kind::intact) {
+                        const bool previous = sstables::set_abort_on_malformed_sstable_error(true);
+                        auto restore = defer([previous] () noexcept { sstables::set_abort_on_malformed_sstable_error(previous); });
+                        auto data = in.read_exactly(expected.size()).get();
+                        BOOST_REQUIRE(std::string_view(data.get(), data.size()) == expected);
+                    } else {
+                        BOOST_REQUIRE_THROW(in.read_exactly(expected.size()).get(), malformed_sstable_exception);
+                    }
+                    // Check that only the corrupt chunk was read again.
+                    BOOST_REQUIRE(rereads == (std::vector<std::pair<uint64_t, uint64_t>>{{chunk_start, chunk_len}}));
+                }
+            }
+        }
     });
 }
 

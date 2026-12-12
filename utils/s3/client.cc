@@ -98,12 +98,16 @@ static constexpr expected_status whole_or_ranged_object = {http::reply::status_t
 
 // A client always has a table to look a pool up in, so looking one up needs no special
 // cases. Nothing but the storage manager hands a client a table - every other client is a
-// test - and one built without it shares a single pool. endpoint_config::max_connections
-// caps every pool alike, so it is folded in here rather than tested on each lookup.
+// test - and one built without it shares a single pool. Every table caps the pools of
+// streaming downloads, by default with the large default_stream_connections, which the
+// storage manager's table leaves out: the deprecated per-shard budget, which scales that
+// table, would hand it nearly all the connections. endpoint_config::max_connections caps
+// every pool alike, so it is folded in here rather than tested on each lookup.
 static group_connections resolve_group_connections(group_connections connections, const endpoint_config& cfg) {
     if (connections.empty()) {
         connections.emplace(general_pool_name, endpoint_config::default_max_connections);
     }
+    connections.try_emplace(std::string(stream_pool_name), utils::http::default_stream_connections);
     if (cfg.max_connections) {
         for (auto& limit : connections | std::views::values) {
             limit = *cfg.max_connections;
@@ -172,7 +176,7 @@ void client::update_group_connections(group_connections connections) {
     }
     _group_connections = resolve_group_connections(std::move(connections), *_cfg);
     for (auto& [name, gc] : _pools) {
-        auto max_conn = max_connections(name);
+        auto max_conn = max_connections(gc.streams ? stream_pool_name : std::string_view(name));
         if (!max_conn) {
             s3l.warn("Connection pool '{}' has no entry in the new configuration, keeping its current limit of {:d}", name, gc.max_connections);
             continue;
@@ -360,6 +364,8 @@ void client::group_client::register_metrics(std::string class_name, std::string 
             sm::description("Total number of connections with running requests"), {ep_label, sg_label}));
     defs.emplace_back(sm::make_counter("total_new_connections", [this] { return http.total_new_connections_nr(); },
             sm::description("Total number of new connections created so far"), {ep_label, sg_label}));
+    defs.emplace_back(sm::make_counter("evicted_downloads", [this] { return idle_downloads.evicted(); },
+            sm::description("Total number of downloads whose responses were ended while their readers didn't read them, to free their connections for other requests"), {ep_label, sg_label}));
     defs.emplace_back(sm::make_counter("total_read_requests", [this] { return http.get_stats()[httpd::GET].ops; },
             sm::description("Total number of object read requests"), {ep_label, sg_label}));
     defs.emplace_back(sm::make_counter("total_write_requests",
@@ -451,12 +457,13 @@ void client::register_client_metrics() {
     _client_metrics.add_group("s3", defs);
 }
 
-client::group_client& client::find_or_create_client() {
+client::group_client& client::find_or_create_client(for_streams streams) {
     auto sg = current_scheduling_group();
-    if (const auto it = _https.find(sg); it != _https.end()) [[likely]] {
+    auto& https = streams ? _stream_https : _https;
+    if (const auto it = https.find(sg); it != https.end()) [[likely]] {
         return *it->second;
     }
-    return find_or_create_client_slow();
+    return find_or_create_client_slow(streams);
 }
 
 // Every service-level group shares one pool, including a group renamed by DROP SERVICE LEVEL
@@ -477,27 +484,31 @@ std::optional<unsigned> client::max_connections(std::string_view name) const {
     return it->second;
 }
 
-client::group_client& client::find_or_create_client_slow() {
+client::group_client& client::find_or_create_client_slow(for_streams streams) {
     auto sg = current_scheduling_group();
     auto name = pool_name(sg);
-    auto max_conn = max_connections(name);
-    if (!max_conn) {
-        // Runs once per scheduling group, because _https caches the group's pool below.
-        _unclassified_groups++;
-        s3l.warn("S3 request from scheduling group '{}', which has no object_storage_connections entry; "
-                "it shares the '{}' pool. Give it an entry, or find out why it reaches object storage.",
-                sg.name(), general_pool_name);
+    if (!max_connections(name)) {
+        // Runs once per scheduling group and kind of pool, because _https and _stream_https
+        // cache the group's pools below, so warn only on the first of the two.
+        if (!_https.contains(sg) && !_stream_https.contains(sg)) {
+            _unclassified_groups++;
+            s3l.warn("S3 request from scheduling group '{}', which has no object_storage_connections entry; "
+                    "it shares the '{}' pool. Give it an entry, or find out why it reaches object storage.",
+                    sg.name(), general_pool_name);
+        }
         name = general_pool_name;
-        // Every table carries this entry, so the lookup cannot come back empty.
-        max_conn = max_connections(name);
     }
-    auto it = _pools.find(sstring(name));
+    // Every table carries both entries, so the lookup cannot come back empty.
+    auto max_conn = max_connections(streams ? stream_pool_name : name);
+    auto key = streams ? seastar::format("{}:{}", name, stream_pool_name) : sstring(name);
+    auto it = _pools.find(key);
     if (it == _pools.end()) {
         auto factory = std::make_unique<utils::http::dns_connection_factory>(_host, _cfg->port, _cfg->use_https, s3l);
         it = _pools.emplace(std::piecewise_construct,
-            std::forward_as_tuple(name),
+            std::forward_as_tuple(key),
             std::forward_as_tuple(std::move(factory), *max_conn)
         ).first;
+        it->second.streams = bool(streams);
         it->second.register_metrics(it->first, _host);
         if (_object_storage_metrics_labels) {
             auto labels = *_object_storage_metrics_labels;
@@ -506,7 +517,7 @@ client::group_client& client::find_or_create_client_slow() {
         }
         s3l.debug("Created connection pool '{}' for scheduling group '{}': max_connections={}", it->first, sg.name(), *max_conn);
     }
-    _https.emplace(sg, &it->second);
+    (streams ? _stream_https : _https).emplace(sg, &it->second);
     return it->second;
 }
 
@@ -645,16 +656,32 @@ future<> client::make_request(http::request req,
                               expected_status expected,
                               seastar::abort_source* as) {
     // Held for the whole request. close() waits for the gate before closing
-    // the http clients, so no http connection can outlive them.
+    // the http clients, so no http connection can outlive them. Held across the
+    // lookup too, which can create a pool: close() closes this gate and only then
+    // walks _pools, so an insertion after that would rehash the map it is walking.
     auto holder = _requests_gate.hold();
+    co_await make_request(find_or_create_client(), std::move(req), std::move(handle), rs, std::move(err_handler), expected, as);
+}
+
+future<> client::make_request(group_client& gc,
+                              http::request req,
+                              http::client::reply_handler handle,
+                              const http::retry_strategy& rs,
+                              error_handler err_handler,
+                              expected_status expected,
+                              seastar::abort_source* as) {
     auto request = std::move(req);
     // Encoded here, once, rather than in authorize(): a request can be signed
     // again on retry, and its path must not be encoded twice.
     request._url = uri_encode_path(request._url);
     auto handler = wrap_handler(request, std::move(handle), expected);
-    auto& gc = find_or_create_client();
 
     co_await _request_limiter->acquire(as);
+
+    // A connection may be held by a download whose reader doesn't read it
+    // (see download_source). If no connection is free, end such a download,
+    // rather than wait for its reader, which may itself wait for a connection.
+    gc.idle_downloads.make_room(gc.max_connections);
 
     // Signed after the brake releases the request, not before it: a freeze holds the
     // request for seconds, and the signature carries a timestamp. Retries re-send an
@@ -672,15 +699,15 @@ future<> client::make_request(http::request req,
                               const http::retry_strategy& rs,
                               error_handler err_handler,
                               expected_status expected,
-                              seastar::abort_source* as) {
-    // Held across the lookup, which can create a pool: close() closes this gate and only
-    // then walks _pools, so an insertion after that would rehash the map it is walking.
+                              seastar::abort_source* as,
+                              for_streams streams) {
+    // Held for the whole request, and across the lookup, as in the overload above.
     auto holder = _requests_gate.hold();
-    auto& gc = find_or_create_client();
+    auto& gc = find_or_create_client(streams);
     auto handle = [&gc, handle = std::move(handle_ex)] (const http::reply& rep, input_stream<char>&& in) {
         return handle(gc, rep, std::move(in));
     };
-    co_await make_request(std::move(req), std::move(handle), rs, std::move(err_handler), expected, as);
+    co_await make_request(gc, std::move(req), std::move(handle), rs, std::move(err_handler), expected, as);
 }
 
 future<> client::make_request(http::request req, reply_handler_ext handle_ex, expected_status expected, seastar::abort_source* as) {
@@ -2238,7 +2265,12 @@ data_source client::make_chunked_download_source(sstring object_name, range rang
     return data_source(std::make_unique<chunked_download_source>(shared_from_this(), std::move(object_name), range, as));
 }
 
-class client::download_source final : public seastar::data_source_impl {
+// A download whose response is read only as its caller reads it. While the
+// caller doesn't read it, it is idle, and may be ended to free its connection
+// for other requests (see utils::http::idle_streams). Its requests use pools
+// of their own, with a large cap (see stream_pool_name), rather than starve
+// the other requests of their scheduling group.
+class client::download_source final : public seastar::data_source_impl, public utils::http::idle_streams::stream {
     shared_ptr<client> _client;
     sstring _object_name;
     seastar::abort_source* _as;
@@ -2255,8 +2287,17 @@ class client::download_source final : public seastar::data_source_impl {
 
     std::optional<external_body> _body;
     named_gate _bg;
+    // The pool of the connection of the response in _body.
+    group_client* _gc = nullptr;
 
     future<external_body> request_body();
+
+    void end_body() noexcept {
+        if (_body.has_value()) {
+            _body->done.set_value();
+            _body.reset();
+        }
+    }
 
 public:
     download_source(shared_ptr<client> cln, sstring object_name, range download_range, seastar::abort_source* as)
@@ -2267,14 +2308,17 @@ public:
         , _bg("s3::client::download_source")
     {
     }
-
     virtual future<temporary_buffer<char>> get() override;
     virtual future<> close() override {
-        if (_body.has_value()) {
-            _body->done.set_value();
-            _body.reset();
-        }
+        stop_idling();
+        end_body();
         return _bg.close();
+    }
+    // Ends the response, which frees its connection: get() requests the rest
+    // of the range again.
+    void evict() noexcept override {
+        s3l.debug("GET {} ended while idle, to free its connection", _object_name);
+        end_body();
     }
 };
 
@@ -2304,6 +2348,7 @@ auto client::download_source::request_body() -> future<external_body> {
     // The failure reaches get() as it is, for its retry strategy to classify.
     (void)_client->make_request(std::move(req), [this, &p, asked = _range] (group_client& gc, const http::reply& rep, input_stream<char>&& in_) mutable -> future<> {
         s3l.trace("GET {} got the body ({} {} bytes)", _object_name, rep._status, rep.content_length);
+        _gc = &gc;
         if (asked != s3::full_range) {
             verify_reply_range(_object_name, asked, rep);
         }
@@ -2313,7 +2358,7 @@ auto client::download_source::request_body() -> future<external_body> {
         p->set_value(std::move(xb));
         p.reset();
         co_await std::move(f);
-    }, _no_retry, [] (std::exception_ptr ex) { std::rethrow_exception(std::move(ex)); }, whole_or_ranged_object, _as).handle_exception([&p] (auto ex) {
+    }, _no_retry, [] (std::exception_ptr ex) { std::rethrow_exception(std::move(ex)); }, whole_or_ranged_object, _as, for_streams::yes).handle_exception([&p] (auto ex) {
         if (p.has_value()) {
             p->set_exception(std::move(ex));
         }
@@ -2327,6 +2372,7 @@ future<temporary_buffer<char>> client::download_source::get() {
     // bodies which failed to read - after which the next request asks for the
     // rest of the range.
     unsigned retries = 0;
+    stop_idling();
     while (true) {
         std::exception_ptr failure;
         if (_body.has_value()) {
@@ -2343,9 +2389,12 @@ future<temporary_buffer<char>> client::download_source::get() {
                 temporary_buffer<char> buf = co_await _body->b.read_up_to(_range.length());
                 _range += buf.size();
                 s3l.trace("GET {} got the {}-bytes buffer", _object_name, buf.size());
-                if (buf.empty()) {
-                    _body->done.set_value();
-                    _body.reset();
+                if (buf.empty() || _range.length() == 0) {
+                    // The whole range was read: end the response, to free
+                    // its connection.
+                    end_body();
+                } else {
+                    _gc->idle_downloads.start_idling(*this);
                 }
                 co_return std::move(buf);
             } catch (...) {
@@ -2354,6 +2403,10 @@ future<temporary_buffer<char>> client::download_source::get() {
                 _body->done.set_exception(failure);
                 _body.reset();
             }
+        } else if (_range.length() == 0) {
+            // The whole range was read - say, before the response was ended
+            // to free its connection (see evict()).
+            co_return temporary_buffer<char>();
         } else {
             try {
                 auto xb = co_await request_body();

@@ -36,6 +36,7 @@ target_sources(utils
     lister.cc
     logalloc.cc
     managed_bytes.cc
+    miss_ratio_estimator.cc
     multiprecision_int.cc
     murmur_hash.cc
     object_storage_metrics.cc

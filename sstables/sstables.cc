@@ -1489,7 +1489,11 @@ future<uint32_t> sstable::read_scylla_file_digest() const {
 }
 
 future<uint32_t> sstable::compute_component_file_digest(component_type type, std::optional<abort_source&> as) const {
-    auto f = co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
+    // The digest is of the component in the object store, not of a copy of
+    // its pages in the object storage page cache (see bypass_disk_cache).
+    auto uncached = co_await _storage->open_uncached_component(*this, type);
+    auto f = uncached ? make_checked_file(_read_error_handler, std::move(*uncached))
+            : co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
     auto size = co_await f.size();
     if (type == component_type::Scylla && _components->scylla_metadata->digest) {
         // For Scylla metadata, the digest is stored at the end of the file, so we need to exclude it from the checksum calculation.
@@ -1765,7 +1769,35 @@ future<> sstable::read_partitions_db_footer() {
             _partitions_file = co_await open_file(component_type::Partitions, open_flags::ro);
             _partitions_file_size = co_await _partitions_file.size();
         }
-        _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version, _partitions_file, _partitions_file_size);
+        // Opening an sstable isn't a user's read, so it doesn't populate the
+        // object storage page cache (see populate_disk_cache).
+        co_await open_non_populating_files();
+        std::exception_ptr ex;
+        try {
+            _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version,
+                    _non_populating_partitions_file ? _non_populating_partitions_file : _partitions_file, _partitions_file_size);
+            co_return;
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        // A corrupt page in the object storage page cache mustn't keep the
+        // sstable from opening, so the footer is read again from the object
+        // store (see bypass_disk_cache).
+        auto uncached = co_await _storage->open_uncached_component(*this, component_type::Partitions);
+        if (!uncached) {
+            std::rethrow_exception(std::move(ex));
+        }
+        auto f = make_checked_file(_read_error_handler, std::move(*uncached));
+        std::exception_ptr ex2;
+        try {
+            _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version, f, _partitions_file_size);
+        } catch (...) {
+            ex2 = std::current_exception();
+        }
+        co_await f.close();
+        if (ex2) {
+            std::rethrow_exception(std::move(ex2));
+        }
     }
 }
 
@@ -2066,12 +2098,26 @@ future<> sstable::open_or_create_data(open_flags oflags, file_open_options optio
     return when_all_succeed(futures.begin(), futures.end()).discard_result();
 }
 
+future<> sstable::open_non_populating_files() {
+    for (auto [type, f] : {std::pair{component_type::Index, &_non_populating_index_file},
+                           std::pair{component_type::Partitions, &_non_populating_partitions_file},
+                           std::pair{component_type::Rows, &_non_populating_rows_file},
+                           std::pair{component_type::Data, &_non_populating_data_file}}) {
+        if (has_component(type) && !*f) {
+            if (auto opened = co_await _storage->open_non_populating_component(*this, type)) {
+                *f = make_checked_file(_read_error_handler, std::move(*opened));
+            }
+        }
+    }
+}
+
 future<> sstable::open_data(sstable_open_config cfg) noexcept {
     co_await open_or_create_data(open_flags::ro);
     if (uses_physical_positions()) {
         // Verify that the chunk length is a power of 2.
         (void)get_bti_position_encoding();
     }
+    co_await open_non_populating_files();
     co_await update_info_for_opened_data(cfg);
     parse_assert(!_shards.empty(), get_filename());
     auto* sm = _components->scylla_metadata->data.get<scylla_metadata_type::Sharding, sharding_metadata>();
@@ -3083,7 +3129,11 @@ future<> sstable::generate_summary() {
         }
     };
 
-    auto index_file = co_await new_sstable_component_file(_read_error_handler, component_type::Index, open_flags::ro);
+    // Opening an sstable isn't a user's read, so it doesn't populate the
+    // object storage page cache (see populate_disk_cache).
+    auto non_populating = co_await _storage->open_non_populating_component(*this, component_type::Index);
+    auto index_file = non_populating ? make_checked_file(_read_error_handler, std::move(*non_populating))
+            : co_await new_sstable_component_file(_read_error_handler, component_type::Index, open_flags::ro);
     auto sem = reader_concurrency_semaphore(reader_concurrency_semaphore::no_limits{}, "sstables::generate_summary()",
             reader_concurrency_semaphore::register_metrics::no);
 
@@ -3430,12 +3480,13 @@ sstable::make_reader(
         mutation_reader::forwarding fwd_mr,
         read_monitor& mon,
         integrity_check integrity,
+        populate_disk_cache populate,
         const utils::hashed_key* single_partition_read_murmur_hash
 ) {
     const auto reversed = slice.is_reversed();
 
     auto index_caching = use_caching(global_cache_index_pages && !slice.options.contains(query::partition_slice::option::bypass_cache));
-    auto index_reader = make_index_reader(permit, trace_state, index_caching, range.is_singular());
+    auto index_reader = make_index_reader(permit, trace_state, index_caching, range.is_singular(), populate);
 
     if (_version >= version_types::mc && (!reversed || range.is_singular())) {
         return mx::make_reader(
@@ -3449,6 +3500,7 @@ sstable::make_reader(
             fwd_mr,
             mon,
             integrity,
+            populate,
             std::move(index_reader),
             single_partition_read_murmur_hash);
     }
@@ -3462,7 +3514,7 @@ sstable::make_reader(
         // The only mx case falling through here is reversed multi-partition reader
         auto rd = make_reversing_reader(mx::make_reader(shared_from_this(), query_schema->make_reversed(), std::move(permit),
                 range, reverse_slice(*query_schema, slice), std::move(trace_state), streamed_mutation::forwarding::no, fwd_mr, mon,
-                integrity, std::move(index_reader), single_partition_read_murmur_hash),
+                integrity, populate, std::move(index_reader), single_partition_read_murmur_hash),
             max_result_size);
         if (fwd) {
             rd = make_forwardable(std::move(rd));
@@ -3668,28 +3720,28 @@ disk_read_range sstable::full_range() {
 
 future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> sstable::data_stream(disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
-        integrity_check integrity, integrity_error_handler error_handler) {
+        integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler) {
     file_input_stream_options options;
     options.buffer_size = sstable_buffer_size;
     options.read_ahead = 4;
     options.dynamic_adjustments = std::move(history);
-    return data_stream(range, permit, std::move(trace_state), history, std::move(options), integrity, std::move(error_handler));
+    return data_stream(range, permit, std::move(trace_state), history, std::move(options), integrity, populate, std::move(error_handler));
 }
 
 future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> sstable::data_stream(disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
         file_input_stream_options options,
         integrity_check integrity,
+        populate_disk_cache populate,
         integrity_error_handler error_handler) {
-    std::optional<uint32_t> digest;
-    if (integrity == integrity_check::yes) {
-        digest = get_digest();
-    }
-
     if (uses_physical_positions()) {
         if (!range.start.is_physical() || !range.end.is_physical()) {
             on_internal_error(sstlog, format("data_stream() of {} got the logical range [{}, {}), but the sstable uses physical positions",
                     get_filename(), range.start, range.end));
+        }
+        std::optional<uint32_t> digest;
+        if (integrity == integrity_check::yes) {
+            digest = get_digest();
         }
         // The physical-position compressed format (`mu`) is read through the
         // decompressing cursor, which navigates the data file by chunk
@@ -3697,31 +3749,80 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         // checksums, and - when reading the whole file in order from the start -
         // folds each chunk's checksum into a running whole-file digest (verified
         // at end of file) when `digest` is set.
-        co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest);
+        co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest,
+                populate);
+    }
+    // The resulting byte stream is a plain input_stream fed to the parsers
+    // through the seastar-input-stream adapter.
+    co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
+            co_await logical_data_stream(range, std::move(permit), std::move(trace_state), std::move(options), integrity, populate,
+                    std::move(error_handler)));
+}
+
+future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> sstable::physical_data_stream(disk_read_range range,
+        reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+        integrity_check integrity, populate_disk_cache populate,
+        noncopyable_function<data_source(data_source, uint64_t start)> wrap_source) {
+    if (!uses_physical_positions() || !range.start.is_physical() || !range.end.is_physical()) {
+        on_internal_error(sstlog, format("physical_data_stream() of {}, which {} physical positions, got the range [{}, {})",
+                get_filename(), uses_physical_positions() ? "uses" : "doesn't use", range.start, range.end));
+    }
+    file_input_stream_options options;
+    options.buffer_size = sstable_buffer_size;
+    options.read_ahead = 4;
+    options.dynamic_adjustments = std::move(history);
+    std::optional<uint32_t> digest;
+    if (integrity == integrity_check::yes) {
+        digest = get_digest();
+    }
+    co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest,
+            populate, std::move(wrap_source));
+}
+
+future<input_stream<char>> sstable::logical_data_stream(disk_read_range range,
+        reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+        integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler) {
+    file_input_stream_options options;
+    options.buffer_size = sstable_buffer_size;
+    options.read_ahead = 4;
+    options.dynamic_adjustments = std::move(history);
+    return logical_data_stream(range, std::move(permit), std::move(trace_state), std::move(options), integrity, populate, std::move(error_handler));
+}
+
+future<input_stream<char>> sstable::logical_data_stream(disk_read_range range,
+        reader_permit permit, tracing::trace_state_ptr trace_state, file_input_stream_options options,
+        integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler) {
+    if (uses_physical_positions()) {
+        on_internal_error(sstlog, format("logical_data_stream() called for {}, which uses physical positions", get_filename()));
+    }
+    std::optional<uint32_t> digest;
+    if (integrity == integrity_check::yes) {
+        digest = get_digest();
     }
 
     file f = make_tracked_file(_data_file, permit);
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
     }
-    auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
-        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+    auto stream_creator = [this, f, populate, permit](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
+                populate, permit));
     };
+
+    // A chunk which fails its checksum is read again from the object store,
+    // if it was read through the object storage page cache.
+    auto reread = make_data_rereader(shared_from_this(), permit, populate);
 
     if (_components->compression) {
         // Logical-position compressed formats (mc..me, ka/la) decompress on the
         // fly using the external compression offsets, verifying per-chunk
-        // checksums (and the whole-file digest when `digest` is set). The
-        // resulting decompressed byte stream is a plain input_stream fed to the
-        // parsers through the seastar-input-stream adapter.
+        // checksums (and the whole-file digest when `digest` is set).
         if (_version >= sstable_version_types::mc) {
-            co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
-                    range, std::move(options), permit, digest));
+            co_return make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
+                    range, std::move(options), permit, digest, std::move(reread));
         }
-        co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-            make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
-                range, std::move(options), permit, digest));
+        co_return make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
+                range, std::move(options), permit, digest, std::move(reread));
     }
 
     uint64_t pos = range.start.to_logical();
@@ -3731,17 +3832,14 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         auto checksum = get_checksum();
         auto file_len = data_size();
         if (_version >= sstable_version_types::mc) {
-             co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_checksummed_file_m_format_input_stream(stream_creator, file_len,
-                    *checksum, pos, len, std::move(options), digest, error_handler));
+            co_return make_checksummed_file_m_format_input_stream(stream_creator, file_len,
+                    *checksum, pos, len, std::move(options), digest, error_handler, std::move(reread));
         } else {
-            co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_checksummed_file_k_l_format_input_stream(stream_creator, file_len,
-                    *checksum, pos, len, std::move(options), digest, error_handler));
+            co_return make_checksummed_file_k_l_format_input_stream(stream_creator, file_len,
+                    *checksum, pos, len, std::move(options), digest, error_handler, std::move(reread));
         }
     }
-    co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-        co_await stream_creator(pos, len, std::move(options)));
+    co_return co_await stream_creator(pos, len, std::move(options));
 }
 
 future<input_stream<char>> sstable::data_stream_raw(
@@ -3757,14 +3855,17 @@ future<input_stream<char>> sstable::data_stream_raw(
     }
     uint64_t pos = 0;
     size_t len = ondisk_data_size();
-    co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+    // Its only reader, validate_checksums_and_digests(), checks the sstable's
+    // integrity (see bypass_disk_cache).
+    co_return input_stream<char>(co_await _storage->make_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
 }
 
 future<input_stream<char>> sstable::data_stream_compressed_chunks(
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
         file_input_stream_options options,
         integrity_check integrity,
-        integrity_error_handler error_handler) {
+        integrity_error_handler error_handler,
+        bypass_disk_cache bypass) {
     file f = make_tracked_file(_data_file, permit);
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
@@ -3774,8 +3875,12 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
     if (integrity == integrity_check::yes) {
         digest = get_digest();
     }
-    auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
-        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+    auto stream_creator = [this, f, permit, bypass](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+        if (bypass) {
+            co_return input_stream<char>(co_await _storage->make_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+        }
+        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
+                populate_disk_cache::no, permit));
     };
     if (_components->compression && _version >= sstable_version_types::mc) {
         co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit, digest);
@@ -3893,7 +3998,7 @@ future<std::vector<uint64_t>> sstable::read_sampled_offsets(std::vector<uint64_t
     co_return result;
 }
 
-future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, reader_permit permit) {
+future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, reader_permit permit, populate_disk_cache populate) {
     // Clamp the range to the (uncompressed) data size so a read that runs off the
     // end of the file returns a short buffer rather than over-reading. Callers
     // (e.g. the data-file sampler, which may read a partial last chunk) rely on
@@ -3905,17 +4010,18 @@ future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, read
     }
     auto end = pos + std::min<uint64_t>(len, data_size() - pos);
     auto disk_range = disk_read_range_from_logical_range(pos, end);
-    co_return co_await data_read(disk_range, end - pos, std::move(permit));
+    co_return co_await data_read(disk_range, end - pos, std::move(permit), populate);
 }
 
-future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit) {
+future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit, populate_disk_cache populate) {
     file_input_stream_options options;
     options.buffer_size = sstable_buffer_size;
     options.read_ahead = 4;
-    return data_read(range, len, std::move(permit), std::move(options));
+    return data_read(range, len, std::move(permit), std::move(options), populate);
 }
 
-future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options) {
+future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options,
+        populate_disk_cache populate) {
     if (len == 0) {
         co_return temporary_buffer<char>();
     }
@@ -3928,7 +4034,8 @@ future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t 
     // throw between opening the stream and the try block below.
     temporary_buffer<char> result(want);
     size_t filled = 0;
-    auto stream = co_await data_stream(range, std::move(permit), tracing::trace_state_ptr(), nullptr, std::move(options));
+    auto stream = co_await data_stream(range, std::move(permit), tracing::trace_state_ptr(), nullptr, std::move(options),
+            integrity_check::no, populate);
     // Close the stream even if the read fails, for example on a checksum
     // mismatch. Destroying a stream with read-aheads in flight aborts.
     std::exception_ptr ex;
@@ -4283,7 +4390,7 @@ future<validate_checksums_result> validate_checksums_and_digests(shared_sstable 
                 integrity_check::yes, [&ret](sstring msg) {
                     sstlog.error("{}", msg);
                     ret.status = validate_checksums_status::invalid;
-                });
+                }, bypass_disk_cache::yes);
         try {
             valid = co_await do_validate_uncompressed(checked_stream, checksum->checksums.size(), checksum->chunk_size);
         } catch (malformed_sstable_exception& e) {
@@ -4440,6 +4547,14 @@ future<> sstable::close_files() {
             sstlog.warn("sstable close rows_db failed: {}", ep);
             general_disk_error();
         }));
+    }
+    for (auto* f : {&_non_populating_index_file, &_non_populating_partitions_file, &_non_populating_rows_file, &_non_populating_data_file}) {
+        if (*f) {
+            close_futures.push_back(f->close().handle_exception([me = shared_from_this()] (auto ep) {
+                sstlog.warn("sstable close non-populating file failed: {}", ep);
+                general_disk_error();
+            }));
+        }
     }
 
     if (_marked_for_deletion != mark_for_deletion::none && !_unlinked_at) {
@@ -4922,16 +5037,20 @@ sstable::sstable(schema_ptr schema,
     manager.add(this);
 }
 
-file sstable::uncached_index_file() {
-    return _cached_index_file->get_file();
+file sstable::uncached_index_file(populate_disk_cache populate) {
+    return !populate && _non_populating_index_file ? _non_populating_index_file : _cached_index_file->get_file();
 }
 
-file sstable::uncached_partitions_file() {
-    return _cached_partitions_file->get_file();
+file sstable::uncached_partitions_file(populate_disk_cache populate) {
+    return !populate && _non_populating_partitions_file ? _non_populating_partitions_file : _cached_partitions_file->get_file();
 }
 
-file sstable::uncached_rows_file() {
-    return _cached_rows_file->get_file();
+file sstable::uncached_rows_file(populate_disk_cache populate) {
+    return !populate && _non_populating_rows_file ? _non_populating_rows_file : _cached_rows_file->get_file();
+}
+
+use_caching sstable::index_caching(use_caching caching, populate_disk_cache populate) const {
+    return use_caching(caching && (populate || (!_non_populating_index_file && !_non_populating_partitions_file)));
 }
 
 void sstable::unused() {
@@ -5021,7 +5140,8 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
     reader_permit permit,
     tracing::trace_state_ptr trace_state,
     use_caching caching,
-    bool single_partition_read
+    bool single_partition_read,
+    populate_disk_cache populate
 ) {
     if (!_index_file) {
         if (!_partitions_db_footer) [[unlikely]] {
@@ -5035,10 +5155,11 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             }
             return trie::make_bti_page_verifier(_version, component_name(*this, c).format());
         };
+        caching = index_caching(caching, populate);
         auto cached_partitions_file = caching == use_caching::yes
             ? _cached_partitions_file
             :  seastar::make_shared<cached_file>(
-                uncached_partitions_file(),
+                uncached_partitions_file(populate),
                 _manager.get_cache_tracker().get_index_cached_file_stats(),
                 _manager.get_cache_tracker().get_lru(),
                 _manager.get_cache_tracker().region(),
@@ -5049,7 +5170,7 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             auto cached_rows_file = caching == use_caching::yes
             ? _cached_rows_file
             :  seastar::make_shared<cached_file>(
-                uncached_rows_file(),
+                uncached_rows_file(populate),
                 _manager.get_cache_tracker().get_index_cached_file_stats(),
                 _manager.get_cache_tracker().get_lru(),
                 _manager.get_cache_tracker().region(),
@@ -5071,7 +5192,7 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             std::move(trace_state)
         );
     }
-    return std::make_unique<index_reader>(shared_from_this(), std::move(permit), std::move(trace_state), caching, single_partition_read);
+    return std::make_unique<index_reader>(shared_from_this(), std::move(permit), std::move(trace_state), caching, single_partition_read, populate);
 }
 
 // Returns error code, 0 is success
@@ -5216,7 +5337,10 @@ future<std::vector<std::unique_ptr<sstable_stream_source>>> create_stream_source
             , _checksum(std::move(checksum))
         {}
         future<input_stream<char>> input(const file_input_stream_options& options) const override {
-            return _sst->data_stream_compressed_chunks(_permit, nullptr, nullptr, options, integrity_check::yes);
+            // Checks the checksums of the chunks which it sends, so it reads
+            // the object store, not the page cache (see bypass_disk_cache).
+            return _sst->data_stream_compressed_chunks(_permit, nullptr, nullptr, options, integrity_check::yes,
+                    throwing_integrity_error_handler, bypass_disk_cache::yes);
         }
     };
 
@@ -5464,6 +5588,11 @@ future<data_sink> file_io_extension::wrap_sink(const sstable& sst, component_typ
 
 future<data_source> file_io_extension::wrap_source(const sstable& sst, component_type c, data_source) {
     SCYLLA_ASSERT(0 && "You are not supposed to get here, file_io_extension::wrap_source() is not implemented");
+}
+
+future<std::optional<data_source>> file_io_extension::wrap_ranged_source(const sstable&, component_type,
+        uint64_t, uint64_t, uint64_t, stored_range_reader) {
+    return make_ready_future<std::optional<data_source>>(std::nullopt);
 }
 
 namespace trie {
