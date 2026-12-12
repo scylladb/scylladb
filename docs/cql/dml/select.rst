@@ -15,7 +15,7 @@ Querying data from a table is done using a ``SELECT`` statement:
                    : [ GROUP BY `group_by_clause` ]
                    : [ ORDER BY `ordering_clause` ]
                    : [ ORDER BY ( `vector_column_name` ANN OF `vector` | ANN '(' `vector_column_name` ',' `vector` ')' ) LIMIT `integer` ]
-                   : [ WHERE BM25 '(' `column_name` ',' `term` ')' '>' 0 ORDER BY BM25 '(' `column_name` ',' `term` ')' LIMIT `integer` ]
+                   : [ WHERE ( `column_name` '=' `term` AND )* BM25 '(' `column_name` ',' `term` ')' '>' 0 ORDER BY BM25 '(' `column_name` ',' `term` ')' LIMIT `integer` ]
                    : [ ORDER BY `fusion_function` '(' `search` ( ',' `search` )+ ')' LIMIT `integer` ]
                    : [ PER PARTITION LIMIT (`integer` | `bind_marker`) ]
                    : [ LIMIT (`integer` | `bind_marker`) ]
@@ -476,7 +476,7 @@ as a phrase. See :ref:`Search term syntax <fulltext-search-term>`.
 A full-text search query must contain **both** of the following clauses,
 referencing the **same** column and the **same** search term:
 
-* A ``WHERE`` filter of the exact form ``BM25(column, 'term') > 0``.
+* A ``WHERE`` restriction of the exact form ``BM25(column, 'term') > 0``.
 * An ``ORDER BY BM25(column, 'term')`` clause that ranks the matching rows.
 
 Neither clause is accepted on its own. A query that has only ``WHERE BM25()`` or
@@ -488,11 +488,15 @@ which ranks the rows by several searches at once and takes no ``WHERE`` clause.
 .. code-block::
 
    fts_query: SELECT ... FROM `table_name`
-            :   WHERE BM25 '(' `column_name` ',' `term` ')' '>' 0
+            :   WHERE ( `partition_column_name` '=' `term` AND )*
+            :         BM25 '(' `column_name` ',' `term` ')' '>' 0
             :   ORDER BY BM25 '(' `column_name` ',' `term` ')'
             :   LIMIT `integer`
 
-In the ``WHERE`` clause, ``>`` is the only supported comparison operator, and the right-hand side must be
+The restrictions before ``BM25()`` are given only for a local full-text index, one for each
+column of its partition key. See :ref:`Local full-text indexes <fulltext-search-local-index>`.
+
+In the ``BM25()`` restriction, ``>`` is the only supported comparison operator, and the right-hand side must be
 the literal ``0``. The column must be of type ``text``, ``varchar``, or ``ascii``
 and have a ``fulltext_index``. Columns of the :ref:`primary key <primary-key>`
 and :ref:`static columns <static-columns>` cannot be indexed.
@@ -559,6 +563,26 @@ It is accepted only in the ``SELECT`` clause, under the same rules as ``BM25()``
 there. The result is of type ``text`` and is ``null`` for a row in which no
 fragment could be found; the row itself is still returned. See
 :ref:`Highlighting <fulltext-highlighting>` for the details.
+
+Local full-text indexes
+^^^^^^^^^^^^^^^^^^^^^^^
+
+A :ref:`local full-text index <create-fulltext-index-statement>`, such as one created with
+``CREATE CUSTOM INDEX ON articles ((author), body) USING 'fulltext_index'``, searches one
+index partition at a time. A query on it restricts each column of the index's partition key,
+the columns in parentheses, with ``=``::
+
+    SELECT * FROM articles
+        WHERE author = 'alice'
+          AND BM25(body, 'distributed database') > 0
+        ORDER BY BM25(body, 'distributed database')
+        LIMIT 10;
+
+A query that leaves out any of these columns, restricts one of them with another operator,
+or restricts any other column is rejected. On a global full-text index, no restriction besides
+``BM25()`` is accepted. The scores and ranks of a local index are computed from the rows of
+the searched index partition only. See
+:ref:`Local full-text indexes <fulltext-search-local-index>` for the details.
 
 For the full list of query constraints and requirements, see
 :doc:`Full-Text Search </features/fulltext-search>`.
@@ -631,7 +655,8 @@ the text of the rows the full-text search returned is sent to the index for an e
 
 Hybrid queries have the following limitations:
 
-* A hybrid query takes no ``WHERE`` clause.
+* A hybrid query takes no ``WHERE`` clause. A :ref:`local full-text index <fulltext-search-local-index>`
+  therefore cannot take part in a hybrid query, which cannot name the index partition to search.
 * A ``LIMIT`` clause is mandatory, and must not exceed 1000. Only the first ``LIMIT`` rows of each
   search's answer are fused: a vector index with ``oversampling`` is asked for the ``LIMIT`` times
   the oversampling factor, but its answer is cut to the ``LIMIT`` before the fusion.
