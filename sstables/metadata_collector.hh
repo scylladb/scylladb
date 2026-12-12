@@ -145,6 +145,9 @@ private:
     std::optional<position_in_partition> _min_clustering_pos;
     std::optional<position_in_partition> _max_clustering_pos;
     bool _has_legacy_counter_shards = false;
+    // Sticky across partitions, unlike the column_stats flag, which is reset
+    // after each partition.
+    bool _capped_local_deletion_time = false;
     uint64_t _columns_count = 0;
     uint64_t _rows_count = 0;
 
@@ -212,6 +215,11 @@ public:
         _repaired_at = repaired_at;
     }
 
+    // Whether any local deletion time written so far was capped in the stats metadata.
+    bool capped_local_deletion_time() const {
+        return _capped_local_deletion_time;
+    }
+
     void update_has_legacy_counter_shards(bool has_legacy_counter_shards) {
         _has_legacy_counter_shards = _has_legacy_counter_shards || has_legacy_counter_shards;
     }
@@ -230,6 +238,7 @@ public:
         add_cells_count(stats.cells_count);
         merge_tombstone_histogram(stats.tombstone_histogram);
         update_has_legacy_counter_shards(stats.has_legacy_counter_shards);
+        _capped_local_deletion_time |= stats.capped_local_deletion_time;
         _columns_count += stats.column_count;
         _rows_count += stats.rows_count;
     }
