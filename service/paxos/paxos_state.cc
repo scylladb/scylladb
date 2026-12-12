@@ -35,6 +35,8 @@
 #include "service/raft/raft_group0_client.hh"
 #include "transport/messages/result_message.hh"
 
+using namespace std::chrono_literals;
+
 namespace service::paxos {
 
 logging::logger paxos_state::logger("paxos");

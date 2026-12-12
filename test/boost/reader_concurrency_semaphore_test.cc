@@ -36,6 +36,8 @@
 #include "replica/database.hh" // new_reader_base_cost is there :(
 #include "db/config.hh"
 
+using namespace std::chrono_literals;
+
 // Provides access to private members of reader_concurrency_semaphore for testing.
 struct reader_concurrency_semaphore_tester {
     static void signal(reader_concurrency_semaphore& sem, reader_resources r) {

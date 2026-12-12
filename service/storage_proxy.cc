@@ -101,6 +101,8 @@
 #include "utils/labels.hh"
 #include "debug.hh"
 
+using namespace std::chrono_literals;
+
 namespace bi = boost::intrusive;
 
 template<typename T = void>
@@ -3462,8 +3464,6 @@ struct fmt::formatter<service::read_repair_mutation> : fmt::formatter<string_vie
 };
 
 namespace service {
-
-using namespace std::literals::chrono_literals;
 
 storage_proxy::~storage_proxy() {
     SCYLLA_ASSERT(!_remote);

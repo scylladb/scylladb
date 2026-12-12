@@ -177,7 +177,7 @@ private:
         _search_requests.push_back(std::move(r));
         rep->set_status(_next_search_response.status);
         rep->write_body("json", _next_search_response.body);
-        if (_search_response_delay > 0s) {
+        if (_search_response_delay > std::chrono::seconds::zero()) {
             co_await seastar::sleep(_search_response_delay);
         }
         co_return rep;

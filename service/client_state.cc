@@ -12,6 +12,7 @@
 #include "auth/authenticator.hh"
 #include "auth/common.hh"
 #include "auth/resource.hh"
+#include "auth/service.hh"
 #include "exceptions/exceptions.hh"
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
@@ -417,6 +418,46 @@ service::forwarded_client_state::forwarded_client_state(const client_state& cs)
     , remote_address(cs.get_client_address())
     , remote_port(cs.get_client_port())
 { }
+
+service::client_state::client_state(const client_state* cs,
+        seastar::sharded<auth::service>* auth_service,
+        seastar::sharded<qos::service_level_controller>* sl_controller,
+        abort_source* as)
+        : _keyspace(cs->_keyspace)
+        , _user(cs->_user)
+        , _auth_state(cs->_auth_state)
+        , _user_connection(cs->_user_connection)
+        , _is_internal(cs->_is_internal)
+        , _bypass_auth_checks(cs->_bypass_auth_checks)
+        , _remote_address(cs->_remote_address)
+        , _auth_service(auth_service ? &auth_service->local() : nullptr)
+        , _sl_controller(sl_controller ? &sl_controller->local() : nullptr)
+        , _default_timeout_config(cs->_default_timeout_config)
+        , _timeout_config(cs->_timeout_config)
+        , _as(as)
+        , _enabled_protocol_extensions(cs->_enabled_protocol_extensions)
+        , _original_shard(cs->_original_shard)
+{}
+
+service::client_state::client_state(service::client_state::external_tag,
+        auth::service& auth_service,
+        qos::service_level_controller* sl_controller,
+        timeout_config timeout_config,
+        const socket_address& remote_address,
+        bool bypass_auth_checks,
+        abort_source* as)
+        : _is_internal(false)
+        , _bypass_auth_checks(bypass_auth_checks)
+        , _remote_address(remote_address)
+        , _auth_service(&auth_service)
+        , _sl_controller(sl_controller)
+        , _default_timeout_config(timeout_config)
+        , _timeout_config(timeout_config)
+        , _as(as) {
+    if (!auth_service.underlying_authenticator().require_authentication()) {
+        _user = auth::authenticated_user();
+    }
+}
 
 service::client_state::client_state_for_another_shard service::client_state::move_to_other_shard() const {
     return client_state_for_another_shard(this,
