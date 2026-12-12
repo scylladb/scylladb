@@ -60,9 +60,10 @@ struct awaited_conf_change {
 };
 
 // Result types for do_on_leader_with_retries action lambda.
-// retry_with_leader: retry on the specified leader. If the leader is the
-//   same as current, waits for a tick to avoid tight loops (e.g. when a
-//   transient_error redirects us back to the same node).
+// retry_with_leader: retry on the specified leader, or on the current one if
+//   none is specified. If that's the leader we just asked, wait for a tick
+//   first to avoid tight loops (e.g. when a transient_error redirects us back
+//   to the same node, or when we couldn't reach it).
 // retry_now: retry immediately on the current leader. The action already
 //   waited for state to advance (e.g. wait_for_apply), so no tick needed.
 // done: the action completed successfully, stop retrying.
@@ -967,15 +968,16 @@ future<add_entry_reply> server_impl::execute_add_entry(server_id from, command c
 
 template <LeaderAction AsyncAction>
 future<> server_impl::do_on_leader_with_retries(seastar::abort_source* as, AsyncAction&& action) {
-    server_id leader = _fsm->current_leader();
+    server_id leader = _fsm->current_leader(), prev_leader{};
 
     check_not_aborted();
     auto gh = _do_on_leader_gate.hold();
 
     while (true) {
         if (as && as->abort_requested()) {
-            throw request_aborted(format("Request aborted while performing action on leader, current leader: {}",
-                                         leader ? leader.to_sstring() : "unknown"));
+            throw request_aborted(format("Request aborted while performing action on leader, current leader: {}, previous leader: {}",
+                                         leader ? leader.to_sstring() : "unknown",
+                                         prev_leader ? prev_leader.to_sstring() : "unknown"));
         }
         check_not_aborted();
         if (leader == server_id{}) {
@@ -983,23 +985,29 @@ future<> server_impl::do_on_leader_with_retries(seastar::abort_source* as, Async
             leader = _fsm->current_leader();
             continue;
         }
+        if (prev_leader && leader == prev_leader) {
+            // This is to protect against tight loop in case we didn't get
+            // any new information about the current leader.
+            // This can happen if the server responds with a transient_error with
+            // an empty leader and the current node has not yet learned the new leader.
+            // We neglect an excessive delay if the newly elected leader is the same as
+            // the previous one, this supposed to be a rare.
+            co_await wait_for_next_tick(as);
+            prev_leader = leader = server_id{};
+            continue;
+        }
+        prev_leader = leader;
         auto result = co_await action(leader);
         if (std::holds_alternative<done>(result)) {
             break;
         }
         if (const auto* r = std::get_if<retry_with_leader>(&result)) {
-            if (r->leader && r->leader == leader) {
-                // The action redirected us back to the same leader.
-                // Wait for a tick to avoid tight loops — this can happen
-                // if the server responds with a transient_error pointing
-                // to itself and we haven't learned of a new leader yet.
-                co_await wait_for_next_tick(as);
-                leader = server_id{};
-            } else {
-                leader = r->leader;
-            }
+            leader = r->leader;
+        } else {
+            // retry_now: the action has already waited for progress, so
+            // the same leader may be asked again without waiting for a tick.
+            prev_leader = server_id{};
         }
-        // retry_now: just loop back immediately
     }
 }
 
