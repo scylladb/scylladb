@@ -107,6 +107,11 @@ def _get_version_url(major: Optional[int] = None, minor: Optional[int] = None,
     matching package artifact from `patch`, `rc`, `arch`, and `pack`. Missing version
     components are resolved to the latest available match. Returns the full HTTPS URL
     for the selected artifact, or `None` if no matching package is found.
+
+    For interactive use only, through test.py's `--exe-url release:...`. Tests
+    must not use it: a test runs the code under test against the other release,
+    and if that release is whatever was uploaded last, a bug in a new upload
+    fails the test of a tree that did not change. Tests pin an exact archive URL.
     """
 
     bucket_url = DOWNLOADS_BUCKET
@@ -145,6 +150,9 @@ def _find_package_url(url: str, arch: str = "x86_64") -> Optional[str]:
     package for `arch`. Returns `None` if there is no such package.
     - `latest` (same as `master:latest`), `branch-2026.3:latest`: the latest build of that branch.
     - `release:2026.1`, `release:2026.1.9`: the newest matching release.
+    The shortcuts resolve to whatever was uploaded last, so they are for
+    interactive use only: in a test, a bug in a new upload would fail the
+    code under test. Tests pin an exact archive URL.
     """
     if url == "latest":
         url = "master:latest"
@@ -158,81 +166,23 @@ def _find_package_url(url: str, arch: str = "x86_64") -> Optional[str]:
     return url
 
 
-def get_file_name_and_url_from_url(major: Optional[int] = None, minor: Optional[int] = None,
-                                   patch: Optional[int] = None, rc: Optional[int] = None, 
-                                   arch: str = "x86_64", pack: str = "", url: str = None):
+def get_file_name_and_url_from_url(url: str, arch: str = "x86_64") -> tuple[Optional[str], Optional[str]]:
     """
-    Resolve the download URL and file name for a Scylla package.
-    If `url` is provided, it is used directly. Otherwise, the URL is resolved from
-    the requested `major`, `minor`, `patch`, `rc`, `arch`, and `pack` values, using
-    the latest available value for any missing version component. If `rc` is
-    provided, `patch` is treated as 0. Returns `(url, file_name)` on success, or
-    `(None, None)` if no matching URL can be resolved.
-    Args:
-        major: ScyllaDB major version to fetch.
-        minor: ScyllaDB minor version to fetch.
-        patch: ScyllaDB patch version to fetch.
-        rc: Release-candidate number, if fetching an RC build.
-        arch: Target architecture of the archive.
-        pack: Package/build variant to resolve. Use an empty string for the default
-              archive name (`scylla-<version>-...`), or a variant such as `"dev"` or
-              `"debug"` for archive names like `scylla-dev-<version>-...` and
-              `scylla-debug-<version>-...`.
-        url: Direct archive URL to fetch instead of resolving one from version parts.
-             If `url` is provided, it is downloaded directly. Otherwise, the version URL is
-             resolved from the requested `major`, `minor`, `patch`, `rc`, `arch`, and `pack`
-             components, using the latest available value for any missing component.
-             `url` may also be a shortcut such as `latest`, see `_find_package_url()`.
+    Resolve `url`, which may be a shortcut such as `latest` (see `_find_package_url()`),
+    to the archive's URL and file name. Returns `(url, file_name)` on success, or
+    `(None, None)` if a shortcut has no matching package.
     """
-
-    if rc is not None:
-        patch = 0
-
-    if url:
-        url = _find_package_url(url, arch)
-    else:
-        url = _get_version_url(major, minor, patch, rc, arch, pack)
-    
+    url = _find_package_url(url, arch)
     return (url, url.rsplit("/", 1)[-1]) if url else (None, None)
 
 
-def download_scylla_version(major: Optional[int] = None, minor: Optional[int] = None,
-                            patch: Optional[int] = None, rc: Optional[int] = None,
-                            arch: str = "x86_64", pack: str = "", 
-                            output_dir: str | Path = ".", url: str = None, 
-                            retry: int = 1) -> Optional[Path]:
+def download_scylla_version(url: str, output_dir: str | Path = ".", retry: int = 1) -> Optional[Path]:
     """
-    Download a Scylla package matching the requested version components.
-    If `url` is provided, it is downloaded directly. Otherwise, the version URL is
-    resolved from the requested `major`, `minor`, `patch`, and `rc` components,
-    using the latest available value for any missing component. If `rc` is provided,
-    `patch` is treated as 0. Returns the path to the downloaded file on success, or
-    `None` if no matching version is found or the download fails after all retries.
-    Args:
-        major: ScyllaDB major version to fetch.
-        minor: ScyllaDB minor version to fetch.
-        patch: ScyllaDB patch version to fetch.
-        rc: Release-candidate number, if fetching an RC build.
-        arch: Target architecture of the archive.
-        pack: Package/build variant to resolve. Use an empty string for the default
-              archive name (`scylla-<version>-...`), or a variant such as `"dev"` or
-              `"debug"` for archive names like `scylla-dev-<version>-...` and
-              `scylla-debug-<version>-...`.
-        url: Direct archive URL to fetch instead of resolving one from version parts.
-             If `url` is provided, it is downloaded directly. Otherwise, the version URL is
-             resolved from the requested `major`, `minor`, `patch`, `rc`, `arch`, and `pack`
-             components, using the latest available value for any missing component.
+    Download the archive at `url` into `output_dir`, trying up to `retry` times.
+    Returns the path to the downloaded file, or `None` if all attempts failed.
     """
 
     KB = 1024 * 1024
-
-    if rc is not None:
-        patch = 0
-
-    if not url:
-        url = _get_version_url(major, minor, patch, rc, arch, pack)
-        if url is None:
-            return None
 
     output_path = Path(output_dir) / url.rsplit("/", 1)[-1]
 
@@ -301,31 +251,18 @@ def prune_unused_cache(cache_root: Path, max_unused_days: int = CACHE_MAX_UNUSED
             continue
 
 
-def fetch_and_install_scylla_version(major: Optional[int] = None, minor: Optional[int] = None,
-                                     patch: Optional[int] = None, rc: Optional[int] = None,
-                                     arch: str = "x86_64", pack: str = "", 
-                                     url: str = None) -> Path:
+def fetch_and_install_scylla_version(url: str, arch: str = "x86_64") -> Path:
     """Fetch, cache, unpack, and install a ScyllaDB release archive.
-    The archive is resolved from either the supplied version components or a direct
-    URL, then cached under XDG_CACHE_HOME, or ~/.cache if XDG_CACHE_HOME is unset.
+    The archive is downloaded from `url`, which may also be a shortcut such as
+    `latest` (see `_find_package_url()`), then cached under XDG_CACHE_HOME, or
+    ~/.cache if XDG_CACHE_HOME is unset.
     Download, unpack, and install steps are guarded by marker files so repeated
     calls reuse the existing installation. A file lock prevents concurrent callers
     from modifying the same cached archive directory at the same time. Cached
     archives unused for CACHE_MAX_UNUSED_DAYS are deleted, see `prune_unused_cache()`.
     Args:
-        major: ScyllaDB major version to fetch.
-        minor: ScyllaDB minor version to fetch.
-        patch: ScyllaDB patch version to fetch.
-        rc: Release-candidate number, if fetching an RC build.
-        arch: Target architecture of the archive.
-        pack: Package/build variant to resolve. Use an empty string for the default
-              archive name (`scylla-<version>-...`), or a variant such as `"dev"` or
-              `"debug"` for archive names like `scylla-dev-<version>-...` and
-              `scylla-debug-<version>-...`.
-        url: Direct archive URL to fetch instead of resolving one from version parts.
-             If `url` is provided, it is downloaded directly. Otherwise, the version URL is
-             resolved from the requested `major`, `minor`, `patch`, `rc`, `arch`, and `pack`
-             components, using the latest available value for any missing component.
+        url: Archive URL, or a shortcut for one.
+        arch: Target architecture of the archive, for resolving a shortcut.
     Returns:
         Path to the installed ScyllaDB binary.
     Raises:
@@ -333,10 +270,9 @@ def fetch_and_install_scylla_version(major: Optional[int] = None, minor: Optiona
         subprocess.CalledProcessError: If the ScyllaDB install script fails.
     """
     xdg_cache_dir = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-    archive_url, archive_name = get_file_name_and_url_from_url(major, minor, patch, rc, arch, pack, url)
-    if not archive_name: 
-        raise RuntimeError(f"couldnt get archive name for major: {major}, minor: {minor}," 
-                           f" patch: {patch}, rc: {rc}, arch: {arch}, pack: {pack}, url: {url}")
+    archive_url, archive_name = get_file_name_and_url_from_url(url, arch)
+    if not archive_name:
+        raise RuntimeError(f"couldnt get archive name for url: {url}, arch: {arch}")
     cache_dir = (xdg_cache_dir / "scylladb" / "test.py" / archive_name)
 
     archive_path = cache_dir/archive_name
