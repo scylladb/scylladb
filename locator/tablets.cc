@@ -1771,7 +1771,7 @@ future<bool> check_tablet_replica_shards(const tablet_metadata& tm, host_id this
     co_return valid;
 }
 
-class tablet_effective_replication_map : public effective_replication_map {
+class tablet_effective_replication_map final : public effective_replication_map {
     table_id _table;
     tablet_sharder _sharder;
     mutable const tablet_map* _tmap = nullptr;
@@ -1783,13 +1783,6 @@ private:
             result.emplace_back(replica.host);
         }
         return result;
-    }
-
-    const tablet_map& get_tablet_map() const {
-        if (!_tmap) {
-            _tmap = &_tmptr->tablets().get_tablet_map(_table);
-        }
-        return *_tmap;
     }
 
     const tablet_replica_set& get_replicas_for_write(dht::token search_token) const {
@@ -2003,6 +1996,13 @@ public:
 
     const dht::sharder& get_sharder(const schema& s) const override {
         return _sharder;
+    }
+
+    const tablet_map& get_tablet_map() const override {
+        if (!_tmap) {
+            _tmap = &_tmptr->tablets().get_tablet_map(_table);
+        }
+        return *_tmap;
     }
 
     virtual dht::shard_replica_set shards_ready_for_reads(const schema& s, const token& token) const override {
