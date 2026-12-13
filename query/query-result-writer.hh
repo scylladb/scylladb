@@ -14,7 +14,7 @@
 #include "utils/digest_algorithm.hh"
 #include "utils/digester.hh"
 #include "keys/full_position.hh"
-#include "mutation/tombstone.hh"
+import clocks;
 #include "idl/query.dist.hh"
 #include "idl/query.dist.impl.hh"
 

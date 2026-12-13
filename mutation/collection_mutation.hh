@@ -9,7 +9,7 @@
 #pragma once
 import utils.containers;
 #include "schema/schema_fwd.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "mutation/atomic_cell.hh"
 #include "mutation/compact_and_expire_result.hh"
 #include "compaction/compaction_garbage_collector.hh"

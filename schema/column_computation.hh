@@ -8,13 +8,13 @@
 
 #pragma once
 import bytes;
+import clocks;
 #include "utils/managed_bytes.hh"
 import std.compat;
 
 class schema;
 class partition_key;
 struct atomic_cell_view;
-struct tombstone;
 
 namespace db::view {
 struct clustering_or_static_row;

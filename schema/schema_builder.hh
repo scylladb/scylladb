@@ -10,7 +10,7 @@
 
 #include "schema.hh"
 #include "replica/database_fwd.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "tombstone_gc_options.hh"
 #include "db/view/base_info.hh"
 

@@ -41,7 +41,7 @@
 #include "schema/schema_fwd.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "data_dictionary/keyspace_metadata.hh"

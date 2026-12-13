@@ -10,7 +10,7 @@
 
 
 import std.compat;
-#include "db/timeout_clock.hh"
+import clocks;
 #include "message/messaging_service.hh"
 #include "utils/assert.hh"
 import utils.containers;

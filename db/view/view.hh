@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "gc_clock.hh"
+import clocks;
 #include "locator/token_metadata_fwd.hh"
 #include "query/query-request.hh"
 #include "schema/schema_fwd.hh"

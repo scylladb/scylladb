@@ -8,7 +8,7 @@
 
 #include "idl/frozen_mutation.idl.hh"
 #include "idl/uuid.idl.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 
 namespace service {
 namespace strong_consistency {

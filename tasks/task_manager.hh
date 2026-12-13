@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db_clock.hh"
+import clocks;
 #include "utils/log.hh"
 #include "locator/host_id.hh"
 #include "locator/token_metadata_fwd.hh"

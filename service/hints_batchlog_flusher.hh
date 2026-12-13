@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "gc_clock.hh"
+import clocks;
 #include "locator/host_id.hh"
 #include "utils/updateable_value.hh"
 import seastarx;

@@ -10,8 +10,7 @@
 
 #include <sys/types.h> // ssize_t
 import seastarx;
-
-#include "db/timeout_clock.hh"
+import clocks;
 #include "schema/schema_fwd.hh"
 #include "tracing/tracing_fwd.hh"
 

@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "mutation/timestamp.hh"
-
-#include "clocks-impl.hh"
+module clocks;
 
 import fmt;
 std::atomic<int64_t> clocks_offset;

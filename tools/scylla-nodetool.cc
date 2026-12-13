@@ -16,7 +16,7 @@
 #include "gms/application_state.hh"
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
-#include "db_clock.hh"
+import clocks;
 #include "utils/log.hh"
 #include "release.hh"
 #include "tools/format_printers.hh"

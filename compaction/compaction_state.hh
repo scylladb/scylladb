@@ -14,7 +14,7 @@ import seastarx;
 #include "compaction/compaction_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"
 #include "sstables/shared_sstable.hh"
-#include "gc_clock.hh"
+import clocks;
 
 namespace sstables { class test_env_compaction_manager; }
 

@@ -23,7 +23,7 @@
 #include "compaction.hh"
 #include "schema/schema.hh"
 #include "db/system_keyspace.hh"
-#include "db_clock.hh"
+import clocks;
 #include "mutation/mutation_compactor.hh"
 #include "leveled_manifest.hh"
 #include "dht/partition_filter.hh"
@@ -40,7 +40,6 @@ import utils.containers;
 #include "readers/compacting.hh"
 #include "tombstone_gc.hh"
 #include "replica/database.hh"
-#include "mutation/timestamp.hh"
 import std.compat;
 #include <cassert>
 

@@ -8,7 +8,7 @@
 #pragma once
 
 #include "raft/raft.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 import utils.uuid;
 import utils.containers;
 

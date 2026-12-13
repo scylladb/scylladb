@@ -10,7 +10,7 @@
 #include "cql3/description.hh"
 #include "db/tablet_options.hh"
 #include "db/view/view.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/fragment_range.hh"

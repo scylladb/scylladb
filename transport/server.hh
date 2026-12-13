@@ -22,7 +22,7 @@ import utils.result;
 #include "generic_server.hh"
 #include "service/query_state.hh"
 #include "cql3/query_options.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "cql3/dialect.hh"
 #include "db/cluster_config_manager.hh"
 #include "transport/messages/result_message.hh"

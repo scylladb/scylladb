@@ -9,8 +9,7 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_assertions.hh"
-
-#include "clocks-impl.hh"
+import clocks;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
 #include "test/lib/error_injection.hh"

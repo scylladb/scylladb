@@ -16,7 +16,7 @@
 #include "schema/schema_fwd.hh"
 import utils.uuid;
 #include "query/query-result-set.hh"
-#include "db_clock.hh"
+import clocks;
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
 #include "cdc/generation_id.hh"

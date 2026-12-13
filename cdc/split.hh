@@ -10,7 +10,7 @@
 
 #include "cdc/log.hh"
 #include "replica/database_fwd.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 import boost;
 
 class mutation;

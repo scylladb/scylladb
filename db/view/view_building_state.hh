@@ -12,7 +12,7 @@
 #include "db/view/view_build_status.hh"
 #include "locator/host_id.hh"
 #include "locator/tablet_types.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 import utils.uuid;
 #include "schema/schema_fwd.hh"
 import fmt;

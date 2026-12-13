@@ -5,7 +5,7 @@
 
 import std.compat;
 import bytes;
-#include "mutation/timestamp.hh"
+import clocks;
 
 namespace cql3::expr {
 

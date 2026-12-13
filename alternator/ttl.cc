@@ -15,11 +15,10 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablet_metadata_guard.hh"
 #include "utils/log.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "replica/database.hh"
 #include "service/client_state.hh"
 #include "service_permit.hh"
-#include "mutation/timestamp.hh"
 #include "service/storage_proxy.hh"
 #include "service/pager/paging_state.hh"
 #include "service/pager/query_pagers.hh"

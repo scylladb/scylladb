@@ -13,7 +13,7 @@
 #include "cdc/log.hh"
 #include "cdc/cdc_options.hh"
 #include "cdc/cdc_extension.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "cdc/metadata.hh"
 #include "db/system_keyspace.hh"
 #include "schema/schema_builder.hh"

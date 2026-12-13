@@ -9,8 +9,8 @@
 #pragma once
 
 import std.compat;
-
-#include "db_clock.hh"
+import fmt;
+import clocks;
 import utils.uuid;
 
 namespace cdc {

@@ -11,7 +11,7 @@
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/segment_types.hh"
 #include "bytes_ostream.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 import fmt;
 import std.compat;
 

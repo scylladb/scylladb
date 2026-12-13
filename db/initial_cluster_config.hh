@@ -15,7 +15,7 @@ import fmt;
 
 #include "mutation/mutation.hh"
 import seastarx;
-#include "mutation/timestamp.hh"
+import clocks;
 import utils.containers;
 
 namespace cql3 {

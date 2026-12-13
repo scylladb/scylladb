@@ -14,8 +14,7 @@
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 import utils.uuid;
-#include "mutation/timestamp.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "service/raft/group0_state_machine.hh"
 #include "service/maintenance_mode.hh"
 import std.compat;

@@ -8,7 +8,7 @@
 #pragma once
 import bytes;
 #include "cdc/cdc_options.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "schema/schema.hh"
 #include "serializer_impl.hh"
 import std.compat;

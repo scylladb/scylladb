@@ -10,8 +10,7 @@
 #pragma once
 
 import seastarx;
-
-#include "gc_clock.hh"
+import clocks;
 import std.compat;
 
 namespace sstables {

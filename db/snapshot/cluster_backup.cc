@@ -20,7 +20,7 @@ import seastarx;
 #include "db/snapshot-ctl.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "locator/token_metadata.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "repair/incremental.hh"
 #include "service/storage_proxy.hh"
 #include "sstables/exceptions.hh"

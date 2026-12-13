@@ -10,7 +10,7 @@
 
 #include "compaction_backlog_manager.hh"
 #include "compaction_strategy.hh"
-#include "db_clock.hh"
+import clocks;
 #include "compaction_descriptor.hh"
 
 namespace sstables {

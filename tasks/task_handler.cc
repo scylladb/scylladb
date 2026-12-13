@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/timeout_clock.hh"
+import clocks;
 #include "tasks/task_handler.hh"
 #include "tasks/virtual_task_hint.hh"
 import utils.errors;

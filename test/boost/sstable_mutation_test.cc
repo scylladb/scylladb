@@ -18,7 +18,7 @@
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
 #include "replica/database.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "schema/schema_builder.hh"
 #include "partition_slice_builder.hh"
 #include "readers/combined.hh"

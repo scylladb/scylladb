@@ -20,8 +20,7 @@
 // the new.
 
 import std.compat;
-
-#include "db/timeout_clock.hh"
+import clocks;
 #include "schema/schema_fwd.hh"
 #include "dht/i_partitioner_fwd.hh"
 #include "dht/decorated_key.hh"

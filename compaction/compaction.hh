@@ -14,7 +14,7 @@
 #include "sstables/generation_type.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "mutation/mutation_tombstone_stats.hh"
-#include "gc_clock.hh"
+import clocks;
 import utils.uuid;
 #include "compaction_group_view.hh"
 #include "sstables/basic_info.hh"

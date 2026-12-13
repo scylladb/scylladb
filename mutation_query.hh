@@ -11,7 +11,7 @@
 #include "query/query-request.hh"
 #include "query/query-result.hh"
 #include "mutation/frozen_mutation.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "mutation/mutation.hh"
 import utils.containers;
 #include "mutation/range_tombstone_assembler.hh"

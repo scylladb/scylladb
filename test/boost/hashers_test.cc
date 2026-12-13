@@ -5,15 +5,13 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/timeout_clock.hh"
+import clocks;
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include "utils/hashers.hh"
 #include "utils/xx_hasher.hh"
 import utils.hashing;
-#include "gc_clock.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"
 #include "schema/schema_builder.hh"

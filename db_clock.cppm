@@ -6,15 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module clocks:db_clock;
 
-#include "clocks-impl.hh"
-#include "gc_clock.hh"
-
+import :clocks_impl;
+import :gc_clock;
 import std.compat;
+import fmt;
+
+export {
 
 // the database clock follows Java - 1ms granularity, 64-bit counter, 1970 epoch
-import fmt;
 
 class db_clock final {
 public:
@@ -60,3 +61,5 @@ struct fmt::formatter<db_clock::time_point> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{:%Y/%m/%d %T}", fmt::gmtime(t));
     }
 };
+
+} // export

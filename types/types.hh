@@ -10,7 +10,7 @@
 
 import std.compat;
 import utils.uuid;
-#include "db_clock.hh"
+import clocks;
 import bytes;
 #include "duration.hh"
 import utils.errors;

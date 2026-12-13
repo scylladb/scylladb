@@ -32,8 +32,7 @@ namespace locator {
 class tablet_metadata_change_hint;
 class tablet_map;
 }
-
-#include "mutation/timestamp.hh"
+import clocks;
 
 import seastarx;
 

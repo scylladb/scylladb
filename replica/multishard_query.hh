@@ -11,7 +11,7 @@
 #include "replica/database_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "replica/cache_temperature.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "dht/i_partitioner_fwd.hh"
 
 import seastarx;

@@ -10,8 +10,7 @@
 
 
 import std.compat;
-
-#include "mutation/timestamp.hh"
+import clocks;
 import utils.uuid;
 #include "service/raft/group0_fwd.hh"
 

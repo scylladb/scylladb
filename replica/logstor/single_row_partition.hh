@@ -10,7 +10,7 @@
 import std.compat;
 #include "dht/decorated_key.hh"
 #include "mutation/mutation_partition.hh"
-#include "mutation/tombstone.hh"
+import clocks;
 #include "schema/schema_fwd.hh"
 
 class mutation;

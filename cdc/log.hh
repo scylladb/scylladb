@@ -17,7 +17,7 @@
 import std.compat;
 
 #include "cql3/untyped_result_set.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "tracing/trace_state.hh"
 import utils.uuid;
 

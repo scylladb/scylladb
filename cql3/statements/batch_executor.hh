@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "mutation/timestamp.hh"
+import clocks;
 #include "transport/messages/result_message_base.hh"
 
 namespace service {

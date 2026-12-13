@@ -7,13 +7,10 @@
  */
 
 #pragma once
-
-#include "db_clock.hh"
+import clocks;
 #include "disk_types.hh"
 import bytes;
-#include "gc_clock.hh"
 #include "locator/host_id.hh"
-#include "mutation/tombstone.hh"
 #include "utils/streaming_histogram.hh"
 #include "utils/estimated_histogram.hh"
 #include "sstables/key.hh"

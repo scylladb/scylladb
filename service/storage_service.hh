@@ -40,7 +40,7 @@
 #include "db/view/view_building_state.hh"
 #include "service/tablet_allocator.hh"
 #include "service/tablet_operation.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 import utils.uuid;
 #include "utils/user_provided_param.hh"
 #include "utils/sequenced_set.hh"

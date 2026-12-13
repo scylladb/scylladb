@@ -38,7 +38,7 @@ import utils.containers;
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "replica/multishard_query.hh"
 #include "replica/database.hh"
 #include "db/consistency_level_validations.hh"

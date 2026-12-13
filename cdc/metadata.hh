@@ -9,9 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "db_clock.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "cdc/generation.hh"
 
 namespace dht {

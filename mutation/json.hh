@@ -9,6 +9,7 @@
 #pragma once
 
 #include "dht/decorated_key.hh"
+import clocks;
 #include "dht/token.hh"
 #include "schema/schema.hh"
 #include "utils/rjson.hh"
@@ -22,7 +23,6 @@ class atomic_cell_view;
 class counter_cell_view;
 class row;
 class row_marker;
-class tombstone;
 class collection_mutation_view;
 
 namespace mutation_json {

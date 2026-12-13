@@ -10,7 +10,7 @@
 
 import std.compat;
 import seastarx;
-#include "db/timeout_clock.hh"
+import clocks;
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"

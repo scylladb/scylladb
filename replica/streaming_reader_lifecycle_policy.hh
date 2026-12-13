@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "gc_clock.hh"
+import clocks;
 #include "schema/schema_fwd.hh"
 #include "utils/phased_barrier.hh"
 #include "readers/multishard.hh"

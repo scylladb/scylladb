@@ -15,7 +15,7 @@
 #include "mutation/mutation.hh"
 #include "schema/schema.hh"
 #include "service/topology_state_machine.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 import utils.uuid;
 import std.compat;
 

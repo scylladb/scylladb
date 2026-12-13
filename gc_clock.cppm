@@ -6,14 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module clocks:gc_clock;
 
-#include "clocks-impl.hh"
+import :clocks_impl;
 import utils.hashing;
 import seastarx;
-
 import std.compat;
 import fmt;
+
+export {
 
 class gc_clock final {
 public:
@@ -55,7 +56,7 @@ using expiry_opt = std::optional<gc_clock::time_point>;
 using ttl_opt = std::optional<gc_clock::duration>;
 
 // 20 years in seconds
-static constexpr gc_clock::duration max_ttl = gc_clock::duration{20 * 365 * 24 * 60 * 60};
+inline constexpr gc_clock::duration max_ttl = gc_clock::duration{20 * 365 * 24 * 60 * 60};
 
 template<>
 struct appending_hash<gc_clock::time_point> {
@@ -71,7 +72,9 @@ struct appending_hash<gc_clock::time_point> {
     }
 };
 
-
+// ser::serializer and these functions are defined in serializer.hh,
+// outside any module.
+extern "C++" {
 namespace ser {
 
 // Forward-declaration - defined in serializer.hh, to avoid including it here.
@@ -104,9 +107,15 @@ struct serializer<gc_clock::duration> {
 };
 
 }
+}
 
+// format() is defined in replica/database.cc, outside the module.
+extern "C++" {
 template<>
 struct fmt::formatter<gc_clock::time_point> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
     auto format(gc_clock::time_point, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+}
+
+} // export

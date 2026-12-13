@@ -9,10 +9,9 @@
 #pragma once
 
 #include "sstables/shared_sstable.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 import utils.containers;
 #include "schema/schema_fwd.hh"
-#include "gc_clock.hh"
 
 import seastarx;
 #include <sys/types.h> // ssize_t

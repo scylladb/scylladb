@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "mutation/tombstone.hh"
+import clocks;
 #include "schema/schema_fwd.hh"
 #include "dht/i_partitioner_fwd.hh"
 

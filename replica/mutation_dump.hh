@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db/timeout_clock.hh"
+import clocks;
 #include "query/query-result.hh"
 
 namespace locator {

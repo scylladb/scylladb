@@ -18,8 +18,7 @@
 #include "utils/assert.hh"
 #include "utils/hash.hh"
 #include "cell_locking.hh"
-#include "db_clock.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "types/types.hh"
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"
@@ -39,7 +38,6 @@
 #include "backlog_controller.hh"
 #include "dirty_memory_manager.hh"
 #include "reader_concurrency_semaphore_group.hh"
-#include "db/timeout_clock.hh"
 #include "replica/querier.hh"
 #include "cache_temperature.hh"
 #include "utils/error_injection.hh"

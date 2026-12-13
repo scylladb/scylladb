@@ -35,7 +35,7 @@
 #include "gms/gossiper.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
 import utils.errors;
 #include "utils/to_string.hh"

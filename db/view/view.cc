@@ -53,7 +53,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
 #include "compaction/compaction_manager.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
 import utils.containers;
 #include "view_builder.hh"

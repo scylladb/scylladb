@@ -15,12 +15,11 @@ import utils.containers;
 #include "cql3/column_specification.hh"
 #include "types/types.hh"
 #include "keys/compound.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "sstables/compressor.hh"
 #include "compaction/compaction_strategy_type.hh"
 #include "caching_options.hh"
 #include "column_computation.hh"
-#include "mutation/timestamp.hh"
 #include "tombstone_gc_options.hh"
 #include "db/per_partition_rate_limit_options.hh"
 #include "db/tablet_options.hh"

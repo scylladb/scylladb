@@ -10,12 +10,13 @@
  */
 
 #include "utils/assert.hh"
+import seastarx;
 import bytes;
 
 import std.compat;
 import utils.uuid;
 import utils.errors;
-#include "db_clock.hh"
+import clocks;
 
 namespace utils {
 

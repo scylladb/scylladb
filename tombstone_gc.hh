@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "gc_clock.hh"
+import clocks;
 #include "db/commitlog/replay_position.hh"
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"

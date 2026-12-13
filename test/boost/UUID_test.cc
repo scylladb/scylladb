@@ -11,7 +11,7 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "utils/UUID_gen.hh"
-#include "clocks-impl.hh"
+import clocks;
 import utils.errors;
 
 BOOST_AUTO_TEST_CASE(test_generation_of_name_based_UUID) {

@@ -17,7 +17,7 @@
 import seastarx;
 
 #include "dht/i_partitioner_fwd.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "schema/schema_fwd.hh"
 #include "query/query-result.hh"
 

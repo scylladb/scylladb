@@ -9,7 +9,7 @@
  */
 #include "cql3/statements/prepared_statement.hh"
 #include "tracing/trace_state.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/chunked_string.hh"
 
 #include "cql3/values.hh"
