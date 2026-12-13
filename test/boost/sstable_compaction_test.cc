@@ -2638,7 +2638,12 @@ void time_window_strategy_correctness_fn(test_env& env) {
         return m;
     };
 
-    api::timestamp_type tstamp = api::timestamp_clock::now().time_since_epoch().count();
+    // The start of the current 1-hour window. The test puts sstables into this window and
+    // then checks that newest_bucket() treats it as the incoming window, so it must not read
+    // the clock again: by then the clock may be in the next window (SCYLLADB-7202). Starting
+    // at the window's start also keeps the sstables written below at tstamp + r in this window.
+    api::timestamp_type tstamp = compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)),
+        api::timestamp_clock::now().time_since_epoch().count());
     api::timestamp_type tstamp2 = tstamp - duration_cast<microseconds>(seconds(2L * 3600L)).count();
 
     std::vector<shared_sstable> sstables;
@@ -2671,13 +2676,12 @@ void time_window_strategy_correctness_fn(test_env& env) {
     }
 
     auto state = cf.as_compaction_group_view().get_compaction_strategy_state().get<compaction::time_window_compaction_strategy_state_ptr>();
-    auto now = api::timestamp_clock::now().time_since_epoch().count();
+    auto now = tstamp;
     auto new_bucket = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 4, 32,
         compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)), now), *state);
     // incoming bucket should not be accepted when it has below the min threshold SSTables
     BOOST_REQUIRE(new_bucket.empty());
 
-    now = api::timestamp_clock::now().time_since_epoch().count();
     new_bucket = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 2, 32,
         compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)), now), *state);
     // incoming bucket should be accepted when it is larger than the min threshold SSTables
@@ -2712,7 +2716,6 @@ void time_window_strategy_correctness_fn(test_env& env) {
         buckets[bound].push_back(sstables[i]);
     }
 
-    now = api::timestamp_clock::now().time_since_epoch().count();
     new_bucket = twcs.newest_bucket(cf.as_compaction_group_view(), *control, to_run_buckets(buckets), 4, 32,
         compaction::time_window_compaction_strategy::get_window_lower_bound(duration_cast<seconds>(hours(1)), now), *state);
     // new bucket should be trimmed to max threshold of 32
