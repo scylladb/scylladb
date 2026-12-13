@@ -14,7 +14,7 @@ import std.compat;
 
 #include "bytes_fwd.hh"
 #include "utils/assert.hh"
-#include "utils/hashing.hh"
+import utils.hashing;
 #include "utils/serialization.hh"
 import fmt;
 

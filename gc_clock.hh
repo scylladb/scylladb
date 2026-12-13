@@ -9,7 +9,8 @@
 #pragma once
 
 #include "clocks-impl.hh"
-#include "utils/hashing.hh"
+import utils.hashing;
+import seastarx;
 
 import std.compat;
 import fmt;

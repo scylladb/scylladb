@@ -6,11 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.hashing:hashing;
 
 import std.compat;
 import seastarx;
 import utils.containers;
+
+export {
 
 //
 // This hashing differs from std::hash<> in that it decouples knowledge about
@@ -221,3 +223,5 @@ struct appending_hash<std::chrono::time_point<Clock, Duration>> {
         feed_hash(h, v.time_since_epoch().count());
     }
 };
+
+} // export

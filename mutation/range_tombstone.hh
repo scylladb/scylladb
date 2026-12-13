@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/hashing.hh"
+import utils.hashing;
 #include "keys/keys.hh"
 #include "mutation/tombstone.hh"
 #include "keys/clustering_bounds_comparator.hh"

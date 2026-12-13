@@ -13,7 +13,7 @@
 #include "types/types.hh"
 #include "atomic_cell.hh"
 #include "atomic_cell_or_collection.hh"
-#include "utils/hashing.hh"
+import utils.hashing;
 #include "counters.hh"
 
 template<>

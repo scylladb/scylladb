@@ -15,7 +15,7 @@ import std.compat;
 #include "bytes.hh"
 #include "duration.hh"
 #include "marshal_exception.hh"
-#include "utils/hashing.hh"
+import utils.hashing;
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"
 #include "utils/managed_bytes.hh"

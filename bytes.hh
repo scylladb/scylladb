@@ -9,10 +9,10 @@
 #pragma once
 
 import seastarx;
-#include "utils/hashing.hh"
+import utils.hashing;
+import xxhash;
 #include "bytes_fwd.hh"
 #include "utils/mutable_view.hh"
-#include "utils/simple_hashers.hh"
 import fmt;
 import std.compat;
 

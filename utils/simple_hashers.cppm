@@ -6,11 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.hashing:simple_hashers;
 
+import :hashing;
 import xxhash;
 
-#include "utils/hashing.hh"
+export {
 
 template<typename H>
 concept SimpleHasher = HasherReturning<H, size_t>;
@@ -27,3 +28,5 @@ struct simple_xx_hasher : public hasher {
         return static_cast<size_t>(XXH64_digest(&_state));
     }
 };
+
+} // export

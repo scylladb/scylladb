@@ -11,7 +11,7 @@
 import std.compat;
 #include "bytes_fwd.hh"
 #include "managed_bytes_fwd.hh"
-#include "utils/hashing.hh"
+import utils.hashing;
 
 template<typename H>
 concept HasherReturningBytes = HasherReturning<H, bytes>;
