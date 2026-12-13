@@ -164,7 +164,6 @@ async def test_load_stats_refresh_during_shutdown(manager: ScyllaClusterManager)
             await read_barrier(manager.api, coord_server.ip_addr)
 
 
-@pytest.mark.xfail(reason="SCYLLADB-6292", raises=StaleVersionHeld)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_load_stats_collection_does_not_hold_token_metadata(manager: ScyllaClusterManager):
     """Reproduces SCYLLADB-6292: collect_tablet_load_stats() held the token

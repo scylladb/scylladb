@@ -6476,7 +6476,25 @@ future<bool> topology_coordinator::maybe_retry_failed_rf_change_tablet_rebuilds(
 
 future<topology_coordinator::tablet_load_stats_collect_result> topology_coordinator::collect_tablet_load_stats(require_live_nodes require) {
     co_await utils::get_local_injector().inject("refresh_tablet_load_stats_pause", utils::wait_for_message(5min));
-    auto tm = get_token_metadata_ptr();
+
+    struct node_to_poll {
+        locator::host_id host;
+        bool is_token_owner;
+    };
+    // Copy the nodes, and do not keep the token metadata while the RPCs wait. A kept
+    // version blocks barrier_and_drain of each newer topology version on this node.
+    std::vector<std::pair<sstring, std::vector<node_to_poll>>> nodes_per_dc;
+    {
+        auto tm = get_token_metadata_ptr();
+        for (auto& [dc, nodes] : tm->get_topology().get_datacenter_nodes()) {
+            auto& dc_nodes = nodes_per_dc.emplace_back(dc, std::vector<node_to_poll>{}).second;
+            dc_nodes.reserve(nodes.size());
+            for (const auto& node : nodes) {
+                auto host = node.get().host_id();
+                dc_nodes.push_back({host, tm->is_normal_token_owner(host)});
+            }
+        }
+    }
 
     locator::load_stats stats;
     static constexpr std::chrono::seconds wait_for_live_nodes_timeout{30};
@@ -6487,15 +6505,15 @@ future<topology_coordinator::tablet_load_stats_collect_result> topology_coordina
     // Poll every normal node of each DC, not only its token owners: a node that owns no
     // tokens (e.g. in an arbiter DC) still switches its local storage mode during a
     // vnodes-to-tablets migration, and finalization needs to observe that.
-    for (auto& [dc, nodes] : tm->get_topology().get_datacenter_nodes()) {
+    for (auto& [dc, nodes] : nodes_per_dc) {
         locator::load_stats dc_stats;
         bool dc_stats_aggregated = false;
         rtlogger.debug("raft topology: Refreshing table load stats for DC {} that has {} node(s)", dc, nodes.size());
-        co_await coroutine::parallel_for_each(nodes, [&] (const auto& node) -> future<> {
-            auto dst = node.get().host_id();
+        co_await coroutine::parallel_for_each(nodes, [&] (const node_to_poll& node) -> future<> {
+            auto dst = node.host;
             auto dst_server = raft::server_id(dst.uuid());
 
-            const bool is_token_owner = tm->is_normal_token_owner(dst);
+            const bool is_token_owner = node.is_token_owner;
 
             // get_datacenter_nodes() also contains nodes in transient states; only normal
             // ones take part in the migration and can be expected to report load stats.
@@ -6574,6 +6592,7 @@ future<topology_coordinator::tablet_load_stats_collect_result> topology_coordina
         stats += dc_stats;
     }
 
+    auto tm = get_token_metadata_ptr();
     for (auto& [table_id, table_load_stats] : stats.tables) {
         co_await coroutine::maybe_yield();
 
