@@ -881,7 +881,7 @@ static future<> add_view_building_tasks_mutations(storage_proxy& sp, view_ptr vi
     auto base_id = view->view_info()->base_id();
     auto& base_cf = db.find_column_family(base_id);
     auto erm = base_cf.get_effective_replication_map();
-    auto& tablet_map = erm->get_token_metadata().tablets().get_tablet_map(base_id);
+    auto& tablet_map = erm->get_tablet_map();
     auto uuid_gen = vb_sm.building_state.make_task_uuid_generator(ts);
     db::view::view_building_task_mutation_builder builder(ts, std::move(uuid_gen));
 

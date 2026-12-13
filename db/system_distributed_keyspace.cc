@@ -1564,7 +1564,7 @@ db::snapshot_table_entry snapshot_table_helper::make_snapshot_table_entry(std::s
 
     if (table.uses_tablets()) {
         auto erm = table.get_effective_replication_map();
-        auto& tm = erm->get_token_metadata().tablets().get_tablet_map(s->id());
+        auto& tm = erm->get_tablet_map();
         tablet_layout = locator::tablet_layout_to_string(tm.get_layout());
     }
 

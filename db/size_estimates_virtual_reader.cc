@@ -318,7 +318,7 @@ size_estimates_mutation_reader::estimates_for_current_keyspace() const {
                     // Only the primary replica reports a tablet, so summing over all nodes counts each tablet once.
                     auto erm = cf.get_effective_replication_map();
                     const auto& topo = erm->get_topology();
-                    const auto& tmap = erm->get_token_metadata().tablets().get_tablet_map(s->id());
+                    const auto& tmap = erm->get_tablet_map();
                     for (auto tid : tmap.tablet_ids()) {
                         // get_primary_replica() copies and sorts the replica set; skip tablets we don't host.
                         const auto& replicas = tmap.get_tablet_info(tid).replicas;

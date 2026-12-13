@@ -226,7 +226,7 @@ public:
                             std::vector<sstables::shared_sstable> sstables, primary_replica_only primary, unlink_sstables unlink, stream_scope scope)
         : sstable_streamer(ms, db.local(), table_id, std::move(erm), std::move(sstables), primary, unlink, scope)
         , _db(db)
-        , _tablet_map(_erm->get_token_metadata().tablets().get_tablet_map(table_id)) {
+        , _tablet_map(_erm->get_tablet_map()) {
     }
 
     virtual future<> stream(shared_ptr<stream_progress> on_streamed) override;
