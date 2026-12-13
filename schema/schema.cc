@@ -2037,16 +2037,6 @@ schema::regular_end() const {
 }
 
 schema::const_iterator
-schema::regular_lower_bound(const bytes& name) const {
-    return std::ranges::lower_bound(regular_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
-}
-
-schema::const_iterator
-schema::regular_upper_bound(const bytes& name) const {
-    return std::ranges::upper_bound(regular_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
-}
-
-schema::const_iterator
 schema::static_begin() const {
     return static_columns().begin();
 }
@@ -2054,16 +2044,6 @@ schema::static_begin() const {
 schema::const_iterator
 schema::static_end() const {
     return static_columns().end();
-}
-
-schema::const_iterator
-schema::static_lower_bound(const bytes& name) const {
-    return std::ranges::lower_bound(static_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
-}
-
-schema::const_iterator
-schema::static_upper_bound(const bytes& name) const {
-    return std::ranges::upper_bound(static_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
 }
 data_type
 schema::column_name_type(const column_definition& def, const data_type& regular_column_name_type) {
