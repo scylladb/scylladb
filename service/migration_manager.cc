@@ -578,6 +578,20 @@ future<> validate(schema_ptr schema) {
     });
 }
 
+// Every new schema, whether for a new table or view or for an update of an existing one,
+// orders multi-cell columns last once all nodes support it. Existing schemas keep their
+// order until they are next updated.
+static schema_ptr with_new_schema_column_order(const storage_proxy& sp, schema_ptr s) {
+    if (!sp.features().multi_cell_columns_last || s->get_column_order() == schema::column_order::multi_cell_columns_last) {
+        return s;
+    }
+    return schema_builder(s).with_column_order(schema::column_order::multi_cell_columns_last).build();
+}
+
+static view_ptr with_new_schema_column_order(const storage_proxy& sp, view_ptr v) {
+    return view_ptr(with_new_schema_column_order(sp, schema_ptr(std::move(v))));
+}
+
 static future<utils::chunked_vector<mutation>> include_keyspace(
         storage_proxy& sp, const keyspace_metadata& keyspace, utils::chunked_vector<mutation> mutations) {
     // Include the serialized keyspace in case the target node missed a CREATE KEYSPACE migration (see CASSANDRA-5631).
@@ -609,6 +623,11 @@ static future<utils::chunked_vector<mutation>> do_prepare_new_column_families_an
         }
 
         db.get_notifier().pre_create_column_families(ksm, cfms, timestamp);
+
+        // After the notification, which may add tables (e.g. CDC logs).
+        for (auto& cfm : cfms) {
+            cfm = with_new_schema_column_order(sp, std::move(cfm));
+        }
 
         utils::chunked_vector<mutation> mutations;
         for (schema_ptr cfm : cfms) {
@@ -663,6 +682,10 @@ future<> prepare_new_column_families_announcement(utils::chunked_vector<mutation
 future<utils::chunked_vector<mutation>> prepare_column_family_update_announcement(storage_proxy& sp,
         schema_ptr cfm, std::vector<view_ptr> view_updates, api::timestamp_type ts) {
     warn(unimplemented::cause::VALIDATION);
+    cfm = with_new_schema_column_order(sp, std::move(cfm));
+    for (auto& view : view_updates) {
+        view = with_new_schema_column_order(sp, std::move(view));
+    }
     co_await validate(cfm);
     try {
         auto& db = sp.local_db();
@@ -902,6 +925,7 @@ static future<> add_view_building_tasks_mutations(storage_proxy& sp, view_ptr vi
 }
 
 future<utils::chunked_vector<mutation>> prepare_new_view_announcement(storage_proxy& sp, view_ptr view, api::timestamp_type ts) {
+    view = with_new_schema_column_order(sp, std::move(view));
     co_await validate(view);
     auto& db = sp.local_db();
 
@@ -932,6 +956,7 @@ future<utils::chunked_vector<mutation>> prepare_new_view_announcement(storage_pr
 }
 
 future<utils::chunked_vector<mutation>> prepare_view_update_announcement(storage_proxy& sp, view_ptr view, api::timestamp_type ts) {
+    view = with_new_schema_column_order(sp, std::move(view));
     co_await validate(view);
     auto db = sp.data_dictionary();
     try {

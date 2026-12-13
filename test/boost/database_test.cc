@@ -119,7 +119,11 @@ static future<> apply_mutation(sharded<replica::database>& sharded_db, table_id 
         db::commitlog::force_sync fs = db::commitlog::force_sync::no, db::timeout_clock::time_point timeout = db::no_timeout) {
     auto& t = sharded_db.local().find_column_family(uuid);
     auto shard = t.shard_for_reads(m.token());
-    return sharded_db.invoke_on(shard, [uuid, fm = freeze(m), do_flush, fs, timeout] (replica::database& db) {
+    // The mutation may have been built with a schema that differs from the table's
+    // (e.g. in column order), so convert it before freezing it with the table's version.
+    auto upgraded = m;
+    upgraded.upgrade(t.schema());
+    return sharded_db.invoke_on(shard, [uuid, fm = freeze(upgraded), do_flush, fs, timeout] (replica::database& db) {
         auto& t = db.find_column_family(uuid);
         return db.apply(t.schema(), fm, tracing::trace_state_ptr(), fs, timeout).discard_result().then([do_flush, &t] {
             return do_flush ? t.flush() : make_ready_future<>();

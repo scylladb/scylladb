@@ -1435,7 +1435,10 @@ SEASTAR_TEST_CASE(flushing_rate_is_reduced_if_compaction_doesnt_keep_up) {
 
                 for ([[maybe_unused]] int value : std::views::iota(0, num_flushes)) {
                     ::usleep(sleep_ms * 1000);
-                    co_await db.apply(t.schema(), freeze(gen()), tracing::trace_state_ptr(), db::commitlog::force_sync::yes, db::no_timeout);
+                    // The table's schema may differ from the generator's (e.g. in column order).
+                    auto m = gen();
+                    m.upgrade(t.schema());
+                    co_await db.apply(t.schema(), freeze(m), tracing::trace_state_ptr(), db::commitlog::force_sync::yes, db::no_timeout);
                     co_await t.flush();
                     SCYLLA_ASSERT(t.sstables_count() < size_t(t.schema()->max_compaction_threshold() * 4));
                 }

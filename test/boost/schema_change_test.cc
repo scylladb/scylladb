@@ -80,9 +80,12 @@ SEASTAR_TEST_CASE(test_new_schema_with_no_structural_change_is_propagated) {
 SEASTAR_TEST_CASE(test_schema_is_updated_in_keyspace) {
     return do_with_cql_env([](cql_test_env& e) {
         return seastar::async([&] {
+            // New schemas get this order (MULTI_CELL_COLUMNS_LAST is enabled), so build the
+            // schema with it to have the stored schema equal to the announced one.
             auto builder = schema_builder(this_smp_shard_count(), "tests", "table")
                     .with_column("pk", bytes_type, column_kind::partition_key)
-                    .with_column("v1", bytes_type);
+                    .with_column("v1", bytes_type)
+                    .with_column_order(schema::column_order::multi_cell_columns_last);
 
             e.execute_cql("create keyspace tests with replication = { 'class' : 'NetworkTopologyStrategy', 'replication_factor' : 1 };").get();
 
@@ -1275,6 +1278,89 @@ SEASTAR_TEST_CASE(test_column_order_is_persisted) {
             BOOST_REQUIRE_EQUAL(loaded->get_column_definition("b_value")->id, s->get_column_definition("b_value")->id);
         }
     });
+}
+
+static std::vector<sstring> regular_column_names(const schema& s) {
+    return s.regular_columns() | std::views::transform(&column_definition::name_as_text) | std::ranges::to<std::vector>();
+}
+
+// Schemas created or altered once MULTI_CELL_COLUMNS_LAST is enabled order multi-cell columns
+// last, while existing schemas keep their order until altered.
+SEASTAR_TEST_CASE(test_new_schemas_order_multi_cell_columns_last) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        using strings = std::vector<sstring>;
+        auto find_schema = [&] (std::string_view name) {
+            return e.local_db().find_schema("ks", sstring(name));
+        };
+
+        e.execute_cql("CREATE TABLE ks.created (pk int PRIMARY KEY, a_map map<int, int>, b_value int)").get();
+        BOOST_REQUIRE_EQUAL(find_schema("created")->get_column_order(), schema::column_order::multi_cell_columns_last);
+        BOOST_REQUIRE_EQUAL(regular_column_names(*find_schema("created")), (strings{"b_value", "a_map"}));
+
+        e.execute_cql("CREATE MATERIALIZED VIEW ks.created_view AS SELECT * FROM ks.created "
+                "WHERE pk IS NOT NULL AND b_value IS NOT NULL PRIMARY KEY (b_value, pk)").get();
+        BOOST_REQUIRE_EQUAL(find_schema("created_view")->get_column_order(), schema::column_order::multi_cell_columns_last);
+
+        // A table from before the feature, created bypassing the migration manager.
+        auto& mm = e.migration_manager().local();
+        auto old_schema = schema_builder(this_smp_shard_count(), "ks", "existing")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("a_map", map_type_impl::get_instance(int32_type, int32_type, true))
+                .with_column("b_value", int32_type)
+                .build();
+        {
+            auto group0_guard = mm.start_group0_operation().get();
+            auto muts = db::schema_tables::make_create_table_mutations(old_schema, group0_guard.write_timestamp());
+            mm.announce(std::move(muts), std::move(group0_guard), "").get();
+        }
+        BOOST_REQUIRE_EQUAL(find_schema("existing")->get_column_order(), schema::column_order::by_name);
+        BOOST_REQUIRE_EQUAL(regular_column_names(*find_schema("existing")), (strings{"a_map", "b_value"}));
+
+        // Data in sstables and in the memtable, written with the old order.
+        e.execute_cql("INSERT INTO ks.existing (pk, a_map, b_value) VALUES (1, {10: 11}, 12)").get();
+        e.db().invoke_on_all([] (replica::database& db) { return db.flush("ks", "existing"); }).get();
+        e.execute_cql("INSERT INTO ks.existing (pk, a_map, b_value) VALUES (2, {20: 21}, 22)").get();
+
+        // Any update of the table switches it to the new order.
+        e.execute_cql("ALTER TABLE ks.existing WITH comment = 'reordered'").get();
+        BOOST_REQUIRE_EQUAL(find_schema("existing")->get_column_order(), schema::column_order::multi_cell_columns_last);
+        BOOST_REQUIRE_EQUAL(regular_column_names(*find_schema("existing")), (strings{"b_value", "a_map"}));
+
+        // The data survives the change, and SELECT * still lists the columns by name.
+        auto map_type = map_type_impl::get_instance(int32_type, int32_type, true);
+        auto map_value = [&] (int32_t k, int32_t v) {
+            return map_type->decompose(make_map_value(map_type, {{k, v}}));
+        };
+        auto check_rows = [&] {
+            assert_that(e.execute_cql("SELECT * FROM ks.existing").get()).is_rows()
+                .with_column_types({int32_type, map_type, int32_type})
+                .with_rows_ignore_order({
+                    {int32_type->decompose(1), map_value(10, 11), int32_type->decompose(12)},
+                    {int32_type->decompose(2), map_value(20, 21), int32_type->decompose(22)},
+                });
+        };
+        check_rows();
+        // Also after the old-order memtable is written to an sstable with the new order,
+        // and after compacting it with the old-order sstable.
+        e.db().invoke_on_all([] (replica::database& db) { return db.flush("ks", "existing"); }).get();
+        check_rows();
+        e.db().invoke_on_all([] (replica::database& db) {
+            return db.find_column_family("ks", "existing").compact_all_sstables(tasks::make_empty_task_info());
+        }).get();
+        check_rows();
+    });
+}
+
+SEASTAR_TEST_CASE(test_column_order_unchanged_without_feature) {
+    cql_test_config cfg;
+    cfg.disabled_features.insert("MULTI_CELL_COLUMNS_LAST");
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, a_map map<int, int>, b_value int)").get();
+        auto s = e.local_db().find_schema("ks", "t");
+        BOOST_REQUIRE_EQUAL(s->get_column_order(), schema::column_order::by_name);
+        e.execute_cql("ALTER TABLE ks.t WITH comment = 'still by name'").get();
+        BOOST_REQUIRE_EQUAL(e.local_db().find_schema("ks", "t")->get_column_order(), schema::column_order::by_name);
+    }, std::move(cfg));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
