@@ -346,19 +346,11 @@ collection_mutation_writer::collection_mutation_writer(::tombstone tomb) : _tomb
 }
 
 void collection_mutation_writer::push_back(managed_bytes_view key, atomic_cell_view value) {
-    {
-        auto oit = _out.write_begin();
-        write<int32_t>(oit, key.size());
-        _out.write(key);
-    }
-
-    {
-        auto oit = _out.write_begin();
-        const auto value_bytes = value.serialize();
-        write<int32_t>(oit, value_bytes.size());
-        _out.write(value_bytes);
-    }
-
+    write_size(key.size());
+    _out.write(key);
+    const auto value_bytes = value.serialize();
+    write_size(value_bytes.size());
+    _out.write(value_bytes);
     ++_size;
 }
 
