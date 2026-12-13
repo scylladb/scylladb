@@ -480,6 +480,69 @@ foreach(part algorithm container intrusive range multiprecision regex icl progra
     -fmodule-file=boost:${part}=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boostmodule.dir/boost-${part}.pcm)
 endforeach()
 
+# C++20 modules: Scylla's own modules, every *.cppm file outside the bundled
+# and third-party directories, by the rules of scripts/find_local_modules.py,
+# which configure.py uses. They are not listed anywhere: the CONFIGURE_DEPENDS
+# globs rerun CMake when one is added or removed. The modules form one
+# library, scanned so that CMake orders the compiles of modules that import
+# each other. Other targets are not scanned (see the comment above
+# scylla_use_cxx_modules() below), so, as for the library modules, every
+# Scylla target gets the -fmodule-file= flags of all of them and waits for
+# them to be built.
+set(scylla_local_module_excluded_dirs
+  build modules .git .claude seastar abseil fmt swagger-ui tools/cqlsh tools/python3)
+file(GLOB scylla_local_modules CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/*.cppm")
+file(GLOB _top_level_entries LIST_DIRECTORIES true RELATIVE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/*")
+foreach(_entry IN LISTS _top_level_entries)
+  if(NOT IS_DIRECTORY "${PROJECT_SOURCE_DIR}/${_entry}" OR _entry IN_LIST scylla_local_module_excluded_dirs)
+    continue()
+  endif()
+  file(GLOB_RECURSE _modules CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/${_entry}/*.cppm")
+  foreach(_module IN LISTS _modules)
+    file(RELATIVE_PATH _relative "${PROJECT_SOURCE_DIR}" "${_module}")
+    set(_excluded FALSE)
+    foreach(_excluded_dir IN LISTS scylla_local_module_excluded_dirs)
+      if(_relative MATCHES "^${_excluded_dir}/")
+        set(_excluded TRUE)
+      endif()
+    endforeach()
+    if(NOT _excluded)
+      list(APPEND scylla_local_modules "${_module}")
+    endif()
+  endforeach()
+endforeach()
+list(SORT scylla_local_modules)
+set(scylla_local_module_flags)
+foreach(_module IN LISTS scylla_local_modules)
+  file(STRINGS "${_module}" _declaration REGEX "^[ \t]*export[ \t]+module[ \t]+[A-Za-z0-9_.:]+[ \t]*;")
+  if(NOT _declaration)
+    message(FATAL_ERROR "${_module}: no `export module` declaration found")
+  endif()
+  list(GET _declaration 0 _declaration)
+  string(REGEX REPLACE "^[ \t]*export[ \t]+module[ \t]+([A-Za-z0-9_.:]+)[ \t]*;.*" "\\1" _name "${_declaration}")
+  # CMake names a partition's BMI <module>-<partition>.pcm.
+  string(REPLACE ":" "-" _bmi "${_name}")
+  list(APPEND scylla_local_module_flags
+    -fmodule-file=${_name}=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-localmodules.dir/${_bmi}.pcm)
+endforeach()
+if(scylla_local_modules)
+  add_library(scylla-localmodules STATIC)
+  target_sources(scylla-localmodules
+    PUBLIC
+      FILE_SET CXX_MODULES
+      BASE_DIRS ${PROJECT_SOURCE_DIR}
+      FILES ${scylla_local_modules})
+  set_target_properties(scylla-localmodules PROPERTIES CXX_SCAN_FOR_MODULES ON)
+  # Global module fragments include Scylla headers (utils/assert.hh).
+  # PUBLIC, so that the BMIs CMake synthesizes for importers see them too.
+  target_include_directories(scylla-localmodules PUBLIC ${PROJECT_SOURCE_DIR})
+  # Compile the modules like any Scylla source; but take Seastar's usage
+  # requirements without its module, so that CMake does not build its own
+  # BMI of the seastar module for scylla-localmodules (it imports the one
+  # in scylla_cxx_module_flags, as all Scylla code does).
+  target_link_libraries(scylla-localmodules PRIVATE $<COMPILE_ONLY:Seastar::seastar> $<COMPILE_ONLY:absl::headers>)
+endif()
+
 add_library(scylla-main STATIC)
 
 target_sources(scylla-main
@@ -700,6 +763,13 @@ add_executable(patchelf
 # before.
 add_custom_target(scylla-cxx-modules)
 add_dependencies(scylla-cxx-modules ${scylla_cxx_module_targets} ${scylla_cxx_module_dependencies})
+# Scylla's own modules import the library modules, so they are built after
+# them, and every other Scylla target is built after both. (A dependency on
+# a static library alone would not hold back the compiles of its dependents.)
+add_custom_target(scylla-local-cxx-modules)
+if(scylla_local_modules)
+  add_dependencies(scylla-local-cxx-modules scylla-localmodules)
+endif()
 function(scylla_use_cxx_modules dir)
   get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(target IN LISTS targets)
@@ -710,9 +780,18 @@ function(scylla_use_cxx_modules dir)
     if(target IN_LIST scylla_cxx_module_targets)
       continue()
     endif()
-    set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${scylla_cxx_module_targets})
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_cxx_module_flags}>")
     add_dependencies(${target} scylla-cxx-modules)
+    if(target STREQUAL "scylla-localmodules")
+      # The local modules' own BMIs come from their own (scanned) compiles.
+      continue()
+    endif()
+    set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${scylla_cxx_module_targets})
+    if(scylla_local_modules)
+      set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES scylla-localmodules)
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_local_module_flags}>")
+      add_dependencies(${target} scylla-local-cxx-modules)
+    endif()
   endforeach()
   get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
   foreach(subdir IN LISTS subdirs)
