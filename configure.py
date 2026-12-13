@@ -2371,6 +2371,18 @@ for mode in modes:
     # Those flags are passed not only to Scylla objects, but also to libraries
     # that we compile ourselves.
     modes[mode]['lib_cflags'] = user_cflags
+    # Temporary workaround for an LLVM bug,
+    # https://github.com/llvm/llvm-project/issues/220720 - remove it once the
+    # clang we build with has a fix. Without frame pointers, clang may hoist a
+    # function epilogue's "add $N, %rsp" above a branch but leave the CFA update
+    # behind, so for two or three instructions the unwind info describes a frame
+    # N bytes too big. An unwinder started by a signal landing there - such as
+    # the stall detector's backtrace - reads a bogus return address, and libgcc
+    # crashes reading code at it. Such functions are much more common in our
+    # sanitizer builds, so the workaround is only applied in the sanitizer
+    # modes (debug and sanitize). See SCYLLADB-7189.
+    if '-DSANITIZE' in modes[mode]['cxxflags']:
+        modes[mode]['lib_cflags'] += ' -fno-omit-frame-pointer'
     modes[mode]['lib_ldflags'] = user_ldflags + ' ' + linker_flags
 
 
