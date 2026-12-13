@@ -6,12 +6,22 @@
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import get_topology_coordinator, trigger_stepdown, new_test_keyspace, new_test_table
 
+import asyncio
 import pytest
 import logging
+import time
+
+from cassandra.auth import PlainTextAuthProvider
 
 from test.pylib.rest_client import read_barrier
+from test.pylib.tablets import get_tablet_replica
+from test.pylib.util import unique_name, wait_for
 
 logger = logging.getLogger(__name__)
+
+
+class StaleVersionHeld(AssertionError):
+    pass
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -152,3 +162,79 @@ async def test_load_stats_refresh_during_shutdown(manager: ScyllaClusterManager)
 
             # If the bug is present, the node crashed. read_barrier will fail.
             await read_barrier(manager.api, coord_server.ip_addr)
+
+
+@pytest.mark.xfail(reason="SCYLLADB-6292", raises=StaleVersionHeld)
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_load_stats_collection_does_not_hold_token_metadata(manager: ScyllaClusterManager):
+    """Reproduces SCYLLADB-6292: collect_tablet_load_stats() held the token
+    metadata of the topology coordinator while it waited for the load stats
+    of all nodes. A new topology version could not drain the old one on the
+    coordinator node until the slowest node answered or the RPC timed out
+    after 30 s.
+
+    Node B cannot apply group0 entries, so its load stats handler waits in
+    a read barrier. While the coordinator waits for B, a tablet move makes
+    a new topology version. Check that barrier_and_drain of the move ends on
+    the coordinator node before the RPC to B times out.
+    """
+    cfg = {
+        'tablet_load_stats_refresh_interval_in_seconds': 1,
+        'authenticator': 'PasswordAuthenticator',
+        'authorizer': 'CassandraAuthorizer',
+    }
+    cmdline = ['--logger-log-level', 'raft_topology=debug']
+    servers = await manager.servers_add(3, config=cfg, cmdline=cmdline,
+        driver_connect_opts={'auth_provider': PlainTextAuthProvider(username='cassandra', password='cassandra')})
+    cql, hosts = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+
+    host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+    coord = await get_topology_coordinator(manager)
+    coord_idx = host_ids.index(coord)
+    server_a = servers[coord_idx]
+    server_b, server_c = [s for i, s in enumerate(servers) if i != coord_idx]
+    host_a = next(h for h in hosts if h.address == server_a.ip_addr)
+    host_c = next(h for h in hosts if h.address == server_c.ip_addr)
+    log_a = await manager.server_open_log(server_a.server_id)
+
+    async with new_test_keyspace(manager,
+            "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, v int)")
+        src_host, src_shard = await get_tablet_replica(manager, server_a, ks, 't', 0)
+        dst_host = next(h for h in host_ids if h != src_host)
+
+        # Stop the periodic refresh before it takes the token metadata.
+        pause = "refresh_tablet_load_stats_pause"
+        await manager.api.enable_injection(server_a.ip_addr, pause, one_shot=True)
+        await manager.api.wait_for_injection_enter(server_a.ip_addr, pause)
+
+        # Commit a group0 entry that B cannot apply, so that a read barrier on B waits.
+        block_apply = "group0_state_machine::block_apply"
+        await manager.api.enable_injection(server_b.ip_addr, block_apply, one_shot=False)
+        role = "r" + unique_name()
+        pending = [cql.run_async(f"CREATE ROLE {role}", host=host_c)]
+
+        async def applied_on_a() -> bool | None:
+            rows = await cql.run_async(f"SELECT role FROM system.roles WHERE role = '{role}'", host=host_a)
+            return True if rows else None
+
+        try:
+            await wait_for(applied_on_a, time.time() + 60, period=0.1)
+
+            mark = await log_a.mark()
+            await manager.api.message_injection(server_a.ip_addr, pause)
+            await log_a.wait_for("Refreshing table load stats for DC", from_mark=mark, timeout=60)
+
+            mark = await log_a.mark()
+            pending.append(asyncio.create_task(manager.api.move_tablet(
+                server_a.ip_addr, ks, 't', src_host, src_shard, dst_host, 0, 0)))
+            await log_a.wait_for(r"Got raft_topology_cmd::barrier_and_drain, version", from_mark=mark, timeout=60)
+            try:
+                # The info line comes after all shards drained, the coordinator shard too.
+                await log_a.wait_for(r"INFO .* raft_topology_cmd::barrier_and_drain version \d+: done", from_mark=mark, timeout=15)
+            except TimeoutError:
+                raise StaleVersionHeld("barrier_and_drain on the coordinator node waits for the load stats collection")
+        finally:
+            await manager.api.disable_injection(server_b.ip_addr, block_apply)
+            await asyncio.gather(*pending)
