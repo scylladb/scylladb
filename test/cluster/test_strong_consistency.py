@@ -5362,3 +5362,69 @@ async def test_leader_leases_write_read_and_leader_change(
 
     await gather_safely(*[manager.server_stop_gracefully(s.server_id)
                           for i, s in enumerate(servers) if i != leader_idx])
+
+
+@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+async def test_forwarded_write_survives_gossip_notice_of_leader_restart(manager: ScyllaClusterManager):
+    """
+    Verify that a write forwarded to the leader does not fail when the forwarding node
+    learns from gossip that the leader has restarted.
+
+    Idea: a node that sees a peer restart without having seen it down used to drop all its
+    connections to the peer, also the ones it had opened to the new process, and a request
+    in flight on them failed with WriteFailure.
+
+    Setup: 3 nodes, a strongly consistent table of RF=3 with one tablet. Gossip state
+    application is stalled on the forwarding node, so it keeps the old gossip generation of
+    the node that is killed and restarted, and the failure detector timeout is long enough
+    for it never to mark that node down.
+
+    The restarted node becomes the leader and holds a write that the forwarding node sent
+    to it. Then the forwarding node is let to process the restart, and the write, released
+    on the leader, must succeed and be readable.
+    """
+    gossip_stall = "gossiper_stall_apply_state_locally"
+    write_hold = "sc_coordinator_wait_before_begin_mutate"
+    servers = await manager.servers_add(3, config={'failure_detector_timeout_in_ms': 300_000}, auto_rack_dc='dc1',
+                                        cmdline=DEFAULT_CMDLINE + ['--logger-log-level', 'storage_service=debug'])
+    forwarder, leader, _ = servers
+    cql, _ = await manager.get_ready_cql(servers)
+    ks_opts = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}"
+               " AND tablets = {'initial': 1} AND consistency = 'global'")
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        table = f"{ks}.test"
+        await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
+        group_id = await get_table_raft_group_id(manager, ks, "test")
+        old_generation = await manager.api.get_gossip_generation_number(forwarder.ip_addr, leader.ip_addr)
+        forwarder_log = await manager.server_open_log(forwarder.server_id)
+
+        # Restart a node behind the forwarding node's back.
+        await manager.api.enable_injection(forwarder.ip_addr, gossip_stall, one_shot=False)
+        try:
+            await manager.server_stop(leader.server_id, convict=False)
+            await manager.server_start(leader.server_id)
+            cql, hosts = await manager.get_ready_cql(servers)
+            forwarder_host = hosts[0]
+            await ensure_raft_group_leader_on(manager, leader, group_id)
+            assert await manager.api.get_gossip_generation_number(forwarder.ip_addr, leader.ip_addr) == old_generation
+            assert leader.ip_addr in await manager.api.get_alive_endpoints(forwarder.ip_addr)
+
+            # Park a forwarded write on the leader.
+            insert = SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES (1, 1)", retry_policy=FallthroughRetryPolicy())
+            await manager.api.enable_injection(leader.ip_addr, write_hold, one_shot=True)
+            write = asyncio.ensure_future(cql.run_async(insert, host=forwarder_host))
+            await manager.api.wait_for_injection_enter(leader.ip_addr, write_hold)
+
+            # Let the forwarding node process the restart while the write is in flight.
+            mark = await forwarder_log.mark()
+            await manager.api.message_injection(forwarder.ip_addr, gossip_stall)
+            await manager.api.disable_injection(forwarder.ip_addr, gossip_stall)
+            await forwarder_log.wait_for(f"Notify node {leader.ip_addr}/.* has been down", from_mark=mark, timeout=60)
+        finally:
+            await manager.api.disable_injection(forwarder.ip_addr, gossip_stall)
+            await manager.api.message_injection(leader.ip_addr, write_hold)
+            await manager.api.disable_injection(leader.ip_addr, write_hold)
+
+        await write
+        rows = await cql.run_async(SimpleStatement(f"SELECT v FROM {table} WHERE pk = 1", consistency_level=ConsistencyLevel.QUORUM))
+        assert [r.v for r in rows] == [1]
