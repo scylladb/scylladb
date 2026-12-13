@@ -1210,7 +1210,11 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
         _background_wakeup.signal();
     });
     // Pages which are cached meanwhile are counted, although they may be
-    // deleted here, until the bytes are recounted.
+    // deleted here, until the bytes are recounted. Another eviction of
+    // the sstable which runs meanwhile - say, when ALTER KEYSPACE removed the
+    // 'disk_cache' option of its keyspace, added it, and removed it again
+    // (see sstables_manager::evict_table_from_page_cache()) - finds its pages
+    // no longer counted.
     _stats.sstable_evictions += forget_sstable(sst.uuid()).pages;
     for (const auto& component : cached_component_codes()) {
         co_await apply(component_deletion(this_shard(), sst.uuid(), component));

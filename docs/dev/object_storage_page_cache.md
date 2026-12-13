@@ -21,9 +21,11 @@ CREATE KEYSPACE ks
     AND TABLETS = { 'enabled' : true };
 ```
 
-The cache
-has no size limit: a page stays in it until its sstable is deleted. Only the
-user's reads add pages to the cache:
+`ALTER KEYSPACE` can add or remove the option later: storage options which
+don't mention it keep it, and `'disk_cache': 'none'` removes it. The cache has
+no size limit: a page stays in it until its sstable is deleted, or until `ALTER
+KEYSPACE` removes the option (see "Eviction" below). Only the user's reads add
+pages to the cache:
 a `SELECT ... BYPASS CACHE` - say, of a full scan, which would otherwise fill
 the cache with pages which won't be read again - reads the pages which are
 cached but doesn't add any. Memtable flushes cache the sstables they write only
@@ -309,10 +311,19 @@ flushes copy don't use this memory (see "Copies without memtables").
   (`object_storage_base::destroy()`), before its objects are deleted. When
   compaction deletes the sstables it compacted, the sstables it wrote already
   hold their cached data (see "Compaction-resistant caching" below).
+* When `ALTER KEYSPACE` removes the `disk_cache` option, each shard evicts
+  the pages of the keyspace's sstables, in the background
+  (`sstables_manager::evict_table_from_page_cache()`). The sstables learn
+  that they no longer cache pages from their table's storage handle
+  (`table_storage_handle::caches_pages()`), which `ALTER KEYSPACE` changes
+  while they are open - also for the index files which they opened when they
+  did. Evicting all the pages of an sstable writes a partition tombstone for
+  each of its cached components and one for its hits.
 * When the node starts, after loading the sstables, each shard evicts the
-  pages of sstables which no longer exist on it - for example, after a crash
-  between deleting an sstable and evicting its pages, or when an sstable was
-  deleted during shutdown, after the cache was drained
+  pages of sstables which no longer exist on it, or no longer cache pages -
+  for example, after a crash between deleting an sstable and evicting its
+  pages, when an sstable was deleted during shutdown, after the cache was
+  drained, or when the `disk_cache` option was removed while the node was down
   (`sstables_manager::evict_orphans_from_page_cache()`). The startup
   doesn't wait for the cache to be recounted without these pages - a count
   scans all of the shard's `pagecache_hits`, which may take minutes in a
@@ -320,7 +331,7 @@ flushes copy don't use this memory (see "Copies without memtables").
 
 The cache has no size limit: no page is evicted for other reasons, so the
 cache holds the pages which were read of every sstable until the sstable is
-deleted.
+deleted, or its keyspace no longer caches pages.
 
 Each shard counts the bytes in its cache in memory, adding a page's size
 when it is cached, and subtracting the sizes of an sstable's pages when it

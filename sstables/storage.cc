@@ -866,13 +866,21 @@ protected:
     seastar::abort_source* abort_source() const {
         return _as;
     }
-    // The object storage page cache through which open_component() reads the
-    // given component, or nullptr if it reads it without the cache.
+    // The object storage page cache through which open_component() opens the
+    // given component, or nullptr if it opens it without the cache. The file
+    // which it opens through the cache reads through it only while the
+    // sstable caches pages (see caches_pages()): the component is opened
+    // through the cache even when it doesn't, in case ALTER KEYSPACE adds the
+    // 'disk_cache' option while the sstable is open.
     object_storage_page_cache* file_page_cache(const sstable& sst, component_type type) const;
     // The object storage page cache of the sstable's pages, or nullptr if its
     // keyspace doesn't have the 'disk_cache' option, or the cache isn't
     // plugged.
     object_storage_page_cache* page_cache(const sstable& sst) const;
+    // A file which reads the sstable's component through the cache, as
+    // open_component() opens it (see file_page_cache()).
+    file make_page_cached_component_file(object_storage_page_cache& cache, const sstable& sst, component_type type,
+            file underlying, populate_disk_cache populate) const;
     // Drops the pages of a deleted sstable from the object storage page cache.
     future<> evict_from_page_cache(const sstable& sst) const noexcept;
     // A source of the given range of the sstable's component, which reads it
@@ -1232,8 +1240,7 @@ future<file> object_storage_base::open_component(const sstable& sst, component_t
     // below any file I/O extension (such as encryption), so it holds the bytes
     // as they are stored in the object store.
     if (auto* cache = file_page_cache(sst, type)) {
-        f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, std::move(f), populate_disk_cache::yes,
-                sst.manager().get_page_cache_table_stats(sst.get_schema()->id()));
+        f = make_page_cached_component_file(*cache, sst, type, std::move(f), populate_disk_cache::yes);
     }
     return maybe_wrap_file(sst, type, flags, std::move(f));
 }
@@ -1249,7 +1256,23 @@ object_storage_page_cache* object_storage_base::file_page_cache(const sstable& s
             && !(type == component_type::Data && sst.uses_physical_positions() && transformed(sst))) {
         return nullptr;
     }
-    return page_cache(sst);
+    // The cache keys pages by the sstable's identifier, so an sstable which
+    // doesn't have one - such as one which restore loads from a backup in the
+    // foreign layout - can't cache them.
+    if (!sst.sstable_identifier()) {
+        return nullptr;
+    }
+    // The cache is plugged only while the database runs: not before its
+    // system keyspace is plugged (as in the sstable tools), nor after
+    // its shutdown starts.
+    return sst.manager().get_object_storage_page_cache();
+}
+
+file object_storage_base::make_page_cached_component_file(object_storage_page_cache& cache, const sstable& sst, component_type type,
+        file underlying, populate_disk_cache populate) const {
+    return make_page_cached_file(cache, get_sstable_identifier(sst), type, std::move(underlying), populate,
+            sst.manager().get_page_cache_table_stats(sst.get_schema()->id()),
+            [handle = sst.get_table_storage_handle()] { return handle->caches_pages(); });
 }
 
 object_storage_page_cache* object_storage_base::page_cache(const sstable& sst) const {
@@ -1285,8 +1308,8 @@ future<std::optional<file>> object_storage_base::open_non_populating_component(c
     if (!cache) {
         co_return std::nullopt;
     }
-    auto f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, make_readable_file(make_object_name(sst, type)),
-            populate_disk_cache::no, sst.manager().get_page_cache_table_stats(sst.get_schema()->id()));
+    auto f = make_page_cached_component_file(*cache, sst, type, make_readable_file(make_object_name(sst, type)),
+            populate_disk_cache::no);
     co_return co_await maybe_wrap_file(sst, type, open_flags::ro, std::move(f));
 }
 
@@ -1378,8 +1401,9 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
     // and through the component's file elsewhere, only a read from offset 0
     // - a scan of the index from its start - is read here through the cache.
     // A read from elsewhere is read through the file, which open_component()
-    // opened through the cache, and which is usually the sstable's
-    // cached_file - so it also uses the pages which that keeps in memory.
+    // opened through the cache (see file_page_cache()), and which is usually
+    // the sstable's cached_file - so it also uses the pages which that keeps
+    // in memory.
     // FIXME: once make_source() reads from the object store at every offset
     // (SCYLLADB-5858), an Index read from elsewhere than offset 0 will no
     // longer go through the cached file, so it will need to be read through

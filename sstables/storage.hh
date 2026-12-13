@@ -238,7 +238,8 @@ public:
     virtual bool is_object_storage() const = 0;
 
     // Returns true if the sstable reads through the object storage page cache
-    // (the 'disk_cache': 'pages' keyspace storage option, see
+    // (the 'disk_cache': 'pages' keyspace storage option). ALTER KEYSPACE can
+    // change it while the sstable is open (see
     // table_storage_handle::caches_pages()).
     virtual bool caches_pages(const sstable& sst) const noexcept {
         return false;

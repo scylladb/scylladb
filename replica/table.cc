@@ -2633,6 +2633,10 @@ table::stop() noexcept {
 }
 static seastar::metrics::label_instance node_table_metrics("__per_table", "node");
 void table::add_page_cache_metrics() {
+    if (_page_cache_metrics_added) {
+        return;
+    }
+    _page_cache_metrics_added = true;
     namespace ms = seastar::metrics;
     auto cf = column_family_label(_schema->cf_name());
     auto ks = keyspace_label(_schema->ks_name());
@@ -2654,6 +2658,33 @@ void table::add_page_cache_metrics() {
     });
 }
 
+void table::set_caches_pages(bool caches) {
+    // Only a table on object storage can cache pages, and a table which was
+    // stopped no longer has a handle to its storage.
+    if (!_page_cache_stats || !_storage_handle || _storage_handle->caches_pages() == caches) {
+        return;
+    }
+    tlogger.info("The sstables of table {}.{} {} through the object storage page cache", _schema->ks_name(), _schema->cf_name(),
+            caches ? "now read" : "no longer read");
+    _storage_handle->set_caches_pages(caches);
+    if (caches) {
+        if (_config.enable_metrics_reporting) {
+            add_page_cache_metrics();
+        }
+        return;
+    }
+    // The pages of the table's sstables will no longer be read, so they are
+    // evicted now, rather than stay until the sstables are deleted. A read
+    // which was already running may still cache a few pages of the table's
+    // sstables after they are evicted: they are evicted by the next startup
+    // (see sstables_manager::evict_orphans_from_page_cache()), if not sooner.
+    if (auto holder = _async_gate.try_hold()) {
+        (void)with_scheduling_group(_sstables_manager.maintenance_sg(), [this] {
+            return _sstables_manager.evict_table_from_page_cache(_storage_handle);
+        }).finally([holder = std::move(*holder)] {});
+    }
+}
+
 void table::set_metrics() {
     auto cf = column_family_label(_schema->cf_name());
     auto ks = keyspace_label(_schema->ks_name());
@@ -2661,7 +2692,7 @@ void table::set_metrics() {
     // The reads of this table through the object storage page cache count their
     // hits and misses in these statistics, which the sstables manager gives
     // them.
-    if (_storage_handle->caches_pages()) {
+    if (_storage_opts->is_object_storage_type()) {
         _page_cache_stats = make_lw_shared<sstables::object_storage_page_cache_table_stats>();
         _sstables_manager.register_page_cache_table_stats(_schema->id(), _page_cache_stats);
     }
@@ -2687,7 +2718,7 @@ void table::set_metrics() {
                         [this] { return _stats.pending_sstable_deletions; })(cf)(ks)
         });
 
-        if (_page_cache_stats) {
+        if (_page_cache_stats && _storage_handle->caches_pages()) {
             add_page_cache_metrics();
         }
 

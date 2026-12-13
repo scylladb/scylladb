@@ -33,20 +33,26 @@ class page_cached_file_impl : public layered_file_impl {
     component_type _component;
     populate_disk_cache _populate;
     lw_shared_ptr<object_storage_page_cache_table_stats> _table_stats;
+    std::function<bool()> _caches;
     // Created on the first read, from the size of the underlying file.
     shared_ptr<const page_geometry> _geometry;
 public:
     page_cached_file_impl(object_storage_page_cache& cache, sstable_id sst, component_type component, file underlying,
-            populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats)
+            populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats,
+            std::function<bool()> caches)
         : layered_file_impl(std::move(underlying))
         , _cache(cache)
         , _sst(sst)
         , _component(component)
         , _populate(populate)
         , _table_stats(std::move(table_stats))
+        , _caches(std::move(caches))
     {}
 
-    virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent*) override {
+    virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent* intent) override {
+        if (!caches()) {
+            co_return co_await get_file_impl(_underlying_file)->dma_read_bulk(offset, range_size, intent);
+        }
         auto geometry = co_await get_geometry();
         // Like any seastar::file, return less than requested at the end of the file.
         if (offset >= geometry->file_size() || range_size == 0) {
@@ -79,12 +85,18 @@ public:
     }
 
     virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) override {
+        if (!caches()) {
+            co_return co_await get_file_impl(_underlying_file)->read_dma(pos, buffer, len, intent);
+        }
         auto buf = co_await dma_read_bulk(pos, len, intent);
         std::copy_n(buf.get(), buf.size(), reinterpret_cast<uint8_t*>(buffer));
         co_return buf.size();
     }
 
     virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) override {
+        if (!caches()) {
+            co_return co_await get_file_impl(_underlying_file)->read_dma(pos, std::move(iov), intent);
+        }
         size_t len = 0;
         for (auto& v : iov) {
             len += v.iov_len;
@@ -135,6 +147,9 @@ public:
     // reads the sstable once to rewrite it, which should not be cached, and
     // the cache of another shard is out of reach anyway.
     virtual std::unique_ptr<file_handle_impl> dup() override {
+        if (!caches()) {
+            return get_file_impl(_underlying_file)->dup();
+        }
         // Count and log it, in case the duplicate is ever used for reads which
         // should use the cache.
         _cache.get_stats().dup_bypasses++;
@@ -147,6 +162,10 @@ public:
     }
 
 private:
+    bool caches() const {
+        return !_caches || _caches();
+    }
+
     future<shared_ptr<const page_geometry>> get_geometry() {
         if (!_geometry) {
             auto size = co_await _underlying_file.size();
@@ -239,9 +258,10 @@ file make_object_read_counting_file(object_storage_page_cache& cache, file under
 }
 
 file make_page_cached_file(object_storage_page_cache& cache, sstable_id sst, component_type component, file underlying,
-        populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats) {
-    return file(make_shared<page_cached_file_impl>(cache, sst, component, std::move(underlying), populate,
-            std::move(table_stats)));
+        populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats,
+        std::function<bool()> caches) {
+    return file(seastar::make_shared<page_cached_file_impl>(cache, sst, component, std::move(underlying), populate,
+            std::move(table_stats), std::move(caches)));
 }
 
 } // namespace sstables
