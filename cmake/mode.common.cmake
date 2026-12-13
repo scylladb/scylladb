@@ -121,6 +121,17 @@ add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}/=${build_dir_name}")
 # https://github.com/llvm/llvm-project/issues/163007
 add_compile_options("-fextend-variable-liveness=none")
 
+# Temporary workaround for an LLVM bug,
+# https://github.com/llvm/llvm-project/issues/220720 - remove it once the
+# clang we build with has a fix. Without frame pointers, clang can emit wrong
+# unwind info in function epilogues, which crashes the stall detector's
+# backtraces. Such functions are much more common in our sanitizer builds, so
+# only the sanitizer modes (debug and sanitize) keep frame pointers. This is a
+# directory option, rather than CMAKE_CXX_FLAGS_<CONFIG>, so that it also
+# reaches Seastar, which sets its own CMAKE_CXX_FLAGS_SANITIZE. See
+# SCYLLADB-7189.
+add_compile_options("$<$<CONFIG:Debug,Sanitize>:-fno-omit-frame-pointer>")
+
 default_target_arch(target_arch)
 if(target_arch)
   add_compile_options("-march=${target_arch}")
