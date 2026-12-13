@@ -7,6 +7,7 @@
  */
 
 #include "db/cluster_config_registry.hh"
+#include "db/cluster_config_cql_response_compression.hh"
 
 #include <algorithm>
 #include <array>
@@ -241,6 +242,13 @@ constexpr std::array registry_options = {
         .scopes = table_oriented_scopes,
         .default_value = int64_t(10 * 1024 * 1024),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    option{
+        .name = option_name::cql_response_compression_threshold_in_bytes,
+        .description = "CQL responses with a body smaller than this are sent uncompressed, even on connections that negotiated compression; compressing small bodies costs CPU and saves few or no bytes. CQL response bodies under 32 bytes grow under lz4, so the minimum, 32, compresses every response large enough to shrink",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(64),
+        .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
 };
 

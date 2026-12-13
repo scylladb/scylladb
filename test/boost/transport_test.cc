@@ -34,6 +34,15 @@ bool operator==(const cql3::raw_value_view& a, const cql3::raw_value_view& b) {
 
 } // namespace cql3
 
+static memory_data_sink_buffers write_message_to_buffers(cql_transport::response& res, uint8_t version, cql_transport::cql_compression compression, size_t compression_threshold) {
+    memory_data_sink_buffers buffers;
+    {
+        output_stream<char> out(data_sink(std::make_unique<memory_data_sink>(buffers)));
+        res.write_message(out, version, compression, compression_threshold, deleter()).get();
+    }
+    return buffers;
+}
+
 SEASTAR_THREAD_TEST_CASE(test_response_request_reader) {
     auto stream_id = tests::random::get_int<int16_t>();
     auto opcode = tests::random::get_int<uint8_t>(uint8_t(cql_transport::cql_binary_opcode::AUTH_SUCCESS));
@@ -93,11 +102,7 @@ SEASTAR_THREAD_TEST_CASE(test_response_request_reader) {
     res.serialize({sc::change_type::CREATED, sc::target_type::FUNCTION, "foo", "bar", "zed"}, version);
     res.serialize({sc::change_type::CREATED, sc::target_type::AGGREGATE, "foo", "bar", "zed"}, version);
 
-    memory_data_sink_buffers buffers;
-    {
-        output_stream<char> out(data_sink(std::make_unique<memory_data_sink>(buffers)));
-        res.write_message(out, version, cql_transport::cql_compression::none, deleter()).get();
-    }
+    auto buffers = write_message_to_buffers(res, version, cql_transport::cql_compression::none, 0);
     auto total_length = buffers.size();
     auto fbufs = fragmented_temporary_buffer(buffers.buffers() | std::views::as_rvalue | std::ranges::to<std::vector>(), total_length);
 
@@ -166,6 +171,23 @@ SEASTAR_THREAD_TEST_CASE(test_response_request_reader) {
     BOOST_CHECK_EQUAL(req.read_string().value(), "zed");
 }
 
+SEASTAR_THREAD_TEST_CASE(test_response_compression_threshold) {
+    // Frame flags are byte 1 of the header; 0x01 means the body is compressed.
+    auto compressed = [] (size_t body_size, size_t threshold) {
+        auto res = cql_transport::response(0, cql_transport::cql_binary_opcode::RESULT, tracing::trace_state_ptr());
+        for (size_t i = 0; i < body_size; ++i) {
+            res.write_byte(0);
+        }
+        auto buffers = write_message_to_buffers(res, 4, cql_transport::cql_compression::lz4, threshold);
+        auto frame = buffers.buffers() | std::views::as_rvalue | std::ranges::to<std::vector>();
+        return bool(uint8_t(frame.at(0).get()[1]) & 0x01);
+    };
+    BOOST_CHECK(!compressed(99, 100));
+    BOOST_CHECK(compressed(100, 100));
+    BOOST_CHECK(compressed(101, 100));
+    BOOST_CHECK(compressed(1, 0));
+}
+
 SEASTAR_THREAD_TEST_CASE(test_response_metadata_changed_for_empty_request_metadata_id) {
     auto col = make_lw_shared<cql3::column_specification>(
             "ks", "cf", ::make_shared<cql3::column_identifier>("v", true), utf8_type);
@@ -181,11 +203,7 @@ SEASTAR_THREAD_TEST_CASE(test_response_metadata_changed_for_empty_request_metada
             cql3::cql_metadata_id_type(bytes_view(dummy_request_bytes)),
             cql3::cql_metadata_id_type(bytes_view(expected_metadata_id))), true);
 
-    memory_data_sink_buffers buffers;
-    {
-        output_stream<char> out(data_sink(std::make_unique<memory_data_sink>(buffers)));
-        res.write_message(out, 4, cql_transport::cql_compression::none, deleter()).get();
-    }
+    auto buffers = write_message_to_buffers(res, 4, cql_transport::cql_compression::none, 0);
     auto total_length = buffers.size();
     auto fbufs = fragmented_temporary_buffer(buffers.buffers() | std::views::as_rvalue | std::ranges::to<std::vector>(), total_length);
 

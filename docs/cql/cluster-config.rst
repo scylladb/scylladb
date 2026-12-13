@@ -384,6 +384,16 @@ Available options
      - The most the rate-matching compaction controller can change the shares of regular
        compaction by in one update, as a factor, either way. Range: greater than 1.
        Default: ``2``.
+   * - ``cql_response_compression_threshold_in_bytes``
+     - integer
+     - ``CLUSTER``
+     - CQL responses with a body smaller than this are sent uncompressed, even on connections that
+       negotiated compression; compressing small bodies costs CPU and saves few or no bytes. CQL
+       response bodies under 32 bytes grow under lz4, so the minimum, ``32``, compresses every
+       response large enough to shrink.
+       On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
+       ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
+       be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
 
 .. _cql-cluster-config-yaml-options:
 

@@ -8,10 +8,9 @@
 # stack on a deep enough type.
 #############################################################################
 
-import time
 import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
-from .util import new_function, new_test_table, new_type
+from .util import eventually, new_function, new_test_table, new_type
 
 def frozen_lists(depth, inner='int'):
     """Build frozen<list<frozen<list<... inner ...>>>>, nested depth levels"""
@@ -127,18 +126,6 @@ def test_alter_type_at_limit(cql, test_keyspace):
             cql.execute(f'ALTER TYPE {t} ADD b int')
             cql.execute(f'ALTER TYPE {u} ADD b int')
             cql.execute(f'ALTER TYPE {u} RENAME a TO c')
-
-# ALTER CLUSTER applies a value in the background, so retry a check until it
-# sees the value.
-def eventually(check):
-    deadline = time.time() + 60
-    while True:
-        try:
-            return check()
-        except Exception:
-            if time.time() > deadline:
-                raise
-            time.sleep(0.1)
 
 # The limit is the max_type_nesting cluster config option, so a cluster can
 # accept a deeper type, for example to recreate a schema created before the limit.

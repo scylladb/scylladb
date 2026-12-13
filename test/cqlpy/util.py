@@ -51,6 +51,18 @@ def unique_name():
     return unique_name_prefix + str(current_ms)
 unique_name.last_ms = 0
 
+# Retries check() until it stops raising, for up to 60 seconds; returns its result.
+# For example, ALTER CLUSTER applies a value in the background.
+def eventually(check):
+    deadline = time.time() + 60
+    while True:
+        try:
+            return check()
+        except Exception:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.1)
+
 # Functions for picking a unique key to use when multiple tests want to use
 # the same shared table and need to pick different keys so as not to collide.
 # Because different runs do not share the same table (unique_name() above

@@ -345,6 +345,9 @@ private:
     maintenance_socket_enabled _used_by_maintenance_socket;
     unsigned _max_type_nesting;
     db::cluster_config_manager::config_callback_registration _max_type_nesting_callback;
+    // Response bodies smaller than this are sent uncompressed.
+    size_t _response_compression_threshold;
+    db::cluster_config_manager::config_callback_registration _response_compression_threshold_registration;
 public:
     cql_server(sharded<cql3::query_processor>& qp, cql_processor& processor, auth::service&,
             service::memory_limiter& ml,
