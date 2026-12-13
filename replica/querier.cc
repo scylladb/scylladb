@@ -25,6 +25,7 @@ enum class can_use {
     no_schema_version_mismatch,
     no_ring_pos_mismatch,
     no_clustering_pos_mismatch,
+    no_selected_columns_mismatch,
     no_scheduling_group_mismatch,
     no_fatal_semaphore_mismatch
 };
@@ -41,6 +42,8 @@ static sstring cannot_use_reason(can_use cu)
             return "ring pos mismatch";
         case can_use::no_clustering_pos_mismatch:
             return "clustering pos mismatch";
+        case can_use::no_selected_columns_mismatch:
+            return "selected columns mismatch";
         case can_use::no_scheduling_group_mismatch:
             return "scheduling group mismatch";
         case can_use::no_fatal_semaphore_mismatch:
@@ -178,6 +181,11 @@ static can_use can_be_used_for_page(querier_cache::is_user_semaphore_func& is_us
             return can_use::no_scheduling_group_mismatch;
         }
         return can_use::no_fatal_semaphore_mismatch;
+    }
+
+    // The querier's compaction state drops the collections its own slice does not select.
+    if (slice.regular_columns != q.slice().regular_columns) {
+        return can_use::no_selected_columns_mismatch;
     }
 
     const auto pos_opt = q.current_position();

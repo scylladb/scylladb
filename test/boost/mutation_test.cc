@@ -29,6 +29,7 @@
 #include "utils/UUID_gen.hh"
 #include "keys/clustering_interval_set.hh"
 #include "schema/schema_builder.hh"
+#include "view_info.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-reader.hh"
 #include "partition_slice_builder.hh"
@@ -4411,6 +4412,117 @@ SEASTAR_TEST_CASE(test_compact_and_expire_cell_stats) {
                 .collection_column = make_collection(tombstone(dead_ts, now), std::pair(value, atomic_cell::make_dead(dead_ts, now)),
                          std::pair(value1, atomic_cell::make_live(*int32_type, live_ts, value1)))
             }, row_tombstone(tombstone(tomb_ts, now)), {.live_cells = 1, .dead_cells = 2, .collection_tombstones = 1});
+
+    // Erasing unselected collections in compact_and_expire() must agree with plain compaction of a copy.
+    const auto make_cell = [&] (int state) {
+        switch (state) {
+        case 0: return atomic_cell::make_live(*int32_type, live_ts, value);
+        case 1: return atomic_cell::make_live(*int32_type, dead_ts, value); // covered if there is a tombstone
+        case 2: return atomic_cell::make_live(*int32_type, live_ts, value, now, gc_clock::duration(1)); // expired
+        case 3: return atomic_cell::make_dead(dead_ts, now - gc_clock::duration(1)); // purgeable
+        default: return atomic_cell::make_dead(dead_ts, now); // not purgeable
+        }
+    };
+    const std::array tombs = {row_tombstone(), row_tombstone(tombstone(tomb_ts, now)),
+            row_tombstone(tombstone(), shadowable_tombstone(tomb_ts, now))};
+    const std::array markers = {row_marker(live_ts), row_marker(tombstone(dead_ts, now))};
+    const auto cross_check = [&] (const ::schema& s, std::span<const column_kind> kinds, auto make_atomic, sstring atomic_name = "atomic") {
+        for (const auto kind : kinds) {
+            const bool is_static = kind == column_kind::static_column;
+            const auto& atomic_def = *s.get_column_definition(to_bytes(sstring(is_static ? "static_" : "regular_") + atomic_name));
+            const auto& collection_def = *s.get_column_definition(to_bytes(is_static ? "static_collection" : "regular_collection"));
+            for (const auto& tomb : tombs) {
+                for (const auto& marker : markers) {
+                    for (int a = -1; a < 5; ++a) {
+                        for (int c = -1; c < 6; ++c) {
+                            const auto build = [&] {
+                                row r;
+                                if (a >= 0) {
+                                    r.apply(atomic_def, atomic_cell_or_collection(make_atomic(a)));
+                                }
+                                if (c >= 0) {
+                                    // c == 5: a non-purgeable collection tombstone and no elements.
+                                    r.apply(collection_def, atomic_cell_or_collection(c == 5
+                                            ? make_collection(tombstone(live_ts, now))
+                                            : make_collection({}, std::pair(value, make_cell(c)))));
+                                }
+                                return r;
+                            };
+                            BOOST_TEST_CONTEXT("kind=" << int(kind) << " tomb=" << (&tomb - tombs.data()) << " marker_live=" << marker.is_live() << " a=" << a << " c=" << c) {
+                                auto expected = build();
+                                const auto expected_res = expected.compact_and_expire(s, kind, tomb, now, always_gc, now, marker);
+                                const auto compact = [&] (row& r, std::span<const column_id> selected, bool row_is_live, row::unselected_columns& u) {
+                                    u = {selected, row_is_live};
+                                    return r.compact_and_expire(s, kind, tomb, now, always_gc, now, marker, nullptr, &u);
+                                };
+                                // Atomic cells are compacted as usual whether selected or not.
+                                const auto check_atomic = [&] (const row& r) {
+                                    BOOST_REQUIRE_EQUAL(r.find_cell(atomic_def.id) != nullptr, expected.find_cell(atomic_def.id) != nullptr);
+                                };
+                                row::unselected_columns u{{}, false};
+                                const std::array only_atomic = {atomic_def.id};
+                                for (const auto selected : {std::span<const column_id>(), std::span<const column_id>(only_atomic)}) {
+                                    auto r = build();
+                                    const auto res = compact(r, selected, false, u);
+                                    check_atomic(r);
+                                    BOOST_REQUIRE_EQUAL(res.is_live(), expected_res.is_live());
+                                    BOOST_REQUIRE(r.find_cell(collection_def.id) == nullptr);
+                                    // The collection was scanned to the end: counts and verdict are compaction's.
+                                    if (!res.is_live()) {
+                                        BOOST_REQUIRE_EQUAL(res, expected_res);
+                                        BOOST_REQUIRE_EQUAL(u.any_unpurged, expected.find_cell(collection_def.id) != nullptr);
+                                    }
+
+                                    // Liveness known up front: the collection is erased unscanned.
+                                    auto r2 = build();
+                                    compact(r2, selected, true, u);
+                                    check_atomic(r2);
+                                    BOOST_REQUIRE(r2.find_cell(collection_def.id) == nullptr);
+                                    BOOST_REQUIRE(!u.any_unpurged);
+                                }
+                                // A selected collection is compacted as usual.
+                                const std::array only_collection = {collection_def.id};
+                                auto r3 = build();
+                                BOOST_REQUIRE_EQUAL(compact(r3, only_collection, false, u), expected_res);
+                                check_atomic(r3);
+                                BOOST_REQUIRE_EQUAL(r3.find_cell(collection_def.id) != nullptr, expected.find_cell(collection_def.id) != nullptr);
+                                BOOST_REQUIRE(!u.any_unpurged);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    const std::array both_kinds = {column_kind::static_column, column_kind::regular_column};
+    cross_check(s, both_kinds, make_cell);
+
+    // The unselected collection comes before the selected cell, so its scan is deferred.
+    auto collection_first_schema = schema_builder(this_smp_shard_count(), "test", "test_drop_unselected_collection_first")
+        .with_column("pk", int32_type, column_kind::partition_key)
+        .with_column("ck", int32_type, column_kind::clustering_key)
+        .with_column("regular_collection", collection_type, column_kind::regular_column)
+        .with_column("regular_late_atomic", int32_type, column_kind::regular_column)
+        .build();
+    BOOST_REQUIRE_LT(collection_first_schema->get_column_definition(to_bytes("regular_collection"))->id,
+            collection_first_schema->get_column_definition(to_bytes("regular_late_atomic"))->id);
+    cross_check(*collection_first_schema, std::array{column_kind::regular_column}, make_cell, "late_atomic");
+
+    // A dead marker shadows the whole row in a view keyed by a base regular column.
+    auto base_schema = schema_builder(this_smp_shard_count(), "test", "test_drop_unselected_base")
+        .with_column("pk", int32_type, column_kind::partition_key)
+        .with_column("v", int32_type)
+        .build();
+    auto view_schema = schema_builder(this_smp_shard_count(), "test", "test_drop_unselected_view")
+        .with_column("v", int32_type, column_kind::partition_key)
+        .with_column("pk", int32_type, column_kind::clustering_key)
+        .with_column("regular_atomic", int32_type, column_kind::regular_column)
+        .with_column("regular_collection", collection_type, column_kind::regular_column)
+        .with_view_info(base_schema, false, "pk IS NOT NULL AND v IS NOT NULL")
+        .build();
+    BOOST_REQUIRE(view_schema->view_info()->has_base_non_pk_columns_in_view_pk()); // the dead-marker shadow applies
+    cross_check(*view_schema, std::array{column_kind::regular_column}, make_cell);
 
     return make_ready_future();
 }

@@ -110,6 +110,10 @@ public:
         return _slice->is_reversed();
     }
 
+    const query::partition_slice& slice() const {
+        return *_slice;
+    }
+
     virtual std::optional<full_position_view> current_position() const = 0;
 
     dht::partition_ranges_view ranges() const {

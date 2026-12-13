@@ -166,6 +166,24 @@ auto fmt::formatter<collection_mutation_view::printer>::format(const collection_
     return fmt::format_to(out, "}}");
 }
 
+// The per-element rules of compact_and_expire(), shared with collection_liveness().
+enum class compacted_cell_fate { covered, expired, dead, live };
+
+static compacted_cell_fate classify_compacted_cell(atomic_cell_view cell, tombstone t, row_tombstone base_tomb, gc_clock::time_point query_time) {
+    if (cell.is_covered_by(t, false) || cell.is_covered_by(base_tomb.shadowable().tomb(), false)) {
+        return compacted_cell_fate::covered;
+    }
+    if (cell.has_expired(query_time)) {
+        return compacted_cell_fate::expired;
+    }
+    return cell.is_live() ? compacted_cell_fate::live : compacted_cell_fate::dead;
+}
+
+static bool can_purge(tombstone t, can_gc_fn& can_gc, gc_clock::time_point gc_before) {
+    // The collection tombstone and cell tombstones are never shadowable
+    return t.deletion_time < gc_before && can_gc(t, is_shadowable::no);
+}
+
 collection_mutation_compact_and_expire_result compact_and_expire(
         collection_mutation&& cm,
         column_id id,
@@ -184,7 +202,7 @@ collection_mutation_compact_and_expire_result compact_and_expire(
     tombstone purged_tomb;
     if (tomb <= base_tomb.regular()) {
         tomb = tombstone();
-    } else if (tomb.deletion_time < gc_before && can_gc(tomb, is_shadowable::no)) { // The collection tombstone is never shadowable
+    } else if (can_purge(tomb, can_gc, gc_before)) {
         purged_tomb = tomb;
         tomb = tombstone();
     }
@@ -240,15 +258,13 @@ collection_mutation_compact_and_expire_result compact_and_expire(
     collection_mutation_writer survivors(tomb);
     for (auto& [key, cell] : cmv) {
         auto cannot_erase_cell = [&] {
-            // Only row tombstones can be shadowable, (collection) cell tombstones aren't
-            return cell.deletion_time() >= gc_before || !can_gc(tombstone(cell.timestamp(), cell.deletion_time()), is_shadowable::no);
+            return !can_purge(tombstone(cell.timestamp(), cell.deletion_time()), can_gc, gc_before);
         };
-
-        if (cell.is_covered_by(t, false) || cell.is_covered_by(base_tomb.shadowable().tomb(), false)) {
+        switch (classify_compacted_cell(cell, t, base_tomb, query_time)) {
+        case compacted_cell_fate::covered:
             res.dead_cells++;
-            continue;
-        }
-        if (cell.has_expired(query_time)) {
+            break;
+        case compacted_cell_fate::expired: {
             auto dead = atomic_cell::make_dead(cell.timestamp(), cell.deletion_time());
             if (cannot_erase_cell()) {
                 survivors.push_back(key, std::move(dead));
@@ -256,19 +272,57 @@ collection_mutation_compact_and_expire_result compact_and_expire(
                 collect(key, atomic_cell_view(dead));
             }
             res.dead_cells++;
-        } else if (!cell.is_live()) {
+            break;
+        }
+        case compacted_cell_fate::dead:
             if (cannot_erase_cell()) {
                 survivors.push_back(key, cell);
             } else if (collector) {
                 collect(key, cell);
             }
             res.dead_cells++;
-        } else {
+            break;
+        case compacted_cell_fate::live:
             survivors.push_back(key, cell);
             res.live_cells++;
+            break;
         }
     }
     return finish(std::move(survivors).finish());
+}
+
+collection_mutation_liveness collection_liveness(
+        collection_mutation_view cmv,
+        row_tombstone base_tomb,
+        gc_clock::time_point query_time,
+        can_gc_fn& can_gc,
+        gc_clock::time_point gc_before) {
+    collection_mutation_liveness res;
+    auto tomb = cmv.tomb();
+    if (tomb) {
+        res.stats.collection_tombstones++;
+    }
+    auto t = tomb;
+    if (tomb > base_tomb.regular() && !can_purge(tomb, can_gc, gc_before)) {
+        res.any_unpurged = true;
+    }
+    t.apply(base_tomb.regular());
+    for (auto& [key, cell] : cmv) {
+        switch (classify_compacted_cell(cell, t, base_tomb, query_time)) {
+        case compacted_cell_fate::covered:
+            res.stats.dead_cells++;
+            break;
+        case compacted_cell_fate::expired:
+        case compacted_cell_fate::dead:
+            res.any_unpurged |= !can_purge(tombstone(cell.timestamp(), cell.deletion_time()), can_gc, gc_before);
+            res.stats.dead_cells++;
+            break;
+        case compacted_cell_fate::live:
+            res.stats.live_cells++;
+            return res;
+        }
+    }
+    return res;
 }
 
 /// A CollectionMutationAdaptor is a static interface that adapts a collection

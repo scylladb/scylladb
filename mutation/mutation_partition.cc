@@ -1635,15 +1635,31 @@ compact_and_expire_result row::compact_and_expire(
         can_gc_fn& can_gc,
         gc_clock::time_point gc_before,
         const row_marker& marker,
-        compaction_garbage_collector* collector)
+        compaction_garbage_collector* collector,
+        unselected_columns* unselected)
 {
     if (dead_marker_shadows_row(s, kind, marker)) {
         tomb.apply(shadowable_tombstone(api::max_timestamp, gc_clock::time_point::max()), row_marker());
     }
     compact_and_expire_result res{};
+    const auto is_unselected = [&] (column_id id) {
+        return unselected && !std::ranges::contains(unselected->selected, id);
+    };
+    const auto liveness_is_decided = [&] {
+        return unselected->row_is_live || res.live_cells;
+    };
+    bool deferred = false;
     remove_if([&] (column_id id, atomic_cell_or_collection& c) {
         bool erase = false;
         const column_definition& def = s.column_at(kind, id);
+        if (!def.is_atomic() && is_unselected(id)) {
+            // Let the other columns decide liveness first; a later pass looks at what is still needed.
+            if (liveness_is_decided()) {
+                return true;
+            }
+            deferred = true;
+            return false;
+        }
         if (def.is_atomic()) {
             atomic_cell_view cell = c.as_atomic_cell(def);
             auto can_erase_cell = [&] {
@@ -1694,6 +1710,19 @@ compact_and_expire_result row::compact_and_expire(
         }
         return erase;
     });
+    if (deferred) {
+        remove_if([&] (column_id id, atomic_cell_or_collection& c) {
+            if (s.column_at(kind, id).is_atomic() || !is_unselected(id)) {
+                return false;
+            }
+            if (!liveness_is_decided()) {
+                const auto l = collection_liveness(c.as_collection_mutation(), tomb, query_time, can_gc, gc_before);
+                res += l.stats;
+                unselected->any_unpurged |= l.any_unpurged;
+            }
+            return true;
+        });
+    }
     return res;
 }
 

@@ -164,6 +164,10 @@ struct compaction_stats {
     }
 };
 
+// Data-query consumers that read only the slice's columns; the compactor may drop the rest.
+template <typename Consumer>
+concept ConsumesOnlySelectedColumns = requires { requires std::remove_cvref_t<Consumer>::only_selected_columns; };
+
 template<compact_for_sstables SSTableCompaction>
 class compact_mutation_state {
     const schema& _schema;
@@ -532,8 +536,14 @@ public:
         auto can_gc = make_can_gc_fn();
         auto gc_before = get_gc_before();
         const bool marker_is_live = cr.marker().compact_and_expire(t.tomb(), _query_time, can_gc, gc_before, collector<GCConsumer>());
+        row::unselected_columns unselected{_slice.regular_columns, marker_is_live};
+        bool dropping = false;
+        if constexpr (ConsumesOnlySelectedColumns<Consumer>) {
+            // Slice column ids are unique, so this many means all are selected.
+            dropping = _slice.regular_columns.size() < _schema.regular_columns_count() && !collector<GCConsumer>();
+        }
         const auto res = cr.cells().compact_and_expire(_schema, column_kind::regular_column, t, _query_time, can_gc, gc_before, cr.marker(),
-                collector<GCConsumer>());
+                collector<GCConsumer>(), dropping ? &unselected : nullptr);
         _stats.clustering_rows.add_row(res, marker_is_live);
         const auto is_live = res.is_live() || marker_is_live;
 
@@ -555,7 +565,8 @@ public:
             }
         }
 
-        if (!cr.empty()) {
+        // A row alive only through a dropped collection is emitted with nulls; a dead one only if compaction would keep part of it.
+        if (!cr.empty() || (dropping && (is_live || unselected.any_unpurged))) {
             partition_is_not_empty(consumer);
             _stop = consumer.consume(std::move(cr), t, is_live);
         }
