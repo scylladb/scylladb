@@ -533,35 +533,21 @@ public:
         }
     };
 
-    // Stateful cursor over a token range in the primary index.
-    //
-    // This type intentionally does not expose index iterators. Call `next_batch()` repeatedly
-    // to consume the scan in primary_index_key order: first by token, then by the key hash
-    // order for keys that share the same token. The scan remembers the last fully visited
-    // token and, on the next call, re-seeks from that resume point instead of keeping raw
-    // iterators alive.
-    //
-    // Use it like this:
-    //   - construct it with `index.scan()` or `index.scan(range)`;
-    //   - call `next_batch(max_entries, visit)` with the maximum number of entries you want to
-    //     handle in one batch, knowing that the scan will never split a token run, and a `visit`
-    //     that takes what it needs from each entry.
-    //
-    // The scan is not a snapshot. Later batches observe whatever is currently in the index.
+    // A cursor over the entries of a token range, in index key order: by token, then by key hash.
+    // Each call of `next_batch()` seeks its first entry again, because an iterator into the tree is
+    // not valid after the region is unlocked:
+    // - After a batch that ends inside a token run, the next batch starts after the last key that
+    //   the scan visited.
+    // - After a batch that ends with a whole token run, the next batch starts after the token of
+    //   that run, so that it does not visit a key that was inserted into the run after the batch.
+    //   A reader sorts the keys of a token run only as a whole, so such a key would come out of
+    //   ring order.
+    // The scan is not a snapshot, so a batch sees the index as it is at the time of the call.
     class token_range_scan {
         const primary_index* _index;
         dht::token_range _range;
-        std::optional<dht::token> _last_token;
+        std::optional<primary_index_key> _last_key;
         bool _exhausted = false;
-
-        dht::token_range unread_range() const {
-            if (!_last_token) {
-                return _range;
-            }
-            return dht::token_range(
-                    dht::token_range::bound(*_last_token, false),
-                    _range.end());
-        }
 
     public:
         // A batch describes the entries that one call of `next_batch()` visited.
@@ -569,14 +555,15 @@ public:
         // `guard` keeps the locations of the visited entries readable. Hold it until all reads
         // of the records are complete.
         //
-        // Each batch contains all entries for every token it includes. If adding the next token
-        // would exceed `max_entries`, the scan stops before that token instead of breaking the
-        // token run in half (except if the first token itself exceeds `max_entries`, in which
-        // case the batch will contain only that token).
+        // A batch holds whole token runs, so it stops before a token run that does not fit in
+        // `max_entries`. A batch whose first token run alone is longer than `max_entries` holds
+        // only the first `max_entries` entries of that run, and then `ends_inside_run` is true.
+        // The next batch starts with the rest of the run, which it handles like a whole run.
         struct batch {
             index_read_guard guard;
             dht::token first_token;
             dht::token last_token;
+            bool ends_inside_run;
         };
 
         token_range_scan(const primary_index& index, dht::token_range range) noexcept
@@ -587,7 +574,9 @@ public:
         // Visits the entries of the next batch in index order, with `visit(const scanned_entry&)`,
         // and returns what the batch covered, or nullopt at the end of the range. The index region is
         // reclaim-locked around the visits, so an entry is valid inside `visit` and not after it.
+        // A batch visits at most `max_entries` entries, and it looks at most at one entry more.
         // `visit` must not yield and must not insert into or erase from the index.
+        // The caller must give a `max_entries` that is not 0.
         template <typename Visit>
         requires std::invocable<Visit, const scanned_entry&>
                 && std::is_void_v<std::invoke_result_t<Visit, const scanned_entry&>>
@@ -597,10 +586,13 @@ public:
             }
 
             logalloc::reclaim_lock lock(_index->_region);
-            auto [current, end] = _index->range_positions(unread_range());
+            auto [current, end] = _index->range_positions(_range);
+            if (_last_key) {
+                current = _index->_entries.upper_bound(*_last_key);
+            }
             if (current == end) {
                 _exhausted = true;
-                _last_token.reset();
+                _last_key.reset();
                 return std::nullopt;
             }
 
@@ -609,33 +601,47 @@ public:
                 .guard = _index->make_read_guard(),
                 .first_token = first_token,
                 .last_token = first_token,
+                .ends_inside_run = false,
             };
 
             size_t entry_count = 0;
+            primary_index_key last_key = current.key();
             while (current != end) {
-                auto token = current.key().token();
-                auto token_end = current;
-                size_t token_entry_count = 0;
-                while (token_end != end && token_end.key().token() == token) {
-                    ++token_end;
-                    ++token_entry_count;
+                // The count stops one entry after the room of the batch, so that a long run
+                // costs no more than a batch.
+                const auto token = current.key().token();
+                const size_t room = max_entries - entry_count;
+                auto run_end = current;
+                size_t run_count = 0;
+                while (run_end != end && run_count <= room && run_end.key().token() == token) {
+                    ++run_end;
+                    ++run_count;
                 }
-                if (entry_count != 0 && entry_count + token_entry_count > max_entries) {
+                const bool run_fits = run_count <= room;
+                if (!run_fits && entry_count != 0) {
                     break;
                 }
 
                 next.last_token = token;
-                for (; current != token_end; ++current) {
-                    visit(scanned_entry(*_index, current.key(), *current));
+                const size_t visit_count = std::min(run_count, room);
+                for (size_t i = 0; i < visit_count; ++i, ++current) {
+                    last_key = current.key();
+                    visit(scanned_entry(*_index, last_key, *current));
                 }
-                entry_count += token_entry_count;
+                entry_count += visit_count;
+                if (!run_fits) {
+                    next.ends_inside_run = true;
+                    break;
+                }
             }
 
             if (current == end) {
                 _exhausted = true;
-                _last_token.reset();
+                _last_key.reset();
+            } else if (next.ends_inside_run) {
+                _last_key = last_key;
             } else {
-                _last_token = next.last_token;
+                _last_key = primary_index_key(last_key.raw_token(), key_hash::max());
             }
 
             return next;

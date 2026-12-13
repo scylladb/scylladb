@@ -4145,6 +4145,80 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_range_reader_scans_across_index_batches) {
     });
 }
 
+// Returns `count` key-value mutations whose keys all have the token `token`, in ring order. The
+// partitioner computes a token from the key, so the function builds each decorated key with the
+// token of the run. Each partition key starts with `prefix` and has at least `key_size` bytes.
+std::vector<mutation> make_same_token_mutations(schema_ptr schema, int64_t token, std::string_view prefix, size_t count, size_t key_size = 0) {
+    std::vector<mutation> ms;
+    for (size_t i = 0; i < count; ++i) {
+        auto pk = fmt::format("{}-{:06d}", prefix, i);
+        if (pk.size() < key_size) {
+            pk.resize(key_size, 'k');
+        }
+        auto m = make_kv_mutation(schema, sstring(pk), "value", api::timestamp_type(1));
+        ms.emplace_back(schema, dht::decorated_key(dht::token::from_int64(token), m.key()), std::move(m.partition()));
+    }
+    std::ranges::sort(ms, [&] (const mutation& a, const mutation& b) {
+        return a.decorated_key().tri_compare(*schema, b.decorated_key()) < 0;
+    });
+    return ms;
+}
+
+// Fills the cache with each of `ms`, through a point read.
+void populate_cache_by_point_reads(reader_test_env& env, std::span<const mutation> ms) {
+    for (const auto& m : ms) {
+        assert_that(env.make_reader(singular_range(m))).produces(m).produces_end_of_stream();
+    }
+}
+
+// The index orders the keys of one token by their hash, so the range reader must sort a token run
+// by key, also when the run is longer than the batch that the reader takes from the index scan.
+SEASTAR_THREAD_TEST_CASE(test_logstor_range_reader_reads_a_long_token_run_in_ring_order) {
+    using bound = dht::partition_range::bound;
+    constexpr int64_t token = 1000;
+
+    for (const bool cache_enabled : {false, true}) {
+        reader_test_env env(cache_enabled);
+        const auto before = make_same_token_mutations(env.schema, token - 1, "before", 2);
+        // The run is not a multiple of the batch of the reader, so the last batch of the run also
+        // takes the next run.
+        const auto run = make_same_token_mutations(env.schema, token, "run", 95);
+        const auto after = make_same_token_mutations(env.schema, token + 1, "after", 2);
+        std::vector<mutation> all;
+        std::ranges::copy(before, std::back_inserter(all));
+        std::ranges::copy(run, std::back_inserter(all));
+        std::ranges::copy(after, std::back_inserter(all));
+        env.populate(all);
+        if (cache_enabled) {
+            populate_cache_by_point_reads(env, all);
+        }
+
+        assert_that(env.make_reader(query::full_partition_range))
+                .produces(all)
+                .produces_end_of_stream();
+
+        // A range that starts after a key inside the run, as the resume of a paged scan does.
+        const auto pos = [] (const mutation& m) { return dht::ring_position(m.decorated_key()); };
+        std::vector<mutation> tail(run.begin() + 41, run.end());
+        std::ranges::copy(after, std::back_inserter(tail));
+        assert_that(env.make_reader(dht::partition_range(bound(pos(run[40]), false), std::nullopt)))
+                .produces(tail)
+                .produces_end_of_stream();
+
+        // Both bounds inside the run.
+        assert_that(env.make_reader(dht::partition_range(bound(pos(run[10]), true), bound(pos(run[60]), true))))
+                .produces(std::vector<mutation>(run.begin() + 10, run.begin() + 61))
+                .produces_end_of_stream();
+
+        // The token of the run alone.
+        assert_that(env.make_reader(dht::partition_range(
+                        bound(dht::ring_position::starting_at(dht::token::from_int64(token)), true),
+                        bound(dht::ring_position::ending_at(dht::token::from_int64(token)), true))))
+                .produces(run)
+                .produces_end_of_stream();
+    }
+}
+
 // Checks that a range reader in forwarding mode produces every partition in clustering
 // sub-streams, and that next_partition() is what moves it to the next partition.
 SEASTAR_THREAD_TEST_CASE(test_logstor_range_reader_streamed_mutation_forwarding) {
