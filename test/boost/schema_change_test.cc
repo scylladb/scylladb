@@ -1253,4 +1253,28 @@ SEASTAR_TEST_CASE(test_schema_load_clamps_too_big_ttl_properties) {
     });
 }
 
+SEASTAR_TEST_CASE(test_column_order_is_persisted) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ctxt = e.local_db().get_schema_ctxt();
+        for (auto order : {schema::column_order::by_name, schema::column_order::multi_cell_columns_last}) {
+            auto s = schema_builder(this_smp_shard_count(), "ks", "column_order")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("a_map", map_type_impl::get_instance(int32_type, int32_type, true), column_kind::regular_column)
+                .with_column("b_value", int32_type, column_kind::regular_column)
+                .with_column_order(order)
+                .build();
+            auto sm = db::schema_tables::make_schema_mutations(s, api::new_timestamp(), true);
+
+            // The default order is not written, so that old nodes can read the scylla_tables row.
+            auto scylla_tables_rs = query::result_set(*sm.scylla_tables());
+            BOOST_REQUIRE_EQUAL(scylla_tables_rs.row(0).get<sstring>("column_order").has_value(), order != schema::column_order::by_name);
+
+            auto loaded = db::schema_tables::create_table_from_mutations(ctxt, std::move(sm), ctxt.user_types(), nullptr);
+            BOOST_REQUIRE_EQUAL(loaded->get_column_order(), order);
+            BOOST_REQUIRE_EQUAL(loaded->get_column_definition("a_map")->id, s->get_column_definition("a_map")->id);
+            BOOST_REQUIRE_EQUAL(loaded->get_column_definition("b_value")->id, s->get_column_definition("b_value")->id);
+        }
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

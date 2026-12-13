@@ -418,6 +418,9 @@ schema_ptr scylla_tables(schema_features features) {
 
         sb.with_column("storage_engine", utf8_type);
         sb.with_column("large_data_guardrails_enabled", boolean_type);
+        // schema::column_order, by name; null means by_name. Written only after the
+        // MULTI_CELL_COLUMNS_LAST cluster feature is enabled.
+        sb.with_column("column_order", utf8_type);
 
         sb.with_hash_version();
         s = sb.build();
@@ -949,12 +952,17 @@ mutation compact_for_comparison(const mutation& m) {
 
 /// Helper function which fills a given mutation with column information
 /// provided the corresponding column_definition object.
+///
+/// position holds a key column's position in the key, and -1 for static and regular
+/// columns, unless record_static_and_regular_column_ids is set, in which case it holds
+/// their column id.
 static void fill_column_info(const schema& table,
                              const clustering_key& ckey,
                              const column_definition& column,
                              api::timestamp_type timestamp,
                              ttl_opt ttl,
-                             mutation& m) {
+                             mutation& m,
+                             bool record_static_and_regular_column_ids = false) {
     auto order = "NONE";
     if (column.is_clustering_key()) {
         order = "ASC";
@@ -969,6 +977,8 @@ static void fill_column_info(const schema& table,
     int32_t pos = -1;
     if (column.is_primary_key()) {
         pos = table.position(column);
+    } else if (record_static_and_regular_column_ids) {
+        pos = column.id;
     }
 
     m.set_clustered_cell(ckey, "column_name_bytes", data_value(column.name()), timestamp, ttl);
@@ -999,7 +1009,11 @@ future<> store_column_mapping(sharded<service::storage_proxy>& proxy, schema_ptr
         mutation m(history_tbl, pk);
         auto ckey = clustering_key::from_exploded(*history_tbl, {uuid_type->decompose(s->version().uuid()),
                                                                  utf8_type->decompose(cdef.name_as_text())});
-        fill_column_info(*s, ckey, cdef, ts, ttl, m);
+        // The history rows are keyed by column name, so get_column_mapping_if_exists() reads
+        // them back in name order. If the column ids follow another order, record them, so
+        // that the column mapping can be rebuilt in id order. Schemas in name order keep
+        // writing -1, as before the column order was introduced.
+        fill_column_info(*s, ckey, cdef, ts, ttl, m, s->get_column_order() != schema::column_order::by_name);
         muts.emplace_back(std::move(m));
     }
     co_await proxy.local().mutate_locally(std::move(muts), tracing::trace_state_ptr());
@@ -1886,6 +1900,13 @@ mutation make_scylla_tables_mutation(schema_ptr table, api::timestamp_type times
         m.set_clustered_cell(ckey, guardrails_cdef,
                              atomic_cell::make_live(*boolean_type, timestamp, boolean_type->decompose(true)));
     }
+    // Like large_data_guardrails_enabled, write column_order only when it is not the
+    // default, so that old nodes can read the SSTable and existing schema versions keep
+    // their digest. A non-default order is only set once all nodes support it (see
+    // service::migration_manager), and is never reverted, so no tombstone is needed.
+    if (table->get_column_order() != schema::column_order::by_name) {
+        m.set_clustered_cell(ckey, "column_order", fmt::to_string(table->get_column_order()), timestamp);
+    }
     // In-memory tables are deprecated since scylla-2024.1.0
     // FIXME: delete the column when there's no live version supporting it anymore.
     // Writing it here breaks upgrade rollback to versions that do not support the in_memory schema_feature
@@ -2443,6 +2464,13 @@ static void prepare_builder_from_scylla_tables_row(const schema_ctxt& ctxt, sche
     }
     auto guardrails_enabled = table_row.get<bool>("large_data_guardrails_enabled");
     builder.set_large_data_guardrails_enabled(guardrails_enabled.value_or(false));
+    if (auto column_order_name = table_row.get<sstring>("column_order")) {
+        auto column_order = schema::parse_column_order(*column_order_name);
+        if (!column_order) {
+            throw std::invalid_argument(format("Invalid value for column_order: {}", *column_order_name));
+        }
+        builder.with_column_order(*column_order);
+    }
 }
 
 schema_ptr create_table_from_mutations(const schema_ctxt& ctxt, schema_mutations sm, const data_dictionary::user_types_storage& user_types, schema_ptr cdc_schema, std::optional<table_schema_version> version)
@@ -3042,11 +3070,16 @@ future<std::optional<column_mapping>> get_column_mapping_if_exists(db::system_ke
         co_return std::nullopt;
     }
     utils::chunked_vector<column_definition>  static_columns, regular_columns;
+    bool static_and_regular_ids_recorded = true;
     for (const auto& row : *results) {
         auto kind = deserialize_kind(row.get_as<sstring>("kind"));
         auto type = cql_type_parser::parse("" /*unused*/, row.get_as<sstring>("type"), data_dictionary::dummy_user_types_storage());
         auto name_bytes = row.get_blob_unfragmented("column_name_bytes");
-        column_id position = row.get_as<int32_t>("position");
+        int32_t stored_position = row.get_as<int32_t>("position");
+        column_id position = stored_position;
+        if ((kind == column_kind::static_column || kind == column_kind::regular_column) && stored_position < 0) {
+            static_and_regular_ids_recorded = false;
+        }
 
         auto order = row.get_as<sstring>("clustering_order");
         std::transform(order.begin(), order.end(), order.begin(), ::toupper);
@@ -3058,6 +3091,12 @@ future<std::optional<column_mapping>> get_column_mapping_if_exists(db::system_ke
         } else if (kind == column_kind::regular_column) {
             regular_columns.emplace_back(name_bytes, type, kind, position);
         }
+    }
+    // The rows come in name order. That is the id order of static and regular columns,
+    // unless the history records their ids in position (see store_column_mapping()).
+    if (static_and_regular_ids_recorded) {
+        std::ranges::sort(static_columns, std::less<>(), &column_definition::id);
+        std::ranges::sort(regular_columns, std::less<>(), &column_definition::id);
     }
     utils::chunked_vector<column_mapping_entry> cm_columns;
     for (const column_definition& def : std::views::concat(static_columns, regular_columns)) {
