@@ -105,7 +105,9 @@ private:
 
     std::optional<topology_change_info> _topology_change_info;
 
-    tablet_metadata _tablets;
+    // Shared with clones, also on other shards, so never modified.
+    // Null only after a move or clear_gently(), and in a shallow copy until its maker sets it.
+    foreign_ptr<lw_shared_ptr<const tablet_metadata>> _tablets = make_foreign(make_lw_shared<const tablet_metadata>());
 
     topology _topology;
 
@@ -141,22 +143,25 @@ private:
     // Not exception safe: if func fails, the changes it made outside the ring stay.
     future<> mutate(noncopyable_function<future<>(mutator&)> func);
 
-    const tablet_metadata& tablets() const { return _tablets; }
+    const tablet_metadata& tablets() const { return *_tablets; }
 
     future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func) {
-        return func(_tablets);
+        auto tablets = make_lw_shared<tablet_metadata>(co_await _tablets->copy());
+        co_await func(*tablets);
+        _tablets = make_foreign(lw_shared_ptr<const tablet_metadata>(std::move(tablets)));
     }
 
     void set_tablets(tablet_metadata&& tablets) {
-        _tablets = std::move(tablets);
+        _tablets = make_foreign(make_lw_shared<const tablet_metadata>(std::move(tablets)));
         invalidate_cached_rings();
     }
 
-    // Selects the constructor which leaves _ring null, for the caller to set.
+    // Selects the constructor which leaves _ring and _tablets null, for the caller to set.
     struct shallow_copy {};
 public:
     token_metadata_impl(shallow_copy, const token_metadata_impl& o)
         : _ring(nullptr)
+        , _tablets(nullptr)
         , _topology(topology::shallow_copy{}, topology::config{})
     {}
     token_metadata_impl(token_metadata::config cfg) : _topology(std::move(cfg.topo_cfg)) {};
@@ -439,7 +444,7 @@ future<> token_metadata_impl::clear_gently() noexcept {
     co_await utils::clear_gently(_leaving_endpoints);
     co_await utils::clear_gently(_replacing_endpoints);
     co_await _topology.clear_gently();
-    co_await _tablets.clear_gently();
+    co_await utils::clear_gently(_tablets);
     co_await utils::clear_gently(_topology_change_info);
     _topology_change_info.reset();
     co_return;
