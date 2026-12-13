@@ -6,23 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
-import std.compat;
 #include "utils/assert.hh"
-#include "utils/allocation_strategy.hh"
-#include "utils/array-search.hh"
+
+export module utils.lsa_containers:compact_radix_tree;
+
+import :allocation_strategy;
+import :array_search;
+import std.compat;
 import fmt;
 import boost;
 
-class size_calculator;
+export {
+
+extern "C++" class size_calculator;
 
 namespace compact_radix_tree {
 
-template <typename T, typename Idx> class printer;
+extern "C++" template <typename T, typename Idx> class printer;
 
 template <unsigned Size>
-inline unsigned find_in_array(uint8_t val, const uint8_t* arr);
+unsigned find_in_array(uint8_t val, const uint8_t* arr);
 
 template <>
 inline unsigned find_in_array<4>(uint8_t val, const uint8_t* arr) {
@@ -1370,7 +1375,6 @@ private:
         static size_t layout_size(uint8_t capacity) noexcept { return sizeof(indirect_layout) + size * sizeof(Slot); }
     };
 
-
     template <typename SlotType, typename FN>
     static void move_slots(SlotType* slots, unsigned nr, unsigned thresh, auto& into, FN&& node_index_of) noexcept {
         unsigned count = 0;
@@ -1919,7 +1923,7 @@ public:
     public:
         using iterator_category = std::forward_iterator_tag;
         using value_type = std::conditional_t<Const, const T, T>;
-        using difference_type = ssize_t;
+        using difference_type = std::ptrdiff_t;
         using pointer = value_type*;
         using reference = value_type&;
 
@@ -2085,3 +2089,5 @@ public:
 };
 
 } // namespace
+
+} // export

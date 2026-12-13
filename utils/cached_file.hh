@@ -12,7 +12,7 @@
 #include "reader_permit.hh"
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
-#include "utils/bptree.hh"
+import utils.lsa_containers;
 #include "utils/logalloc.hh"
 #include "utils/lru.hh"
 #include "utils/error_injection.hh"

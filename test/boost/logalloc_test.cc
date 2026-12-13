@@ -16,7 +16,7 @@ import std.compat;
 
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
-#include "utils/managed_ref.hh"
+import utils.lsa_containers;
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 import boost;

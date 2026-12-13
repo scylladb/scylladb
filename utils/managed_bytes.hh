@@ -11,7 +11,7 @@
 import bytes;
 import utils.hashing;
 import xxhash;
-#include "utils/allocation_strategy.hh"
+import utils.lsa_containers;
 #include "utils/fragment_range.hh"
 #include "utils/managed_bytes_fwd.hh"
 import fmt;

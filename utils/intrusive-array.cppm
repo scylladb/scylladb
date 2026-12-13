@@ -6,13 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-
-#include <cstddef>
-import std.compat;
+module;
 
 #include "utils/assert.hh"
-#include "utils/collection-concepts.hh"
+
+export module utils.lsa_containers:intrusive_array;
+
+import :collection_concepts;
+import std.compat;
+
+export {
 
 template <typename T>
 concept BoundsKeeper = requires (T val, bool bit) {
@@ -328,7 +331,9 @@ public:
             ptr--;
         }
 
-        static_assert(offsetof(intrusive_array, _data[0].object) == 0);
+        static_assert(__builtin_offsetof(intrusive_array, _data[0].object) == 0);
         return *reinterpret_cast<intrusive_array*>(ptr);
     }
 };
+
+} // export

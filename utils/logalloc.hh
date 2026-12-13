@@ -7,9 +7,10 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 import std.compat;
-#include "allocation_strategy.hh"
+import utils.lsa_containers;
 import seastarx;
 #include "utils/assert.hh"
 #include "utils/entangled.hh"

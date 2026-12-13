@@ -12,7 +12,7 @@
 import std.compat;
 
 #include "utils/lsa/chunked_managed_vector.hh"
-#include "utils/managed_ref.hh"
+import utils.lsa_containers;
 #include "test/lib/log.hh"
 import boost;
 

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/compact-radix-tree.hh"
+import utils.lsa_containers;
 import fmt;
 
 namespace compact_radix_tree {

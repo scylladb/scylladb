@@ -6,15 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
-#include "utils/allocation_strategy.hh"
-#include "utils/collection-concepts.hh"
-#include "utils/neat-object-id.hh"
-#include "utils/array-search.hh"
+
+export module utils.lsa_containers:bptree;
+
+import :allocation_strategy;
+import :collection_concepts;
+import :neat_object_id;
+import :array_search;
 import boost;
 import std.compat;
+
+export {
 
 namespace bplus {
 
@@ -170,7 +175,7 @@ constexpr bool strict_separation_key = true;
  * This is for testing, validator will be everybody's friend
  * to have rights to check if the tree is internally correct.
  */
-template <typename Key, typename T, typename Less, size_t NodeSize> class validator;
+extern "C++" template <typename Key, typename T, typename Less, size_t NodeSize> class validator;
 template <with_debug Debug> class statistics;
 
 template <typename Key, typename T, typename Less, size_t NodeSize, key_search Search, with_debug Debug> class node;
@@ -580,7 +585,7 @@ public:
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = std::conditional_t<Const, const T, T>;
-        using difference_type = ssize_t;
+        using difference_type = std::ptrdiff_t;
         using pointer = value_type*;
         using reference = value_type&;
 
@@ -912,7 +917,7 @@ struct searcher<K, int64_t, Less, Size, key_search::linear> {
 template <typename K, typename Key, typename Less, size_t Size>
 struct searcher<K, Key, Less, Size, key_search::binary> {
     static size_t gt(const K& k, const maybe_key<Key, Less>* keys, size_t nr, Less less) noexcept {
-        ssize_t s = 0, e = nr - 1; // signed for below s <= e corner cases
+        std::ptrdiff_t s = 0, e = nr - 1; // signed for below s <= e corner cases
 
         while (s <= e) {
             size_t i = (s + e) / 2;
@@ -1983,3 +1988,5 @@ public:
 };
 
 } // namespace bplus
+
+} // export

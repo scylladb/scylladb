@@ -8,6 +8,7 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 import std.compat;
 import seastarx;

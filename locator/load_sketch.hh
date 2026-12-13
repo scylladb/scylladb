@@ -7,6 +7,7 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 #include "service/tablet_allocator_fwd.hh"
 #include "locator/topology.hh"

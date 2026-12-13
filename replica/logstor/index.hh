@@ -12,7 +12,7 @@
 #include "types.hh"
 #include "utils/abstract_formatter.hh"
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import utils.lsa_containers;
 #include "utils/double-decker.hh"
 #include "utils/logalloc.hh"
 import utils.errors;

@@ -9,6 +9,7 @@
 
 
 #include "test/lib/cql_test_env.hh"
+#include <stdio.h>
 #include "test/perf/perf.hh"
 #include "compaction/compaction_manager.hh"
 #include "compaction/compaction_group_view.hh"

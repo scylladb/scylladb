@@ -6,8 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.lsa_containers:collection_concepts;
+
 import std.compat;
+
+export {
 
 template <typename Func, typename T>
 concept Disposer = requires (Func f, T* val) { 
@@ -31,3 +34,5 @@ concept Comparable = requires (const T1& a, const T2& b, Compare cmp) {
     //   positive value when a > b
     { cmp(a, b) } -> std::same_as<std::strong_ordering>;
 };
+
+} // export

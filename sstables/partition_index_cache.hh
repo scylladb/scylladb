@@ -10,7 +10,7 @@
 
 #include "index_entry.hh"
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import utils.lsa_containers;
 #include "utils/lru.hh"
 #include "utils/lsa/weak_ptr.hh"
 #include "sstables/partition_index_cache_stats.hh"

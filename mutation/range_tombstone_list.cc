@@ -8,7 +8,7 @@
 
 #include "range_tombstone_list.hh"
 #include "utils/assert.hh"
-#include "utils/allocation_strategy.hh"
+import utils.lsa_containers;
 
 range_tombstone_list::range_tombstone_list(const range_tombstone_list& x)
         : _tombstones(x._tombstones.value_comp()) {

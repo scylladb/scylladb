@@ -8,9 +8,7 @@
 
 #include <seastar/testing/perf_tests.hh>
 #include <seastar/testing/random.hh>
-
-
-#include "utils/array-search.hh"
+import utils.lsa_containers;
 import std.compat;
 
 namespace {

@@ -6,13 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.lsa_containers:array_search;
 
 import std.compat;
 
+export {
+
 namespace utils {
 
-static constexpr int64_t simple_key_unused_value = std::numeric_limits<int64_t>::min();
+inline constexpr int64_t simple_key_unused_value = std::numeric_limits<int64_t>::min();
 
 /*
  * array_search_gt(value, array, capacity, size)
@@ -118,3 +120,5 @@ inline unsigned array_search_x32_eq(uint8_t val, const uint8_t* arr, int nr) noe
 }
 
 }
+
+} // export

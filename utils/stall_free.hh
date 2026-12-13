@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/collection-concepts.hh"
+import utils.lsa_containers;
 
 import seastarx;
 
