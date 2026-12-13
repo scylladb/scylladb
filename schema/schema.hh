@@ -657,6 +657,11 @@ private:
     lw_shared_ptr<cql3::column_specification> make_column_specification(const column_definition& def) const;
     void rebuild();
     void compute_all_columns_in_select_order();
+    // All columns, primary key columns first in key order, followed by the static
+    // and then the regular columns, each ordered by name. Unlike all_columns(), this
+    // order does not depend on how the schema orders its column ids, so it is the
+    // order to present columns to the user in.
+    std::vector<const column_definition*> all_columns_in_name_order() const;
     schema(const schema&, const std::function<void(schema&)>&);
     class private_tag{};
 public:

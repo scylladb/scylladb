@@ -1104,7 +1104,7 @@ managed_string schema::get_create_statement(const schema_describe_helper& helper
             }
             else {
                 os << "    SELECT ";
-                for (auto& cdef : all_columns()) {
+                for (const column_definition& cdef : all_columns_in_name_order() | std::views::transform([] (auto* def) -> auto& { return *def; })) {
                     if (cdef.is_hidden_from_cql()) {
                         continue;
                     }
@@ -1122,7 +1122,7 @@ managed_string schema::get_create_statement(const schema_describe_helper& helper
         // Find the name of the per-row TTL column, if there is one, so we
         // can mark it with "TTL".
         std::optional<std::string> ttl_column = db::find_tag(*this, TTL_TAG_KEY);
-        for (auto& cdef : all_columns()) {
+        for (const column_definition& cdef : all_columns_in_name_order() | std::views::transform([] (auto* def) -> auto& { return *def; })) {
             if (with_internals && dropped_columns().contains(cdef.name_as_text())) {
                 // If the column has been re-added after a drop, we don't include it right away. Instead, we'll add the
                 // dropped one first below, then we'll issue the DROP and then the actual ADD for this column, thus
@@ -2178,11 +2178,33 @@ void schema::compute_all_columns_in_select_order() {
                     _raw._columns.begin() + (is_static_compact_table ?
                                     column_offset(column_kind::clustering_key) :
                                     column_offset(column_kind::static_column)));
-    auto ck_v_range = no_non_pk_columns ? static_columns()
-                                        : const_iterator_range_type(static_columns().begin(), all_columns().end());
     auto to_addr = std::views::transform([] (const column_definition& x) { return &x; });
     std::ranges::copy(pk_range | to_addr, std::back_inserter(_all_columns_in_select_order));
-    std::ranges::copy(ck_v_range | to_addr, std::back_inserter(_all_columns_in_select_order));
+    // Static and regular columns are selected in name order, even if the column ids follow
+    // another order.
+    auto in_name_order = all_columns_in_name_order();
+    auto non_pk_columns = std::ranges::subrange(in_name_order.begin() + column_offset(column_kind::static_column), in_name_order.end());
+    for (const column_definition* def : non_pk_columns) {
+        if (no_non_pk_columns && def->is_regular()) {
+            continue;
+        }
+        _all_columns_in_select_order.push_back(def);
+    }
+}
+
+std::vector<const column_definition*> schema::all_columns_in_name_order() const {
+    auto columns = all_columns()
+            | std::views::transform([] (const column_definition& def) { return &def; })
+            | std::ranges::to<std::vector>();
+    auto sort_by_name = [&] (column_kind kind, const data_type& name_type) {
+        auto begin = columns.begin() + column_offset(kind);
+        auto end = begin + columns_count(kind);
+        auto less = column_definition::name_comparator(name_type);
+        std::sort(begin, end, [&] (const column_definition* a, const column_definition* b) { return less(*a, *b); });
+    };
+    sort_by_name(column_kind::static_column, static_column_name_type());
+    sort_by_name(column_kind::regular_column, regular_column_name_type());
+    return columns;
 }
 
 uint32_t
