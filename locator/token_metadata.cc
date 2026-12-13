@@ -462,9 +462,9 @@ future<> token_ring::mutator::set_normal_tokens(host_id endpoint, std::unordered
     }
 
     // Phase 1: erase all tokens previously owned by the endpoint.
-    for(auto it = _ring.token_to_endpoint_map.begin(), ite = _ring.token_to_endpoint_map.end(); it != ite;) {
+    for (auto it = _ring.token_to_endpoint_map.begin(), ite = _ring.token_to_endpoint_map.end(); it != ite;) {
         co_await coroutine::maybe_yield();
-        if(it->second == endpoint) {
+        if (it->second == endpoint) {
             auto tokit = tokens.find(it->first);
             if (tokit == tokens.end()) {
                 // token no longer owned by endpoint
@@ -481,8 +481,7 @@ future<> token_ring::mutator::set_normal_tokens(host_id endpoint, std::unordered
 
     // Phase 2: update token_to_endpoint_map with the new endpoint->token mappings
     //    - set `_sort` if new tokens were added
-    for (const token& t : tokens)
-    {
+    for (const token& t : tokens) {
         co_await coroutine::maybe_yield();
         auto prev = _ring.token_to_endpoint_map.insert(std::pair<token, host_id>(t, endpoint));
         _sort |= prev.second; // new token inserted -> sort
