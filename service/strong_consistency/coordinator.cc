@@ -314,9 +314,9 @@ class coordinator::replica_selector {
     replica_set_view _serving;
 
 public:
-    replica_selector(locator::effective_replication_map_ptr erm, table_id table, const dht::token& token)
+    replica_selector(locator::effective_replication_map_ptr erm, const dht::token& token)
         : _erm(std::move(erm))
-        , _tablet_map(_erm->get_token_metadata().tablets().get_tablet_map(table))
+        , _tablet_map(_erm->get_tablet_map())
         , _tablet_id(_tablet_map.get_tablet_id(token))
         , _tablet_info(_tablet_map.get_tablet_info(_tablet_id))
         , _trinfo(_tablet_map.get_tablet_transition_info(_tablet_id))
@@ -478,7 +478,7 @@ auto coordinator::select_replicas(const schema& schema, const dht::token& token)
                 schema.ks_name(), schema.cf_name()));
     }
 
-    return replica_selector(std::move(erm), schema.id(), token);
+    return replica_selector(std::move(erm), token);
 }
 
 auto coordinator::acquire_server(const schema& schema, const replica_selector& replicas, db::consistency_level cl,
