@@ -8,7 +8,6 @@ import asyncio
 import time
 
 import pytest
-from cassandra.protocol import InvalidRequest
 
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -20,7 +19,6 @@ READ_BARRIER = "sleep_in_read_barrier"
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.xfail(reason="SCYLLADB-7198", raises=InvalidRequest)
 async def test_use_keyspace_on_lagging_node(manager: ScyllaClusterManager) -> None:
     """Reproduces SCYLLADB-7198: a node that lags on group0 apply does not
     have a keyspace that the cluster already created. USE of that keyspace
