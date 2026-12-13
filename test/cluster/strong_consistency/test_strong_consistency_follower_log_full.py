@@ -614,7 +614,7 @@ async def run_staller(cql, state: StallerState, duration_s: float,
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("stalled, duration_s", [
     (1, ONE_FOLLOWER_DURATION_S),
     (2, BOTH_FOLLOWERS_DURATION_S),
@@ -649,7 +649,7 @@ async def test_sc_linearizability_with_full_follower_logs(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_sc_linearizability_with_follower_log_full_below_threshold(
     manager: ScyllaClusterManager, tmp_path, scale_timeout,
 ):
@@ -916,7 +916,7 @@ async def reelection_task(state: ReelectionState) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_sc_linearizability_with_full_follower_log_after_reelection(
     manager: ScyllaClusterManager, tmp_path, scale_timeout,
 ):

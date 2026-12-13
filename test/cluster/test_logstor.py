@@ -85,7 +85,7 @@ async def test_parallel_big_writes(manager: ScyllaClusterManager):
             assert rows[0].pk == i
             assert rows[0].v == f"{i}-{large_value}"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_write_failure_retires_active_segment(manager: ScyllaClusterManager):
     """
     A failed segment write breaks the segment's append semaphore, so the segment must be
@@ -149,7 +149,7 @@ async def test_write_failure_retires_active_segment(manager: ScyllaClusterManage
             assert len(rows) == 1, f"Key {pk} not found after recovery"
             assert rows[0].v == expected_v, f"Key {pk} has wrong value after recovery"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("fail_separator_flush", [False, True], ids=["normal", "fail_separator_flush"])
 async def test_recovery_basic(manager: ScyllaClusterManager, fail_separator_flush: bool):
     """
@@ -1032,7 +1032,7 @@ async def test_drop_table(manager: ScyllaClusterManager):
             assert len(rows) == 1, f"Expected 1 row for key {i} in test2 after all operations, but got {len(rows)}"
             assert rows[0].v == value, f"Expected value of size {value_size} for key {i} in test2 after all operations, but got {len(rows[0].v)}"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("operation", ["drop", pytest.param("truncate", marks=pytest.mark.skip_bug(
     link="https://scylladb.atlassian.net/browse/SCYLLADB-5484",
     reason="logstor truncate is not implemented yet"))])
@@ -1313,7 +1313,7 @@ async def test_recovery_after_tablet_migration(manager: ScyllaClusterManager):
         matches = await server_log.grep(r"Recovery complete: .*, (\d+) dropped records", from_mark=log_mark)
         assert sum(int(m.group(1)) for _, m in matches) >= nrows
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_migration_with_compaction(manager: ScyllaClusterManager):
     """
     Test that tablet migration is correct when compaction runs concurrently on the source.

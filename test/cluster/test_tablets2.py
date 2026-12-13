@@ -79,7 +79,7 @@ async def wait_for_valid_load_stats(cql, table_id, timeout=120):
 
         await asyncio.sleep(0.2)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_metadata_propagates_with_schema_changes_in_snapshot_mode(manager: ScyllaClusterManager):
     """Test that you can create a table and insert and query data"""
 
@@ -172,7 +172,7 @@ async def test_scans(manager: ScyllaClusterManager):
             assert r.c == r.pk
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_table_drop_with_auto_snapshot(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cfg = { 'auto_snapshot': True }
@@ -192,7 +192,7 @@ async def test_table_drop_with_auto_snapshot(manager: ScyllaClusterManager):
     await cql.run_async("DROP KEYSPACE test;")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_topology_changes(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     servers = await manager.servers_add(3)
@@ -274,7 +274,7 @@ async def get_two_servers_to_move_tablet(manager: ScyllaClusterManager):
 
     return (servers, cql, s0_host_id, s1_host_id, replica, tablet_token, dst_shard, ks)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_streaming_rx_error_no_failed_message_with_fail_stream_plan(manager: ScyllaClusterManager):
     servers, cql, s0_host_id, s1_host_id, replica, tablet_token, dst_shard, ks = await get_two_servers_to_move_tablet(manager)
 
@@ -314,7 +314,7 @@ async def test_streaming_rx_error_no_failed_message_with_fail_stream_plan(manage
     rows = await cql.run_async(f"SELECT pk from {ks}.test")
     assert len(list(rows)) == 0
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_streaming_rx_error_no_failed_message_no_fail_stream_plan_hang(manager: ScyllaClusterManager):
     servers, cql, s0_host_id, s1_host_id, replica, tablet_token, dst_shard, ks = await get_two_servers_to_move_tablet(manager)
 
@@ -338,7 +338,7 @@ async def test_streaming_rx_error_no_failed_message_no_fail_stream_plan_hang(man
     except TimeoutError:
         logger.info("Migration timeout as expected")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_streaming_rx_error_with_failed_table_check(manager: ScyllaClusterManager):
     """
     When receiving STREAM_MUTATION_FRAGMENTS fails, the receiver checks whether
@@ -374,7 +374,7 @@ async def test_streaming_rx_error_with_failed_table_check(manager: ScyllaCluster
     rows = await cql.run_async(f"SELECT pk from {ks}.test")
     assert len(list(rows)) == 1
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_streaming_is_guarded_by_topology_guard(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -448,7 +448,7 @@ async def test_streaming_is_guarded_by_topology_guard(manager: ScyllaClusterMana
         assert len(list(rows)) == 0
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_table_dropped_during_streaming(manager: ScyllaClusterManager):
     """
     Verifies that load balancing recovers when table is dropped during streaming phase of tablet migration.
@@ -592,7 +592,7 @@ async def test_tablet_cleanup(manager: ScyllaClusterManager):
         # Bonus: check that commitlog_cleanups doesn't have any garbage after restart.
         assert 0 == (await cql.run_async("SELECT COUNT(*) FROM system.commitlog_cleanups", host=hosts[0]))[0].count
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_cleanup_failure(manager: ScyllaClusterManager):
     cmdline = ['--smp=1']
 
@@ -673,7 +673,7 @@ async def test_tablet_resharding(manager: ScyllaClusterManager):
         expected_error="Detected a tablet with invalid replica shard, reducing shard count with tablet-enabled tables is not yet supported. Replace the node instead.")
 
 @pytest.mark.parametrize("injection_error", ["foreach_compaction_group_wait", "major_compaction_wait"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_split(manager: ScyllaClusterManager, injection_error: str):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -756,7 +756,7 @@ async def test_tablet_split(manager: ScyllaClusterManager, injection_error: str)
 # are larger than they should be. After it, the replicas have put every storage group of the table
 # in split mode - two extra compaction groups apiece, which only applying the split takes back down
 # - so a split which can never be finalized leaves them carrying that for good.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("split_in_flight", [False, True])
 async def test_tablet_split_with_excluded_node(manager: ScyllaClusterManager, split_in_flight: bool):
     logger.info("Bootstrapping cluster")
@@ -829,7 +829,7 @@ async def test_tablet_split_with_excluded_node(manager: ScyllaClusterManager, sp
             return True if await get_tablet_count(manager, survivors[0], ks, 'test') == 2 else None
         await wait_for(split_done, time.time() + 300)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_correctness_of_tablet_split_finalization_after_restart(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -903,7 +903,7 @@ async def test_correctness_of_tablet_split_finalization_after_restart(manager: S
         await check()
 
 @pytest.mark.parametrize("injection_error", ["foreach_compaction_group_wait", "major_compaction_wait"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_concurrent_tablet_migration_and_major(manager: ScyllaClusterManager, injection_error):
     logger.info("Bootstrapping cluster")
     cmdline = []
@@ -958,7 +958,7 @@ async def test_concurrent_tablet_migration_and_major(manager: ScyllaClusterManag
 
         await check()
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_concurrent_table_drop_and_major(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     injection_error = "major_compaction_wait"
@@ -995,7 +995,7 @@ async def test_concurrent_table_drop_and_major(manager: ScyllaClusterManager):
             logger.info("Check that major was successfully aborted on migration")
             await s1_log.wait_for(f"ongoing compactions for table {ks}.test .* due to table removal", from_mark=s1_mark)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_leaves_cleanup_stage_during_major_compaction(manager: ScyllaClusterManager):
     """Reproducer for SCYLLADB-3758: tablet migration stuck in stage=cleanup.
 
@@ -1378,7 +1378,7 @@ async def test_tablet_storage_freeing(manager: ScyllaClusterManager):
         size_after = await manager.server_get_sstables_disk_usage(servers[0].server_id, ks, "test")
         assert size_before * 0.33 < size_after < size_before * 0.66
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_schema_change_during_cleanup(manager: ScyllaClusterManager):
     logger.info("Start first node")
     servers = [await manager.server_add()]
@@ -1419,7 +1419,7 @@ async def test_schema_change_during_cleanup(manager: ScyllaClusterManager):
         await cql.run_async(f"ALTER TABLE {ks}.test WITH gc_grace_seconds = 0;")
         await migration_task
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tombstone_gc_correctness_during_tablet_split(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -1711,7 +1711,7 @@ async def test_decommission_not_enough_racks(manager: ScyllaClusterManager):
         tablet_count = await get_tablet_count_per_shard_for_hosts(manager, all_servers.values(), tables)
         verify_replicas_per_server("After decommission", expected_replicas_per_server, tablet_count, ctx.initial_tablets, ctx.rf)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_cleanup_vs_snapshot_race(manager: ScyllaClusterManager):
     cmdline = ['--smp=1']
 
@@ -1752,7 +1752,7 @@ async def test_tablet_cleanup_vs_snapshot_race(manager: ScyllaClusterManager):
 # so when drop/truncate happens, the highest replay position will be greater than all the data
 # found in the table (includes data in memtable).
 @pytest.mark.parametrize("operation", ['DROP TABLE', 'TRUNCATE'])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_table_and_truncate_after_migration(manager: ScyllaClusterManager, operation):
     cmdline = [ '--smp=2' ]
     cfg = { 'auto_snapshot': True }
@@ -1792,7 +1792,7 @@ async def test_drop_table_and_truncate_after_migration(manager: ScyllaClusterMan
 
 
 @pytest.mark.parametrize("streaming_mode", ["sstables_during_snapshot", "sstables_after_snapshot", "logstor_after_snapshot"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_table_during_streaming(manager: ScyllaClusterManager, streaming_mode: str):
     cmdline = ['--logger-log-level', 'stream_blob=debug']
     uses_logstor = streaming_mode == "logstor_after_snapshot"
@@ -1849,7 +1849,7 @@ async def test_drop_table_during_streaming(manager: ScyllaClusterManager, stream
         except HTTPError as e:
             logger.info("Tablet migration failed after drop as expected: %s", e.message)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_during_topology_change(manager: ScyllaClusterManager):
     """Test truncate operation during topology change."""
 
@@ -1914,7 +1914,7 @@ async def test_truncate_during_topology_change(manager: ScyllaClusterManager):
         assert rows[0].count == 0, "Table should be empty after truncation"
 
 # Reproducer for https://github.com/scylladb/scylladb/issues/22040.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_concurrent_schema_change_with_compaction_completion(manager: ScyllaClusterManager):
     cmdline = ['--smp=2']
     servers = [await manager.server_add(cmdline=cmdline)]
@@ -1951,7 +1951,7 @@ async def test_concurrent_schema_change_with_compaction_completion(manager: Scyl
         await force_minor_compaction()
 
 # This is a test and reproducer for https://github.com/scylladb/scylladb/issues/24153
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_correctness_on_tablet_count_change(manager: ScyllaClusterManager):
     logger.info('Bootstrapping cluster')
     cfg = { 'enable_tablets': True,
@@ -2022,7 +2022,7 @@ async def test_split_correctness_on_tablet_count_change(manager: ScyllaClusterMa
 
 # Reproducer for https://github.com/scylladb/scylladb/issues/26041.
 @pytest.mark.parametrize("primary_replica_only", [False, True])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_load_and_stream_and_split_synchronization(manager: ScyllaClusterManager, primary_replica_only):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -2226,7 +2226,7 @@ async def test_update_load_stats_after_migration(manager: ScyllaClusterManager):
 # fail, and when it does the coordinator has to refresh load stats by itself: otherwise the
 # load balancer sees incomplete stats for every node, produces an empty plan and sleeps until
 # the periodic refresher ticks, stalling tablet migration for a whole refresh interval.
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_load_stats_refresh_after_failed_resize_reconciliation(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     cmdline = [
@@ -2305,7 +2305,7 @@ async def wait_until_tablet_count(manager: ScyllaClusterManager, server: ServerI
         assert time.time() - started < timeout, f'Timeout while waiting for {expected} tablets'
         await asyncio.sleep(.1)
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_load_stats_refresh_lost_to_resize_reconciliation_is_redone(manager: ScyllaClusterManager):
     """
     The resize finalization reads the load stats, waits for the group0 guard and installs the
@@ -2361,7 +2361,7 @@ async def test_load_stats_refresh_lost_to_resize_reconciliation_is_redone(manage
         await wait_for_valid_load_stats(cql, other_id, timeout=30)
         await wait_for_valid_load_stats(cql, table_id, timeout=30)
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_load_stats_refresh_overlapping_resize_finalization(manager: ScyllaClusterManager):
     """
     A refresh collects tablet sizes keyed by the tablet maps the nodes have when they answer.
@@ -2417,7 +2417,7 @@ async def test_load_stats_refresh_overlapping_resize_finalization(manager: Scyll
         await log.wait_for('Refreshed table load stats for all DC', from_mark=mark)
         await wait_for_valid_load_stats(cql, table_id, timeout=30)
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_crash_on_missing_table_from_load_stats(manager: ScyllaClusterManager):
     logger.info('Bootstrapping cluster')
     cfg = { 'enable_tablets': True,
@@ -2454,7 +2454,7 @@ async def test_crash_on_missing_table_from_load_stats(manager: ScyllaClusterMana
         await s0_log.wait_for('raft topology: Refreshed table load stats for all DC', from_mark=s0_mark)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablets_barrier_waits_for_replica_erms(manager: ScyllaClusterManager):
     """
     The test verifies that tablet replicas hold ERMS while processing requests,
@@ -2536,7 +2536,7 @@ async def test_tablets_barrier_waits_for_replica_erms(manager: ScyllaClusterMana
 
 # This is a test and reproducer for https://github.com/scylladb/scylladb/issues/26041
 @pytest.mark.parametrize("repair_before_split", [False, True])
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_and_incremental_repair_synchronization(manager: ScyllaClusterManager, repair_before_split: bool):
     logger.info('Bootstrapping cluster')
     cfg = { 'enable_tablets': True,
@@ -2624,7 +2624,7 @@ async def test_split_and_incremental_repair_synchronization(manager: ScyllaClust
         hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
         await manager.servers_see_each_other(servers)
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_and_intranode_synchronization(manager: ScyllaClusterManager):
     logger.info('Bootstrapping cluster')
     cfg = { 'enable_tablets': True,
@@ -2700,7 +2700,7 @@ async def test_split_and_intranode_synchronization(manager: ScyllaClusterManager
         # Give enough time for split to happen in debug mode
         await wait_for(finished_splitting, time.time() + 120)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_stopped_on_shutdown(manager: ScyllaClusterManager):
     logger.info('Bootstrapping cluster')
     cfg = { 'enable_tablets': True,
@@ -2773,7 +2773,7 @@ async def test_split_stopped_on_shutdown(manager: ScyllaClusterManager):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_vs_regular_compaction_stale_snapshot(manager: ScyllaClusterManager):
     """Reproducer for split-vs-regular-compaction stale-snapshot race.
 
@@ -2895,7 +2895,7 @@ async def test_split_vs_regular_compaction_stale_snapshot(manager: ScyllaCluster
 # for memory. If split is acked meanwhile, because the main group it selected is
 # still empty, the write lands in that main group after the ack, and the node
 # aborts when the split is finalized.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_split_ack_waits_for_write_waiting_for_memory(manager: ScyllaClusterManager):
     cfg = {
         'tablet_load_stats_refresh_interval_in_seconds': 1,
@@ -2943,7 +2943,7 @@ async def test_split_ack_waits_for_write_waiting_for_memory(manager: ScyllaClust
 
 # Disabling tablet resize revokes the pending split decision and keeps the tablet count fixed
 # until resize is enabled again.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablet_resize_disabling(manager: ScyllaClusterManager):
     server = await manager.server_add(config={'tablet_load_stats_refresh_interval_in_seconds': 1})
     cql = manager.get_cql()

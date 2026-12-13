@@ -25,7 +25,7 @@ async def count_requests_queued(manager: ScyllaClusterManager, coord_srv: Server
     return len(list(filter(lambda t: t['type'] == request_type, tasks)))
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablets_are_drained_in_parallel(manager: ScyllaClusterManager):
     """
     Verifies that when we start decommissioning two nodes at the same time,
@@ -84,7 +84,7 @@ async def test_tablets_are_drained_in_parallel(manager: ScyllaClusterManager):
 
 
 @pytest.mark.parametrize("same_rack", [False, True])
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_tablets_are_rebuilt_in_parallel(manager: ScyllaClusterManager, same_rack):
     """
     Verifies that when we start removing two nodes at the same time,
@@ -158,7 +158,7 @@ async def test_tablets_are_rebuilt_in_parallel(manager: ScyllaClusterManager, sa
         await gather_safely(*tasks)
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_can_be_canceled(manager: ScyllaClusterManager):
     """
     Verifies that decommission can be canceled when it's still in the phase of migrating tablets.
@@ -234,7 +234,7 @@ async def test_decommission_can_be_canceled(manager: ScyllaClusterManager):
         assert load[decomm_hostid] == 0
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_is_rejected_when_another_one_is_still_pending(manager: ScyllaClusterManager):
     """
     Verify that when there is pending decommission, the next one is already validated
@@ -278,7 +278,7 @@ async def test_decommission_is_rejected_when_another_one_is_still_pending(manage
         await decomm_task
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_remove_is_canceled_if_there_is_node_down(manager: ScyllaClusterManager):
     """
     Verifies that request is canceled if the vnode part would fail due to node being down.
@@ -331,7 +331,7 @@ async def test_remove_is_canceled_if_there_is_node_down(manager: ScyllaClusterMa
         await remove_task
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_start_time_is_stable(manager: ScyllaClusterManager):
     """
     Verifies that task's start time is constant across the whole operation.
@@ -377,7 +377,7 @@ async def test_decommission_start_time_is_stable(manager: ScyllaClusterManager):
         assert task2['start_time'] == task['start_time']
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_can_not_be_canceled_once_running(manager: ScyllaClusterManager):
     """
     Verifies that attempt to abort decommission is rejected if it's already in the vnode transition phase.
@@ -422,7 +422,7 @@ async def test_decommission_can_not_be_canceled_once_running(manager: ScyllaClus
         assert load[decomm_hostid] == 0
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommission_fails_if_capacity_is_gone_during_draining(manager: ScyllaClusterManager):
     """
     Verifies the scenario of drain not being able to progress because there is no viable
@@ -467,7 +467,7 @@ async def test_decommission_fails_if_capacity_is_gone_during_draining(manager: S
             await decomm_task
 
 
-@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_node_lost_during_decommission_drain(manager: ScyllaClusterManager):
     """
     Verifies the scenario when decommissioned node is lost and marked as excluded during draining.

@@ -263,7 +263,7 @@ async def test_tablet_replica_change_without_rack_constraints(manager: ScyllaClu
                sorted([h for h in replica_hosts if h != old_replica[0]] + [new_replica[0]])
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_bootstrap_starts_while_tablet_migration_is_blocked(manager: ScyllaClusterManager, scale_timeout,
                                                                   storage_config: FeatureConfig):
     cfg = {'enable_user_defined_functions': False, 'tablets_mode_for_new_keyspaces': 'enabled'}
@@ -331,7 +331,7 @@ async def test_bootstrap_starts_while_tablet_migration_is_blocked(manager: Scyll
     FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
 @pytest.mark.parametrize("fail_replica", ["source", "destination"])
 @pytest.mark.parametrize("fail_stage", ["streaming", "allow_write_both_read_old", "write_both_read_old", "write_both_read_new", "use_new", "cleanup", "cleanup_target", "end_migration", "revert_migration"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_node_failure_during_tablet_migration(manager: ScyllaClusterManager, fail_replica, fail_stage, build_mode,
                                                     feature_config: FeatureConfig,
                                                     storage_config: FeatureConfig):
@@ -553,7 +553,7 @@ async def test_tablet_back_and_forth_migration(manager: ScyllaClusterManager, fe
 
 # This test moves SSTable files into the local staging directory by path,
 # which object storage has no equivalent of, so it stays local-only.
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_staging_backlog_is_preserved_with_file_based_streaming(manager: ScyllaClusterManager):
     logger.info("Bootstrapping cluster")
     # the error injection will halt view updates from staging, allowing migration to transfer the view update backlog.
@@ -649,7 +649,7 @@ async def test_staging_backlog_is_preserved_with_file_based_streaming(manager: S
         await check(keys)
 
 @pytest.mark.parametrize("migration_stage_and_injection", [("cleanup", "cleanup_tablet_wait"), ("end_migration", "handle_tablet_migration_end_migration")], ids=["cleanup", "end_migration"])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restart_leaving_replica_during_cleanup(manager: ScyllaClusterManager, migration_stage_and_injection,
                                                       storage_config: FeatureConfig):
     """
@@ -738,7 +738,7 @@ async def test_restart_leaving_replica_during_cleanup(manager: ScyllaClusterMana
 
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.STRONG_CONSISTENCY, FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restart_in_cleanup_stage_after_cleanup(manager: ScyllaClusterManager, feature_config: FeatureConfig,
                                                       storage_config: FeatureConfig):
     """
@@ -924,7 +924,7 @@ class cancel_test_cluster:
         assert self.target_host in hosts, f"migration was not completed, replicas: {hosts}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_balancing_cancels_blocked_migration(manager: ScyllaClusterManager, scale_timeout):
     """Disabling balancing must not wait for a migration stuck in the streaming stage.
     After the grace period the migration is cancelled and put on the roll-back track and the tablet stays
@@ -960,7 +960,7 @@ async def test_disable_balancing_cancels_blocked_migration(manager: ScyllaCluste
         await cluster.assert_rolled_forward()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_zero_grace_period_disables_cancelling_migrations(manager: ScyllaClusterManager, scale_timeout):
     """With a grace period of 0, disabling balancing waits for the migration and cancels nothing."""
     cluster = cancel_test_cluster(manager, grace_period=0)
@@ -987,7 +987,7 @@ async def test_zero_grace_period_disables_cancelling_migrations(manager: ScyllaC
         await cluster.assert_rolled_forward()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_past_the_point_of_no_return_rolls_forward(manager: ScyllaClusterManager, scale_timeout):
     """A transition past the streaming stage is not cancelled; disabling balancing waits for it to
     roll forward."""
@@ -1029,7 +1029,7 @@ async def test_migration_past_the_point_of_no_return_rolls_forward(manager: Scyl
         await cluster.assert_rolled_forward()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_balancing_cancels_migration_blocked_on_the_source(manager: ScyllaClusterManager, scale_timeout):
     """A migration whose source is parked before sending is cancelled: the destination aborts its
     streaming RPC rather than wait for the source."""
@@ -1063,7 +1063,7 @@ async def test_disable_balancing_cancels_migration_blocked_on_the_source(manager
                                             "wait_before_tablet_stream_files_after_snapshot")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cancelling_covers_many_tablets_of_many_tables(manager: ScyllaClusterManager, scale_timeout):
     """Cancelling covers several tablets of several tables; the mutations are built per table."""
     cfg = cancel_test_config()
@@ -1154,7 +1154,7 @@ async def test_disable_balancing_grace_period_parameter(manager: ScyllaClusterMa
         assert excinfo.value.code == 400, f"'{value}' was not rejected with 400: {excinfo.value}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("stage", ["allow_write_both_read_old", "write_both_read_old"])
 async def test_disable_balancing_cancels_migration_blocked_in_a_barrier(manager: ScyllaClusterManager,
                                                                         scale_timeout, stage):
@@ -1202,7 +1202,7 @@ async def test_disable_balancing_cancels_migration_blocked_in_a_barrier(manager:
         await cluster.assert_rolled_back()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_balancing_waits_without_the_cluster_feature(manager: ScyllaClusterManager, scale_timeout):
     """Without TABLET_TRANSITION_CANCEL nothing is cancelled: the call logs that and waits for the
     transition, which rolls forward."""
@@ -1243,7 +1243,7 @@ async def test_disable_balancing_waits_without_the_cluster_feature(manager: Scyl
         await cluster.assert_rolled_forward()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_balancing_does_not_cancel_a_drain(manager: ScyllaClusterManager, scale_timeout):
     """Transitions draining a node are not cancelled; the call waits for the drain."""
     cluster = cancel_test_cluster(manager)
@@ -1299,7 +1299,7 @@ async def test_disable_balancing_does_not_cancel_a_drain(manager: ScyllaClusterM
 REPAIR_GRACE_PERIOD_S = 1
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_balancing_cancels_a_repair(manager: ScyllaClusterManager, scale_timeout):
     """Disabling balancing cancels a tablet repair by clearing the repair request of the
     transitioning tablets only. The injection parks the repair before it checks the topology
@@ -1363,7 +1363,7 @@ async def get_migration_task_id(manager: ScyllaClusterManager, server, ks: str, 
     return str(info.migration_task_info.tablet_task_id)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_disable_balancing_waits_for_a_roll_back_it_did_not_start(manager: ScyllaClusterManager,
                                                                        scale_timeout):
     """Disabling balancing waits for a transition which is already cancelled and rolling back,
@@ -1425,7 +1425,7 @@ async def test_disable_balancing_waits_for_a_roll_back_it_did_not_start(manager:
         await cluster.assert_rolled_back()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_is_not_abortable_without_the_cluster_feature(manager: ScyllaClusterManager,
                                                                       scale_timeout):
     """Without TABLET_TRANSITION_CANCEL a migration task is not abortable, and aborting it is
@@ -1465,7 +1465,7 @@ async def test_migration_is_not_abortable_without_the_cluster_feature(manager: S
         await cluster.assert_rolled_forward()
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_abort_one_migration_through_the_task_api(manager: ScyllaClusterManager, scale_timeout):
     """A single migration can be cancelled on its own through the task api, which rolls it back.
     Balancing is disabled here so that the roll-back is observable."""
@@ -1529,7 +1529,7 @@ async def test_abort_one_migration_through_the_task_api(manager: ScyllaClusterMa
         assert status.state == "failed", f"aborted migration reported as {status.state}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_abort_is_refused_past_the_point_of_no_return(manager: ScyllaClusterManager, scale_timeout):
     """Aborting a migration past the streaming stage is refused, naming the stage, and nothing is
     marked."""

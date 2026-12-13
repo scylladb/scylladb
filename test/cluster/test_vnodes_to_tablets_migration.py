@@ -569,7 +569,7 @@ async def test_migration_rollback(manager: ScyllaClusterManager):
         await verify_data_integrity(cql, ks, "test", num_keys)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_rollback_via_config_override(manager: ScyllaClusterManager):
     """Verify that force_vnodes_for_migrating_tables rolls a node back to vnodes, and marks it for downgrade.
 
@@ -784,7 +784,7 @@ async def test_config_override_refused_after_upgrade(manager: ScyllaClusterManag
         await verify_data_integrity(cql, ks, "test", num_keys)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_boot_recovery_after_failed_resharding(manager: ScyllaClusterManager):
     """Verify that a node that cannot start because its storage upgrade fails can be recovered.
 
@@ -1751,7 +1751,7 @@ async def assert_all_tables_have_tablet_map(manager: ScyllaClusterManager, serve
 PREPARE_PART_LOG = r"Committed a part of the vnodes-to-tablets migration preparation of keyspace"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_prepare_resumed_after_coordinator_change(manager: ScyllaClusterManager, scale_timeout):
     """Verify that preparing a migration survives losing the topology coordinator.
 
@@ -1818,7 +1818,7 @@ async def test_migration_prepare_resumed_after_coordinator_change(manager: Scyll
         await assert_all_tables_have_tablet_map(manager, other[0], ks, tables)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_prepare_with_replace_between_commands(manager: ScyllaClusterManager, scale_timeout):
     """Verify that a node replaced between two commands of a preparation is in every map.
 
@@ -2817,7 +2817,7 @@ async def test_migration_status_reset_between_migrations(manager: ScyllaClusterM
                     f"Keyspace {ks} is still using vnodes after migration finalization"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_in_mixed_cluster(manager: ScyllaClusterManager):
     """Verify a migration started on a cluster that has not finished upgrading runs to the end.
 
@@ -3239,7 +3239,7 @@ async def test_replace_during_migration_tablet_followers(manager: ScyllaClusterM
         await verify_data_integrity(cql, ks, table_name, num_keys, cl=ConsistencyLevel.LOCAL_ONE, server=new_server)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replace_during_migration_tablet_followers_unflushed(manager: ScyllaClusterManager):
     """Verify that repair-based replace streams unflushed data from tablet-only followers.
 
@@ -3341,7 +3341,7 @@ async def drop_writes(manager: ScyllaClusterManager, server: ServerInfo, ks: str
                        label=f"server {server.server_id} dropped {num_writes} writes")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replace_during_migration_repairs_tablet_follower(manager: ScyllaClusterManager):
     """Verify that repair-based replace can write missing rows to a tablet-only follower.
 
@@ -3474,7 +3474,7 @@ async def test_replace_during_migration_rejects_shard_count_mismatch(manager: Sc
         assert len(matches) == 1
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replace_during_migration_chunked_updates(manager: ScyllaClusterManager):
     """Verify that tablet-map updates for migrating tables can be chunked.
 
@@ -3557,7 +3557,7 @@ async def test_replace_during_migration_chunked_updates(manager: ScyllaClusterMa
                     f"Tablet at {row.last_token} in {table_name}: expected transition=None, got {row.transition}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replace_during_migration_separate_commands(manager: ScyllaClusterManager):
     """Verify the two-step commit path when tablet updates don't fit in one command with the vnode updates.
 
@@ -3684,7 +3684,7 @@ async def _read_key(cql, ks: str, key: int, host) -> None:
         f"CL=ONE read via {host} for pk={key} returned {rows}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_request_routing_during_replace(manager: ScyllaClusterManager, scale_timeout):
     """Verify that CQL coordinators correctly route reads and writes to the
     replacing node during the write_both_read_old and write_both_read_new
@@ -3876,7 +3876,7 @@ async def test_request_routing_during_replace(manager: ScyllaClusterManager, sca
             await _read_key(cql, ks, k, new_server_host)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replace_rollback_during_migration(manager: ScyllaClusterManager):
     """Verify that the topology coordinator correctly rolls back tablet map changes
     when a node replacement fails during streaming, and that a subsequent
@@ -3983,7 +3983,7 @@ async def test_replace_rollback_during_migration(manager: ScyllaClusterManager):
                 f"Tablet at {row.last_token}: expected transition=None, got {row.transition}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_replace_rollback_coordinator_failover(manager: ScyllaClusterManager):
     """Verify that a new coordinator resumes an interrupted replace rollback.
 
@@ -4484,7 +4484,7 @@ async def create_pending_staging_sstables(manager: ScyllaClusterManager, cql, se
     return staging_glob
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_with_pending_staging_sstables(manager: ScyllaClusterManager):
     """Verify that staging sstables pending on a node survive the resharding
     of its storage upgrade and still produce view updates.
@@ -4554,7 +4554,7 @@ async def test_migration_with_pending_staging_sstables(manager: ScyllaClusterMan
         await manager.api.finalize_vnode_tablet_migration(other.ip_addr, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_migration_rollback_with_pending_staging_sstables(manager: ScyllaClusterManager):
     """Verify that staging sstables pending on an upgraded node are handled
     correctly when the migration is rolled back.
@@ -4935,7 +4935,7 @@ async def test_drop_table_during_migration(manager: ScyllaClusterManager, rollba
             await verify_data_integrity(cql, ks, table, num_keys)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_truncate_during_migration(manager: ScyllaClusterManager):
     """SCYLLADB-1098: TRUNCATE mid-migration empties the table on nodes of both flavours.
 

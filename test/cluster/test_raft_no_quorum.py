@@ -37,7 +37,7 @@ async def update_group0_raft_op_timeout(server_id: ServerNum, manager: ScyllaClu
         await manager.server_update_config(server_id, 'group0_raft_op_timeout_in_ms', timeout)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')
 async def test_cannot_add_new_node(manager: ScyllaClusterManager, raft_op_timeout: int) -> None:
     # This test makes sure that trying to add a new node fails with timeout
@@ -94,7 +94,7 @@ async def test_cannot_add_new_node(manager: ScyllaClusterManager, raft_op_timeou
     logger.info("done")
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')
 async def test_quorum_lost_during_node_join(manager: ScyllaClusterManager, raft_op_timeout: int) -> None:
     config = {
@@ -137,7 +137,7 @@ async def test_quorum_lost_during_node_join(manager: ScyllaClusterManager, raft_
     await fourth_node_future
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')
 async def test_quorum_lost_during_node_join_response_handler(manager: ScyllaClusterManager, raft_op_timeout: int) -> None:
     logger.info("starting a first node (the leader)")
@@ -210,7 +210,7 @@ async def test_quorum_lost_during_node_join_response_handler(manager: ScyllaClus
     await fourth_node_future
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.skip_mode(mode=DEBUG_MODES, reason='aarch64/debug is unpredictably slow', platform_key='aarch64')
 async def test_cannot_run_operations(manager: ScyllaClusterManager, raft_op_timeout: int) -> None:
     logger.info("starting a first node (the leader)")

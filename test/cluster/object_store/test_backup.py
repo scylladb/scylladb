@@ -250,20 +250,20 @@ async def do_test_backup_abort(manager: ScyllaClusterManager, object_storage,
 
     await do_test_backup_helper(manager, object_storage, breakpoint_name, abort_and_check)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_backup_is_abortable(manager: ScyllaClusterManager, object_storage):
     '''check that backing up a snapshot for a keyspace works'''
     await do_test_backup_abort(manager, object_storage, breakpoint_name="backup_task_pause", min_files=0)
 
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_backup_is_abortable_in_s3_client(manager: ScyllaClusterManager, object_storage):
     '''check that backing up a snapshot for a keyspace works'''
     await do_test_backup_abort(manager, object_storage, breakpoint_name="backup_task_pre_upload", min_files=0, max_files=1)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_backup_waits_for_sstable_deletion_notification(manager: ScyllaClusterManager, object_storage):
     '''a backup worker must outlive the sstable-deletion notifications it started
 
@@ -552,7 +552,7 @@ async def do_abort_restore(manager: ScyllaClusterManager, object_storage):
             failed |= final_status['state'] == 'failed'
         assert failed, "Expected at least one restore task to fail after aborting"
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_abort_restore_with_rpc_error(manager: ScyllaClusterManager, object_storage):
     await do_abort_restore(manager, object_storage)
 
@@ -1058,7 +1058,7 @@ async def test_restore_tablets_repopulates_view(build_mode: str, manager: Scylla
                                    with_views=True)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_parallel(build_mode: str, manager: ScyllaClusterManager, object_storage):
     '''Verify that the tablets of a single table are restored in parallel, not one by one.
     Pause one tablet download per node with a one-shot injection and assert that the remaining
@@ -1125,7 +1125,7 @@ async def test_restore_tablets_parallel(build_mode: str, manager: ScyllaClusterM
         await manager.api.quiesce_topology(servers[0].ip_addr)
         await check_mutation_replicas(cql, manager, servers, range(num_keys), topology, logger, ks, 'test')
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_vs_migration(build_mode: str, manager: ScyllaClusterManager, object_storage):
     '''Check that restore handles tablets migrating around'''
 
@@ -1178,7 +1178,7 @@ async def test_restore_tablets_vs_migration(build_mode: str, manager: ScyllaClus
         await check_mutation_replicas(cql, manager, servers, range(num_keys), topology, logger, ks, 'test')
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_download_failure(build_mode: str, manager: ScyllaClusterManager, object_storage):
     '''Check that failure to download an sstable propagates back to API'''
 
@@ -1215,7 +1215,7 @@ async def test_restore_tablets_download_failure(build_mode: str, manager: Scylla
 
 
 @pytest.mark.parametrize("stage", ['download', 'repair'])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_abort(build_mode: str, manager: ScyllaClusterManager, object_storage, stage):
     '''Verify that aborting a tablet restore task interrupts it without crashing the node.
 
@@ -1409,7 +1409,7 @@ async def wait_for_no_transitions(manager: ScyllaClusterManager, cql, ks):
     await wait_for(no_transitions, time.time() + 60)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_holds_tombstone_gc_until_repaired(manager: ScyllaClusterManager, object_storage):
     """A restored tablet purges no tombstone until its repair has finished: until then each replica
     holds only its own rack's backup, so a tombstone may shadow data that sits on another replica.
@@ -1464,7 +1464,7 @@ async def test_restore_tablets_repair_disabled(build_mode: str, manager: ScyllaC
     await do_test_restore_tablets(build_mode, manager, object_storage, restore_repair_topology, 1, 1, repair='disabled')
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_repair_needs_feature(manager: ScyllaClusterManager, object_storage):
     """While the cluster does not support TABLET_RESTORE_REPAIR, the restore restores the data
     without repairing it, and then fails, saying that the table was not repaired."""
@@ -1482,7 +1482,7 @@ async def test_restore_tablets_repair_needs_feature(manager: ScyllaClusterManage
         await check_restored_data(cql, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_repair_failure(manager: ScyllaClusterManager, object_storage):
     """A failed repair leaves the tablet restored and fails the restore: the coordinator records
     the failure on the restore request, clears the transition, and leaves no repair request on
@@ -1505,7 +1505,7 @@ async def test_restore_tablets_repair_failure(manager: ScyllaClusterManager, obj
         await check_restored_data(cql, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_user_repair_during_restore(manager: ScyllaClusterManager, object_storage):
     """A user repair requested while the tablets are still downloading is accepted. It runs once
     the restore, with its own repair, is done, and its task completes."""
@@ -1537,7 +1537,7 @@ async def test_restore_tablets_user_repair_during_restore(manager: ScyllaCluster
         await check_restored_data(cql, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_user_repair_during_restore_repair(manager: ScyllaClusterManager, object_storage):
     """A user repair requested while the restored tablets are being repaired is accepted, waits
     for the restore, and completes. The restore's repair task on the replica is internal, so the
@@ -1581,7 +1581,7 @@ async def test_restore_tablets_user_repair_during_restore_repair(manager: Scylla
         await check_restored_data(cql, ks)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_repair_concurrency(manager: ScyllaClusterManager, object_storage):
     """A restored tablet enters restore_repair only while its replicas' shards have room under the
     per-shard streaming limits, so a restore does not repair every tablet at once. With the
@@ -1705,7 +1705,7 @@ async def test_restore_tablets_resets_sstables_repaired_at(manager: ScyllaCluste
         assert read_after > read_before, 'The incremental repair after the restore skipped the restored sstables as repaired'
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_repair_with_dead_node(manager: ScyllaClusterManager, object_storage):
     """A node that dies while the restored tablets are being repaired fails the repair of its
     tablets, and the restore fails rather than waiting for the node."""
@@ -1748,7 +1748,7 @@ async def test_restore_tablets_repair_with_dead_node(manager: ScyllaClusterManag
 
 @pytest.mark.parametrize("repair", [False, True])
 @pytest.mark.parametrize("target", ['coordinator', 'replica', 'api'])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_node_loss_resiliency(build_mode: str, manager: ScyllaClusterManager, object_storage, target, repair):
     '''Check how restore handler node loss in the middle of operation'''
 
@@ -1804,7 +1804,7 @@ async def test_restore_tablets_node_loss_resiliency(build_mode: str, manager: Sc
 
 
 @pytest.mark.parametrize("target", ['replica', 'coordinator'])
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_unresponsive_replica(build_mode: str, manager: ScyllaClusterManager, object_storage, target):
     '''A node which stops serving requests without dropping its connections never answers a
     restore RPC sent to it afterwards, and the verb has no timeout, so such a restore used to
@@ -1857,7 +1857,7 @@ async def test_restore_tablets_unresponsive_replica(build_mode: str, manager: Sc
         await manager.server_unpause(victim.server_id)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_duplicate_after_failed_api_node(build_mode: str, manager: ScyllaClusterManager, object_storage):
     '''Check that a new restore request does not hang after a previous restore failed due to API node loss,
     and that a subsequent restore of the same table after a *successful* one is actually executed rather than
@@ -1978,7 +1978,7 @@ async def test_restore_tablets_with_different_tablet_hints(build_mode: str, mana
         assert f"'max_tablet_count': '{max_tablet_count_before_restore}'" in desc, f"Expected max_tablet_count={max_tablet_count_before_restore} in: {desc}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_hints_survive_node_loss(build_mode: str, manager: ScyllaClusterManager, object_storage):
     '''Check that the tablet hints configured on the table before restore survive the
     loss of the node driving the restore.
@@ -2338,7 +2338,7 @@ async def test_restore_tablets_vnodes_backup_into_tablets_table(manager: ScyllaC
             assert kept == expected, f'Failed restore into {dst_ks}.cf2 modified the source table {src_ks}.cf1: {len(kept)} rows'
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_requires_cluster_feature(manager: ScyllaClusterManager):
     '''Check that tablet-aware restore is rejected until the whole cluster supports it.
 
@@ -2548,7 +2548,7 @@ async def test_restore_primary_replica(manager: ScyllaClusterManager, object_sto
                 assert nodes[0] in scope_nodes, f"Primary replica should be within the scope {scope}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_decommision_waits_for_backup(manager: ScyllaClusterManager, object_storage):
     '''check that backing up a snapshot for a keyspace blocks decommission'''
 
@@ -2583,7 +2583,7 @@ async def test_decommision_waits_for_backup(manager: ScyllaClusterManager, objec
 
     await do_test_backup_helper(manager, object_storage, "backup_task_pre_upload", decommission_and_check, 2)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_aborted_decommision_reenables_snapshot(manager: ScyllaClusterManager, object_storage):
     """
     Tests that an aborted decommission will still allow snapshots
@@ -2646,7 +2646,7 @@ async def test_aborted_decommision_reenables_snapshot(manager: ScyllaClusterMana
         await take_snapshot_on_one_server(ks, servers[0], manager, logger)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("pause_at", ["download", "attach"])
 async def test_drop_keyspace_during_tablet_restore(manager: ScyllaClusterManager, object_storage, pause_at):
     """Verify that dropping a keyspace during tablet restore does not crash the node.
@@ -2712,7 +2712,7 @@ async def test_drop_keyspace_during_tablet_restore(manager: ScyllaClusterManager
         f"Expected the restore to fail on the dropped table, got {status}"
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_drop_table_during_backup(manager: ScyllaClusterManager, object_storage):
     """Verify that dropping a table while a native backup is running does not
     fail the backup.
@@ -3140,7 +3140,7 @@ async def test_cluster_backup_rejects_table_missing_from_snapshot(manager: Scyll
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_queued_backup_task_is_abortable(manager: ScyllaClusterManager, object_storage):
     """A backup task waiting for the snapshot lock must honour abort_task.
 
@@ -3505,7 +3505,7 @@ async def test_restore_tablets_into_object_storage_keyspace(build_mode: str, man
         await check_mutation_replicas(cql, manager, servers, range(num_keys), topology, logger, ks, cf)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_restore_tablets_object_storage_failure_cleanup(build_mode: str, manager: ScyllaClusterManager, object_storage):
     '''A restore which fails leaves behind, for every sstable it started to clone, a
     registry entry which was never sealed and a reference object. Boot time garbage
@@ -3994,7 +3994,7 @@ async def test_cluster_snapshot_object_storage_table(manager: ScyllaClusterManag
                 assert r.state == 1, f'expected local state for {r.sstable_id}, got {r.state}'
                 assert refs[str(r.sstable_id)] == r.toc_name.split('-')[1]
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_cluster_snapshot_fails_when_table_dropped_mid_operation(manager: ScyllaClusterManager, object_storage):
     """A table dropped while its cluster snapshot request is in flight must
     fail the request without writing the snapshot commit marker."""
@@ -4112,7 +4112,7 @@ async def test_object_storage_per_node_snapshot_rejected(manager: ScyllaClusterM
                 await manager.api.take_snapshot(server.ip_addr, ks, unique_name('snap_'), ttl='1d')
             assert not any('/refs/snapshot-' in k for k in object_storage_keys(object_storage))
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 @pytest.mark.parametrize("injection", ["object_storage_snapshot_after_rows", "object_storage_snapshot_after_refs"])
 async def test_object_storage_snapshot_failure_cleanup(manager: ScyllaClusterManager, object_storage, injection):
     """An attempt that fails between writing the catalog rows and creating
@@ -4190,7 +4190,7 @@ async def test_object_storage_snapshot_duplicate_tag_rejected(manager: ScyllaClu
             new_rows = snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers)
             assert {str(r.sstable_id) for r in new_rows} == {str(r.sstable_id) for r in rows}
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_object_storage_snapshot_concurrent_duplicate_tag(manager: ScyllaClusterManager, object_storage):
     """Two concurrent cluster snapshots with the same tag: the API-layer
     duplicate check cannot see a request that has not committed yet, so both
@@ -4362,7 +4362,7 @@ async def test_object_storage_backup_tag_validation(manager: ScyllaClusterManage
             assert not snapshot_catalog_sstable_rows(cql, 'bad/tag', ks, cf, servers)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_snapshot_ttl_via_nodetool(manager: ScyllaClusterManager):
     '''Take snapshots with `scylla nodetool snapshot --ttl` and check that the ttl
     reaches the node: it is recorded as expires_at in the snapshot manifest, an invalid
@@ -4567,7 +4567,7 @@ async def test_object_storage_backup_restore_end_to_end(manager: ScyllaClusterMa
                     assert len(rows) == 1 and rows[0].state >= 3 and rows[0].ttl is None, f'The restore touched the backup location row: {rows}'
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_object_storage_backup_failure_resume(manager: ScyllaClusterManager, object_storage):
     """A backup attempt failing mid-promotion resumes: the re-run skips the
     rows already promoted and promotes the rest."""

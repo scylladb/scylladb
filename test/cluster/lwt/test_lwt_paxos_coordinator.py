@@ -53,7 +53,7 @@ async def create_table(cql, ks: str, columns: str = "c int") -> None:
     await cql.run_async(f"INSERT INTO {ks}.t (pk, c) VALUES (1, 0) IF NOT EXISTS")
 
 
-@pytest.mark.skip_mode(mode="release", reason="test_clocks_offset_seconds exists only with error injections")
+@pytest.mark.requires_error_injection
 async def test_ballot_rises_above_a_rejection(manager: ScyllaClusterManager, scale_timeout):
     """A coordinator whose clock is behind gets its ballot promised on the retry.
 

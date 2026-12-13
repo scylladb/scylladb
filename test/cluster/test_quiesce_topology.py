@@ -70,7 +70,7 @@ async def test_quiesce_waits_for_balancer(manager: ScyllaClusterManager):
             assert 5 <= count <= 6, f"Node {host_id} has {count} tablets, expected 5 or 6"
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_quiesce_blocks_until_refresh_completes(manager: ScyllaClusterManager):
     """
     Verify that quiesce blocks while the load stats refresh is stalled.
@@ -123,7 +123,7 @@ async def test_quiesce_blocks_until_refresh_completes(manager: ScyllaClusterMana
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_quiesce_retries_until_balance_plan_is_empty(manager: ScyllaClusterManager):
     """
     Verify that quiesce retries after the balancer reports work. If the first

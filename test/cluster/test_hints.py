@@ -331,7 +331,7 @@ async def test_write_cl_any_to_dead_node_generates_hints(manager: ScyllaClusterM
     assert await get_hint_metrics(manager.metrics, servers[0].ip_addr, "written") > hints_before
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_limited_concurrency_of_writes(manager: ScyllaClusterManager):
     """
     We want to verify that Scylla correctly limits the concurrency of writing hints to disk.
@@ -360,7 +360,7 @@ async def test_limited_concurrency_of_writes(manager: ScyllaClusterManager):
                 assert err.summary == "Coordinator node overloaded" and re.match(r"Too many in flight hints: \d+", err.message)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_counter_update_overloaded_by_in_flight_hints(manager: ScyllaClusterManager):
     """
     Reproduces SCYLLADB-4381. We keep hints in flight with slow_down_writing_hints until the
@@ -614,7 +614,7 @@ async def test_discard_hint_segments_only_for_sync_point_hosts(manager: ScyllaCl
     await assert_rows_present(manager, [node3], "ks.tbl", "pk", keys)
 
 
-@pytest.mark.skip_mode(mode='release', reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_consistency_during_decommission(manager: ScyllaClusterManager):
     """
     This test reproduces the failure observed in scylladb/scylla-dtest#4582
@@ -698,7 +698,7 @@ async def test_hints_consistency_during_decommission(manager: ScyllaClusterManag
     assert {(row.pk, row.v) for row in rows} == {(i, i + 1) for i in range(50)}
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_hints_consistency_during_replace(manager: ScyllaClusterManager):
     """
     Reproducer for https://github.com/scylladb/scylladb/issues/24980
@@ -733,7 +733,7 @@ async def test_hints_consistency_during_replace(manager: ScyllaClusterManager):
     assert {(row.pk, row.v) for row in rows} == {(i, i + 1) for i in range(50)}
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_draining_hints(manager: ScyllaClusterManager):
     """
     This test verifies that all hints are drained when a node is being decommissioned.
@@ -775,7 +775,7 @@ async def test_draining_hints(manager: ScyllaClusterManager):
 
     await assert_rows_present(manager, [s2], "ks.t", "pk", range(100))
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_failed_hint_draining_does_not_block_decommission(manager: ScyllaClusterManager):
     """
     This test verifies that a decommission finishes even if draining hints fails.
@@ -790,7 +790,7 @@ async def test_failed_hint_draining_does_not_block_decommission(manager: ScyllaC
     await s1_log.wait_for("DECOMMISSIONING: draining hints failed", from_mark=s1_mark, timeout=60)
     await check_token_ring_and_group0_consistency(manager)
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_canceling_hint_draining(manager: ScyllaClusterManager):
     """
     This test verifies that draining hints is canceled as soon as we issue a shutdown,
@@ -845,7 +845,7 @@ async def test_canceling_hint_draining(manager: ScyllaClusterManager):
     assert await await_sync_point(manager.api.client, s1.ip_addr, sync_point, 60)
     await s1_log.wait_for(f"Removed hint directory for {host_id2}")
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_hint_to_pending(manager: ScyllaClusterManager):
     """
     This test reproduces the scenario where sending a hint to a pending replica is needed
@@ -908,7 +908,7 @@ async def test_hint_to_pending(manager: ScyllaClusterManager):
     assert list(await cql.run_async(f"SELECT v FROM {table} WHERE pk = 0")) == [(0,)]
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_hint_to_leaving_when_reducing_rf(manager: ScyllaClusterManager):
     '''
     This test checks if hint_sender sends a mutation to a leaving replica if the mutation
@@ -981,7 +981,7 @@ async def test_hint_to_leaving_when_reducing_rf(manager: ScyllaClusterManager):
     assert list(await cql.run_async(f"SELECT v FROM {table} WHERE pk = 0")) == [(0,)]
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_rebalance(manager: ScyllaClusterManager):
     """
     Verify that hint segments are rebalanced evenly across shards when the shard count changes,
@@ -1080,7 +1080,7 @@ async def test_hints_rebalance(manager: ScyllaClusterManager):
     await assert_rows_present(manager, [s2], "ks.t", "pk", list(range(expected_rows)))
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_encrypted_segments_after_rebalancing(manager: ScyllaClusterManager, tmpdir):
     """
     Verify that after rebalancing, encrypted hint segments are still readable
@@ -1149,7 +1149,7 @@ async def test_hints_encrypted_segments_after_rebalancing(manager: ScyllaCluster
     await assert_rows_present(manager, [s2], "ks.t", "pk", list(range(row_count)))
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_after_enabling_commitlog_encryption(manager: ScyllaClusterManager, tmpdir):
     """
     Verify that enabling commitlog encryption on a node that stores hints doesn't affect them:
@@ -1254,7 +1254,7 @@ async def test_hints_removenode(manager: ScyllaClusterManager):
     assert results == expected, f"Mismatch: {results} vs. {expected}"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_basic_check(manager: ScyllaClusterManager):
     """
     The most basic scenario: a write performed while a replica is down must reach that replica
@@ -1292,7 +1292,7 @@ async def test_hints_basic_check(manager: ScyllaClusterManager):
     assert rows == [(1,)], "The hint was not replayed to the node that was down"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections aren't enabled in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_counter(manager: ScyllaClusterManager):
     """
     Counter updates must be replayed correctly from hints, both when the hint's target is still
@@ -1613,7 +1613,7 @@ async def test_hints_switch_config_in_runtime_via_http_api(manager: ScyllaCluste
     await assert_rows_present(manager, [s3], "ks.t", "pk", keys_dc3_only)
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_hintedhandoff_sync_point_api(manager: ScyllaClusterManager):
     """
     Tests the HTTP API for hint sync points.
@@ -1866,7 +1866,7 @@ async def test_hint_storage_proxy_metrics(manager: ScyllaClusterManager):
     assert sent_bytes_total == received_bytes_total
 
 
-@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.requires_error_injection
 async def test_hint_retransmission_keeps_column_mappings(manager: ScyllaClusterManager):
     """
     This test reproduces: https://github.com/scylladb/scylladb/issues/4122.
@@ -2007,7 +2007,7 @@ async def test_hint_retransmission_keeps_column_mappings(manager: ScyllaClusterM
     assert sorted((row.pk, row.v) for row in rows) == [(i, i + 1) for i in range(row_count)]
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_corrupted_segment(manager: ScyllaClusterManager):
     """
     A corrupted segment is detected and removed. Hints that can be delivered
@@ -2102,7 +2102,7 @@ async def test_corrupted_segment(manager: ScyllaClusterManager):
             f"Unexpected number of rows: {row_count} vs. {sent_total} ({send_errors} send errors)"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_corrupted_segment_hint_fails_before_corruption(manager: ScyllaClusterManager):
     """
     Reproducer of SCYLLADB-4294.
@@ -2251,7 +2251,7 @@ async def test_corrupted_segment_hint_fails_before_corruption(manager: ScyllaClu
             f"({send_errors_after - send_errors} send errors after the first pass)"
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_no_hints_after_max_hint_window_exceeded(manager: ScyllaClusterManager):
     """
     Hints must be generated for a node that has been dead for no longer than
@@ -2358,7 +2358,7 @@ async def test_no_hints_after_max_hint_window_exceeded(manager: ScyllaClusterMan
     assert rows == {(key, 1), (key, 4)}
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_hints_older_than_gc_grace_are_not_replayed(manager: ScyllaClusterManager):
     """
     Replaying a hint older than the table's gc_grace_seconds could resurrect data
@@ -2444,7 +2444,7 @@ async def test_hints_older_than_gc_grace_are_not_replayed(manager: ScyllaCluster
             pytest.fail(f"Unknown gc_grace_seconds value for {table_name}: {gc_grace_seconds}")
 
 
-@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.requires_error_injection
 async def test_hint_rejected_by_large_data_guardrail_is_discarded(manager: ScyllaClusterManager):
     """
     A replica rejects a write to a partition over a large data guardrail hard limit,
