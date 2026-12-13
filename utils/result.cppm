@@ -6,10 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-export module utils.errors:result;
+export module utils.result;
 
-import :exception_container;
+// Users of result<> need exception_container too.
+export import utils.errors;
 import boost;
+import std;
+import seastar;
 
 export {
 

@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-import utils.errors;
+import utils.result;
 
 namespace utils {
 

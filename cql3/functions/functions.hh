@@ -17,7 +17,7 @@
 #include "schema/schema.hh"
 import std.compat;
 #include "data_dictionary/user_types_metadata.hh"
-import utils.errors;
+import utils.result;
 #include "exceptions/exceptions.hh"
 
 namespace cql3 {

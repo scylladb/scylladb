@@ -10,7 +10,7 @@
 
 import std.compat;
 import boost;
-import utils.errors;
+import utils.result;
 import seastarx;
 
 namespace utils {

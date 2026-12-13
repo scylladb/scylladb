@@ -30,7 +30,7 @@
 #include "db/consistency_level_type.hh"
 #include "db/write_type.hh"
 #include "utils/assert.hh"
-import utils.errors;
+import utils.result;
 #include "utils/log.hh"
 #include "utils/result_try.hh"
 #include "utils/result_combinators.hh"

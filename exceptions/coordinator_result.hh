@@ -9,7 +9,7 @@
 #pragma once
 
 #include "exceptions.hh"
-import utils.errors;
+import utils.result;
 import boost;
 
 namespace exceptions {

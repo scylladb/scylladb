@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-import utils.errors;
+import utils.result;
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/managed_bytes.hh"
 import std.compat;

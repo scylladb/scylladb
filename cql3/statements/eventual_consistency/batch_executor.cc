@@ -21,7 +21,7 @@
 #include "service/storage_proxy.hh"
 #include "transport/cql_protocol_extension.hh"
 #include "utils/error_injection.hh"
-import utils.errors;
+import utils.result;
 #include "utils/unique_view.hh"
 #include "transport/messages/result_message.hh"
 import std.compat;

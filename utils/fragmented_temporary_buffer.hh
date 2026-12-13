@@ -14,7 +14,7 @@ import bytes;
 #include "bytes_ostream.hh"
 #include "contiguous_shared_buffer.hh"
 #include "fragment_range.hh"
-import utils.errors;
+import utils.result;
 
 /// Fragmented buffer consisting of multiple Buffer objects.
 template <ContiguousSharedBuffer Buffer>

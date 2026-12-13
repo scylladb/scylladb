@@ -16,7 +16,7 @@
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "timeout_config.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-import utils.errors;
+import utils.result;
 #include "service_permit.hh"
 #include "utils/updateable_value.hh"
 #include "generic_server.hh"
