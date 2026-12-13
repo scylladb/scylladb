@@ -7851,6 +7851,7 @@ future<> storage_service::notify_cql_change(inet_address endpoint, locator::host
         co_await container().invoke_on_all([endpoint, hid] (auto&& ss) {
             return ss._lifecycle_notifier.notify_down(endpoint, hid);
         });
+        slogger.debug("Notify node {}/{} has been down (CQL not ready)", endpoint, hid);
     }
 }
 

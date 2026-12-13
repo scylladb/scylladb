@@ -1899,6 +1899,7 @@ public:
         }
 
         update_cancellable_live_iterators();
+        update_cl_achieved_live_iterators();
     }
     bool is_counter() const {
         return _type == db::write_type::COUNTER;
@@ -1947,6 +1948,24 @@ public:
                     self->unthrottle();
                 }
             });
+            register_cl_achieved();
+        }
+    }
+
+    bool all_targets_dead() const {
+        return _cl_achieved && !_targets.empty() && std::ranges::all_of(_targets, [this] (locator::host_id t) { return _proxy->is_dead_target(t); });
+    }
+
+    // Once CL is reached and every remaining target is dead, nothing more can arrive: don't pin the
+    // ERM until the write timeout. Fires the expiry timer at once, never inline, since callers
+    // are still running on this handler.
+    void retire_if_targets_dead() {
+        if (_proxy->_dead_hosts.empty() || !_expire_timer.armed()) {
+            return;
+        }
+        if (all_targets_dead()) {
+            slogger.debug("Retiring write {} past its CL after a response: all remaining targets are dead", _id);
+            _expire_timer.rearm(storage_proxy::clock_type::now());
         }
     }
 
@@ -1985,6 +2004,7 @@ public:
             using std::swap;
             swap(*it, _targets.back());
             _targets.pop_back();
+            retire_if_targets_dead();
         } else {
             slogger.warn("Receive outdated write ack from {}", from);
         }
@@ -2133,12 +2153,18 @@ public:
     storage_proxy::write_stats& stats() {
         return _stats;
     }
+    using cl_achieved_hook_type = bi::list_member_hook<bi::link_mode<bi::auto_unlink>>;
+    // Linked into storage_proxy::_cl_achieved_write_handlers_list once CL is reached.
+    cl_achieved_hook_type _cl_achieved_hook;
     friend storage_proxy;
 
 private:
     void register_cancellable();
     // Called on destruction
     void update_cancellable_live_iterators();
+    void register_cl_achieved();
+    // Called on destruction
+    void update_cl_achieved_live_iterators();
 };
 
 class datacenter_write_response_handler : public abstract_write_response_handler {
@@ -2178,18 +2204,18 @@ public:
     }
 };
 
-// This list contains `abstract_write_response_handler`s which were constructed as `cancellable`.
-// When a `cancellable` handler is constructed, it adds itself to the list (see `register_cancellable`).
-// We use the list to cancel handlers - as if the write timed out - on certain events, such as when
-// we shutdown a node so that shutdown is not blocked.
-// We don't add normal data path writes to the list, only background work such as hints and view updates.
-class storage_proxy::cancellable_write_handlers_list : public bi::list<abstract_write_response_handler, bi::base_hook<abstract_write_response_handler>, bi::constant_time_size<false>> {
+// A bi::list that keeps registered iterators valid when the handler they point at is removed.
+template <typename List>
+class write_handlers_list : public List {
+public:
+    using iterator = typename List::iterator;
+private:
     // _live_iterators holds all iterators that point into the bi:list in the base class of this object.
     // If we remove a abstract_write_response_handler from the list, and an iterator happens to point
     // into it, we advance the iterator so it doesn't point at a removed object. See #4912.
     std::vector<iterator*> _live_iterators;
 public:
-    cancellable_write_handlers_list() {
+    write_handlers_list() {
         _live_iterators.reserve(10); // We only expect 1.
     }
     void register_live_iterator(iterator* itp) noexcept { // We don't tolerate failure, so abort instead
@@ -2206,25 +2232,41 @@ public:
         for (auto& itp : _live_iterators) {
             if (&**itp == handler) {
                 ++*itp;
-                drop_end |= (*itp == end());
+                drop_end |= (*itp == this->end());
             }
         }
         if (drop_end) {
-            const auto [first, last] = std::ranges::remove_if(_live_iterators, [this] (iterator* pit) { return *pit == end(); });
+            const auto [first, last] = std::ranges::remove_if(_live_iterators, [this] (iterator* pit) { return *pit == this->end(); });
             _live_iterators.erase(first, last);
         }
     }
     class iterator_guard {
-        cancellable_write_handlers_list& _handlers;
+        write_handlers_list& _handlers;
         iterator* _itp;
     public:
-        iterator_guard(cancellable_write_handlers_list& handlers, iterator& it) : _handlers(handlers), _itp(&it) {
+        iterator_guard(write_handlers_list& handlers, iterator& it) : _handlers(handlers), _itp(&it) {
             _handlers.register_live_iterator(_itp);
         }
         ~iterator_guard() {
             _handlers.unregister_live_iterator(_itp);
         }
     };
+};
+
+// This list contains `abstract_write_response_handler`s which were constructed as `cancellable`.
+// When a `cancellable` handler is constructed, it adds itself to the list (see `register_cancellable`).
+// We use the list to cancel handlers - as if the write timed out - on certain events, such as when
+// we shutdown a node so that shutdown is not blocked.
+// We don't add normal data path writes to the list, only background work such as hints and view updates.
+class storage_proxy::cancellable_write_handlers_list : public write_handlers_list<
+        bi::list<abstract_write_response_handler, bi::base_hook<abstract_write_response_handler>, bi::constant_time_size<false>>> {
+};
+
+// Handlers which reached their CL, scanned by retire_handlers_with_dead_targets().
+class storage_proxy::cl_achieved_write_handlers_list : public write_handlers_list<
+        bi::list<abstract_write_response_handler,
+                bi::member_hook<abstract_write_response_handler, abstract_write_response_handler::cl_achieved_hook_type, &abstract_write_response_handler::_cl_achieved_hook>,
+                bi::constant_time_size<false>>> {
 };
 
 void abstract_write_response_handler::register_cancellable() {
@@ -2235,6 +2277,16 @@ void abstract_write_response_handler::register_cancellable() {
 void abstract_write_response_handler::update_cancellable_live_iterators() {
     if (is_linked()) {
         _proxy->_cancellable_write_handlers_list->update_live_iterators(this);
+    }
+}
+
+void abstract_write_response_handler::register_cl_achieved() {
+    _proxy->_cl_achieved_write_handlers_list->push_back(*this);
+}
+
+void abstract_write_response_handler::update_cl_achieved_live_iterators() {
+    if (_cl_achieved_hook.is_linked()) {
+        _proxy->_cl_achieved_write_handlers_list->update_live_iterators(this);
     }
 }
 
@@ -3492,6 +3544,7 @@ storage_proxy::storage_proxy(sharded<replica::database>& db, storage_proxy::conf
     , _max_view_update_backlog(max_view_update_backlog)
     , _timeout_config(timeout_config)
     , _cancellable_write_handlers_list(std::make_unique<cancellable_write_handlers_list>())
+    , _cl_achieved_write_handlers_list(std::make_unique<cl_achieved_write_handlers_list>())
 {
     namespace sm = seastar::metrics;
     _metrics.add_group(storage_proxy_stats::COORDINATOR_STATS_CATEGORY, {
@@ -7769,6 +7822,7 @@ future<> storage_proxy::flush_hints() {
 }
 
 void storage_proxy::on_released(const locator::host_id& hid) {
+    _dead_hosts.erase(hid);
     // Discarding these futures is safe. They're awaited by db::hints::manager::stop().
     //
     // Hint replay must be allowed throughout the execution of `drain_for`
@@ -7828,11 +7882,24 @@ future<> storage_proxy::cancel_write_handlers(noncopyable_function<bool(const ab
 }
 
 void storage_proxy::on_down(const gms::inet_address& endpoint, locator::host_id id) {
+    // Also fires when a live node merely disables CQL; only gossip liveness means dead.
+    const bool dead = is_gossip_dead(id);
+    if (dead) {
+        _dead_hosts.insert(id);
+    }
+    // First: cancel_write_handlers() ends with a gate close that can wait on slow handlers.
+    if (dead) {
+        retire_handlers_with_dead_targets().get();
+    }
     cancel_write_handlers([id] (const abstract_write_response_handler& handler) {
         const auto& targets = handler.get_targets();
         return std::ranges::find(targets, id) != targets.end();
     }).get();
 };
+
+void storage_proxy::on_up(const gms::inet_address& endpoint, locator::host_id id) {
+    _dead_hosts.erase(id);
+}
 
 future<> storage_proxy::abort_view_writes() {
     return cancel_write_handlers([] (const abstract_write_response_handler& handler) { 
@@ -7891,5 +7958,44 @@ future<> storage_proxy::cancel_nonlocal_write_response_handlers() {
         co_await coroutine::maybe_yield();
     }
     co_await g.close();
+}
+
+bool storage_proxy::is_gossip_dead(locator::host_id id) const {
+    return _remote && !_remote->is_alive(id);
+}
+
+bool storage_proxy::is_dead_target(locator::host_id id) {
+    if (!_dead_hosts.contains(id)) {
+        return false;
+    }
+    if (!is_gossip_dead(id)) {
+        _dead_hosts.erase(id);
+        return false;
+    }
+    return true;
+}
+
+future<> storage_proxy::retire_handlers_with_dead_targets() {
+    // Scans the past-CL handlers like cancel_write_handlers(). A handler is retired by its timer, or here.
+    constexpr size_t max_cancellations_per_yield = 256;
+    size_t since_yield = 0;
+    auto it = _cl_achieved_write_handlers_list->begin();
+    while (it != _cl_achieved_write_handlers_list->end()) {
+        // timeout_cb() may destroy the handler, which auto-unlinks it: cache next first.
+        const auto next = std::next(it);
+        // A handler removed from the map can outlive it.
+        if (it->all_targets_dead() && _response_handlers.contains(it->id())) {
+            slogger.debug("Retiring write {} past its CL on node down: all remaining targets are dead", it->id());
+            it->timeout_cb();
+            ++since_yield;
+        }
+        it = next;
+        if (it != _cl_achieved_write_handlers_list->end() && (need_preempt() || since_yield >= max_cancellations_per_yield)) {
+            // Handler destruction advances a registered live iterator, so none is kept alive across the yield.
+            cl_achieved_write_handlers_list::iterator_guard ig{*_cl_achieved_write_handlers_list, it};
+            co_await seastar::yield();
+            since_yield = 0;
+        }
+    }
 }
 }
