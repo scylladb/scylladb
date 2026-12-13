@@ -9,7 +9,7 @@
 
 #pragma once
 import std.compat;
-#include "utils/interval.hh"
+import utils.interval;
 import utils.containers;
 
 namespace sstables {

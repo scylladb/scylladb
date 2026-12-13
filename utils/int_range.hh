@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "interval.hh"
+import utils.interval;
 
 import seastarx;
 

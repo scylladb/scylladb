@@ -11,7 +11,7 @@
 #include "messaging_service_fwd.hh"
 #include "msg_addr.hh"
 #include "gms/inet_address.hh"
-#include "utils/interval.hh"
+import utils.interval;
 #include "schema/schema_fwd.hh"
 #include "streaming/stream_fwd.hh"
 #include "locator/host_id.hh"

@@ -17,7 +17,7 @@
 #include "keys/keys.hh"
 #include "dht/ring_position.hh"
 #include "enum_set.hh"
-#include "utils/interval.hh"
+import utils.interval;
 #include "tracing/tracing_fwd.hh"
 import utils.containers;
 #include "db/per_partition_rate_limit_info.hh"

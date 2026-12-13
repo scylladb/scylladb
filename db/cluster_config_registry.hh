@@ -11,7 +11,7 @@
 
 
 #include "enum_set.hh"
-#include "utils/interval.hh"
+import utils.interval;
 import seastarx;
 import std.compat;
 

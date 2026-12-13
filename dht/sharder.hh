@@ -10,7 +10,7 @@
 
 #include "dht/ring_position.hh"
 #include "dht/token-sharding.hh"
-#include "utils/interval.hh"
+import utils.interval;
 import utils.containers;
 
 import std.compat;

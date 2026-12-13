@@ -12,7 +12,7 @@
 
 #include "gms/inet_address.hh"
 #include "dht/ring_position.hh"
-#include "utils/interval.hh"
+import utils.interval;
 import utils.containers;
 #include "utils/phased_barrier.hh"
 #include "service/topology_state_machine_fwd.hh"

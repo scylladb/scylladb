@@ -12,7 +12,7 @@
 import std.compat;
 #include "keys.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/interval.hh"
+import utils.interval;
 
 /**
  * Represents the kind of bound in a range tombstone.
