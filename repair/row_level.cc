@@ -789,7 +789,7 @@ void repair_writer_impl::create_writer(lw_shared_ptr<repair_writer> w) {
         consumer = [&db = _db, consumer = std::move(consumer)] (mutation_reader reader) -> future<> {
             // Runs on the destination shard. The erm keeps the tablet map alive.
             auto erm = db.local().find_column_family(reader.schema()).get_effective_replication_map();
-            auto& tmap = erm->get_token_metadata().tablets().get_tablet_map(reader.schema()->id());
+            auto& tmap = erm->get_tablet_map();
             auto classify = [&tmap] (dht::token t) -> mutation_writer::token_group_id {
                 return tmap.get_tablet_id(t).value();
             };
@@ -911,7 +911,7 @@ static bool is_tablet_rebuild_repair(replica::table& t, const dht::token_range& 
         return false;
     }
     auto erm = t.get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(t.schema()->id());
+    auto& tmap = erm->get_tablet_map();
     auto last_token = range.end() ? range.end()->value() : dht::maximum_token();
     auto* trinfo = tmap.get_tablet_transition_info(tmap.get_tablet_id(last_token));
     return trinfo && trinfo->transition == locator::tablet_transition_kind::rebuild_v2;
@@ -1554,7 +1554,7 @@ private:
         // change underneath us, as it is guarded by the repair transition.
         auto [gid, sstables_repaired_at] = std::invoke([&] {
             auto erm = table.get_effective_replication_map();
-            auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(tid);
+            auto& tmap = erm->get_tablet_map();
             auto last_token = _range.end() ? _range.end()->value() : dht::maximum_token();
             auto id = tmap.get_tablet_id(last_token);
             auto range = tmap.get_token_range(id);
@@ -3701,7 +3701,7 @@ future<> repair_service::init_ms_handlers() {
         co_await container().invoke_on_all([gid, topo_guard] (repair_service& local_repair) mutable -> future<> {
             auto& table = local_repair.get_db().local().find_column_family(gid.table);
             auto erm = table.get_effective_replication_map();
-            auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(gid.table);
+            auto& tmap = erm->get_tablet_map();
             auto* trinfo = tmap.get_tablet_transition_info(gid.tablet);
             if (!trinfo) {
                 auto msg = fmt::format("Skipped repair_update_compaction_ctrl gid={} session_id={} since tablet is not in transition", gid, topo_guard);
@@ -4236,7 +4236,7 @@ private:
             // ranges never span tablets. Check this precondition, it is what
             // makes the comparison below exact.
             if (_is_tablet) {
-                const auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_table_id);
+                const auto& tmap = erm->get_tablet_map();
                 auto tablet_range = tmap.get_token_range(tmap.get_tablet_id(end_token));
                 if (!tablet_range.contains(_range, dht::token_comparator())) {
                     on_internal_error(rlogger, format("update_system_repair_table(): repair range {} spans multiple tablets, the end token's tablet range is {}",
@@ -4336,7 +4336,7 @@ public:
             if (enable_incremental_repair) {
                 auto& table = _rstate.db.local().find_column_family(_table_id);
                 auto erm = table.get_effective_replication_map();
-                auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_table_id);
+                auto& tmap = erm->get_tablet_map();
                 auto last_token = _range.end() ? _range.end()->value() : dht::maximum_token();
                 auto& tinfo = tmap.get_tablet_info(last_token);
                 auto sstables_repaired_at = tinfo.sstables_repaired_at;

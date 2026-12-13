@@ -4012,7 +4012,7 @@ storage_service::describe_ring_for_table(table_id tid) const {
         co_return ranges;
     }
     auto erm = t.get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(tid);
+    auto& tmap = erm->get_tablet_map();
     const auto& topology = erm->get_topology();
     utils::chunked_vector<dht::token_range_endpoints> ranges;
     ranges.reserve(tmap.tablet_count());

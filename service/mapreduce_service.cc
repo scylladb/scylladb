@@ -667,7 +667,7 @@ public:
     future<> prepare_ranges_per_replica() {
         auto erm = _cf.get_effective_replication_map();
         const auto& topo = erm->get_topology();
-        auto& tablets = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_schema->id());
+        auto& tablets = erm->get_tablet_map();
 
         std::map<locator::tablet_replica, dht::partition_range_vector> ranges_per_tablet_replica_map;
         for (auto& range : _ranges_left) {
