@@ -843,7 +843,6 @@ protected:
     const data_dictionary::storage_options::object_storage_layout _layout;
     sstring _prefix;
     seastar::abort_source* _as;
-    const data_dictionary::storage_options::disk_cache_mode _disk_cache;
 
     static constexpr auto status_creating = "creating";
     static constexpr auto status_sealed = "sealed";
@@ -873,13 +872,21 @@ protected:
     seastar::abort_source* abort_source() const {
         return _as;
     }
-    // The object storage page cache through which open_component() reads the
-    // given component, or nullptr if it reads it without the cache.
+    // The object storage page cache through which open_component() opens the
+    // given component, or nullptr if it opens it without the cache. The file
+    // which it opens through the cache reads through it only while the
+    // sstable caches pages (see caches_pages()): the component is opened
+    // through the cache even when it doesn't, in case ALTER KEYSPACE adds the
+    // 'disk_cache' option while the sstable is open.
     object_storage_page_cache* file_page_cache(const sstable& sst, component_type type) const;
     // The object storage page cache of the sstable's pages, or nullptr if its
     // keyspace doesn't have the 'disk_cache' option, or the cache isn't
     // plugged.
     object_storage_page_cache* page_cache(const sstable& sst) const;
+    // A file which reads the sstable's component through the cache, as
+    // open_component() opens it (see file_page_cache()).
+    file make_page_cached_component_file(object_storage_page_cache& cache, const sstable& sst, component_type type,
+            file underlying, populate_disk_cache populate) const;
     // Drops the pages of a deleted sstable from the object storage page cache.
     future<> evict_from_page_cache(const sstable& sst) const noexcept;
     // A source of the given range of the sstable's component, which reads it
@@ -895,8 +902,7 @@ protected:
     future<std::optional<temporary_buffer<char>>> reread_data(sstable& sst, uint64_t offset, uint64_t len,
             reader_permit permit, populate_disk_cache populate) const override;
 public:
-    object_storage_base(sstring type, schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as,
-            data_dictionary::storage_options::disk_cache_mode disk_cache)
+    object_storage_base(sstring type, schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as)
         : _type(type) 
         , _schema(std::move(schema))
         , _client(std::move(client))
@@ -904,7 +910,6 @@ public:
         , _layout(layout)
         , _prefix(object_storage_prefix(loc))
         , _as(as)
-        , _disk_cache(disk_cache)
     {
         sstlog.debug("Object storage type={} keyspace={} table={} table_id={} bucket={} prefix={} layout={}", _type, _schema->ks_name(), _schema->cf_name(), _schema->id(), _bucket, _prefix, uses_foreign_layout() ? "foreign" : "unified");
     }
@@ -969,8 +974,11 @@ public:
     future<> create_reference(sstable_id sid, generation_type gen, locator::host_id node_owner) const;
 
     bool is_object_storage() const override { return true; }
-    bool caches_pages() const noexcept override {
-        return _disk_cache == data_dictionary::storage_options::disk_cache_mode::pages;
+    bool caches_pages(const sstable& sst) const noexcept override {
+        // The cache keys pages by the sstable's identifier, so an sstable which
+        // doesn't have one - such as one which restore loads from a backup in
+        // the foreign layout - can't cache them.
+        return sst.sstable_identifier() && sst.get_table_storage_handle()->caches_pages();
     }
 
     // The attributes are deliberately not defaulted: every object this class
@@ -1012,9 +1020,8 @@ static object_storage_attributes make_sstable_object_attributes(component_type t
 
 class s3_storage : public object_storage_base {
 public:
-    s3_storage(schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as,
-            data_dictionary::storage_options::disk_cache_mode disk_cache)
-        : object_storage_base("S3", std::move(schema), std::move(client), std::move(bucket), std::move(loc), layout, as, disk_cache)
+    s3_storage(schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as)
+        : object_storage_base("S3", std::move(schema), std::move(client), std::move(bucket), std::move(loc), layout, as)
     {}
 };
 
@@ -1246,8 +1253,7 @@ future<file> object_storage_base::open_component(const sstable& sst, component_t
     // below any file I/O extension (such as encryption), so it holds the bytes
     // as they are stored in the object store.
     if (auto* cache = file_page_cache(sst, type)) {
-        f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, std::move(f), populate_disk_cache::yes,
-                sst.manager().get_page_cache_table_stats(sst.get_schema()->id()));
+        f = make_page_cached_component_file(*cache, sst, type, std::move(f), populate_disk_cache::yes);
     }
     return maybe_wrap_file(sst, type, flags, std::move(f));
 }
@@ -1263,11 +1269,27 @@ object_storage_page_cache* object_storage_base::file_page_cache(const sstable& s
             && !(type == component_type::Data && sst.uses_physical_positions() && transformed(sst))) {
         return nullptr;
     }
-    return page_cache(sst);
+    // The cache keys pages by the sstable's identifier, so an sstable which
+    // doesn't have one - such as one which restore loads from a backup in the
+    // foreign layout - can't cache them.
+    if (!sst.sstable_identifier()) {
+        return nullptr;
+    }
+    // The cache is plugged only while the database runs: not before its
+    // system keyspace is plugged (as in the sstable tools), nor after
+    // its shutdown starts.
+    return sst.manager().get_object_storage_page_cache();
+}
+
+file object_storage_base::make_page_cached_component_file(object_storage_page_cache& cache, const sstable& sst, component_type type,
+        file underlying, populate_disk_cache populate) const {
+    return make_page_cached_file(cache, get_sstable_identifier(sst), type, std::move(underlying), populate,
+            sst.manager().get_page_cache_table_stats(sst.get_schema()->id()),
+            [handle = sst.get_table_storage_handle()] { return handle->caches_pages(); });
 }
 
 object_storage_page_cache* object_storage_base::page_cache(const sstable& sst) const {
-    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages) {
+    if (!caches_pages(sst)) {
         return nullptr;
     }
     // The cache is plugged only while the database runs: not before its
@@ -1299,8 +1321,8 @@ future<std::optional<file>> object_storage_base::open_non_populating_component(c
     if (!cache) {
         co_return std::nullopt;
     }
-    auto f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, make_readable_file(make_object_name(sst, type)),
-            populate_disk_cache::no, sst.manager().get_page_cache_table_stats(sst.get_schema()->id()));
+    auto f = make_page_cached_component_file(*cache, sst, type, make_readable_file(make_object_name(sst, type)),
+            populate_disk_cache::no);
     co_return co_await maybe_wrap_file(sst, type, open_flags::ro, std::move(f));
 }
 
@@ -1354,7 +1376,7 @@ future<data_sink> object_storage_base::make_data_or_index_sink(sstable& sst, com
         || type == component_type::Partitions);
     // FIXME: if we have file size upper bound upfront, it's better to use make_upload_sink() instead
     auto sink = make_data_upload_sink(make_object_name(sst, type), object_storage_attributes{}, std::nullopt);
-    if (caches_pages()) {
+    if (caches_pages(sst)) {
         // A compaction's output may copy pages to the cache, as they are
         // stored - so below the file I/O extensions.
         sink = maybe_make_page_cache_compaction_sink(sst, type, std::move(sink));
@@ -1395,8 +1417,7 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
     // opened through the cache (see file_page_cache()), and which is usually
     // the sstable's cached_file - so it also uses the pages which that keeps
     // in memory.
-    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages
-            || (type != component_type::Data && !(type == component_type::Index && offset == 0))) {
+    if (!caches_pages(sst) || (type != component_type::Data && !(type == component_type::Index && offset == 0))) {
         co_return std::nullopt;
     }
     // The cache is plugged only while the database runs: not before its
@@ -1525,7 +1546,7 @@ future<std::optional<temporary_buffer<char>>> storage::reread_data(sstable& sst,
 }
 
 data_rereader make_data_rereader(shared_sstable sst, reader_permit permit, populate_disk_cache populate) {
-    if (!sst->get_storage().caches_pages()) {
+    if (!sst->get_storage().caches_pages(*sst)) {
         return {};
     }
     return [sst = std::move(sst), permit = std::move(permit), populate] (uint64_t offset, uint64_t length) {
@@ -1919,10 +1940,10 @@ std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schem
         },
         [&] (const data_dictionary::storage_options::object_storage& os) mutable -> std::unique_ptr<sstables::storage> {
             if (s_opts.is_s3_type()) {
-                return std::make_unique<sstables::s3_storage>(schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source, os.disk_cache);
+                return std::make_unique<sstables::s3_storage>(schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source);
             }
             if (s_opts.is_gs_type()) {
-                return std::make_unique<sstables::object_storage_base>("GS", schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source, os.disk_cache);
+                return std::make_unique<sstables::object_storage_base>("GS", schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source);
             }
             throw std::runtime_error(fmt::format("Not implemented: '{}'", os.type));
         }

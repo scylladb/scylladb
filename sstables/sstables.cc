@@ -5050,7 +5050,7 @@ file sstable::uncached_rows_file(populate_disk_cache populate) {
 }
 
 use_caching sstable::index_caching(use_caching caching, populate_disk_cache populate) const {
-    return use_caching(caching && (populate || (!_non_populating_index_file && !_non_populating_partitions_file)));
+    return use_caching(caching && (populate || !_storage->caches_pages(*this)));
 }
 
 void sstable::unused() {

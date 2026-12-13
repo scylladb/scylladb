@@ -453,21 +453,29 @@ public:
         return _object_storage_page_cache;
     }
     // Drops from this shard's object storage page cache the pages of the
-    // sstables which no longer exist on this shard. A deleted sstable's pages
-    // are dropped when it is deleted, but they may be left behind: when the
-    // node shut down, or crashed, before the sstable was deleted, or after its
-    // table was dropped while the node was down. Called on startup, after all
-    // the sstables are loaded, and before reads start - and after the
-    // commitlog of the system tables was replayed, which it tells the cache
-    // (see object_storage_page_cache::system_tables_replayed()).
+    // sstables which no longer exist on this shard, or no longer cache pages.
+    // A deleted sstable's pages are dropped when it is deleted, and those of
+    // the sstables of a keyspace whose 'disk_cache' option ALTER KEYSPACE
+    // removes are dropped then (see evict_table_from_page_cache()), but they
+    // may be left behind: when the node shut down, or crashed, before the
+    // sstable was deleted or its pages were dropped, or when the table was
+    // dropped, or the option removed, while the node was down. Called on
+    // startup, after all the sstables are loaded, and before reads start -
+    // and after the commitlog of the system tables was replayed, which it
+    // tells the cache (see object_storage_page_cache::system_tables_replayed()).
     future<> evict_orphans_from_page_cache() noexcept;
+    // Drops from this shard's object storage page cache the pages of the
+    // sstables of the table with the given storage, which no longer caches
+    // pages: ALTER KEYSPACE removed the 'disk_cache' option of its keyspace
+    // (see replica::table::set_caches_pages()). Stops if the table caches
+    // pages again - if the option was added back meanwhile.
+    future<> evict_table_from_page_cache(table_storage_handle_ptr storage) noexcept;
     // Copies to this shard's object storage page cache the pages which another
-    // shard cached for the given sstables of a table with the given storage
-    // options, which moved from that shard to this one, keeping their
-    // sstable_id - in an intra-node tablet migration. Reading the pages from
-    // the other shard's cache is cheaper than reading them again from the
-    // object store.
-    future<> copy_cached_pages(const data_dictionary::storage_options& so,
+    // shard cached for the given sstables of a table with the given storage,
+    // which moved from that shard to this one, keeping their sstable_id - in
+    // an intra-node tablet migration. Reading the pages from the other shard's
+    // cache is cheaper than reading them again from the object store.
+    future<> copy_cached_pages(const table_storage_handle& storage,
             const std::vector<sstable_id>& ssts, shard_id from) noexcept;
 
     // Only for sstable::storage usage

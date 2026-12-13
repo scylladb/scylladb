@@ -166,16 +166,12 @@ async def test_disk_cache_rejected(manager: ScyllaClusterManager, object_storage
         await cql.run_async("CREATE KEYSPACE ks_local WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
                             " AND STORAGE = {'type': 'LOCAL', 'disk_cache': 'pages'}")
 
-    # Check that ALTER KEYSPACE cannot add a disk cache: it is chosen when
-    # the keyspace is created.
-    async with new_test_keyspace(manager, keyspace_options(object_storage)) as ks:
+    # Check that ALTER KEYSPACE cannot add 'pages' to a keyspace without
+    # tablets either.
+    async with new_test_keyspace(manager, keyspace_options(object_storage, tablets=False)) as ks:
         pages_options = alter_options(object_storage, disk_cache='pages')
-        with pytest.raises(InvalidRequest, match="changing 'disk_cache' from 'none' to 'pages' is not supported"):
+        with pytest.raises(ConfigurationException, match='only supported in keyspaces with tablets'):
             await cql.run_async(f'ALTER KEYSPACE {ks} {pages_options}')
-    # Check that ALTER KEYSPACE cannot remove the disk cache either.
-    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
-        with pytest.raises(InvalidRequest, match="changing 'disk_cache' from 'pages' to 'none' is not supported"):
-            await cql.run_async(f'ALTER KEYSPACE {ks} {alter_options(object_storage)}')
 
 
 async def read_requests(manager: ScyllaClusterManager, server, object_storage):
@@ -506,6 +502,87 @@ async def test_restart_evicts_orphan_pages(manager: ScyllaClusterManager, object
         cql, _ = await manager.get_ready_cql([server])
         assert cached_pages(cql) == pages
         assert page_hits(cql) == {page: None for page in pages}
+        assert scan(cql, ks) == data
+
+
+async def test_alter_keyspace_adds_disk_cache(manager: ScyllaClusterManager, object_storage):
+    '''ALTER KEYSPACE can add the 'disk_cache' option to a keyspace: then the
+    reads of its sstables read through the page cache - also of the sstables
+    which were open before, whose index files were opened when they didn't
+    cache pages.'''
+    server = await manager.server_add(config=page_cache_config(object_storage))
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(object_storage)) as ks:
+        data = await create_table(manager, server, ks)
+        # The test checks the sstables which were open before the ALTER, so
+        # automatic compaction mustn't replace them.
+        await manager.api.disable_autocompaction(server.ip_addr, ks)
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        assert cached_pages(cql) == []
+
+        pages_options = alter_options(object_storage, disk_cache='pages')
+        await cql.run_async(f'ALTER KEYSPACE {ks} {pages_options}')
+        # Check that DESCRIBE shows the option.
+        desc = cql.execute(f'DESCRIBE KEYSPACE {ks}').one().create_statement
+        assert "'disk_cache': 'pages'" in desc
+        # Check that a scan caches the sstables' Data, and their index, which
+        # they read through files opened before the ALTER.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        components = {component for _, component, _ in cached_pages(cql)}
+        assert 'Data' in components
+        assert components - {'Data'}
+        # Check that a second scan reads everything from the cache.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        requests_before = await read_requests(manager, server, object_storage)
+        assert scan(cql, ks) == data
+        assert await read_requests(manager, server, object_storage) == requests_before
+
+
+async def test_alter_keyspace_removes_disk_cache(manager: ScyllaClusterManager, object_storage):
+    '''ALTER KEYSPACE can remove the 'disk_cache' option of a keyspace: then
+    the pages of its sstables are evicted from the page cache, and the reads
+    of its sstables no longer populate the cache - also of the sstables which
+    were open before, whose index files were opened through the cache. Pages
+    of sstables which no longer cache pages, which a read which was running
+    during the ALTER may still have cached, are evicted on the next
+    startup.'''
+    server = await manager.server_add(config=page_cache_config(object_storage))
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        data = await create_table(manager, server, ks)
+        # The test checks the sstables which were open before the ALTER, so
+        # automatic compaction mustn't replace them.
+        await manager.api.disable_autocompaction(server.ip_addr, ks)
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        pages = cached_pages_with_shard(cql)
+        sstables = {sstable for _, sstable, _, _ in pages}
+        assert sstables
+
+        await cql.run_async(f'ALTER KEYSPACE {ks} {alter_options(object_storage)}')
+        # Check that DESCRIBE no longer shows the option.
+        desc = cql.execute(f'DESCRIBE KEYSPACE {ks}').one().create_statement
+        assert 'disk_cache' not in desc
+        # Check that the pages of the keyspace's sstables are evicted.
+        await wait_for_eviction(cql, sstables)
+        # Check that a scan no longer caches the sstables' pages, of their
+        # Data or of their index.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        assert cached_pages(cql) == []
+
+        # Check that the next startup evicts a page of an sstable which no
+        # longer caches pages, which the test adds to the cache table
+        # directly.
+        shard, sstable, _, _ = pages[0]
+        insert = cql.prepare('INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (?, ?, ?, ?, ?)')
+        cql.execute(insert, [shard, sstable, 'Data', 0, b'left behind'])
+        assert cached_pages(cql)
+        await manager.server_restart(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        assert cached_pages(cql) == []
         assert scan(cql, ks) == data
 
 

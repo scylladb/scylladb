@@ -187,6 +187,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // which the hand evicted meanwhile - which evict_sstable() doesn't
     // subtract from the count of bytes again.
     std::unordered_map<utils::UUID, std::set<std::pair<sstring, int64_t>>> _sstables_being_evicted;
+    // Signaled when evict_sstable() ends an eviction, for which another
+    // eviction of the same sstable waits.
+    condition_variable _sstable_eviction_ended;
     // The bytes of the pages which the hand passed on its current pass and
     // didn't evict, and of the pages cached, during the pass, at keys which
     // the hand won't reach on this pass - because it already passed them,

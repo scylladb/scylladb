@@ -596,12 +596,17 @@ private:
     db::rate_limiter::label _rate_limiter_label_for_reads;
 
     void set_metrics();
+    // Adds the metrics of _page_cache_stats, once the table caches pages.
+    void add_page_cache_metrics();
     // The statistics of this table's reads through the object storage page
-    // cache, if its keyspace has the 'disk_cache' option. The reads which are
-    // still running hold them too, so they outlive the table if it is dropped
-    // while they run. They are declared before _metrics, which reports them, so
-    // that _metrics is destroyed first.
+    // cache, if the table is on object storage - even if its keyspace doesn't
+    // have the 'disk_cache' option, which ALTER KEYSPACE may add (see
+    // set_caches_pages()). The reads which are still running hold them too, so
+    // they outlive the table if it is dropped while they run. They are
+    // declared before _metrics, which reports them, so that _metrics is
+    // destroyed first.
     lw_shared_ptr<sstables::object_storage_page_cache_table_stats> _page_cache_stats;
+    bool _page_cache_metrics_added = false;
     seastar::metrics::metric_groups _metrics;
 
     // holds average cache hit rate of all shards
@@ -1390,6 +1395,13 @@ public:
     void set_durable_writes(bool dw) {
         _durable_writes = dw;
     }
+
+    // Makes the table's sstables, including those already open, read through
+    // the object storage page cache or not, when ALTER KEYSPACE adds or
+    // removes the 'disk_cache' option of its keyspace (see
+    // sstables::table_storage_handle::caches_pages()). When they stop caching,
+    // the cached pages of the table's sstables are evicted, in the background.
+    void set_caches_pages(bool caches);
 
     void set_global_cache_hit_rate(cache_temperature rate) {
         _global_cache_hit_rate = rate;

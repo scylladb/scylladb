@@ -248,7 +248,7 @@ future<> page_cache_compaction::start(std::vector<sstable_id> inputs) {
 future<> page_cache_compaction::start(const std::vector<shared_sstable>& inputs) {
     std::vector<sstable_id> ids;
     for (const auto& sst : inputs) {
-        if (sst->get_storage().caches_pages() && sst->sstable_identifier()) {
+        if (sst->get_storage().caches_pages(*sst) && sst->sstable_identifier()) {
             ids.push_back(*sst->sstable_identifier());
         }
     }
@@ -276,7 +276,7 @@ static bool transformed(const sstable& sst) {
 }
 
 page_cache_compaction_input* page_cache_compaction::add_input(const sstable& sst) {
-    if (_nothing_cached || !sst.get_storage().caches_pages() || !sst.sstable_identifier()) {
+    if (_nothing_cached || !sst.get_storage().caches_pages(sst) || !sst.sstable_identifier()) {
         return nullptr;
     }
     // A compressed sstable of the `mu` format is looked up by the stored
@@ -292,14 +292,17 @@ page_cache_compaction_input* page_cache_compaction::add_input(const sstable& sst
 }
 
 shared_ptr<page_cache_compaction_output> page_cache_compaction::make_output(const sstable& sst) {
-    if (_nothing_cached || !sst.get_storage().caches_pages() || !sst.sstable_identifier()) {
+    if (_nothing_cached || !sst.get_storage().caches_pages(sst) || !sst.sstable_identifier()) {
         return nullptr;
     }
     return make_output(*sst.sstable_identifier());
 }
 
 lw_shared_ptr<page_cache_compaction> make_page_cache_compaction(const std::vector<shared_sstable>& inputs, schema_ptr schema) {
-    if (inputs.empty() || !inputs.front()->get_storage().caches_pages()) {
+    // Not only the first input is checked: an input without an identifier
+    // - such as one which restore loaded from a backup in the foreign layout -
+    // doesn't cache pages, while the other inputs may.
+    if (std::ranges::none_of(inputs, [] (const shared_sstable& sst) { return sst->get_storage().caches_pages(*sst); })) {
         return nullptr;
     }
     // The cache is plugged only while the database runs: not before its
@@ -313,7 +316,7 @@ lw_shared_ptr<page_cache_compaction> make_page_cache_compaction(const std::vecto
 }
 
 shared_ptr<page_cache_compaction_output> make_page_cache_flush_output(const sstable& sst, schema_ptr schema) {
-    if (!sst.get_storage().caches_pages() || !sst.sstable_identifier()) {
+    if (!sst.get_storage().caches_pages(sst) || !sst.sstable_identifier()) {
         return nullptr;
     }
     // The cache is plugged only while the database runs: not before its

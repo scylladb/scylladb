@@ -21,7 +21,7 @@ CREATE KEYSPACE ks
     AND TABLETS = { 'enabled' : true };
 ```
 
-The option can't be added or removed later with `ALTER KEYSPACE`. The cache of
+`ALTER KEYSPACE` can add or remove the option later. The cache of
 each node is limited by the cluster config option
 `object_storage_page_cache_size_in_mb` (default 10 GiB), divided equally among
 its shards. Only the user's reads add pages to the cache:
@@ -279,9 +279,20 @@ memtables").
   (`object_storage_base::destroy()`), before its objects are deleted. When
   compaction deletes the sstables it compacted, the sstables it wrote already
   hold their cached data (see "Compaction-resistant caching" below).
+* When `ALTER KEYSPACE` removes the `disk_cache` option, each shard evicts
+  the pages of the keyspace's sstables, in the background
+  (`sstables_manager::evict_table_from_page_cache()`). The sstables learn
+  that they no longer cache pages from their table's storage handle
+  (`table_storage_handle::caches_pages()`), which `ALTER KEYSPACE` changes
+  while they are open - also for the index files which they opened when they
+  did. Evicting all the pages of an sstable writes a partition tombstone for
+  each of its cached components and one for its hits - far fewer writes than
+  evicting its pages one by one, as the hand below does when the cache is
+  full.
 * When the node starts, after loading the sstables, each shard evicts the
-  pages of sstables which no longer exist on it - for example, after a crash
-  between deleting an sstable and evicting its pages
+  pages of sstables which no longer exist on it, or no longer cache pages -
+  for example, after a crash between deleting an sstable and evicting its
+  pages, or when the `disk_cache` option was removed while the node was down
   (`sstables_manager::evict_orphans_from_page_cache()`). The startup
   doesn't wait for the cache to be recounted without these pages - a count
   scans all of the shard's `pagecache_hits`, which may take minutes in a

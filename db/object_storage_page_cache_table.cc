@@ -1827,8 +1827,20 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
         co_return;
     }
     auto count_lock = co_await get_shared_lock(_count_lock);
+    // Another eviction of the sstable may be running - say, when ALTER
+    // KEYSPACE removed the 'disk_cache' option of its keyspace, added it, and
+    // removed it again (see sstables_manager::evict_table_from_page_cache()).
+    // Running both at once would subtract the pages' sizes twice, and the
+    // first to end would erase the entry of _sstables_being_evicted, which
+    // the other still uses. So this one waits until the other ends.
+    while (_sstables_being_evicted.contains(sst.uuid())) {
+        co_await _sstable_eviction_ended.wait();
+    }
     _sstables_being_evicted[sst.uuid()];
-    auto eviction_done = defer([this, sst] () noexcept { _sstables_being_evicted.erase(sst.uuid()); });
+    auto eviction_done = defer([this, sst] () noexcept {
+        _sstables_being_evicted.erase(sst.uuid());
+        _sstable_eviction_ended.broadcast();
+    });
     co_await _qp.query_internal(rows_query, db::consistency_level::ONE, {this_shard(), sst.uuid()},
             cql3::query_processor::default_internal_page_size, [&] (const cql3::untyped_result_set_row& row) {
         auto component = row.get_as<sstring>("component");

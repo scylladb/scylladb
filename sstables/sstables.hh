@@ -599,6 +599,9 @@ public:
     const storage& get_storage() const {
         return *_storage;
     }
+    const table_storage_handle_ptr& get_table_storage_handle() const noexcept {
+        return _table_storage_handle;
+    }
 
 private:
     friend struct component_name;

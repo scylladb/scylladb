@@ -2585,6 +2585,61 @@ table::stop() noexcept {
     }
 }
 static seastar::metrics::label_instance node_table_metrics("__per_table", "node");
+void table::add_page_cache_metrics() {
+    if (_page_cache_metrics_added) {
+        return;
+    }
+    _page_cache_metrics_added = true;
+    namespace ms = seastar::metrics;
+    auto cf = column_family_label(_schema->cf_name());
+    auto ks = keyspace_label(_schema->ks_name());
+    auto reads = ms::label("reads");
+    auto& st = *_page_cache_stats;
+    _metrics.add_group("column_family", {
+            ms::make_counter("page_cache_hits", ms::description("Pages read from the object storage page cache, by reads which may populate it"),
+                    st.populating.hits)(cf)(ks)(reads("populating")),
+            ms::make_counter("page_cache_hits", ms::description("Pages read from the object storage page cache, by reads with BYPASS CACHE and background reads"),
+                    st.non_populating.hits)(cf)(ks)(reads("non_populating")),
+            ms::make_counter("page_cache_misses", ms::description("Pages read from the object store through the object storage page cache, by reads which may populate it"),
+                    st.populating.misses)(cf)(ks)(reads("populating")),
+            ms::make_counter("page_cache_misses", ms::description("Pages read from the object store through the object storage page cache, by reads with BYPASS CACHE and background reads"),
+                    st.non_populating.misses)(cf)(ks)(reads("non_populating")),
+            ms::make_counter("page_cache_object_reads", ms::description("Requests which reads through the object storage page cache sent to the object store"),
+                    st.object_reads)(cf)(ks),
+            ms::make_counter("page_cache_object_read_bytes", ms::description("Bytes which reads through the object storage page cache requested from the object store"),
+                    st.object_read_bytes)(cf)(ks),
+    });
+}
+
+void table::set_caches_pages(bool caches) {
+    // Only a table on object storage can cache pages, and a table which was
+    // stopped no longer has a handle to its storage.
+    if (!_page_cache_stats || !_storage_handle || _storage_handle->caches_pages() == caches) {
+        return;
+    }
+    tlogger.info("The sstables of table {}.{} {} through the object storage page cache", _schema->ks_name(), _schema->cf_name(),
+            caches ? "now read" : "no longer read");
+    _storage_handle->set_caches_pages(caches);
+    if (caches) {
+        if (_config.enable_metrics_reporting) {
+            add_page_cache_metrics();
+        }
+        return;
+    }
+    // The pages of the table's sstables will no longer be read, so they are
+    // evicted now, rather than wait until the cache is full - when the pages
+    // which were hit least recently are evicted, one by one, which writes
+    // more than evicting all the pages of each sstable at once. A read which
+    // was already running may still cache a few pages of the table's sstables
+    // after they are evicted: they are evicted by the next startup (see
+    // sstables_manager::evict_orphans_from_page_cache()), if not sooner.
+    if (auto holder = _async_gate.try_hold()) {
+        (void)with_scheduling_group(_sstables_manager.maintenance_sg(), [this] {
+            return _sstables_manager.evict_table_from_page_cache(_storage_handle);
+        }).finally([holder = std::move(*holder)] {});
+    }
+}
+
 void table::set_metrics() {
     auto cf = column_family_label(_schema->cf_name());
     auto ks = keyspace_label(_schema->ks_name());
@@ -2592,8 +2647,7 @@ void table::set_metrics() {
     // The reads of this table through the object storage page cache count their
     // hits and misses in these statistics, which the sstables manager gives
     // them.
-    if (auto* os = std::get_if<data_dictionary::storage_options::object_storage>(&_storage_opts->value);
-            os && os->disk_cache == data_dictionary::storage_options::disk_cache_mode::pages) {
+    if (_storage_opts->is_object_storage_type()) {
         _page_cache_stats = make_lw_shared<sstables::object_storage_page_cache_table_stats>();
         _sstables_manager.register_page_cache_table_stats(_schema->id(), _page_cache_stats);
     }
@@ -2619,23 +2673,8 @@ void table::set_metrics() {
                         [this] { return _stats.pending_sstable_deletions; })(cf)(ks)
         });
 
-        if (_page_cache_stats) {
-            auto reads = ms::label("reads");
-            auto& st = *_page_cache_stats;
-            _metrics.add_group("column_family", {
-                    ms::make_counter("page_cache_hits", ms::description("Pages read from the object storage page cache, by reads which may populate it"),
-                            st.populating.hits)(cf)(ks)(reads("populating")),
-                    ms::make_counter("page_cache_hits", ms::description("Pages read from the object storage page cache, by reads with BYPASS CACHE and background reads"),
-                            st.non_populating.hits)(cf)(ks)(reads("non_populating")),
-                    ms::make_counter("page_cache_misses", ms::description("Pages read from the object store through the object storage page cache, by reads which may populate it"),
-                            st.populating.misses)(cf)(ks)(reads("populating")),
-                    ms::make_counter("page_cache_misses", ms::description("Pages read from the object store through the object storage page cache, by reads with BYPASS CACHE and background reads"),
-                            st.non_populating.misses)(cf)(ks)(reads("non_populating")),
-                    ms::make_counter("page_cache_object_reads", ms::description("Requests which reads through the object storage page cache sent to the object store"),
-                            st.object_reads)(cf)(ks),
-                    ms::make_counter("page_cache_object_read_bytes", ms::description("Bytes which reads through the object storage page cache requested from the object store"),
-                            st.object_read_bytes)(cf)(ks),
-            });
+        if (_page_cache_stats && _storage_handle->caches_pages()) {
+            add_page_cache_metrics();
         }
 
         if (uses_logstor()) {

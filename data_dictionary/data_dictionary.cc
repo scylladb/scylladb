@@ -473,11 +473,15 @@ std::map<sstring, sstring> storage_options::to_map() const {
 }
 
 bool storage_options::can_update_to(const storage_options& new_options) {
-    return value == new_options.value;
-}
-
-static std::string_view disk_cache_mode_name(storage_options::disk_cache_mode mode) {
-    return mode == storage_options::disk_cache_mode::pages ? disk_cache_pages : disk_cache_none;
+    // The 'disk_cache' option can be changed (see
+    // replica::table::set_caches_pages()), but not where the sstables are.
+    auto without_disk_cache = [] (value_type v) {
+        if (auto* os = std::get_if<object_storage>(&v)) {
+            os->disk_cache = disk_cache_mode::none;
+        }
+        return v;
+    };
+    return without_disk_cache(value) == without_disk_cache(new_options.value);
 }
 
 sstring storage_options::cannot_update_message(const storage_options& new_options) const {
@@ -494,7 +498,6 @@ sstring storage_options::cannot_update_message(const storage_options& new_option
         };
         check("bucket", old_storage->bucket, new_storage->bucket);
         check("endpoint", old_storage->endpoint, new_storage->endpoint);
-        check(disk_cache_option, disk_cache_mode_name(old_storage->disk_cache), disk_cache_mode_name(new_storage->disk_cache));
         if (!changes.empty()) {
             return fmt::format("Cannot alter storage options: changing {} is not supported", fmt::join(changes, " and "));
         }
