@@ -11,7 +11,7 @@
 #include "message/messaging_service_fwd.hh"
 #include "utils/UUID.hh"
 #include "dht/i_partitioner.hh"
-#include "bytes.hh"
+import bytes;
 #include "replica/database_fwd.hh"
 #include "locator/host_id.hh"
 #include "service/topology_guard.hh"

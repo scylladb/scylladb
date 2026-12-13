@@ -5,8 +5,7 @@
 
 #include "expression.hh"
 #include "cql3/expr/temporary_allocator.hh"
-
-#include "bytes.hh"
+import bytes;
 #include "keys/keys.hh"
 #include "utils/interval.hh"
 #include "cql3/expr/restrictions.hh"

@@ -10,7 +10,7 @@
 
 #include "types/types.hh"
 #include "types/collection.hh"
-#include "bytes.hh"
+import bytes;
 
 import std.compat;
 

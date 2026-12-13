@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
+import bytes;
 #include "types/types.hh"
 import utils.containers;
 

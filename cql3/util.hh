@@ -17,7 +17,7 @@ import std.compat;
 #include "cql3/dialect.hh"
 #include "types/types.hh"
 import utils.containers;
-#include "utils/mutable_view.hh"
+import bytes;
 
 namespace utils {
 template <mutable_view> class chunked_string_basic_view;

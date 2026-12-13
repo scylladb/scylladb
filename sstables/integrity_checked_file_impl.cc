@@ -7,7 +7,7 @@
  */
 
 #include "integrity_checked_file_impl.hh"
-#include "bytes.hh"
+import bytes;
 import std.compat;
 #include <fcntl.h>
 

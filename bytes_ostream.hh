@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes.hh"
+import bytes;
 #include "utils/assert.hh"
 #include "utils/managed_bytes.hh"
 import std.compat;

@@ -12,7 +12,7 @@ import std.compat;
 
 #include "utils/UUID.hh"
 #include "db_clock.hh"
-#include "bytes.hh"
+import bytes;
 #include "duration.hh"
 #include "marshal_exception.hh"
 import utils.hashing;

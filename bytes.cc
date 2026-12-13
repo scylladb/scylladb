@@ -5,8 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module bytes;
 
-#include "bytes.hh"
 import fmt;
 
 static inline int8_t hex_to_int(unsigned char c) {

@@ -34,7 +34,7 @@
 #include "query/query-result-reader.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
-#include "bytes.hh"
+import bytes;
 #include "service/pager/query_pagers.hh"
 #include "error.hh"
 #include "serialization.hh"

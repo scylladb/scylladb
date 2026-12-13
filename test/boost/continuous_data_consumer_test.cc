@@ -8,8 +8,7 @@
 
 #include "vint-serialization.hh"
 #include "sstables/consumer.hh"
-
-#include "bytes.hh"
+import bytes;
 #include "test/lib/limiting_data_source.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/random_utils.hh"

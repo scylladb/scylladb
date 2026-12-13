@@ -30,7 +30,7 @@
 #include "gcp_host.hh"
 #include "azure_key_provider.hh"
 #include "azure_host.hh"
-#include "bytes.hh"
+import bytes;
 #include "utils/unqualified_name.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"

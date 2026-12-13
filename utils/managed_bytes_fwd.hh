@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/mutable_view.hh"
+import bytes;
 
 template <mutable_view is_mutable_view>
 class managed_bytes_basic_view;

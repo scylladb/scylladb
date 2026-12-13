@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
+import bytes;
 #include "dht/i_partitioner_fwd.hh"
 #include "query/query-request.hh"
 

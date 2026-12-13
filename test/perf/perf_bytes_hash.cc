@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "bytes.hh"
+import bytes;
 #include "utils/managed_bytes.hh"
 #include "test/lib/random_utils.hh"
 

@@ -10,8 +10,8 @@
 #pragma once
 
 import std.compat;
-
-#include "../../bytes.hh"
+import seastarx;
+import bytes;
 import fmt;
 
 class service_set;

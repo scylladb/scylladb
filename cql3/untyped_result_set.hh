@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 import std.compat;
-#include "bytes.hh"
+import bytes;
 #include "types/types.hh"
 #include "types/map.hh"
 #include "types/list.hh"

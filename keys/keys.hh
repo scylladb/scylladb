@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes.hh"
+import bytes;
 #include "types/types.hh"
 #include "keys/compound_compat.hh"
 #include "utils/managed_bytes.hh"

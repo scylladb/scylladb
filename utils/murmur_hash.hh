@@ -11,8 +11,7 @@
 #pragma once
 
 import std.compat;
-
-#include "bytes_fwd.hh"
+import bytes;
 
 /**
  * This is a very fast, non-cryptographic hash suitable for general hash-based

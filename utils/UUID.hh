@@ -11,8 +11,7 @@
 // This class is the parts of java.util.UUID that we need
 
 import std.compat;
-
-#include "bytes_fwd.hh"
+import bytes;
 #include "utils/assert.hh"
 import utils.hashing;
 #include "utils/serialization.hh"

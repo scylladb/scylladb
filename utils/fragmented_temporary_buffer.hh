@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "bytes.hh"
+import bytes;
 #include "bytes_ostream.hh"
 #include "contiguous_shared_buffer.hh"
 #include "fragment_range.hh"

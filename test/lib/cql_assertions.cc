@@ -14,7 +14,7 @@
 #include "transport/messages/result_message.hh"
 #include "utils/assert.hh"
 #include "utils/to_string.hh"
-#include "bytes.hh"
+import bytes;
 #include "cql3/query_result_printer.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"

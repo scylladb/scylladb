@@ -11,7 +11,7 @@
 #pragma once
 
 import seastarx;
-#include "bytes.hh"
+import bytes;
 
 import std.compat;
 import fmt;

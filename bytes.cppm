@@ -6,15 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module bytes:bytes;
 
+import :bytes_fwd;
+import :mutable_view;
 import seastarx;
 import utils.hashing;
 import xxhash;
-#include "bytes_fwd.hh"
-#include "utils/mutable_view.hh"
 import fmt;
 import std.compat;
+
+export {
 
 using sstring_view = std::string_view;
 
@@ -169,3 +171,5 @@ inline std::strong_ordering compare_unsigned(bytes_view v1, bytes_view v2) {
   }
     return v1.size() <=> v2.size();
 }
+
+} // export

@@ -9,7 +9,7 @@
 #include <gnutls/crypto.h>
 #include "utils/aws_sigv4.hh"
 #include "utils/hashers.hh"
-#include "bytes.hh"
+import bytes;
 
 using namespace std::chrono_literals;
 

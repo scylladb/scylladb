@@ -4,8 +4,7 @@
 #pragma once
 
 import std.compat;
-
-#include "bytes.hh"
+import bytes;
 #include "mutation/timestamp.hh"
 
 namespace cql3::expr {

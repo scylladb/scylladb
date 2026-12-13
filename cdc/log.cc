@@ -14,7 +14,7 @@
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"
-#include "bytes.hh"
+import bytes;
 #include "index/external_index.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/topology.hh"

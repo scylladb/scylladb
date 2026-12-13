@@ -10,7 +10,7 @@
 #pragma once
 
 #include "encryption.hh"
-#include "../../bytes.hh"
+import bytes;
 
 namespace encryption {
 

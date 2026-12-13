@@ -9,6 +9,7 @@
  */
 
 #include "vint-serialization.hh"
+import seastarx;
 
 import std.compat;
 

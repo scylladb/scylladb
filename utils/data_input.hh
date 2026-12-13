@@ -8,8 +8,7 @@
 
 #ifndef UTILS_DATA_INPUT_HH_
 #define UTILS_DATA_INPUT_HH_
-
-#include "bytes_fwd.hh"
+import bytes;
 import std.compat;
 
 class data_input {

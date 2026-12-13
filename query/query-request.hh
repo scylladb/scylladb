@@ -22,7 +22,7 @@
 import utils.containers;
 #include "db/per_partition_rate_limit_info.hh"
 #include "query_id.hh"
-#include "bytes.hh"
+import bytes;
 import fmt;
 import std.compat;
 

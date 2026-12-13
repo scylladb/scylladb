@@ -7,7 +7,7 @@
  */
 import utils.containers;
 #include "utils/log.hh"
-#include "bytes.hh"
+import bytes;
 #include "advanced_rpc_compressor.hh"
 #include "advanced_rpc_compressor_protocol.hh"
 #include "stream_compressor.hh"

@@ -31,8 +31,7 @@
 // can get catastrophically bad for long keys.
 
 #pragma once
-
-#include "bytes.hh"
+import bytes;
 #include "utils/assert.hh"
 import utils.containers;
 #include "common.hh"

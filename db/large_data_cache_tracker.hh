@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "bytes.hh"
+import bytes;
 #include "utils/managed_bytes.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"

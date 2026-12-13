@@ -10,7 +10,7 @@
 #pragma once
 
 import std.compat;
-#include "bytes_fwd.hh"
+import bytes;
 
 namespace utils {
 

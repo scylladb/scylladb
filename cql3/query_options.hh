@@ -11,7 +11,7 @@
 #pragma once
 
 #include "mutation/timestamp.hh"
-#include "bytes.hh"
+import bytes;
 #include "db/consistency_level_type.hh"
 #include "db/timeout_clock.hh"
 #include "service/pager/paging_state.hh"

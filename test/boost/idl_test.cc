@@ -15,7 +15,7 @@
 
 
 #include "test/lib/test_utils.hh"
-#include "bytes.hh"
+import bytes;
 #include "bytes_ostream.hh"
 #include "serializer.hh"
 

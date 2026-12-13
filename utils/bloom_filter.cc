@@ -9,7 +9,7 @@
  */
 
 #include "i_filter.hh"
-#include "bytes.hh"
+import bytes;
 #include "utils/large_bitset.hh"
 import std.compat;
 #include <cstdlib>

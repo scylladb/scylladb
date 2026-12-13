@@ -10,7 +10,7 @@
 
 #include "vint-serialization.hh"
 #include "sstables/progress_monitor.hh"
-#include "bytes.hh"
+import bytes;
 #include "reader_permit.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 import utils.containers;

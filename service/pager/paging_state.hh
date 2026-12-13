@@ -9,9 +9,7 @@
  */
 
 #pragma once
-
-
-#include "bytes_fwd.hh"
+import bytes;
 #include "keys/keys.hh"
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"

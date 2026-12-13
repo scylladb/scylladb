@@ -15,7 +15,7 @@
 #include "db/operation_type.hh"
 #include "locator/host_id.hh"
 import utils.containers;
-#include "bytes_fwd.hh"
+import bytes;
 import std.compat;
 
 namespace exceptions {

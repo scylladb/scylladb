@@ -10,8 +10,8 @@
 #pragma once
 
 import std.compat;
-
-#include "../../bytes.hh"
+import seastarx;
+import bytes;
 
 // forward declare openssl evp.
 import fmt;

@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "bytes_fwd.hh"
+import bytes;
 #include "utils/serialization.hh"
 import xxhash;
 import std.compat;

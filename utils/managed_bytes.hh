@@ -8,8 +8,9 @@
  */
 
 #pragma once
-
-#include "bytes.hh"
+import bytes;
+import utils.hashing;
+import xxhash;
 #include "utils/allocation_strategy.hh"
 #include "utils/fragment_range.hh"
 #include "utils/managed_bytes_fwd.hh"

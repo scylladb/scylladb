@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes.hh"
+import bytes;
 import utils.containers;
 import std.compat;
 #include "mutation/atomic_cell.hh"

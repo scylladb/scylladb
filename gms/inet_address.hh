@@ -9,9 +9,10 @@
 #pragma once
 
 import std.compat;
+import seastarx;
 
 import fmt;
-#include "bytes_fwd.hh"
+import bytes;
 
 namespace gms {
 

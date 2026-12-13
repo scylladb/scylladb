@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "bytes_fwd.hh"
+import bytes;
 
 std::string base64_encode(bytes_view);
 std::string base64url_encode(bytes_view);
