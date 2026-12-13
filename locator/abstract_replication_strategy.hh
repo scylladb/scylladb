@@ -341,6 +341,9 @@ public:
         return {shard_for_reads(s, token)};
     }
 
+    // Returns the tablet map of the table this map is for. Valid only for a tablet-based map.
+    virtual const tablet_map& get_tablet_map() const;
+
     virtual bool is_leaving(locator::host_id host, const dht::token& token) const = 0;
 };
 
