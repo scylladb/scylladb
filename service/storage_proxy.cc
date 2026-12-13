@@ -6182,32 +6182,32 @@ private:
     void on_digest_read_done(result<digest_read_result>&& res, storage_proxy::clock_type::time_point timeout) noexcept {
         auto exec = this;
         auto digest_resolver = &*_digest_resolver;
-            // All errors are handled, it's OK to discard the result.
-            (void)utils::result_try([&] () -> result<> {
-                exec->got_cl();
+        // All errors are handled, it's OK to discard the result.
+        (void)utils::result_try([&] () -> result<> {
+            exec->got_cl();
 
-                if (!res) {
-                    return std::move(res).as_failure();
-                }
-                auto&& [result, digests_match] = res.value();
+            if (!res) {
+                return std::move(res).as_failure();
+            }
+            auto&& [result, digests_match] = res.value();
 
-                if (digests_match) {
-                    if (exec->_proxy->features().empty_replica_pages && digest_resolver->response_count() > 1) {
-                        auto& mp = digest_resolver->min_position();
-                        auto& lp = result->last_position();
-                        if (!mp || bool(lp) < bool(mp) || full_position::cmp(*exec->_schema, *mp, *lp) < 0) {
-                            result->set_last_position(mp);
-                        }
+            if (digests_match) {
+                if (exec->_proxy->features().empty_replica_pages && digest_resolver->response_count() > 1) {
+                    auto& mp = digest_resolver->min_position();
+                    auto& lp = result->last_position();
+                    if (!mp || bool(lp) < bool(mp) || full_position::cmp(*exec->_schema, *mp, *lp) < 0) {
+                        result->set_last_position(mp);
                     }
-                    exec->_result_promise.set_value(std::move(result));
-                    exec->on_read_resolved();
-                } else { // digest mismatch
-                    // Not inline, for two reasons. A reply ready at once completes the read from within
-                    // the request loops, which iterate over _targets, and the repair changes _targets.
-                    // And the repair reads _used_targets, which the reply that brought CL joins only
-                    // after the resolver returns.
-                    // Waited on indirectly, through _result_promise.
-                    (void)yield().then([exec = exec->shared_from_this(), digest_resolver, timeout] {
+                }
+                exec->_result_promise.set_value(std::move(result));
+                exec->on_read_resolved();
+            } else { // digest mismatch
+                // Not inline, for two reasons. A reply ready at once completes the read from within
+                // the request loops, which iterate over _targets, and the repair changes _targets.
+                // And the repair reads _used_targets, which the reply that brought CL joins only
+                // after the resolver returns.
+                // Waited on indirectly, through _result_promise.
+                (void)yield().then([exec = exec->shared_from_this(), digest_resolver, timeout] {
                     // Skip cross-DC repair optimization in the following cases:
                     // 1. When read_timestamp is missing or negative
                     // 2. When the latest non-matching replica's timestamp is missing or negative
@@ -6230,17 +6230,17 @@ private:
                     tracing::trace(exec->_trace_state, "digest mismatch, starting read repair");
                     exec->reconcile(exec->_cl, timeout);
                     exec->_proxy->get_stats().read_repair_repaired_blocking++;
-                    }).handle_exception([exec = exec->shared_from_this()] (std::exception_ptr ep) {
-                        exec->_result_promise.set_exception(std::move(ep));
-                        exec->on_read_resolved();
-                    });
-                }
-                return bo::success();
-            },  utils::result_catch_dots([&] (auto&& handle) {
-                handle.forward_to_promise(exec->_result_promise);
-                exec->on_read_resolved();
-                return bo::success();
-            }));
+                }).handle_exception([exec = exec->shared_from_this()] (std::exception_ptr ep) {
+                    exec->_result_promise.set_exception(std::move(ep));
+                    exec->on_read_resolved();
+                });
+            }
+            return bo::success();
+        },  utils::result_catch_dots([&] (auto&& handle) {
+            handle.forward_to_promise(exec->_result_promise);
+            exec->on_read_resolved();
+            return bo::success();
+        }));
     }
 
 public:
