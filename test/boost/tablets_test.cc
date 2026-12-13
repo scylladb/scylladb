@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "utils/UUID.hh"
+import utils.uuid;
 #include <boost/test/tools/old/interface.hpp>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/UUID_gen.hh"
 
 using column_count_type = uint32_t;

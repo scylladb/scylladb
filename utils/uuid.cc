@@ -5,9 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module utils.uuid;
 
-
-#include "UUID.hh"
 import std.compat;
 import utils.errors;
 import boost;

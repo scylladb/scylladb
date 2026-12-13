@@ -11,7 +11,7 @@
 
 #include "symmetric_key.hh"
 #include "encryption.hh"
-#include "utils/serialization.hh"
+import utils.uuid;
 #include "encrypted_file_impl.hh"
 #include "utils/assert.hh"
 import fmt;

@@ -13,7 +13,7 @@
 #include "locator/host_id.hh"
 #include "locator/tablet_types.hh"
 #include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "schema/schema_fwd.hh"
 import fmt;
 import std.compat;

@@ -14,7 +14,7 @@
  
 #include "schema/schema_builder.hh"
 #include "compaction/compaction_strategy.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace data_dictionary {
 class database;

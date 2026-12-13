@@ -12,7 +12,7 @@
 
 #include "types/types.hh"
 #include "native_scalar_function.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace cql3 {
 

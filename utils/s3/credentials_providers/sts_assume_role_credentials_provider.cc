@@ -8,8 +8,7 @@
 
 #include "sts_assume_role_credentials_provider.hh"
 import std.compat;
-
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/http.hh"
 #include "utils/s3/client.hh"
 #include "utils/s3/default_aws_retry_strategy.hh"

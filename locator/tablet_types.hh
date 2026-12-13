@@ -16,7 +16,7 @@
 
 #include "locator/host_id.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/hash.hh"
 import utils.containers;
 #include "utils/tagged_integer.hh"

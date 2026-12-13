@@ -12,7 +12,7 @@ import std.compat;
 
 #include "gms/inet_address.hh"
 import seastarx;
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/from_chars_exactly.hh"
 import fmt;
 

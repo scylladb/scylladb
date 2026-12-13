@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "db_clock.hh"
 import bytes;
 #include "duration.hh"

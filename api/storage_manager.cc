@@ -17,7 +17,7 @@ import seastarx;
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
 #include "utils/lister.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 import fmt;
 
 extern logging::logger apilog;

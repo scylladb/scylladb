@@ -1,4 +1,16 @@
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module utils.uuid:uuid;
+
+import :serialization;
+import std.compat;
+import bytes;
+import utils.hashing;
+import fmt;
+
+export {
 
 /*
  * Copyright (C) 2015-present ScyllaDB
@@ -9,13 +21,6 @@
  */
 
 // This class is the parts of java.util.UUID that we need
-
-import std.compat;
-import bytes;
-#include "utils/assert.hh"
-import utils.hashing;
-#include "utils/serialization.hh"
-import fmt;
 
 namespace utils {
 
@@ -295,3 +300,5 @@ tagged_uuid<Tag>::to_sstring() const {
 }
 
 } // namespace utils
+
+} // export

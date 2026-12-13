@@ -9,7 +9,7 @@
 
 import std.compat;
 import utils.errors;
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "test_utils.hh"
 
 static logger proc_logger("docker_service");

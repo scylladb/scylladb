@@ -1,4 +1,9 @@
-#pragma once
+export module utils.uuid:serialization;
+
+import seastarx;
+import std.compat;
+
+export {
 
 /*
  * Copyright (C) 2014-present ScyllaDB
@@ -25,17 +30,14 @@
 // DataOutput.writeChars(string) - because the latter does not include
 // the length, which is necessary for reading the string back.
 
-import seastarx;
-import std.compat;
-
 class UTFDataFormatException { };
 class EOFException { };
 
-static constexpr size_t serialize_int8_size = 1;
-static constexpr size_t serialize_bool_size = 1;
-static constexpr size_t serialize_int16_size = 2;
-static constexpr size_t serialize_int32_size = 4;
-static constexpr size_t serialize_int64_size = 8;
+inline constexpr size_t serialize_int8_size = 1;
+inline constexpr size_t serialize_bool_size = 1;
+inline constexpr size_t serialize_int16_size = 2;
+inline constexpr size_t serialize_int32_size = 4;
+inline constexpr size_t serialize_int64_size = 8;
 
 namespace internal_impl {
 
@@ -140,3 +142,5 @@ void write(CharOutputIterator& out, const T& val) {
     auto v = net::ntoh(val);
     out = std::copy_n(reinterpret_cast<char*>(&v), sizeof(v), out);
 }
+
+} // export

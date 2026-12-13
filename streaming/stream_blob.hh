@@ -9,7 +9,7 @@
 #pragma once
 
 #include "message/messaging_service_fwd.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "dht/i_partitioner.hh"
 import bytes;
 #include "replica/database_fwd.hh"

@@ -16,7 +16,7 @@
 #include "schema/schema.hh"
 #include "service/topology_state_machine.hh"
 #include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 import std.compat;
 
 namespace service {

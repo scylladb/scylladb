@@ -14,7 +14,7 @@
 #include "schema/schema_fwd.hh"
 #include "service/migration_listener.hh"
 import seastarx;
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/config_file.hh"
 #include "utils/hash.hh"
 import abseil;

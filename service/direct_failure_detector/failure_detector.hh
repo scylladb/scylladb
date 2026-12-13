@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "utils/UUID.hh"
+import utils.uuid;
 
 import seastar;
 using seastar::future;

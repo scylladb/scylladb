@@ -21,7 +21,7 @@
 #include "service/migration_listener.hh"
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
 #include "utils/stall_free.hh"

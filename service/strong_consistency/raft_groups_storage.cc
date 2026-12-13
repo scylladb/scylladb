@@ -13,7 +13,7 @@
 #include "types/tuple.hh"
 #include "raft/raft.hh"
 #include "replica/database.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/UUID_gen.hh"
 #include "utils/log.hh"
 

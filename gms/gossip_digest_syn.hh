@@ -12,7 +12,7 @@
 
 #include "gms/gossip_digest.hh"
 import utils.containers;
-#include "utils/UUID.hh"
+import utils.uuid;
 import fmt;
 
 namespace gms {

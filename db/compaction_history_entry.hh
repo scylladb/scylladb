@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "sstables/basic_info.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace db {
 

@@ -12,7 +12,7 @@
 import std.compat;
 
 #include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "service/raft/group0_fwd.hh"
 
 class mutation;

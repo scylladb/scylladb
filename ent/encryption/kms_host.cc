@@ -23,7 +23,7 @@
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
 #include "utils/http.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 import utils.errors;

@@ -9,7 +9,7 @@
 
 #include "raft/raft.hh"
 #include "service/topology_state_machine.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace gms {
 class gossiper;

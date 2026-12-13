@@ -24,7 +24,7 @@
 #include "dht/sharder.hh"
 #include "utils/assert.hh"
 #include "utils/xx_hasher.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "replica/database.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/gossiper.hh"

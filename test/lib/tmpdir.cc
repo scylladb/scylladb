@@ -7,7 +7,8 @@
  */
 
 #include "test/lib/tmpdir.hh"
-#include "utils/UUID.hh"
+import seastarx;
+import utils.uuid;
 import std.compat;
 
 // This is not really noexcept. But it is used only from the

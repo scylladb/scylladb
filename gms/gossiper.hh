@@ -12,7 +12,7 @@
 
 #include "locator/host_id.hh"
 #include "utils/atomic_vector.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "gms/generation-number.hh"
 #include "gms/versioned_value.hh"
 #include "gms/application_state.hh"

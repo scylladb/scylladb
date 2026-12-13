@@ -19,7 +19,7 @@
 #include "schema/schema_fwd.hh"
 import utils.containers;
 #include "utils/hash.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "raft/raft_fwd.hh"
 import std.compat;
 

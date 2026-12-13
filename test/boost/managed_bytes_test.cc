@@ -10,7 +10,7 @@
 
 #include "utils/managed_bytes.hh"
 #include "utils/chunked_string.hh"
-#include "utils/serialization.hh"
+import utils.uuid;
 #include "test/lib/random_utils.hh"
 #include <boost/test/unit_test.hpp>
 import std.compat;

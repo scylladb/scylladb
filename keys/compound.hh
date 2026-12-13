@@ -11,7 +11,7 @@
 #include "types/types.hh"
 import std.compat;
 #include "utils/assert.hh"
-#include "utils/serialization.hh"
+import utils.uuid;
 #include "exceptions/exceptions.hh"
 
 enum class allow_prefixes { no, yes };

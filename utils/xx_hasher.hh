@@ -8,7 +8,7 @@
 
 #pragma once
 import bytes;
-#include "utils/serialization.hh"
+import utils.uuid;
 import xxhash;
 import std.compat;
 

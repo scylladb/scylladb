@@ -12,8 +12,7 @@
 #include <zstd.h>
 #define LZ4_STATIC_LINKING_ONLY
 #include <lz4.h>
-
-#include "utils/UUID.hh"
+import utils.uuid;
 
 import std.compat;
 

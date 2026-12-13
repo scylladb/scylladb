@@ -30,7 +30,7 @@
 #include "key_cache.hh"
 #include "utils/hash.hh"
 #include "utils/loading_cache.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/UUID_gen.hh"
 #include "utils/http.hh"
 import utils.errors;

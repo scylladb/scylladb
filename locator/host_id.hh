@@ -8,8 +8,8 @@
  */
 
 #pragma once
-
-#include "utils/UUID.hh"
+import utils.uuid;
+import seastarx;
 
 import std.compat;
 

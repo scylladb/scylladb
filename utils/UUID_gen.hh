@@ -10,10 +10,10 @@
  */
 
 #include "utils/assert.hh"
+import bytes;
 
 import std.compat;
-
-#include "UUID.hh"
+import utils.uuid;
 import utils.errors;
 #include "db_clock.hh"
 
