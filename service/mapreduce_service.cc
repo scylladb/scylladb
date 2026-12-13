@@ -219,21 +219,30 @@ class partition_ranges_owned_by_this_shard {
     std::optional<dht::ring_position_range_sharder> _intersecter;
     locator::effective_replication_map_ptr _erm;
     std::optional<shard_id> forced_shard;
+
+    bool has_forced_shard() const {
+        return forced_shard.has_value() && forced_shard.value() < seastar::this_smp_shard_count();
+    }
 public:
     partition_ranges_owned_by_this_shard(schema_ptr s, dht::partition_range_vector v, std::optional<shard_id> forced_shard)
         :  _s(s)
         , _partition_ranges(v)
         , _range_idx(0)
-        , _erm(_s->table().get_effective_replication_map())
         , forced_shard(forced_shard)
-    {}
+    {
+        // The sharder is not used with a forced shard. Do not hold the ERM then,
+        // because the ERM blocks topology changes until the query ends.
+        if (!has_forced_shard()) {
+            _erm = _s->table().get_effective_replication_map();
+        }
+    }
 
     // Return the next partition_range owned by this shard, or nullopt when the
     // iteration ends.
     std::optional<dht::partition_range> next(const schema& s) {
 
         // If forced shard is set and supported, return all ranges for that shard
-        if (forced_shard.has_value() && forced_shard.value() < seastar::this_smp_shard_count()) {
+        if (has_forced_shard()) {
             if (forced_shard.value() != this_shard_id() || _range_idx == _partition_ranges.size()) {
                 return std::nullopt;
             } else {
@@ -293,8 +302,12 @@ public:
         _tr_info(tracing::make_trace_info(tr_state))
     {}
 
-    future<query::mapreduce_result> dispatch_to_node(const locator::effective_replication_map& erm, locator::host_id id, query::mapreduce_request req) {
-        if (_mapreducer._proxy.is_me(erm, id)) {
+    future<query::mapreduce_result> dispatch_to_node(locator::effective_replication_map_ptr erm, locator::host_id id, query::mapreduce_request req) {
+        const bool is_local = _mapreducer._proxy.is_me(*erm, id);
+        // The sub-query takes its own ERM. Release this one, so that it does not
+        // block topology changes until the sub-query ends.
+        erm = nullptr;
+        if (is_local) {
             co_return co_await dispatch_to_shards_locally(req, _tr_info);
         }
 
@@ -561,11 +574,11 @@ future<> mapreduce_service::uninit_messaging_service() {
     return ser::mapreduce_request_rpc_verbs::unregister(&_messaging);
 }
 
-future<> mapreduce_service::dispatch_range_and_reduce(const locator::effective_replication_map_ptr& erm, retrying_dispatcher& dispatcher, const query::mapreduce_request& req, query::mapreduce_request&& req_with_modified_pr, locator::host_id addr, query::mapreduce_result& shared_accumulator, tracing::trace_state_ptr tr_state) {
+future<> mapreduce_service::dispatch_range_and_reduce(locator::effective_replication_map_ptr erm, retrying_dispatcher& dispatcher, const query::mapreduce_request& req, query::mapreduce_request&& req_with_modified_pr, locator::host_id addr, query::mapreduce_result& shared_accumulator, tracing::trace_state_ptr tr_state) {
     tracing::trace(tr_state, "Sending mapreduce_request to {}", addr);
     flogger.debug("dispatching mapreduce_request={} to address={}", req_with_modified_pr, addr);
 
-    query::mapreduce_result partial_result = co_await dispatcher.dispatch_to_node(*erm, addr, std::move(req_with_modified_pr));
+    query::mapreduce_result partial_result = co_await dispatcher.dispatch_to_node(std::move(erm), addr, std::move(req_with_modified_pr));
     auto partial_printer = seastar::value_of([&req, &partial_result] {
         return query::mapreduce_result::printer {
             .functions = get_functions(req),
@@ -726,7 +739,7 @@ public:
                         query::mapreduce_request req_with_modified_pr = _req;
                         req_with_modified_pr.pr = dht::partition_range_vector{range};
                         req_with_modified_pr.shard_id_hint = replica.shard;
-                        co_await _mapreducer.dispatch_range_and_reduce(erm, _dispatcher, _req, std::move(req_with_modified_pr), replica.host, _result, _tr_state);
+                        co_await _mapreducer.dispatch_range_and_reduce(std::move(erm), _dispatcher, _req, std::move(req_with_modified_pr), replica.host, _result, _tr_state);
                     }
 
                     // can potentially stall e.g. with a large tablet count.

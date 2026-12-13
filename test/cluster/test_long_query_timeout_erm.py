@@ -141,8 +141,7 @@ class ErmBlocked(AssertionError):
 @pytest.mark.parametrize("enable_tablets,injection", [
     (True, "mapreduce_pause_parallel_dispatch"),
     (False, "mapreduce_pause_parallel_dispatch"),
-    pytest.param(True, "mapreduce_pause_dispatch_to_shards",
-                 marks=pytest.mark.xfail(reason="SCYLLADB-6299", raises=ErmBlocked)),
+    (True, "mapreduce_pause_dispatch_to_shards"),
 ])
 async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaClusterManager, enable_tablets, injection):
     """
