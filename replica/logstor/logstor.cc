@@ -249,6 +249,10 @@ future<> logstor::flush_to_separator() {
     co_await _flush_to_separator_action.trigger();
 }
 
+void logstor::drop_table_state(table_id table) noexcept {
+    _segment_manager.drop_table_state(table);
+}
+
 future<> logstor::do_flush_to_separator() {
     co_await _write_buffer.flush();
     co_await _segment_manager.await_pending_writes();

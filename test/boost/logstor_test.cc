@@ -3358,6 +3358,55 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_estimates_the_schema_table_per_
     BOOST_REQUIRE_EQUAL(estimates.schema_table_size_estimate(schema->id()), expected);
 }
 
+// Checks that drop_table_state() erases the column mappings of every schema version of the table and
+// the schema table size estimate of the table, and keeps those of another table.
+SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mappings_of_the_table) {
+    auto schema = make_kv_schema();
+    auto altered = schema_builder(schema).with_column("w", int32_type).build();
+    auto other = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+    const auto& mappings = ls.get_segment_manager().column_mappings();
+    const auto& estimates = ls.get_compaction_manager();
+
+    test_logstor_group other_cg(other, ls);
+    auto other_guard = ls.get_compaction_manager().disable_compaction(other_cg).get();
+    write_and_flush_segment(ls, other_cg, make_kv_mutation(other, "pk0", "v0", api::timestamp_type(1)));
+    const auto other_estimate = estimates.schema_table_size_estimate(other->id());
+    BOOST_REQUIRE_GT(other_estimate, 0u);
+
+    // The table is dropped as a table is: its index is cleared, its segments are discarded and its
+    // group is removed before the state of the table is dropped.
+    {
+        test_logstor_group cg(schema, ls);
+        auto guard = ls.get_compaction_manager().disable_compaction(cg).get();
+        const std::array two_versions{
+            make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(2)),
+            make_kv_mutation(altered, "pk1", "v1", api::timestamp_type(3)),
+        };
+        write_and_flush_segment(ls, cg, two_versions);
+        BOOST_REQUIRE_GT(estimates.schema_table_size_estimate(schema->id()), 0u);
+        cg.logstor_index().clear().get();
+        ls.get_segment_manager().discard_segments(cg).get();
+    }
+    BOOST_REQUIRE_EQUAL(mappings.size(), 3u);
+
+    ls.drop_table_state(schema->id());
+
+    BOOST_REQUIRE_EQUAL(mappings.size(), 1u);
+    BOOST_REQUIRE(!mappings.find(schema->version()));
+    BOOST_REQUIRE(!mappings.find(altered->version()));
+    BOOST_REQUIRE(mappings.find(other->id(), other->version()));
+    BOOST_REQUIRE_EQUAL(estimates.schema_table_size_estimate(schema->id()), 0u);
+    BOOST_REQUIRE_EQUAL(estimates.schema_table_size_estimate(other->id()), other_estimate);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_logstor_disabled_group_does_not_compact_on_submit) {
     auto schema = make_kv_schema();
     tmpdir dir;

@@ -175,6 +175,12 @@ public:
     column_mapping_registry& column_mappings() noexcept;
     const column_mapping_registry& column_mappings() const noexcept;
 
+    // Removes the state that the segment manager keeps for `table` and that is not needed after the
+    // table is dropped.
+    // The caller must call it after the table stopped and was dropped, when the compaction groups of
+    // the table are removed and no write, separator record, stream or read of the table is left.
+    void drop_table_state(table_id table) noexcept;
+
     void on_add_record(record_location location) noexcept override;
     void on_free_record(record_location location) noexcept override;
     void on_move_record(record_location from, record_location to) noexcept override;

@@ -244,6 +244,10 @@ public:
 
     // Returns the estimate of the table, or 0 if the table has no sample.
     size_t estimate(table_id) const noexcept;
+
+    void erase(table_id table) noexcept {
+        _sizes.erase(table);
+    }
 };
 
 // Picks the segments one compaction job should read, out of the ones a group owns.

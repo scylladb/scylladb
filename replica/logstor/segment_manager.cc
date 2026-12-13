@@ -227,6 +227,10 @@ public:
         _schema_table_sizes.add_sample(table, schema_table_size);
     }
 
+    void erase_schema_table_size_estimate(table_id table) noexcept {
+        _schema_table_sizes.erase(table);
+    }
+
 private:
     // compaction_driver::host
     future<compaction_driver::ranking> find_top_compaction_candidates(const compaction_batch_limits&, size_t max_candidates,
@@ -537,6 +541,8 @@ public:
 
     column_mapping_registry& column_mappings() noexcept { return _column_mappings; }
     const column_mapping_registry& column_mappings() const noexcept { return _column_mappings; }
+
+    void drop_table_state(table_id table) noexcept;
 
     // Returns the registry entry of the schema version of a record that is rewritten from its
     // bytes. A scan delivers a record only after the registry took the entry of its version, so a
@@ -1628,6 +1634,14 @@ future<> segment_manager_impl::discard_segments(logstor_group& cg) {
         co_await _file_mgr.zero_region(file_id, file_offset, block_alignment);
         free_segment(seg_id);
     });
+}
+
+void segment_manager_impl::drop_table_state(table_id table) noexcept {
+    const auto erased_count = _column_mappings.erase_if([table] (const schema_mapping& mapping) {
+        return mapping.table == table;
+    });
+    _compaction_mgr.erase_schema_table_size_estimate(table);
+    logstor_logger.debug("Dropped the {} column mappings of table {}", erased_count, table);
 }
 
 future<std::optional<ondisk::chunk_header>> segment_manager_impl::read_first_chunk_header(log_segment_id segment_id) {
@@ -2753,6 +2767,10 @@ column_mapping_registry& segment_manager::column_mappings() noexcept {
 
 const column_mapping_registry& segment_manager::column_mappings() const noexcept {
     return _impl->column_mappings();
+}
+
+void segment_manager::drop_table_state(table_id table) noexcept {
+    _impl->drop_table_state(table);
 }
 
 compaction_manager& segment_manager::get_compaction_manager() noexcept {
