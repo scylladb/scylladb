@@ -149,12 +149,15 @@ seastar::future<> rest::simple_send(seastar::http::client& client, seastar::http
     }
 
     if (strategy) {
-        co_return co_await client.make_request(std::move(req), [&](const http::reply& rep, input_stream<char>&& in) -> future<> {
+        http::client::reply_handler handler = [&f](const http::reply& rep, input_stream<char>&& in) -> future<> {
             // ensure these are on our coroutine frame.
             auto& resp_handler = f;
             auto in_stream = std::move(in);
             co_await resp_handler(rep, in_stream);
-        }, *strategy, std::nullopt, as);
+        };
+        // Passed by reference, not moved: a retry resends req itself, so a handler
+        // that updates it (e.g. with a refreshed token) changes what the retry sends.
+        co_return co_await client.make_request(req, handler, *strategy, std::nullopt, as);
     }
     co_await client.make_request(std::move(req), [&](const http::reply& rep, input_stream<char>&& in) -> future<> {
         // ensure these are on our coroutine frame.
