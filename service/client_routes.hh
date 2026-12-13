@@ -11,8 +11,15 @@
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/sharded.hh>
 
-#include "mutation/mutation.hh"
+#include <optional>
+#include <set>
+#include <vector>
+
+#include "mutation/timestamp.hh"
+#include "utils/UUID.hh"
 #include "service/raft/group0_fwd.hh"
+
+class mutation;
 
 namespace cql3 {
 class query_processor;

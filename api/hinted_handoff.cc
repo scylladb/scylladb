@@ -15,6 +15,7 @@
 #include "gms/inet_address.hh"
 #include "service/storage_proxy.hh"
 #include "gms/gossiper.hh"
+#include "db/hints/sync_point.hh"
 
 namespace api {
 

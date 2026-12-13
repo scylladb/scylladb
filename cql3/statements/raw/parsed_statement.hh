@@ -17,7 +17,7 @@
 #include <seastar/core/shared_ptr.hh>
 
 #include <vector>
-#include "audit/audit.hh"
+#include "audit/audit_info.hh"
 
 namespace cql3 {
 

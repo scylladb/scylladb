@@ -19,6 +19,7 @@
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
+#include "transport/messages/result_message.hh"
 
 BOOST_AUTO_TEST_SUITE(commitlog_cleanup_test)
 

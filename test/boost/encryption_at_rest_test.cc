@@ -70,6 +70,8 @@
 #include "cql3/query_processor.hh"
 #include "debug.hh"
 
+using namespace std::chrono_literals;
+
 using namespace encryption;
 namespace fs = std::filesystem;
 
@@ -817,8 +819,6 @@ SEASTAR_TEST_CASE(test_replicated_provider) {
 SEASTAR_TEST_CASE(test_replicated_provider_many_tables) {
     co_await do_test_replicated_provider(100, 5);
 }
-
-using namespace std::chrono_literals;
 
 static const timeout_config rkp_db_timeout_config {
     5s, 5s, 5s, 5s, 5s, 5s, 5s,

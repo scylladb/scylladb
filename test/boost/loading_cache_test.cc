@@ -37,6 +37,8 @@
 #include <numeric>
 #include <random>
 
+using namespace std::chrono_literals;
+
 BOOST_AUTO_TEST_SUITE(loading_cache_test)
 
 template <typename Key, typename Tp, int SectionHitThreshold = 0, utils::loading_cache_reload_enabled ReloadEnabled = utils::loading_cache_reload_enabled::no, typename EntrySize = utils::simple_entry_size<Tp>>

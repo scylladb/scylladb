@@ -19,6 +19,7 @@
 #include <optional>
 #include "validation.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "unimplemented.hh"
 
 namespace cql3 {
 

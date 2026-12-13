@@ -83,6 +83,7 @@
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/error_injection.hh"
+#include "audit/audit.hh"
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;
@@ -2314,7 +2315,7 @@ process_batch_internal(service::client_state& client_state, sharded<cql3::query_
         tracing::trace(trace_state, "Creating a batch statement");
     }
 
-    auto ai = audit::audit::create_audit_info(audit::statement_category::DML, sstring(), sstring(), true);
+    auto ai = audit::create_audit_info(audit::statement_category::DML, sstring(), sstring(), true);
     if (ai) {
         ai->set_batch_infos(std::move(batch_audit_infos));
     }

@@ -12,6 +12,7 @@
 #include "query_options.hh"
 #include "db/consistency_level_type.hh"
 #include "cql3/column_identifier.hh"
+#include "service/query_state.hh"
 
 namespace cql3 {
 
@@ -116,6 +117,11 @@ query_options::query_options(std::unique_ptr<query_options> qo, lw_shared_ptr<co
         qo->_skip_metadata,
         query_options::specific_options{page_size, paging_state, qo->_options.serial_consistency, qo->_options.timestamp}) {
 
+}
+
+api::timestamp_type query_options::get_timestamp(service::query_state& state) const {
+    auto tstamp = get_specific_options().timestamp;
+    return tstamp != api::missing_timestamp ? tstamp : state.get_timestamp();
 }
 
 query_options::query_options(cql3::raw_value_vector_with_unset values)

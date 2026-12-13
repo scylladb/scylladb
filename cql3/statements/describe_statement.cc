@@ -1396,7 +1396,7 @@ describe_statement::category() const {
 
 audit::audit_info_ptr
 describe_statement::audit_info() const {
-    return audit::audit::create_audit_info(category(), "system", "");
+    return audit::create_audit_info(category(), "system", "");
 }
 
 std::unique_ptr<prepared_statement> describe_statement::prepare(data_dictionary::database db, cql_stats &stats, const cql_config& cfg) {

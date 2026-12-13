@@ -48,6 +48,7 @@
 #include "stats.hh"
 #include "utils/labels.hh"
 #include "alternator/executor.hh"
+#include "service/query_state.hh"
 
 namespace std {
 

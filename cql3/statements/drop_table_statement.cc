@@ -16,6 +16,7 @@
 #include "service/storage_proxy.hh"
 #include "mutation/mutation.hh"
 #include "cdc/log.hh"
+#include "auth/service.hh"
 
 namespace cql3 {
 

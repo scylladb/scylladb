@@ -24,12 +24,11 @@
 #include "db_clock.hh"
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
-#include "sstables/sstables_registry.hh"
 #include <seastar/core/gate.hh>
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/sharded.hh>
+#include <seastar/util/noncopyable_function.hh>
 #include "cdc/generation_id.hh"
-#include "cdc/generation.hh"
 #include "locator/host_id.hh"
 #include "virtual_tables.hh"
 #include "auth_version.hh"
@@ -93,7 +92,10 @@ namespace gms {
 }
 
 namespace cdc {
+    class stream_id;
+    class streams_version;
     class topology_description;
+    struct cdc_stream_diff;
 }
 
 namespace cql3 {
@@ -698,7 +700,7 @@ public:
     future<> sstables_registry_batch_update_entry_status(table_id tid, locator::host_id node_owner, const std::vector<sstables::generation_type>& gens, sstring status);
     future<> sstables_registry_update_entry_state(table_id tid, locator::host_id node_owner, sstables::generation_type gen, sstables::sstable_state state);
     future<> sstables_registry_delete_entry(table_id tid, locator::host_id node_owner, sstables::generation_type gen);
-    using sstable_registry_entry_consumer = sstables::sstables_registry::entry_consumer;
+    using sstable_registry_entry_consumer = noncopyable_function<future<>(sstring status, sstables::sstable_state state, sstables::entry_descriptor desc)>;
     future<> sstables_registry_list(table_id tid, locator::host_id node_owner, sstable_registry_entry_consumer consumer);
 
     future<std::optional<sstring>> load_group0_upgrade_state();

@@ -23,11 +23,14 @@
 #include "cql3/cql_statement.hh"
 #include "cql3/dialect.hh"
 #include "cql3/query_processor_memory_config.hh"
+#include "cql3/query_options.hh"
+#include "cql3/stats.hh"
 #include "exceptions/exceptions.hh"
 #include "service/migration_listener.hh"
 #include "mutation/timestamp.hh"
-#include "transport/messages/result_message.hh"
+#include "transport/messages/result_message_base.hh"
 #include "service/client_state.hh"
+#include "service/query_state.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils/assert.hh"
 #include "utils/observable.hh"
@@ -45,6 +48,10 @@ class chunked_string;
 }
 
 namespace lang { class manager; }
+namespace query {
+struct mapreduce_request;
+struct mapreduce_result;
+}
 namespace service {
 class storage_service;
 class migration_manager;
@@ -270,24 +277,13 @@ public:
         return _prepared_cache.find(key);
     }
 
-    inline
     future<::shared_ptr<cql_transport::messages::result_message>>
     execute_prepared(
             statements::prepared_statement::checked_weak_ptr statement,
             cql3::prepared_cache_key_type cache_key,
             service::query_state& query_state,
             const query_options& options,
-            bool needs_authorization) {
-        auto cql_statement = statement->statement;
-        return execute_prepared_without_checking_exception_message(
-                query_state,
-                std::move(cql_statement),
-                options,
-                std::move(statement),
-                std::move(cache_key),
-                needs_authorization)
-                .then(cql_transport::messages::propagate_exception_as_future<::shared_ptr<cql_transport::messages::result_message>>);
-    }
+            bool needs_authorization);
 
     // Like execute_prepared, but is allowed to return exceptions as result_message::exception.
     // The result_message::exception must be explicitly handled.
@@ -311,20 +307,12 @@ public:
                 bool needs_authorization);
 
     /// Execute a client statement that was not prepared.
-    inline
     future<::shared_ptr<cql_transport::messages::result_message>>
     execute_direct(
             utils::chunked_string_view query_string,
             service::query_state& query_state,
             dialect d,
-            query_options& options) {
-        return execute_direct_without_checking_exception_message(
-                query_string,
-                query_state,
-                d,
-                options)
-                .then(cql_transport::messages::propagate_exception_as_future<::shared_ptr<cql_transport::messages::result_message>>);
-    }
+            query_options& options);
 
     // Like execute_direct, but is allowed to return exceptions as result_message::exception.
     // The result_message::exception must be explicitly handled.

@@ -13,6 +13,7 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "service/query_state.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "auth/service.hh"
 
 std::unique_ptr<cql3::statements::prepared_statement> cql3::statements::grant_statement::prepare(
                 data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {

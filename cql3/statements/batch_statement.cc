@@ -21,6 +21,7 @@
 #include "cql3/statements/modification_executor.hh"
 #include "cql3/statements/eventual_consistency/batch_executor.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "transport/messages/result_message.hh"
 
 namespace cql3 {
 

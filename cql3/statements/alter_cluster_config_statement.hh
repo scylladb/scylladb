@@ -73,7 +73,7 @@ public:
 
 protected:
     audit::audit_info_ptr audit_info() const override {
-        return audit::audit::create_audit_info(category(), sstring(), sstring());
+        return audit::create_audit_info(category(), sstring(), sstring());
     }
 };
 

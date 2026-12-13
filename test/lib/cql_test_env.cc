@@ -92,6 +92,7 @@
 #include "init.hh"
 #include "lang/manager.hh"
 #include "utils/disk_space_monitor.hh"
+#include "transport/messages/result_message.hh"
 
 #include <sys/time.h>
 

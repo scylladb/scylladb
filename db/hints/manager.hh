@@ -21,6 +21,7 @@
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/internal/hint_endpoint_manager.hh"
+#include "db/hints/directory_initializer.hh"
 #include "db/hints/resource_manager.hh"
 #include "db/hints/host_filter.hh"
 #include "db/hints/sync_point.hh"
@@ -42,28 +43,6 @@ class gossiper;
 } // namespace gms
 
 namespace db::hints {
-
-/// A helper class which tracks hints directory creation
-/// and allows to perform hints directory initialization lazily.
-class directory_initializer {
-private:
-    class impl;
-    ::std::shared_ptr<impl> _impl;
-
-    directory_initializer(::std::shared_ptr<impl> impl);
-
-public:
-    /// Creates an initializer that does nothing. Useful in tests.
-    static directory_initializer make_dummy() noexcept {
-        return {nullptr};
-    }
-    /// \param extensions The extensions whose commitlog file extensions must follow segments moved
-    ///                   during rebalancing. Must outlive the initializer.
-    static future<directory_initializer> make(utils::directories& dirs, sstring hints_directory, const db::extensions* extensions);
-
-    future<> ensure_created_and_verified();
-    future<> ensure_rebalanced();
-};
 
 class manager {
 public:
