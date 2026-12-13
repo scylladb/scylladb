@@ -584,7 +584,9 @@ messaging_service::messaging_service(config cfg, scheduling_config scfg, std::sh
                             is_live = true;
                         }
                     });
-                    if (!is_live) {
+                    // A client may send its id again on the same connection: the entry
+                    // inserted below replaces the one it already has.
+                    if (!is_live || (&conn_ref.server == &ci.server && conn_ref.conn_id == ci.conn_id)) {
                         b = _host_connections.erase(b);
                     } else {
                         ++b;
@@ -1165,7 +1167,6 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
         return client;
     }
 
-    auto my_host_id = _cfg.id;
     auto broadcast_address = _cfg.broadcast_address;
     bool listen_to_bc = _cfg.listen_on_broadcast_address && _cfg.ip != broadcast_address;
     auto laddr = socket_address(listen_to_bc ? broadcast_address : _cfg.ip, 0);
@@ -1282,15 +1283,7 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
         auto it = res.first;
         client = it->second.rpc_client;
     }
-    uint32_t src_cpu_id = this_shard_id();
-    // No reply is received, nothing to wait for.
-    (void)_rpc->make_client<
-            rpc::no_wait_type(gms::inet_address, uint32_t, uint64_t, utils::UUID, std::optional<utils::UUID>, gms::generation_type)>(messaging_verb::CLIENT_ID)(
-                *client, broadcast_address, src_cpu_id,
-                query::result_memory_limiter::maximum_result_size, my_host_id.uuid(), host_id ? std::optional{host_id->uuid()} : std::nullopt, _current_generation)
-            .handle_exception([ms = shared_from_this(), remote_addr, verb] (std::exception_ptr ep) {
-        mlogger.debug("Failed to send client id to {} for verb {}: {}", remote_addr, std::underlying_type_t<messaging_verb>(verb), ep);
-    });
+    send_client_id(client, host_id);
     return client;
 }
 
@@ -1356,6 +1349,44 @@ void messaging_service::remove_rpc_client(msg_addr id, std::optional<locator::ho
     for (auto& c : _clients_with_host_id) {
         find_and_remove_client(c, *hid, [] (const auto&) { return true; });
     }
+}
+
+// For a node which restarted without having been marked down, so that the clients of its
+// old process are still here. Removes the clients whose connection is in error. A connection
+// not in error either was opened to the new process, and may have requests in flight, or is
+// half-open after a host crash. The client id is sent again on each of them: the new process
+// takes it as a repetition, and a restarted host answers a half-open connection with a reset,
+// which fails the requests waiting on it.
+void messaging_service::remove_rpc_client_of_old_process(msg_addr id, locator::host_id hid) {
+    if (_shutting_down) {
+        return;
+    }
+    auto broken = [] (const auto& s) { return s.rpc_client->error(); };
+    for (auto& c : _clients) {
+        find_and_remove_client(c, id, broken);
+        if (auto it = c.find(id); it != c.end()) {
+            send_client_id(it->second.rpc_client, std::nullopt);
+        }
+    }
+    for (auto& c : _clients_with_host_id) {
+        find_and_remove_client(c, hid, broken);
+        if (auto it = c.find(hid); it != c.end()) {
+            send_client_id(it->second.rpc_client, hid);
+        }
+    }
+}
+
+void messaging_service::send_client_id(shared_ptr<rpc_protocol_client_wrapper> client, std::optional<locator::host_id> host_id) {
+    uint32_t src_cpu_id = this_shard_id();
+    auto& c = *client;
+    // No reply is received, nothing to wait for.
+    (void)_rpc->make_client<
+            rpc::no_wait_type(gms::inet_address, uint32_t, uint64_t, utils::UUID, std::optional<utils::UUID>, gms::generation_type)>(messaging_verb::CLIENT_ID)(
+                c, _cfg.broadcast_address, src_cpu_id,
+                query::result_memory_limiter::maximum_result_size, _cfg.id.uuid(), host_id ? std::optional{host_id->uuid()} : std::nullopt, _current_generation)
+            .handle_exception([ms = shared_from_this(), client = std::move(client)] (std::exception_ptr ep) {
+        mlogger.debug("Failed to send client id to {}: {}", static_cast<rpc_protocol::client&>(*client).peer_address(), ep);
+    });
 }
 
 void messaging_service::remove_rpc_client_with_ignored_topology(msg_addr id, locator::host_id hid) {

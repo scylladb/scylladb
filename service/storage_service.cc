@@ -1988,9 +1988,14 @@ future<> storage_service::on_dead(gms::inet_address endpoint, locator::host_id i
 
 future<> storage_service::on_restart(gms::inet_address endpoint, locator::host_id id, gms::endpoint_state_ptr state, gms::permit_id pid) {
     slogger.debug("endpoint={}/{} on_restart: permit_id={}", endpoint, id, pid);
-    // If we have restarted before the node was even marked down, we need to reset the connection pool
+    // The node restarted before it was even marked down, so the connections to its old process
+    // were not dropped. Drop them, but not the ones already opened to the new process, which
+    // may have requests in flight. If the node came back with another address, every
+    // connection leads to the old one: drop them all.
     if (id != my_host_id() && _gossiper.is_alive(id)) {
-        return on_dead(endpoint, id, state, pid);
+        const auto current = _gossiper.get_endpoint_state_ptr(id);
+        const bool same_address = current && current->get_ip() == endpoint;
+        return notify_down(endpoint, id, false, same_address);
     }
     return make_ready_future();
 }
@@ -7714,12 +7719,14 @@ future<> endpoint_lifecycle_notifier::notify_down(gms::inet_address endpoint, lo
     });
 }
 
-future<> storage_service::notify_down(inet_address endpoint, locator::host_id hid, bool announced_shutdown) {
-    co_await container().invoke_on_all([endpoint, hid, announced_shutdown] (auto&& ss) {
+future<> storage_service::notify_down(inet_address endpoint, locator::host_id hid, bool announced_shutdown, bool restarted) {
+    co_await container().invoke_on_all([endpoint, hid, announced_shutdown, restarted] (auto&& ss) {
         if (announced_shutdown) {
             (void)ss.remove_rpc_client_after_shutdown_announce(endpoint, hid).handle_exception([endpoint, hid] (std::exception_ptr ep) {
                 slogger.warn("Failed to drop connections to {}/{}: {}", endpoint, hid, ep);
             });
+        } else if (restarted) {
+            ss._messaging.local().remove_rpc_client_of_old_process(netw::msg_addr{endpoint, 0}, hid);
         } else {
             ss._messaging.local().remove_rpc_client(netw::msg_addr{endpoint, 0}, hid);
         }

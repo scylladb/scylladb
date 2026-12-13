@@ -498,6 +498,7 @@ public:
     void remove_error_rpc_client(messaging_verb verb, locator::host_id id);
     void remove_rpc_client_with_ignored_topology(msg_addr id, locator::host_id hid);
     void remove_rpc_client(msg_addr id, std::optional<locator::host_id> hid);
+    void remove_rpc_client_of_old_process(msg_addr id, locator::host_id hid);
     connection_drop_registration_t when_connection_drops(connection_drop_slot_t& slot) {
         return _connection_dropped.connect(slot);
     }
@@ -506,6 +507,7 @@ public:
     future<scheduling_group> scheduling_group_for_isolation_cookie(const sstring& isolation_cookie) const;
     std::vector<messaging_service::scheduling_info_for_connection_index> initial_scheduling_info() const;
     unsigned get_rpc_client_idx(messaging_verb verb);
+    void send_client_id(shared_ptr<rpc_protocol_client_wrapper> client, std::optional<locator::host_id> host_id);
     static constexpr std::array<std::string_view, 3> _connection_types_prefix = {"statement:", "statement-ack:", "forward:"}; // "forward" is the old name for "mapreduce"
     unsigned add_statement_tenant(sstring tenant_name, scheduling_group sg);
 
