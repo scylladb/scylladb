@@ -355,6 +355,9 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async() 
     }
     ret->_leaving_endpoints = _leaving_endpoints;
     ret->_replacing_endpoints = _replacing_endpoints;
+    if (_topology_change_info) {
+        ret->_topology_change_info.emplace(co_await _topology_change_info->clone_async());
+    }
     ret->_ring_version = _ring_version;
     ret->_version = _version;
     co_return ret;
@@ -855,6 +858,18 @@ topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_
     , all_tokens(std::move(all_tokens_))
     , read_new(read_new_)
 {
+}
+
+future<topology_change_info> topology_change_info::clone_async() const {
+    // The target has no topology_change_info of its own, so this doesn't recurse.
+    auto target = make_lw_shared<token_metadata>(co_await target_token_metadata->clone_async());
+    utils::chunked_vector<dht::token> tokens;
+    tokens.reserve(all_tokens.size());
+    for (const auto& t : all_tokens) {
+        tokens.push_back(t);
+        co_await coroutine::maybe_yield();
+    }
+    co_return topology_change_info(std::move(target), std::move(tokens), read_new);
 }
 
 future<> topology_change_info::clear_gently() {

@@ -391,6 +391,8 @@ struct topology_change_info {
     topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
         utils::chunked_vector<dht::token> all_tokens_,
         token_metadata::read_new_t read_new_);
+    // Deep-copies the info, so the copy may live on any shard.
+    future<topology_change_info> clone_async() const;
     future<> clear_gently();
 };
 

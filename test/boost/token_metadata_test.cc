@@ -431,3 +431,47 @@ SEASTAR_THREAD_TEST_CASE(test_datacenter_token_owners_track_mutations) {
     BOOST_REQUIRE(clone.get_datacenter_token_owners() == (dc_owners_map{{"dc2", {e1_id, e2_id, e3_id}}}));
     clone.clear_gently().get();
 }
+
+SEASTAR_THREAD_TEST_CASE(test_clone_keeps_pending_replicas) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto token = dht::token::from_int64(50);
+    const replication_strategy_config_options opts{{"replication_factor", "1"}};
+
+    for (bool leaving : {false, true}) {
+        semaphore sem(1);
+        auto tm_cfg = create_token_metadata_config(e1_id);
+        shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+        auto stop_stm = deferred_stop(stm);
+        auto token_metadata = stm.make_token_metadata_ptr();
+        token_metadata->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+        token_metadata->update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+        token_metadata->update_normal_tokens({dht::token::from_int64(1)}, e1_id).get();
+        if (leaving) {
+            token_metadata->update_normal_tokens({dht::token::from_int64(100)}, e2_id).get();
+            token_metadata->add_leaving_endpoint(e2_id);
+        } else {
+            token_metadata->add_bootstrap_token(dht::token::from_int64(100), e2_id);
+        }
+        auto erm = create_erm<simple_strategy>(token_metadata, opts);
+        BOOST_REQUIRE(!erm->get_pending_replicas(token).empty());
+
+        // Clone on this shard and on the next one, as replicating token_metadata to all shards does.
+        for (auto shard : {this_shard_id(), (this_shard_id() + 1) % this_smp_shard_count()}) {
+            auto [pending, reading] = smp::submit_to(shard, [&] {
+                return seastar::async([&] {
+                    auto clone = make_lw_shared<locator::token_metadata>(token_metadata->clone_async().get());
+                    auto strategy = seastar::make_shared<simple_strategy>(
+                            replication_strategy_params(opts, std::nullopt, std::nullopt), &clone->get_topology());
+                    auto clone_erm = calculate_vnode_effective_replication_map(std::move(strategy), clone).get();
+                    auto replicas = std::make_pair(clone_erm->get_pending_replicas(token), clone_erm->get_replicas_for_reading(token));
+                    clone_erm = nullptr;
+                    clone->clear_gently().get();
+                    return replicas;
+                });
+            }).get();
+            BOOST_REQUIRE_EQUAL(pending, erm->get_pending_replicas(token));
+            BOOST_REQUIRE_EQUAL(reading, erm->get_replicas_for_reading(token));
+        }
+    }
+}
