@@ -526,6 +526,23 @@ public:
     };
     using extensions_map = std::map<sstring, ::shared_ptr<schema_extension>>;
 
+    /// How the static and regular columns are ordered, that is, how their column ids are
+    /// assigned. Partition and clustering key columns always follow key order.
+    ///
+    /// The order is part of the schema definition: frozen mutations, partition slices and
+    /// other structures carry column ids that are interpreted according to the schema
+    /// version, so every node must order the columns of a given version identically.
+    enum class column_order : uint8_t {
+        /// By name. All schemas created before column_order was introduced use it.
+        by_name,
+        /// Atomic columns first, then multi-cell (non-frozen collection and UDT) columns,
+        /// each group by name, as in Cassandra. Multi-cell columns tend to be large, so
+        /// keeping them last lets a row's smaller cells be rewritten without touching them.
+        multi_cell_columns_last,
+    };
+    // Parses the names fmt::formatter<column_order> produces.
+    static std::optional<column_order> parse_column_order(std::string_view name);
+
     /// This structure represents the properties of schema entities that the user
     /// can directly set or modify via CREATE/ALTER statements.
     ///
@@ -566,9 +583,10 @@ private:
         table_id _id;
         sstring _ks_name;
         sstring _cf_name;
-        // regular columns are sorted by name
-        // static columns are sorted by name, but present only when there's any clustering column
+        // regular and static columns are sorted according to _column_order;
+        // static columns are present only when there's any clustering column
         utils::chunked_vector<column_definition> _columns;
+        column_order _column_order = column_order::by_name;
         data_type _regular_column_name_type;
         data_type _default_validation_class = bytes_type;
         bool _is_dense = false;
@@ -621,8 +639,6 @@ private:
     friend class db::extensions;
     friend class schema_builder;
 public:
-    using row_column_ids_are_ordered_by_name = std::true_type;
-
     typedef utils::chunked_vector<column_definition> columns_type;
     typedef typename columns_type::iterator iterator;
     typedef typename columns_type::const_iterator const_iterator;
@@ -795,6 +811,10 @@ public:
 
     bool large_data_guardrails_enabled() const {
         return _raw._large_data_guardrails_enabled;
+    }
+
+    column_order get_column_order() const {
+        return _raw._column_order;
     }
 
     const ::speculative_retry& speculative_retry() const {
@@ -1103,6 +1123,10 @@ template <> struct fmt::formatter<column_mapping> : fmt::formatter<string_view> 
 
 template <> struct fmt::formatter<raw_view_info> : fmt::formatter<string_view> {
     auto format(const raw_view_info&, fmt::format_context& ctx) const -> decltype(ctx.out());
+};
+
+template <> struct fmt::formatter<schema::column_order> : fmt::formatter<string_view> {
+    auto format(schema::column_order, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
 
 template <> struct fmt::formatter<schema> : fmt::formatter<string_view> {
