@@ -13,7 +13,7 @@ import std.compat;
 
 #include "utils/log.hh"
 
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 
 extern logger az_creds_logger;

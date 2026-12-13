@@ -2,7 +2,7 @@
 #include "replication.hh"
 #include "utils/error_injection.hh"
 #include "test/lib/error_injection.hh"
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 import fmt;
 

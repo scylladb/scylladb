@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "enum_set.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace fs = std::filesystem;
 

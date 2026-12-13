@@ -12,7 +12,7 @@
 #include "utils/chunked_string.hh"
 #include "gms/application_state.hh"
 #include "utils/log.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "error.hh"
 #include "service/client_state.hh"
 #include "service/qos/service_level_controller.hh"

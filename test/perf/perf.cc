@@ -7,7 +7,7 @@
  */
 
 #include "perf.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "reader_concurrency_semaphore.hh"
 #include "schema/schema.hh"
 #include "utils/logalloc.hh"

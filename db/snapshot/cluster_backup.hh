@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"

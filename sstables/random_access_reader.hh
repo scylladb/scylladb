@@ -9,7 +9,7 @@
 #pragma once
 
 #include "exceptions.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "sstables/checksum_utils.hh"
 import std.compat;
 

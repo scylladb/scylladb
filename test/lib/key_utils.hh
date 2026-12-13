@@ -9,7 +9,7 @@
 #pragma once
 
 #include "dht/decorated_key.hh"
-#include "seastarx.hh"
+import seastarx;
 
 struct local_shard_only_tag { };
 using local_shard_only = bool_class<local_shard_only_tag>;

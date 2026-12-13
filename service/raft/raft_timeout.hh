@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 import std.compat;
 

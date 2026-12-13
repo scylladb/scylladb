@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace seastar::http {
 class client;

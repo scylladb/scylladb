@@ -11,7 +11,7 @@
 #include "utils/loading_cache.hh"
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "test/lib/eventually.hh"
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>

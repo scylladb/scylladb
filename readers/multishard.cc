@@ -18,7 +18,7 @@ import std.compat;
 #include "readers/mutation_source.hh"
 #include "schema/schema_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "seastarx.hh"
+import seastarx;
 
 extern logger mrlog;
 

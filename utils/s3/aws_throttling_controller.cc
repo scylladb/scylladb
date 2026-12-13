@@ -9,7 +9,7 @@
 import std.compat;
 #include "utils/s3/aws_throttling_controller.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace s3 {
 

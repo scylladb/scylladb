@@ -12,7 +12,7 @@
 import std.compat;
 
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace utils {
 class directories;

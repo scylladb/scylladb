@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 #include "schema/schema.hh"
 
 namespace db {

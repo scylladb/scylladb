@@ -46,7 +46,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 #if 0
 #include "murmur3.h"

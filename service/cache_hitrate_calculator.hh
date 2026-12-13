@@ -12,7 +12,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/chunked_string.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace gms { class gossiper; }
 

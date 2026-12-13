@@ -7,7 +7,7 @@
  */
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 #include "storage_manager.hh"
 #include "api/api.hh"

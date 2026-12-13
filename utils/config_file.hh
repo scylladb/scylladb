@@ -14,7 +14,7 @@
 
 #include "utils/updateable_value.hh"
 
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import std.compat;
 

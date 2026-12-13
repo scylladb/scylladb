@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/assert.hh"
 
 #include "sstables/sstable_set.hh"

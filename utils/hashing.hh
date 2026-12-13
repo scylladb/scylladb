@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 //
 // This hashing differs from std::hash<> in that it decouples knowledge about

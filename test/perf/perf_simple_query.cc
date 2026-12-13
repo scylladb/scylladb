@@ -28,7 +28,7 @@
 #include "keys/keys.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import boost;
 import jsoncpp;

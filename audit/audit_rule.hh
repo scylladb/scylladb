@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 #include "enum_set.hh"
 
 import std.compat;

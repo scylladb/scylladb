@@ -2,7 +2,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace cql3 {
 

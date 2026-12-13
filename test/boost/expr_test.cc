@@ -33,7 +33,7 @@ import std.compat;
 #include "cql3/functions/native_scalar_function.hh"
 #include "exceptions/exceptions.hh"
 #include "schema/schema_builder.hh"
-#include "seastarx.hh"
+import seastarx;
 
 import fmt;
 using namespace cql3;

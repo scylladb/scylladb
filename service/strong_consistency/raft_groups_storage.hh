@@ -14,7 +14,7 @@
 
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "raft_commitlog.hh"
 import std.compat;
 

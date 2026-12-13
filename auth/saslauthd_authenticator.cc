@@ -15,7 +15,7 @@ import std.compat;
 #include "common.hh"
 #include "cql3/query_processor.hh"
 #include "utils/log.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace auth {
 

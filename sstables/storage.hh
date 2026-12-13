@@ -14,7 +14,7 @@
 
 #include "data_dictionary/storage_options.hh"
 #include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "sstables/shared_sstable.hh"
 #include "sstables/table_storage_handle.hh"
 #include "sstables/component_type.hh"

@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 #include "schema/schema.hh"
 #include "mutation/mutation.hh"

@@ -15,7 +15,7 @@
 import std.compat;
 #include <sys/eventfd.h>
 
-#include "seastarx.hh"
+import seastarx;
 
 import fmt;
 extern "C" {

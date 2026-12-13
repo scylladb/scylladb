@@ -15,7 +15,7 @@
 #include "auth/permission.hh"
 #include "auth/resource.hh"
 #include "service/raft/group0_fwd.hh"
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 namespace auth {

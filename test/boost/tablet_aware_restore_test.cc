@@ -37,7 +37,7 @@ import std.compat;
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/boost/database_test.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "service/storage_service.hh"
 import fmt;
 

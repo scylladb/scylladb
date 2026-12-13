@@ -8,7 +8,7 @@
 import std.compat;
 #include "locator/host_id.hh"
 #include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace sstables {
 

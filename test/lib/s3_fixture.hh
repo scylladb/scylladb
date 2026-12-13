@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 /*
     Lends a test a bucket of its own on the run's S3 server, and takes it away

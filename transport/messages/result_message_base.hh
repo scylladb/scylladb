@@ -10,7 +10,7 @@
 #pragma once
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "locator/tablet_types.hh"
 #include "bytes_fwd.hh"
 import std.compat;

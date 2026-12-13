@@ -22,7 +22,7 @@
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import std.compat;
 

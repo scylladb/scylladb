@@ -15,7 +15,7 @@
 #include "utils/overloaded_functor.hh"
 #include "error.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 import std.compat;
 

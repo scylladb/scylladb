@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 class is_preemptible_tag;
 using is_preemptible = bool_class<is_preemptible_tag>;

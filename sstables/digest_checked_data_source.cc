@@ -7,7 +7,7 @@
  */
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 #include "digest_checked_data_source.hh"
 #include "utils/log.hh"

@@ -68,7 +68,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/on_internal_error.hh"
 import boost;
 

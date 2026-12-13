@@ -38,7 +38,7 @@ import std.compat;
 #include "utils/on_internal_error.hh"
 #include "utils/chain_abort_source.hh"
 #include "utils/exponential_backoff_retry.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "cql3/query_processor.hh"
 
 

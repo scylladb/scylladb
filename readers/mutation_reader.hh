@@ -12,7 +12,7 @@
 #include "mutation/mutation.hh"
 #include "mutation/mutation_consumer_concepts.hh"
 #include "reader_permit.hh"
-#include "seastarx.hh"
+import seastarx;
 
 /// \brief Represents a stream of mutation fragments.
 ///

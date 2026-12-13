@@ -8,7 +8,7 @@
 
 #include <time.h>
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "db/config.hh"
 

@@ -7,7 +7,7 @@
  */
 
 
-#include "seastarx.hh"
+import seastarx;
 #include <seastar/testing/perf_tests.hh>
 
 #include "test/lib/simple_schema.hh"

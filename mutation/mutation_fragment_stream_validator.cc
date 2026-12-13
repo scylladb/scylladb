@@ -7,7 +7,7 @@
  */
 
 #include "mutation/mutation_fragment_stream_validator.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 
 logging::logger validator_log("mutation_fragment_stream_validator");

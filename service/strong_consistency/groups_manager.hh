@@ -20,7 +20,7 @@
 #include "utils/hash.hh"
 
 
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 namespace cql3 {

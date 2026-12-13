@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "allocation_strategy.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/assert.hh"
 #include "utils/entangled.hh"
 #include "utils/memory_limit_reached.hh"

@@ -21,7 +21,7 @@
 #include "locator/tablet_metadata_guard.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/disk_space_monitor.hh"
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 

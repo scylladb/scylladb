@@ -9,7 +9,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace gms { class feature_service; }
 

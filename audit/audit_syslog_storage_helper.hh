@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "audit/audit.hh"
 #include "storage_helper.hh"

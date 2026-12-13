@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 sstring make_random_string(size_t size);
 sstring make_random_numeric_string(size_t size);

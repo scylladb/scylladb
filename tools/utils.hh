@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 import boost;
 
 namespace db {

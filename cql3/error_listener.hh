@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 #include <antlr3.hpp>
 
 namespace cql3 {

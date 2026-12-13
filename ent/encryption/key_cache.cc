@@ -9,7 +9,7 @@
 
 import std.compat;
 #include "key_cache.hh"
-#include "seastarx.hh"
+import seastarx;
 
 struct key_cache_stats {
     uint64_t key_cache_hits = 0;

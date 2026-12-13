@@ -31,7 +31,7 @@
 #include "utils/rjson.hh"
 #include "utils/exceptions.hh"
 
-#include "seastarx.hh"
+import seastarx;
 #include <seastar/testing/test_fixture.hh>
 import boost;
 import std.compat;

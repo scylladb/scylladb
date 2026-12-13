@@ -19,7 +19,7 @@
 #include "compaction_state.hh"
 #include "strategy_control.hh"
 #include "backlog_controller.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "compaction/exceptions.hh"
 #include "tombstone_gc.hh"
 #include "utils/pluggable.hh"

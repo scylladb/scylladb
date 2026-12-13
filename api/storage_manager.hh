@@ -8,7 +8,7 @@
 
 #pragma once
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 namespace seastar::httpd {
 class routes;

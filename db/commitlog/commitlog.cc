@@ -12,7 +12,7 @@
 
 
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "commitlog.hh"
 #include "rp_set.hh"

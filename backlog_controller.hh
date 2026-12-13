@@ -10,7 +10,7 @@
 import std.compat;
 
 #include "utils/updateable_value.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "backlog_controller_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"
 

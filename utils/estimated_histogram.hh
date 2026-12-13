@@ -12,7 +12,7 @@
 
 #include "utils/assert.hh"
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 
 namespace utils {

@@ -10,7 +10,7 @@
 
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "sstables/checksum_utils.hh"
 #include "sstables/version.hh"
 import std.compat;

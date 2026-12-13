@@ -1,6 +1,6 @@
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/assert.hh"
 import std.compat;
 

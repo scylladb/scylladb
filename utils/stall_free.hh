@@ -11,7 +11,7 @@
 import std.compat;
 #include "utils/collection-concepts.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace utils {
 

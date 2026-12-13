@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 /**
  * Creates a write-only file wrapping a data_sink.

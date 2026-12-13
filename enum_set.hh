@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "seastarx.hh"
+import seastarx;
 
 import seastar;
 import std.compat;

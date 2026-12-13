@@ -9,7 +9,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 namespace utils {
 
 // A map with the track of least recent visited entries.

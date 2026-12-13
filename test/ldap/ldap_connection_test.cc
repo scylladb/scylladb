@@ -16,7 +16,7 @@ import std.compat;
 #include "ent/ldap/ldap_connection.hh"
 #include "test/lib/exception_utils.hh"
 #include "ldap_common.hh"
-#include "seastarx.hh"
+import seastarx;
 
 extern "C" {
 #include <ldap.h>

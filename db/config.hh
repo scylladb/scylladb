@@ -13,7 +13,7 @@
 
 #include "locator/replication_strategy_type.hh"
 #include "db/consistency_level_restriction.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/config_file.hh"
 #include "utils/enum_option.hh"
 #include "gms/inet_address.hh"

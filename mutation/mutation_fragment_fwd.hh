@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 class mutation_fragment;
 class mutation_fragment_v2;

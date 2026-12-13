@@ -12,7 +12,7 @@ import std.compat;
 
 #include "utils/mutable_view.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 using bytes = basic_sstring<int8_t, uint32_t, 31, false>;
 using bytes_view = std::basic_string_view<int8_t>;

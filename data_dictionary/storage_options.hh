@@ -11,7 +11,7 @@
 import std.compat;
 #include "schema/schema_fwd.hh"
 #include "utils/s3/utils/manip_s3.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace seastar {
     class abort_source;

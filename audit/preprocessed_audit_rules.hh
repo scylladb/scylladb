@@ -9,7 +9,7 @@
 
 #include "absl-flat_hash_map.hh"
 #include "audit/audit_rule.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/hash.hh"
 
 import std.compat;

@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 namespace utils {
 
 /// Tracks the rolling maximum over the last `window_size` samples

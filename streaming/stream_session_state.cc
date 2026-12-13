@@ -9,7 +9,7 @@
 
 #include "streaming/stream_session_state.hh"
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 namespace streaming {
 

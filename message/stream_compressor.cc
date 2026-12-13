@@ -9,7 +9,7 @@
 #include "stream_compressor.hh"
 
 #include "utils/small_vector.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/crc.hh"
 
 #define ZSTD_STATIC_LINKING_ONLY

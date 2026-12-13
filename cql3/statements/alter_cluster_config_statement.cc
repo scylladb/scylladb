@@ -26,7 +26,7 @@ import std.compat;
 #include "service/storage_proxy.hh"
 #include "utils/on_internal_error.hh"
 #include "auth/service.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace cql3 {
 

@@ -11,7 +11,7 @@ import std.compat;
 #include <boost/test/unit_test.hpp>
 #include <seastar/testing/random.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "test/lib/scylla_test_case.hh"
 #include "utils/flush_queue.hh"
 

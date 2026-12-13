@@ -8,7 +8,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 #include "schema/schema.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "dht/token.hh"

@@ -10,7 +10,7 @@
 
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/assert.hh"
 #include "reader_permit.hh"
 #include "sstables/exceptions.hh"

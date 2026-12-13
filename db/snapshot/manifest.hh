@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "gc_clock.hh"
 import std.compat;

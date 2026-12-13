@@ -30,7 +30,7 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/lister.hh"
-#include "seastarx.hh"
+import seastarx;
 
 // STD.
 import fmt;

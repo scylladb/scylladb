@@ -18,7 +18,7 @@
 
 namespace seastar { class file; }
 
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 class commitlog_mutation_entry_writer;

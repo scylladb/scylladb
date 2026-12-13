@@ -9,7 +9,7 @@
 #pragma once
 
 #include "dht/token.hh"
-#include "seastarx.hh"
+import seastarx;
 import boost;
 
 namespace dht {

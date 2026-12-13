@@ -11,7 +11,7 @@
 #include "index/secondary_index_manager.hh"
 #include "replica/database.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace cql3::statements {
 

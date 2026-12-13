@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/hashing.hh"
 #include "bytes_fwd.hh"
 #include "utils/mutable_view.hh"

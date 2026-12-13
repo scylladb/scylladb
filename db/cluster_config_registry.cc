@@ -18,7 +18,7 @@
 #include "utils/logalloc.hh"
 #include "utils/on_internal_error.hh"
 #include "utils/overloaded_functor.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import std.compat;
 

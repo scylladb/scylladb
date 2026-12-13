@@ -19,7 +19,7 @@
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"
 
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 

@@ -14,7 +14,7 @@
 
 #include "sstables/generation_type.hh"
 #include "utils/assert.hh"
-#include "seastarx.hh"
+import seastarx;
 import boost;
 import std.compat;
 

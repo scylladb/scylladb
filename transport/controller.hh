@@ -11,7 +11,7 @@
 
 #include "protocol_server.hh"
 #include "service/maintenance_mode.hh"
-#include "seastarx.hh"
+import seastarx;
 
 
 namespace auth { class service; }

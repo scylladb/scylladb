@@ -12,7 +12,7 @@
 #include <seastar/testing/test_case.hh>
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 #include "test/lib/cql_test_env.hh"
 

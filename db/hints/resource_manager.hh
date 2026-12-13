@@ -10,7 +10,7 @@
 
 #include <sys/types.h> // dev_t
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 #include "utils/small_vector.hh"
 #include "utils/updateable_value.hh"
 #include "enum_set.hh"

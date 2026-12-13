@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 #include "db/hints/internal/common.hh"
 
 namespace gms {

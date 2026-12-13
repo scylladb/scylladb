@@ -14,7 +14,7 @@ import std.compat;
 
 #include "auth/authenticated_user.hh"
 #include "bytes_fwd.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace auth {
 

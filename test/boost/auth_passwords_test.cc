@@ -14,7 +14,7 @@ import std.compat;
 
 #include <boost/test/unit_test.hpp>
 
-#include "seastarx.hh"
+import seastarx;
 
 extern "C" {
 #include <crypt.h>

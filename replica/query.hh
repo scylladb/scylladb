@@ -14,7 +14,7 @@
  * Allows for bypassing storage proxy entirely when querying local (system) tables.
  */
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "dht/i_partitioner_fwd.hh"
 #include "db/timeout_clock.hh"

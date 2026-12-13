@@ -25,7 +25,7 @@
 // DataOutput.writeChars(string) - because the latter does not include
 // the length, which is necessary for reading the string back.
 
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 class UTFDataFormatException { };

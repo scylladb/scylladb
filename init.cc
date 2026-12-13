@@ -8,7 +8,7 @@
 
 #include "init.hh"
 #include "gms/inet_address.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "db/config.hh"
 
 #include "sstables/sstable_compressor_factory.hh"

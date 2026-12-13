@@ -10,7 +10,7 @@
 
 #include "service/load_broadcaster.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace replica {
 class database;

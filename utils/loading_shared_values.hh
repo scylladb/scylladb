@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "utils/assert.hh"
-#include "seastarx.hh"
+import seastarx;
 import boost;
 
 namespace bi = boost::intrusive;

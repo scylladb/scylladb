@@ -15,7 +15,7 @@
 #include "utils/ascii.hh"
 #include "utils/date.h"
 #include <lua.hpp>
-#include "seastarx.hh"
+import seastarx;
 import boost;
 import std.compat;
 

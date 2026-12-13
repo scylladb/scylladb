@@ -20,7 +20,7 @@ import std.compat;
 #include <boost/test/tools/old/interface.hpp>
 #include <boost/test/unit_test.hpp>
 
-#include "seastarx.hh"
+import seastarx;
 #include <seastar/testing/test_case.hh>
 
 #include "utils/assert.hh"

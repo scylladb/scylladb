@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 #include "utils/s3/noop_throttling_controller.hh"

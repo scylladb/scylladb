@@ -7,7 +7,7 @@
  */
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 #include "gcp_kms_fixture.hh"
 #include "tmpdir.hh"

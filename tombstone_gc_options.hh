@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 
 enum class tombstone_gc_mode : uint8_t { timeout, disabled, immediate, repair };

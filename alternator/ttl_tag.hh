@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace alternator {
 // We use the table tag TTL_TAG_KEY ("system:ttl_attribute") to remember

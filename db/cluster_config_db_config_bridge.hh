@@ -10,7 +10,7 @@
 
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/config_file.hh"
 import std.compat;
 

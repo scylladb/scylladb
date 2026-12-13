@@ -31,7 +31,7 @@
 
 #include <seastar/testing/thread_test_case.hh>
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 #include "replica/database.hh"
 import fmt;
 

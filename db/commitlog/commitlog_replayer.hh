@@ -11,7 +11,7 @@
 
 
 #include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 namespace replica {

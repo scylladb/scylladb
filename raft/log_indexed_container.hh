@@ -12,7 +12,7 @@ import boost;
 
 #include "utils/assert.hh"
 #include "raft/raft.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace raft {
 

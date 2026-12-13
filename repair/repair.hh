@@ -23,7 +23,7 @@
 #include "repair/sync_boundary.hh"
 #include "tasks/types.hh"
 #include "gms/gossip_address_map.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import std.compat;
 

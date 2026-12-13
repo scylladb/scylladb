@@ -9,7 +9,7 @@
  */
 
 #include "utils/log.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "version_generator.hh"
 
 namespace gms {

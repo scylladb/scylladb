@@ -12,7 +12,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 using sleep_fn = std::function<future<>(std::chrono::milliseconds)>;
 

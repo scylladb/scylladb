@@ -11,7 +11,7 @@ import std.compat;
 
 #include "utils/log.hh"
 #include "utils/s3/creds.hh"
-#include "seastarx.hh"
+import seastarx;
 import yaml_cpp;
 import boost;
 

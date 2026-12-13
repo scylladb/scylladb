@@ -17,7 +17,7 @@ import std.compat;
 #include "auth/service.hh"
 #include "db/config.hh"
 #include "exceptions/exceptions.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "service/client_state.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"

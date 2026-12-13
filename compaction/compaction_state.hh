@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 
 #include "compaction/compaction_fwd.hh"

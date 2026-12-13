@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 namespace vector_search {
 
 template <class T, typename RandomNumberEngine>

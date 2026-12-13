@@ -12,7 +12,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 
 namespace auth {

@@ -9,7 +9,7 @@
 #include <boost/test/unit_test.hpp>
 #include <seastar/testing/test_case.hh>
 import std.compat;
-#include "seastarx.hh"
+import seastarx;
 
 #include "utils/http_client_error_processing.hh"
 #include "utils/exponential_backoff_retry.hh"

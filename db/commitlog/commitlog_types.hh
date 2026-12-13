@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace db {
 

@@ -13,7 +13,7 @@
 import std.compat;
 #include "locator/snitch_base.hh"
 #include "gms/inet_address.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "locator/production_snitch_base.hh"
 
 import fmt;

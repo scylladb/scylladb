@@ -8,7 +8,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "bytes_ostream.hh"
 #include "internal.hh"
 #include "raft/raft_fwd.hh"

@@ -11,7 +11,7 @@
 #include "utils/assert.hh"
 #include "interval.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 using int_range = interval<int>;
 

@@ -5,7 +5,7 @@
 #include "utils/assert.hh"
 #include "dirty_memory_manager.hh"
 #include "database.hh" // for memtable_list
-#include "seastarx.hh"
+import seastarx;
 
 extern logging::logger dblog;
 

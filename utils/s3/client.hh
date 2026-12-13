@@ -14,7 +14,7 @@
 #include "credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/client_fwd.hh"
 #include "utils/s3/throttling_controller.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import std.compat;
 

@@ -14,7 +14,7 @@
 
 #include "auth/permission.hh"
 #include "cql3/functions/function.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/hash.hh"
 #include "utils/small_vector.hh"
 #include "cql3/cql3_type.hh"

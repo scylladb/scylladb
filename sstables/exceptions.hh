@@ -13,7 +13,7 @@ import std.compat;
 
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace sstables {
 class malformed_sstable_exception final : public std::exception {

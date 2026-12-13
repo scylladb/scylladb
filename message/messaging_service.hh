@@ -22,7 +22,7 @@
 #include "message/advanced_rpc_compressor.hh"
 #include "utils/chunked_vector.hh"
 
-#include "seastarx.hh"
+import seastarx;
 import abseil;
 import std.compat;
 

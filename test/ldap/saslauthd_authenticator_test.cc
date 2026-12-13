@@ -18,7 +18,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "auth/service.hh"
 import fmt;
 

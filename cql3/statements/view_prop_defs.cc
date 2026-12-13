@@ -11,7 +11,7 @@
 
 
 #include "gms/feature_service.hh"
-#include "seastarx.hh"
+import seastarx;
 import fmt;
 import std.compat;
 

@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 
 class marshal_exception : public std::exception {
     sstring _why;

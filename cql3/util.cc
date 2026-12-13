@@ -17,7 +17,7 @@ import std.compat;
 
 #ifdef DEBUG
 
-#include "seastarx.hh"
+import seastarx;
 
 #include <sys/mman.h>
 #include <ucontext.h>

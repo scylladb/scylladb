@@ -12,7 +12,7 @@ import std.compat;
 #include <sys/uio.h>
 #include <sys/stat.h>
 #include "utils/log.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace sstables {
 

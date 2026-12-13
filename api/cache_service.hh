@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "seastarx.hh"
+import seastarx;
 
 namespace seastar::httpd {
 class routes;

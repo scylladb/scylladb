@@ -16,7 +16,7 @@
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
-#include "seastarx.hh"
+import seastarx;
 import std.compat;
 
 

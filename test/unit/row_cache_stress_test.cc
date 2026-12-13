@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "seastarx.hh"
+import seastarx;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/log.hh"
 #include "replica/memtable.hh"

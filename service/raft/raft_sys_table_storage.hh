@@ -12,7 +12,7 @@
 import std.compat;
 
 #include "service/query_state.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace cql3 {
 

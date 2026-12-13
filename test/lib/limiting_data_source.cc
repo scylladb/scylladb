@@ -9,7 +9,7 @@
 #include "limiting_data_source.hh"
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 future<temporary_buffer<char>> limiting_data_source_impl::do_get() {
     uint64_t size = std::min(_limit, _buf.size());

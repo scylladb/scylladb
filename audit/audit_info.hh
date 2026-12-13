@@ -11,7 +11,7 @@
 import std.compat;
 
 
-#include "seastarx.hh"
+import seastarx;
 #include "audit/audit_rule.hh"
 #include "db/consistency_level_type.hh"
 

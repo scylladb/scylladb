@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "gms/inet_address.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/UUID.hh"
 #include "utils/from_chars_exactly.hh"
 import fmt;

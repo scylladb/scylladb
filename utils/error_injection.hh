@@ -10,7 +10,7 @@
 
 #include "utils/assert.hh"
 #include "utils/from_chars_exactly.hh"
-#include "seastarx.hh"
+import seastarx;
 
 #include "log.hh"
 

@@ -13,7 +13,7 @@ import std.compat;
 #include "sstables/progress_monitor.hh"
 #include "sstables/component_type.hh"
 #include "bytes.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace sstables {
 

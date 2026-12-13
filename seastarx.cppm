@@ -6,21 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module seastarx;
+
+// Re-export the modules that seastarx.hh imported, so that its importers
+// keep seeing them.
+export import std;
+export import fmt;
+export import seastar;
 
 // Operators defined in headers at namespace std (e.g. operator<< for
 // seastar::lazy_eval, std::exception_ptr) are not visible via the seastar
 // module import.  Declare them here so BOOST_CHECK_MESSAGE and similar
-// can find them.
-import std;
+// can find them. They are defined in seastar, outside any module, hence
+// extern "C++".
+export extern "C++" {
 namespace std {
 std::ostream& operator<<(std::ostream&, const std::exception_ptr&);
 std::ostream& operator<<(std::ostream&, const std::exception&);
 std::ostream& operator<<(std::ostream&, const std::system_error&);
 }
+}
 
-import fmt;
-import seastar;
+export {
 
 // Explicit using declarations for seastar symbols.
 // We avoid `using namespace seastar;` because `import seastar;` exports
@@ -408,3 +415,5 @@ namespace program_options = seastar::program_options;
 namespace prometheus = seastar::prometheus;
 namespace seastar::testing {}
 namespace testing = seastar::testing;
+
+} // export

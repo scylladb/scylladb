@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/chunked_vector.hh"
 #include "db/per_partition_rate_limit_info.hh"
 

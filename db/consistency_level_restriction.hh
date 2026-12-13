@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import seastarx;
 #include "db/consistency_level_type.hh"
 import std.compat;
 

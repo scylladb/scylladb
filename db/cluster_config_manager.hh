@@ -13,7 +13,7 @@
 
 #include "schema/schema_fwd.hh"
 #include "service/migration_listener.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "utils/UUID.hh"
 #include "utils/config_file.hh"
 #include "utils/hash.hh"

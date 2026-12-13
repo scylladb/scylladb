@@ -12,7 +12,7 @@
 
 #include "schema/schema_fwd.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
 class partition_key_view;
 

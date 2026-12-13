@@ -12,7 +12,7 @@ import std.compat;
 
 
 #include "utils/rate.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace utils {
 
