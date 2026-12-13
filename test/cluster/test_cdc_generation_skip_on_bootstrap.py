@@ -12,7 +12,6 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_cql_and_get_hosts
 
-import asyncio
 import logging
 import time
 
@@ -57,6 +56,9 @@ async def test_bootstrap_skips_unused_cdc_generation(manager: ScyllaClusterManag
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
                                           " AND tablets = {'enabled': false}") as ks, \
                new_test_table(manager, ks, "pk int PRIMARY KEY, v int", " WITH cdc = {'enabled': true}"):
+        # The node that ran CREATE TABLE warns that the generation does not match the ring.
+        logs = [await manager.server_open_log(s.server_id) for s in servers]
+        assert any([await log.grep("current CDC generation does not match the token ring") for log in logs])
         await manager.api.client.post("/storage_service/cdc_streams_check_and_repair", servers[0].ip_addr)
         repaired_gens = await cdc_generation_ids(manager, cql, servers)
         # Check only the new generation IDs: older generations can be garbage-collected meanwhile.

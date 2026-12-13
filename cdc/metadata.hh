@@ -62,6 +62,9 @@ public:
      */
     bool streams_available() const;
 
+    /* The newest known vnode-based generation, or null if none is known. */
+    const topology_description* last_vnode_generation() const;
+
     /* Return the stream for a vnode-based keyspace for the base partition whose token is `tok` to which a corresponding
      * log write should go according to the generation used at time `ts` (i.e, the latest generation whose timestamp is
      * less or equal to `ts`).
