@@ -178,6 +178,23 @@ def find_std_module_source(compiler):
     sys.exit(1)
 
 
+def find_clang_scan_deps(compiler):
+    """Find the clang-scan-deps that belongs to the compiler.
+
+    Prefer the one installed beside the compiler, so that the scanner
+    understands the same language as the compiler, then fall back to PATH.
+    """
+    compiler_path = compiler if os.path.isabs(compiler) else (which(compiler) or compiler)
+    candidate = os.path.join(os.path.dirname(os.path.realpath(compiler_path)), 'clang-scan-deps')
+    if os.access(candidate, os.X_OK):
+        return candidate
+    candidate = which('clang-scan-deps')
+    if candidate:
+        return candidate
+    print('Could not find clang-scan-deps, which is needed to discover imports of Scylla C++20 modules.')
+    sys.exit(1)
+
+
 def flag_supported(flag, compiler):
     # gcc ignores -Wno-x even if it is not supported
     adjusted = re.sub('^-Wno-', '-W', flag)
@@ -947,6 +964,13 @@ if args.skip_conan and args.install_dependencies_only:
 PROFILES_LIST_FILE_NAME = "coverage_sources.list"
 
 outdir = args.build_dir
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts'))
+from find_local_modules import find_local_modules, find_module_implementation_units
+local_module_sources = find_local_modules('.')
+local_module_implementation_sources = find_module_implementation_units('.')
+# The same list the find_local_modules rule maintains, so that it does not
+# rerun configure.py right after this run.
+subprocess.check_call([sys.executable, 'scripts/find_local_modules.py', '--output', f'{outdir}/local-modules.list'])
 tempfile.tempdir = f"{outdir}/tmp"
 
 if args.list_artifacts:
@@ -3088,6 +3112,7 @@ def write_build_file(f,
         builddir = {outdir}
         cxx = {cxx}
         cxx_launcher = {cxx_launcher}
+        clang_scan_deps = {clang_scan_deps}
         cxxflags = -std=gnu++26 {user_cflags} {warnings} {defines}
         ldflags = {linker_flags} {user_ldflags}
         ldflags_build = {linker_flags}
@@ -3167,6 +3192,7 @@ def write_build_file(f,
                     outdir=outdir,
                     cxx=args.cxx,
                     cxx_launcher=cxx_launcher,
+                    clang_scan_deps=find_clang_scan_deps(args.cxx),
                     user_cflags=user_cflags,
                     warnings=warnings,
                     defines=defines,
@@ -3211,13 +3237,37 @@ def write_build_file(f,
             seastar_libs_{mode} = {seastar_libs}
             seastar_testing_libs_{mode} = {seastar_testing_libs}
             rule cxx.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags_{mode} -c -o $out $in
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags_{mode} $local_module_flags -c -o $out $in
               description = CXX $out
               depfile = $out.d
             rule cxx_build_module.{mode}
               command = $cxx_launcher $cxx -MD -MT $out -MF $out.d $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
               description = CXX-MODULE $out
               depfile = $out.d
+            # Scylla's own modules (*.cppm, found by find_local_modules()) are
+            # compiled like any other Scylla source, plus the flags for the
+            # local modules they import ($local_module_flags, an @file written
+            # by module_collate).
+            rule cxx_local_module.{mode}
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags_{mode} $local_module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
+              description = CXX-MODULE $out
+              depfile = $out.d
+            # Scan a translation unit for the modules it provides and imports
+            # (P1689). $scan_flags and $scan_in reproduce the compile command
+            # of the edge being scanned. The output is replaced only when it
+            # changes, so that nothing downstream reruns needlessly.
+            rule scan.{mode}
+              command = $clang_scan_deps -format=p1689 -- $cxx {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $scan_flags -c $scan_in -o $scan_obj -MD -MT $out -MF $out.d > $out.tmp && {{ cmp -s $out.tmp $out && rm -f $out.tmp || mv $out.tmp $out; }}
+              description = SCAN $scan_in
+              depfile = $out.d
+              deps = gcc
+              restat = 1
+            # Turn a scan into the dyndep file and the -fmodule-file= response
+            # file of one compile; see scripts/module-collate.py.
+            rule module_collate.{mode}
+              command = scripts/module-collate.py --map $local_module_map --object $scan_obj --dyndep $dyndep_out --modmap $modmap_out $in
+              description = COLLATE $scan_obj
+              restat = 1
             rule link.{mode}
               command = $cxx  $ld_flags_{mode} $ldflags -o $out $in $libs $libs_{mode}
               description = LINK $out
@@ -3251,7 +3301,7 @@ def write_build_file(f,
                         $builddir/{mode}/gen/${{stem}}Parser.cpp
                 description = ANTLR3 $in
             rule checkhh.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags $cxxflags_{mode} $obj_cxxflags $module_flags_{mode} -include $in -c -o $out $builddir/{mode}/gen/empty.cc
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags $cxxflags_{mode} $obj_cxxflags $module_flags_{mode} $local_module_flags -include $in -c -o $out $builddir/{mode}/gen/empty.cc
               description = CHECKHH $in
               depfile = $out.d
             rule test.{mode}
@@ -3383,6 +3433,72 @@ def write_build_file(f,
         all_module_pcms = f'{std_pcm} {std_compat_pcm} {abseil_pcm} {" ".join(wrapper_module_pcms.values())} {fmt_pcm} {boost_pcm} {all_partition_pcm_deps}'
         seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
 
+        # Scylla's own C++20 modules. Each module interface unit (*.cppm)
+        # compiles to an object, archived and linked into every binary, and
+        # a BMI. Which modules a translation unit imports
+        # is not known here: every compile is scanned with clang-scan-deps,
+        # and scripts/module-collate.py turns the scan into a ninja dyndep
+        # file (ordering the compile after the BMIs it needs) and an @file
+        # with their -fmodule-file= flags. The map it works from, from module
+        # name to BMI and to the scan of the module's interface, is written
+        # here.
+        library_module_names = {'std', 'std.compat', 'seastar', 'abseil', 'fmt', 'boost', *wrapper_modules}
+        local_modules = {}
+        for name, src in local_module_sources:
+            if name.split(':')[0] in library_module_names:
+                raise Exception(f'{src}: module {name} has the name of a library module')
+            obj = f'$builddir/{mode}/{src}.o'
+            local_modules[name] = {
+                'src': src,
+                'obj': obj,
+                'pcm': f'$builddir/{mode}/modules/local/{name.replace(":", "-")}.pcm',
+                'ddi': f'{obj}.ddi',
+            }
+        local_module_map = f'{outdir}/{mode}/modules/local-modules.json'
+        os.makedirs(os.path.dirname(local_module_map), exist_ok=True)
+        expand_builddir = lambda path: path.replace('$builddir', outdir)
+        local_module_map_contents = json.dumps({name: {'pcm': expand_builddir(m['pcm']), 'ddi': expand_builddir(m['ddi'])}
+                                                for name, m in local_modules.items()}, indent=2, sort_keys=True) + '\n'
+        if not os.path.exists(local_module_map) or open(local_module_map).read() != local_module_map_contents:
+            with open(local_module_map, 'w') as map_file:
+                map_file.write(local_module_map_contents)
+        local_module_ddis = ' '.join(m['ddi'] for m in local_modules.values())
+        # The objects go into an archive, so that a binary links only those
+        # it needs: importing a module references its initializer, which
+        # pulls in its object, and with it whatever that object references.
+        # (Linking them all into every binary would, for example, pull
+        # libxxhash into the C++-only patchelf through a vtable.)
+        # The objects of the modules' implementation units go there too:
+        # a module's object can reference what its implementation unit
+        # defines, and a binary that imports the module need not list the
+        # implementation unit's source. A binary that does list it links
+        # it directly, and the archive's copy is then never extracted.
+        local_module_objs = [m['obj'] for m in local_modules.values()]
+        local_module_objs += [f'$builddir/{mode}/{src.removesuffix(".cc")}.o' for _, src in local_module_implementation_sources]
+        local_modules_lib = f'$builddir/{mode}/libscylla-local-modules.a'
+        if local_module_objs:
+            f.write(f'build {local_modules_lib}: ar.{mode} {" ".join(local_module_objs)}\n')
+
+        def write_scanned_compile(obj, rule, inputs, implicit='', order_only='', scan_in=None, scan_flags='', edge_vars={}, implicit_outputs=''):
+            """Write a compile edge, with the edges that scan it for module imports and collate the scan."""
+            ddi, dyndep, modmap = f'{obj}.ddi', f'{obj}.dd', f'{obj}.modmap'
+            edge_var_lines = ''.join(f'  {var} = {value}\n' for var, value in edge_vars.items())
+            f.write(f'build {ddi}: scan.{mode} {inputs} || {implicit} {order_only}\n')
+            f.write(f'  scan_in = {scan_in or inputs}\n')
+            f.write(f'  scan_flags = {scan_flags}\n')
+            f.write(f'  scan_obj = {obj}\n')
+            f.write(edge_var_lines)
+            f.write(f'build {dyndep} {modmap}: module_collate.{mode} {ddi} | {local_module_ddis} {local_module_map} scripts/module-collate.py\n')
+            f.write(f'  scan_obj = {obj}\n')
+            f.write(f'  dyndep_out = {dyndep}\n')
+            f.write(f'  modmap_out = {modmap}\n')
+            f.write(f'  local_module_map = {local_module_map}\n')
+            outputs = f'{obj} | {implicit_outputs}' if implicit_outputs else obj
+            f.write(f'build {outputs}: {rule} {inputs} | {implicit} {modmap} || {order_only} {dyndep}\n')
+            f.write(f'  dyndep = {dyndep}\n')
+            f.write(f'  local_module_flags = @{modmap}\n')
+            f.write(edge_var_lines)
+
         compiles = {}
         swaggers = set()
         serializers = {}
@@ -3431,6 +3547,8 @@ def write_build_file(f,
             objs.extend(wrapper_module_objs)
             objs.append(fmt_obj)
             objs.extend(boost_all_objs)
+            if local_module_objs:
+                objs.append(local_modules_lib)
             if binary in cpp_apps:
                 # binary only needs the C++ standard library, no additional
                 # libraries.
@@ -3574,16 +3692,21 @@ def write_build_file(f,
         for obj in compiles:
             src = compiles[obj]
             abseil_dep = ' '.join(f'$builddir/{mode}/abseil/{lib}' for lib in abseil_libs)
-            f.write(f'build {obj}: cxx.{mode} {src} | {profile_dep} {seastar_dep} {abseil_dep} {gen_headers_dep} {all_module_pcms}\n')
+            edge_vars = {}
             if src in modeval['per_src_extra_cxxflags']:
-                f.write('    cxxflags = {seastar_cflags} $cxxflags $cxxflags_{mode} {extra_cxxflags}\n'.format(mode=mode, extra_cxxflags=modeval["per_src_extra_cxxflags"][src], **modeval))
+                edge_vars['cxxflags'] = '{seastar_cflags} $cxxflags $cxxflags_{mode} {extra_cxxflags}'.format(mode=mode, extra_cxxflags=modeval["per_src_extra_cxxflags"][src], **modeval)
+            write_scanned_compile(obj, f'cxx.{mode}', src, implicit=f'{profile_dep} {seastar_dep} {abseil_dep} {gen_headers_dep} {all_module_pcms}', edge_vars=edge_vars)
+        for name, m in local_modules.items():
+            write_scanned_compile(m['obj'], f'cxx_local_module.{mode}', m['src'],
+                                  implicit=f'{profile_dep} {seastar_dep} {all_module_pcms}', order_only=gen_headers_dep,
+                                  scan_flags='-x c++-module', edge_vars={'pcm': m['pcm']}, implicit_outputs=m['pcm'])
         for swagger in swaggers:
             hh = swagger.headers(gen_dir)[0]
             cc = swagger.sources(gen_dir)[0]
             obj = swagger.objects(gen_dir)[0]
             src = swagger.source
             f.write('build {} | {} : swagger {} | {}/scripts/seastar-json2code.py\n'.format(hh, cc, src, args.seastar_path))
-            f.write(f'build {obj}: cxx.{mode} {cc} | {profile_dep} {seastar_dep} {all_module_pcms}\n')
+            write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep} {seastar_dep} {all_module_pcms}')
         for hh in serializers:
             src = serializers[hh]
             f.write('build {}: serializer {} | idl-compiler.py\n'.format(hh, src))
@@ -3600,7 +3723,6 @@ def write_build_file(f,
                                                                    grammar.source.rsplit('.', 1)[0]))
             for cc in grammar.sources('$builddir/{}/gen'.format(mode)):
                 obj = cc.replace('.cpp', '.o')
-                f.write(f'build {obj}: cxx.{mode} {cc} | {profile_dep} {seastar_dep} {all_module_pcms} || {" ".join(serializers)}\n')
                 # The generated code has unused variables and functions
                 flags = '-Wno-parentheses-equality -Wno-unused-variable -Wno-unused-function'
                 if cc.endswith('Parser.cpp'):
@@ -3609,11 +3731,12 @@ def write_build_file(f,
 
                     if '-DSANITIZE' in modeval['cxxflags'] and has_sanitize_address_use_after_scope:
                         flags += ' -fno-sanitize-address-use-after-scope'
-                f.write('  obj_cxxflags = %s\n' % flags)
+                write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep} {seastar_dep} {all_module_pcms}', order_only=" ".join(serializers),
+                                      edge_vars={'obj_cxxflags': flags})
         f.write(f'build $builddir/{mode}/gen/empty.cc: gen\n')
         for hh in headers:
-            f.write('build $builddir/{mode}/{hh}.o: checkhh.{mode} {hh} | $builddir/{mode}/gen/empty.cc {profile_dep} {seastar_dep} || {gen_headers_dep} {all_module_pcms}\n'.format(
-                    mode=mode, hh=hh, gen_headers_dep=gen_headers_dep, profile_dep=profile_dep, seastar_dep=seastar_dep, all_module_pcms=all_module_pcms))
+            write_scanned_compile(f'$builddir/{mode}/{hh}.o', f'checkhh.{mode}', hh, implicit=f'$builddir/{mode}/gen/empty.cc {profile_dep} {seastar_dep}',
+                                  order_only=f'{gen_headers_dep} {all_module_pcms}', scan_in=f'$builddir/{mode}/gen/empty.cc', scan_flags=f'-include {hh}')
 
         seastar_testing_dep = f'$builddir/{mode}/seastar/libseastar_testing.{seastar_lib_ext}'
         f.write(f'build {seastar_dep} {seastar_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
@@ -3830,7 +3953,15 @@ def write_build_file(f,
           command = ./configure.py --out={buildfile_final_name}.new --out-final-name={buildfile_final_name} $configure_args && mv {buildfile_final_name}.new {buildfile_final_name}
           generator = 1
           description = CONFIGURE $configure_args
-        build {buildfile_final_name} {build_ninja_list}: configure | configure.py conanfile.py conandata.yml SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
+        build {buildfile_final_name} {build_ninja_list}: configure | configure.py conanfile.py conandata.yml SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list} $builddir/local-modules.list
+        # List Scylla's own C++20 modules on every build, so that adding,
+        # removing or renaming one reruns configure.py; the list is rewritten
+        # only when it changes. See scripts/find_local_modules.py.
+        rule find_local_modules
+          command = scripts/find_local_modules.py --output $out
+          description = FIND-LOCAL-MODULES
+          restat = 1
+        build $builddir/local-modules.list: find_local_modules | always
         rule cscope
             command = find -name '*.[chS]' -o -name "*.cc" -o -name "*.hh" | cscope -bq -i-
             description = CSCOPE
