@@ -10,8 +10,6 @@
 #include <seastar/coroutine/maybe_yield.hh>
 
 #include "replica/database.hh"
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "cql_type_parser.hh"
 #include "types/types.hh"
@@ -21,10 +19,7 @@
 static ::shared_ptr<cql3::cql3_type::raw> parse_raw(const sstring& str) {
     // A stored type was accepted when it was created, so parse it under the
     // internal dialect, without the client limits.
-    return cql3::util::do_with_parser(str, cql3::internal_dialect(),
-        [] (cql3_parser::CqlParser& parser) {
-            return parser.comparator_type(true);
-        });
+    return cql3::util::parse_internal_type(str, cql3::internal_dialect());
 }
 
 data_type db::cql_type_parser::parse(const sstring& keyspace, const sstring& str, const data_dictionary::user_types_metadata& utm) {

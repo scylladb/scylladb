@@ -15,10 +15,17 @@
 #include <seastar/core/sstring.hh>
 
 #include "cql3/column_identifier.hh"
+#include "cql3/cql3_type.hh"
 #include "cql3/dialect.hh"
 #include "types/types.hh"
 
 #include "utils/chunked_vector.hh"
+#include "utils/mutable_view.hh"
+
+namespace utils {
+template <mutable_view> class chunked_string_basic_view;
+using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
+}
 
 namespace cql3 {
 
@@ -31,10 +38,29 @@ class expression;
 }
 
 namespace statements::raw {
+class parsed_statement;
 class select_statement;
 }
 
 namespace util {
+
+// Type-erased entry points into the CQL parser. They keep the generated parser,
+// and with it the ANTLR3 runtime, out of the translation units that only need
+// to parse something. See cql3/parser.hh for direct access to the parser.
+
+std::unique_ptr<statements::raw::parsed_statement> parse_statement(utils::chunked_string_view cql, dialect d);
+
+std::vector<std::unique_ptr<statements::raw::parsed_statement>> parse_statements(utils::chunked_string_view cql, dialect d);
+
+std::unique_ptr<statements::raw::select_statement> parse_select_statement(utils::chunked_string_view cql, dialect d);
+
+expr::expression parse_term(utils::chunked_string_view cql, dialect d);
+
+::shared_ptr<column_identifier::raw> parse_column_identifier(utils::chunked_string_view cql, dialect d);
+
+// Parses a type as stored in the schema tables (the parser's comparator_type
+// rule in internal mode).
+::shared_ptr<cql3_type::raw> parse_internal_type(utils::chunked_string_view cql, dialect d);
 
 sstring relations_to_where_clause(const expr::expression& e);
 

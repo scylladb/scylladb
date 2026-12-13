@@ -9,6 +9,7 @@
  */
 
 #include "cql3/statements/strong_consistency/select_statement.hh"
+#include "service/raft/raft_group0_client.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/statements/select_statement.hh"
 #include "cql3/statements/external_search/external_index_select_statement.hh"
@@ -21,6 +22,7 @@
 #include "cql3/statements/raw/select_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/statements/prune_materialized_view_statement.hh"
+#include "cql3/selection/raw_selector.hh"
 
 #include "exceptions/exceptions.hh"
 #include <seastar/core/future.hh>
@@ -36,8 +38,6 @@
 #include "cql3/functions/as_json_function.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "validation.hh"
@@ -2935,7 +2935,7 @@ std::unique_ptr<cql3::statements::raw::select_statement> build_select_statement(
     }
     // The database is talking to itself here, over a statement which was already validated when the
     // user submitted it, so the client-facing dialect limits must not be applied again.
-    return do_with_parser(out.str(), internal_dialect(), std::mem_fn(&cql3_parser::CqlParser::selectStatement));
+    return util::parse_select_statement(out.str(), internal_dialect());
 }
 
 }

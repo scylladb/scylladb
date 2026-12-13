@@ -16,7 +16,6 @@
 #include <seastar/core/thread.hh>
 #include <seastar/util/defer.hh>
 
-#include "cql3/CqlParser.hpp"
 #include "exceptions/exceptions.hh"
 #include "service/raft/raft_group0_client.hh"
 
