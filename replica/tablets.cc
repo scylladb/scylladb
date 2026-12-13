@@ -29,6 +29,16 @@
 #include "compaction/compaction_manager.hh"
 #include "dht/fixed_shard.hh"
 #include "replica/compaction_group.hh"
+#include "replica/features.hh"
+#include "service/features.hh"
+
+namespace replica::features {
+constinit gms::feature_definition tablet_incremental_repair{"TABLET_INCREMENTAL_REPAIR"};
+constinit gms::feature_definition tablet_pending_repair_request{"TABLET_PENDING_REPAIR_REQUEST"};
+constinit gms::feature_definition tablet_migration_virtual_task{"TABLET_MIGRATION_VIRTUAL_TASK"};
+constinit gms::feature_definition tablet_transition_cancel{"TABLET_TRANSITION_CANCEL"};
+constinit gms::feature_definition tablet_resize_virtual_task{"TABLET_RESIZE_VIRTUAL_TASK"};
+}
 
 namespace replica {
 
@@ -361,7 +371,7 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
             m.set_static_cell("selected_tablets_for_merge", make_list_value(list_type, std::move(values)), ts);
         }
     }
-    if (features.tablet_resize_virtual_task && tablets.resize_task_info().is_valid()) {
+    if (features[features::tablet_resize_virtual_task] && tablets.resize_task_info().is_valid()) {
         m.set_static_cell("resize_task_info", tablet_task_info_to_data_value(tablets.resize_task_info()), ts);
     }
 
@@ -380,13 +390,13 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
         auto last_token = tablets.get_last_token(tid);
         auto ck = clustering_key::from_single_value(*s, data_value(dht::token::to_int64(last_token)).serialize_nonnull());
         m.set_clustered_cell(ck, "replicas", make_list_value(replica_set_type, replicas_to_data_value(tablet.replicas)), ts);
-        if (features.tablet_migration_virtual_task && tablet.migration_task_info) {
+        if (features[features::tablet_migration_virtual_task] && tablet.migration_task_info) {
             m.set_clustered_cell(ck, "migration_task_info", tablet_task_info_to_data_value(*tablet.migration_task_info), ts);
         }
-        if (features.tablet_repair_scheduler) {
+        if (features[service::features::tablet_repair_scheduler]) {
             if (tablet.repair_task_info) {
                 m.set_clustered_cell(ck, "repair_task_info", tablet_task_info_to_data_value(*tablet.repair_task_info), ts);
-                if (features.tablet_incremental_repair) {
+                if (features[features::tablet_incremental_repair]) {
                     m.set_clustered_cell(ck, "repair_incremental_mode", locator::tablet_repair_incremental_mode_to_string(tablet.repair_task_info->repair_incremental_mode), ts);
                 }
             }
@@ -394,11 +404,11 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
                 m.set_clustered_cell(ck, "repair_time", data_value(tablet.repair_time), ts);
             }
         }
-        if (features.tablet_pending_repair_request && tablet.pending_repair_request) {
+        if (features[features::tablet_pending_repair_request] && tablet.pending_repair_request) {
             m.set_clustered_cell(ck, "pending_repair_request", pending_repair_request_to_data_value(*tablet.pending_repair_request), ts);
         }
 
-        if (features.tablet_incremental_repair) {
+        if (features[features::tablet_incremental_repair]) {
             m.set_clustered_cell(ck, "sstables_repaired_at", data_value(tablet.sstables_repaired_at), ts);
         }
 
@@ -409,7 +419,7 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
             if (tr_info->session_id) {
                 m.set_clustered_cell(ck, "session", data_value(tr_info->session_id.uuid()), ts);
             }
-            if (features.tablet_transition_cancel && tr_info->cancelled) {
+            if (features[features::tablet_transition_cancel] && tr_info->cancelled) {
                 m.set_clustered_cell(ck, "cancel", data_value(true), ts);
             }
         }
@@ -494,7 +504,7 @@ tablet_mutation_builder::del_transition(dht::token last_token, const gms::featur
     _m.set_clustered_cell(ck, *new_replicas_col, atomic_cell::make_dead(_ts, gc_clock::now()));
     auto session_col = _s->get_column_definition("session");
     _m.set_clustered_cell(ck, *session_col, atomic_cell::make_dead(_ts, gc_clock::now()));
-    if (features.tablet_transition_cancel) {
+    if (features[features::tablet_transition_cancel]) {
         auto cancel_col = _s->get_column_definition("cancel");
         _m.set_clustered_cell(ck, *cancel_col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
@@ -507,7 +517,7 @@ tablet_mutation_builder::cancel_transition(dht::token last_token, const locator:
     if (trinfo.transition == locator::tablet_transition_kind::repair) {
         return del_repair_task_info(last_token, features).del_session(last_token);
     }
-    if (!features.tablet_transition_cancel) {
+    if (!features[features::tablet_transition_cancel]) {
         on_internal_error(tablet_logger, "cancel_transition() without the TABLET_TRANSITION_CANCEL feature");
     }
     auto ck = get_ck(last_token);
@@ -570,7 +580,7 @@ tablet_mutation_builder::set_sstables_repair_at(dht::token last_token, int64_t s
 tablet_mutation_builder&
 tablet_mutation_builder::set_repair_task_info(dht::token last_token, locator::tablet_task_info repair_task_info, const gms::feature_service& features) {
     _m.set_clustered_cell(get_ck(last_token), "repair_task_info", tablet_task_info_to_data_value(repair_task_info), _ts);
-    if (features.tablet_incremental_repair) {
+    if (features[features::tablet_incremental_repair]) {
         auto mode = locator::tablet_repair_incremental_mode_to_string(repair_task_info.repair_incremental_mode);
         _m.set_clustered_cell(get_ck(last_token), "repair_incremental_mode", data_value(mode), _ts);
     }
@@ -587,7 +597,7 @@ tablet_mutation_builder&
 tablet_mutation_builder::del_repair_task_info(dht::token last_token, const gms::feature_service& features) {
     auto col = _s->get_column_definition("repair_task_info");
     _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
-    if (features.tablet_incremental_repair) {
+    if (features[features::tablet_incremental_repair]) {
         auto col = _s->get_column_definition("repair_incremental_mode");
         _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
@@ -596,7 +606,7 @@ tablet_mutation_builder::del_repair_task_info(dht::token last_token, const gms::
 
 tablet_mutation_builder&
 tablet_mutation_builder::set_pending_repair_request(dht::token last_token, locator::tablet_task_info info, const gms::feature_service& features) {
-    if (features.tablet_pending_repair_request) {
+    if (features[features::tablet_pending_repair_request]) {
         _m.set_clustered_cell(get_ck(last_token), "pending_repair_request", pending_repair_request_to_data_value(info), _ts);
     }
     return *this;
@@ -604,7 +614,7 @@ tablet_mutation_builder::set_pending_repair_request(dht::token last_token, locat
 
 tablet_mutation_builder&
 tablet_mutation_builder::del_pending_repair_request(dht::token last_token, const gms::feature_service& features) {
-    if (features.tablet_pending_repair_request) {
+    if (features[features::tablet_pending_repair_request]) {
         auto col = _s->get_column_definition("pending_repair_request");
         _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
@@ -620,7 +630,7 @@ tablet_mutation_builder::del_snapshot_name(dht::token last_token) {
 
 tablet_mutation_builder&
 tablet_mutation_builder::set_migration_task_info(dht::token last_token, locator::tablet_task_info migration_task_info, const gms::feature_service& features) {
-    if (features.tablet_migration_virtual_task) {
+    if (features[features::tablet_migration_virtual_task]) {
         _m.set_clustered_cell(get_ck(last_token), "migration_task_info", tablet_task_info_to_data_value(migration_task_info), _ts);
     }
     return *this;
@@ -628,7 +638,7 @@ tablet_mutation_builder::set_migration_task_info(dht::token last_token, locator:
 
 tablet_mutation_builder&
 tablet_mutation_builder::del_migration_task_info(dht::token last_token, const gms::feature_service& features) {
-    if (features.tablet_migration_virtual_task) {
+    if (features[features::tablet_migration_virtual_task]) {
         auto col = _s->get_column_definition("migration_task_info");
         _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
@@ -637,7 +647,7 @@ tablet_mutation_builder::del_migration_task_info(dht::token last_token, const gm
 
 tablet_mutation_builder&
 tablet_mutation_builder::set_resize_task_info(locator::tablet_task_info resize_task_info, const gms::feature_service& features) {
-    if (features.tablet_resize_virtual_task) {
+    if (features[features::tablet_resize_virtual_task]) {
         _m.set_static_cell("resize_task_info", tablet_task_info_to_data_value(resize_task_info), _ts);
     }
     return *this;
@@ -645,7 +655,7 @@ tablet_mutation_builder::set_resize_task_info(locator::tablet_task_info resize_t
 
 tablet_mutation_builder&
 tablet_mutation_builder::del_resize_task_info(const gms::feature_service& features) {
-    if (features.tablet_resize_virtual_task) {
+    if (features[features::tablet_resize_virtual_task]) {
         auto col = _s->get_column_definition("resize_task_info");
         _m.set_static_cell(*col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }

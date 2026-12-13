@@ -21,6 +21,11 @@
 #include "gms/feature_service.hh"
 #include "compaction/compaction_manager.hh"
 #include <seastar/coroutine/maybe_yield.hh>
+#include "db/features.hh"
+
+namespace db::features {
+constinit gms::feature_definition tombstone_gc_options{"TOMBSTONE_GC_OPTIONS"};
+}
 
 extern logging::logger dblog;
 
@@ -388,7 +393,7 @@ void validate_tombstone_gc_options(const tombstone_gc_options* options, data_dic
     if (!options) {
         return;
     }
-    if (!db.features().tombstone_gc_options) {
+    if (!db.features()[db::features::tombstone_gc_options]) {
         throw exceptions::configuration_exception("tombstone_gc option not supported by the cluster");
     }
 

@@ -33,6 +33,14 @@
 #include "utils/assert.hh"
 #include "utils/http.hh"
 #include "exceptions/exceptions.hh"
+#include "sstables/features.hh"
+
+namespace sstables::features {
+constinit gms::feature_definition keyspace_storage_options{"KEYSPACE_STORAGE_OPTIONS"};
+constinit gms::feature_definition ms_sstable{"MS_SSTABLE_FORMAT"};
+constinit gms::feature_definition mt_sstable{"MT_SSTABLE_FORMAT"};
+constinit gms::feature_definition mu_sstable{"MU_SSTABLE_FORMAT"};
+}
 
 namespace sstables {
 
@@ -572,11 +580,11 @@ storage_manager::connections_updater_sync::connections_updater_sync(const db::co
 {}
 
 sstables::sstable::version_types sstables_manager::get_highest_supported_format() const noexcept {
-     if (_features.mu_sstable) {
+     if (_features[features::mu_sstable]) {
          return sstable_version_types::mu;
-     } else if (_features.mt_sstable) {
+     } else if (_features[features::mt_sstable]) {
          return sstable_version_types::mt;
-     } else if (_features.ms_sstable) {
+     } else if (_features[features::ms_sstable]) {
          return sstable_version_types::ms;
      } else {
          return sstable_version_types::me;
@@ -585,11 +593,11 @@ sstables::sstable::version_types sstables_manager::get_highest_supported_format(
 
 sstables::sstable::version_types sstables_manager::get_preferred_sstable_version() const {
     auto preferred_format = sstables::version_from_string(_config.format());
-    auto mu_supported = bool(_features.mu_sstable);
+    auto mu_supported = bool(_features[features::mu_sstable]);
     if (mu_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mu;
     }
-    auto mt_supported = bool(_features.mt_sstable);
+    auto mt_supported = bool(_features[features::mt_sstable]);
     if (mt_supported && preferred_format == sstable_version_types::mt) {
         return sstable_version_types::mt;
     }
@@ -606,7 +614,7 @@ sstables::sstable::version_types sstables_manager::get_preferred_sstable_version
     if (mt_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mt;
     }
-    auto ms_supported = bool(_features.ms_sstable);
+    auto ms_supported = bool(_features[features::ms_sstable]);
     if (ms_supported && preferred_format == sstable_version_types::ms) {
         return sstable_version_types::ms;
     }
@@ -615,11 +623,11 @@ sstables::sstable::version_types sstables_manager::get_preferred_sstable_version
 
 sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_version_types existing_version) const {
     auto preferred_format = sstables::version_from_string(_config.format());
-    auto mu_supported = bool(_features.mu_sstable) || existing_version >= sstable_version_types::mu;
+    auto mu_supported = bool(_features[features::mu_sstable]) || existing_version >= sstable_version_types::mu;
     if (mu_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mu;
     }
-    auto mt_supported = bool(_features.mt_sstable) || existing_version >= sstable_version_types::mt;
+    auto mt_supported = bool(_features[features::mt_sstable]) || existing_version >= sstable_version_types::mt;
     if (mt_supported && preferred_format == sstable_version_types::mt) {
         return sstable_version_types::mt;
     }
@@ -636,7 +644,7 @@ sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_
     if (mt_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mt;
     }
-    auto ms_supported = bool(_features.ms_sstable) || existing_version >= sstable_version_types::ms;
+    auto ms_supported = bool(_features[features::ms_sstable]) || existing_version >= sstable_version_types::ms;
     if (ms_supported && preferred_format == sstable_version_types::ms) {
         return sstable_version_types::ms;
     }
@@ -980,7 +988,7 @@ void sstables_manager::validate_new_keyspace_storage_options(const data_dictiona
         [] (const data_dictionary::storage_options::local&) {
         },
         [this] (const data_dictionary::storage_options::object_storage& so) {
-            if (!_features.keyspace_storage_options) {
+            if (!_features[features::keyspace_storage_options]) {
                 throw exceptions::invalid_request_exception("Keyspace storage options not supported in the cluster");
             }
             // It's non-system keyspace

@@ -21,7 +21,21 @@ target_link_libraries(gms
     xxHash::xxhash
   PRIVATE
     db
-    absl::headers)
+    absl::headers
+    # feature_service.cc lists the cluster features, which are defined in
+    # the components that use them (see gms/feature.hh).
+    alternator
+    cdc
+    cql3
+    index
+    message
+    repair
+    replica
+    scylla-main
+    scylla_auth
+    scylla_locator
+    service
+    sstables)
 if (Scylla_USE_PRECOMPILED_HEADER_USE)
   target_precompile_headers(gms REUSE_FROM scylla-precompiled-header)
 endif()

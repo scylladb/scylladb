@@ -34,6 +34,12 @@
 #include "service/storage_proxy.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/error_injection.hh"
+#include "db/features.hh"
+
+namespace db::features {
+// Gates the clear_snapshot_directory RPC verb of the cluster clearsnapshot.
+constinit gms::feature_definition cluster_clear_snapshot{"CLUSTER_CLEAR_SNAPSHOT"};
+}
 
 using namespace std::chrono_literals;
 
@@ -414,7 +420,7 @@ future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag) {
             return local.clear_cluster_snapshot(tag);
         });
     }
-    if (!_sp.local().features().cluster_clear_snapshot) {
+    if (!_sp.local().features()[features::cluster_clear_snapshot]) {
         throw std::invalid_argument("Cannot clear a cluster snapshot. Feature 'cluster_clear_snapshot' is not available in cluster");
     }
     if (!db::is_valid_user_snapshot_tag(tag)) {

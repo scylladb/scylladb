@@ -19,6 +19,7 @@
 #include "utils/UUID_gen.hh"
 #include <cmath>
 #include <seastar/coroutine/maybe_yield.hh>
+#include "replica/features.hh"
 
 namespace service {
 
@@ -132,7 +133,7 @@ future<std::optional<tasks::virtual_task_hint>> tablet_virtual_task::contains(ta
 future<tasks::is_abortable> tablet_virtual_task::is_abortable(tasks::virtual_task_hint hint) const {
     auto task_type = hint.get_task_type();
     return make_ready_future<tasks::is_abortable>(is_repair_task(task_type)
-            || (is_migration_task(task_type) && bool(_ss.get_feature_service().tablet_transition_cancel)));
+            || (is_migration_task(task_type) && bool(_ss.get_feature_service()[replica::features::tablet_transition_cancel])));
 }
 
 future<std::optional<tasks::task_status>> tablet_virtual_task::get_status(tasks::task_id id, tasks::virtual_task_hint hint) {

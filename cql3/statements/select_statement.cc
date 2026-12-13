@@ -69,6 +69,12 @@
 #include "cql3/cql_config.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
+#include "cql3/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition parallelized_aggregation{"PARALLELIZED_AGGREGATION"};
+constinit gms::feature_definition uda_native_parallelized_aggregation{"UDA_NATIVE_PARALLELIZED_AGGREGATION"};
+}
 
 
 template<typename T = void>
@@ -2398,8 +2404,8 @@ std::unique_ptr<prepared_statement> select_statement::prepare(data_dictionary::d
         return all_aggregates(prepared_selectors)   // Note: before we levellized aggregation depth
             && ( // SUPPORTED PARALLELIZATION
                  // All potential intermediate coordinators must support mapreduceing
-                (db.features().parallelized_aggregation && selection->is_count())
-                || (db.features().uda_native_parallelized_aggregation && selection->is_reducible())
+                (db.features()[features::parallelized_aggregation] && selection->is_count())
+                || (db.features()[features::uda_native_parallelized_aggregation] && selection->is_reducible())
             )
             && !restrictions->need_filtering()  // No filtering
             && group_by_cell_indices->empty()   // No GROUP BY

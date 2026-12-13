@@ -33,6 +33,12 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <type_traits>
+#include "locator/features.hh"
+
+namespace locator::features {
+constinit gms::feature_definition tablets{"TABLETS"};
+constinit gms::feature_definition repair_based_tablet_rebuild{"REPAIR_BASED_TABLET_REBUILD"};
+}
 
 namespace locator {
 
@@ -1144,7 +1150,7 @@ bool is_tablet_transition_cancelled(const tablet_info& tinfo, const tablet_trans
 }
 
 tablet_transition_kind choose_rebuild_transition_kind(const gms::feature_service& features) {
-    return features.repair_based_tablet_rebuild ? tablet_transition_kind::rebuild_v2 : tablet_transition_kind::rebuild;
+    return features[features::repair_based_tablet_rebuild] ? tablet_transition_kind::rebuild_v2 : tablet_transition_kind::rebuild;
 }
 
 sstring tablet_transition_stage_to_string(tablet_transition_stage stage) {
@@ -1984,7 +1990,7 @@ public:
 void tablet_aware_replication_strategy::validate_tablet_options(const abstract_replication_strategy& ars,
                                                                 const gms::feature_service& fs,
                                                                 const replication_strategy_config_options& opts) const {
-    if (ars._uses_tablets && !fs.tablets) {
+    if (ars._uses_tablets && !fs[features::tablets]) {
         throw exceptions::configuration_exception("Tablet replication is not enabled");
     }
 }

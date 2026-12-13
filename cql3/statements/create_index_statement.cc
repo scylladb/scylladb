@@ -45,6 +45,12 @@
 #include "index/secondary_index.hh"
 
 #include <stdexcept>
+#include "cql3/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition collection_indexing{"COLLECTION_INDEXING"};
+constinit gms::feature_definition secondary_indexes_on_static_columns{"SECONDARY_INDEXES_ON_STATIC_COLUMNS"};
+}
 
 namespace cql3 {
 
@@ -539,7 +545,7 @@ create_index_statement::validate_while_executing(data_dictionary::database db, l
                     format("No column definition found for column {}", target->column_name()));
         }
 
-        if (!db.features().secondary_indexes_on_static_columns && cd->is_static()) {
+        if (!db.features()[features::secondary_indexes_on_static_columns] && cd->is_static()) {
             throw exceptions::invalid_request_exception("Cluster does not support secondary indexes on static columns yet,"
                     " upgrade the whole cluster first in order to be able to create them");
         }
@@ -570,7 +576,7 @@ create_index_statement::validate_while_executing(data_dictionary::database db, l
 
         if (cd->type->is_multi_cell()) {
             if (cd->type->is_collection()) {
-                if (!db.features().collection_indexing) {
+                if (!db.features()[features::collection_indexing]) {
                     throw exceptions::invalid_request_exception(
                         "Indexing of collection columns not supported by some older nodes in this cluster. Please upgrade them.");
                 }

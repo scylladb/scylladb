@@ -13,6 +13,11 @@
 #include "schema/schema_builder.hh"
 #include "sstables/sstables_manager.hh"
 #include <seastar/coroutine/maybe_yield.hh>
+#include "sstables/features.hh"
+
+namespace sstables::features {
+constinit gms::feature_definition sstable_compression_dicts{"SSTABLE_COMPRESSION_DICTS"};
+}
 
 static seastar::logger alogger("sstable_dict_autotrainer");
 
@@ -152,7 +157,7 @@ future<> sstable_dict_autotrainer::run() {
             auto tick_period = std::chrono::duration<float>(_cfg.tick_period_in_seconds());
             auto tick_period_ms = std::chrono::duration_cast<std::chrono::milliseconds>(tick_period);
             co_await seastar::sleep_abortable(tick_period_ms, _as);
-            if (_dicts.is_raft_leader() && _dicts.get_feature_service().sstable_compression_dicts) {
+            if (_dicts.is_raft_leader() && _dicts.get_feature_service()[sstables::features::sstable_compression_dicts]) {
                 co_await tick();
             }
         } catch (const abort_requested_exception&) {

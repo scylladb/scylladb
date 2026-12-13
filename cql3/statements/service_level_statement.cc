@@ -10,6 +10,11 @@
 #include "service/storage_proxy.hh"
 #include "gms/feature_service.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/features.hh"
+
+namespace cql3::features {
+constinit gms::feature_definition workload_prioritization{"WORKLOAD_PRIORITIZATION"};
+}
 
 namespace cql3 {
 
@@ -40,7 +45,7 @@ audit::audit_info_ptr service_level_statement::audit_info() const {
 }
 
 void service_level_statement::validate_shares_option(const query_processor& qp, const qos::service_level_options& slo) const {
-    if (!std::holds_alternative<qos::service_level_options::unset_marker>(slo.shares) && !qp.proxy().features().workload_prioritization) {
+    if (!std::holds_alternative<qos::service_level_options::unset_marker>(slo.shares) && !qp.proxy().features()[features::workload_prioritization]) {
         throw exceptions::invalid_request_exception("`shares` option can only be used when the cluster is fully upgraded to enterprise");
     }
 }
