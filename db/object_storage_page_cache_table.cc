@@ -1195,6 +1195,19 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     // in a large cache - this waits, and so does the deletion of the
     // sstable's objects, which evicts its pages first.
     auto count_lock = co_await get_shared_lock(_count_lock);
+    // Another eviction of the sstable may be running - say, when ALTER
+    // KEYSPACE removed the 'disk_cache' option of its keyspace, added it, and
+    // removed it again (see sstables_manager::evict_table_from_page_cache()).
+    // Running both at once would subtract the pages' sizes twice. So this
+    // one waits until the other ends.
+    while (_sstables_being_evicted.contains(sst.uuid())) {
+        co_await _sstable_eviction_ended.wait();
+    }
+    _sstables_being_evicted.insert(sst.uuid());
+    auto eviction_done = defer([this, sst] () noexcept {
+        _sstables_being_evicted.erase(sst.uuid());
+        _sstable_eviction_ended.broadcast();
+    });
     // The bytes of the sstable's pages, from their rows in pagecache_hits,
     // which are subtracted from the count once the pages are deleted. Pages
     // which are cached meanwhile are counted, although they may be deleted

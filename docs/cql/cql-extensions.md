@@ -219,9 +219,29 @@ directory has room for the cache, in addition to the node's other data.
 
 ```{note}
 The `disk_cache` option is accepted only for object-storage keyspaces which use
-tablets, and it cannot be changed with `ALTER KEYSPACE` after the keyspace is
-created.
+tablets.
 ```
+
+`ALTER KEYSPACE` can add the `disk_cache` option to a keyspace, or remove it
+with `'disk_cache': 'none'`:
+
+```cql
+ALTER KEYSPACE ks
+    WITH STORAGE = { 'type' : 'S3',
+                     'endpoint' : 'https://s3.us-east-1.amazonaws.com',
+                     'bucket' : 'my-bucket',
+                     'disk_cache' : 'none' };
+```
+
+The change applies at once to all of the keyspace's SSTables: the reads which
+start after it read through the cache, or don't. When the option is removed,
+the keyspace's pages are deleted from the cache, in the background, freeing
+the disk space which they took.
+
+Storage options which don't mention `disk_cache` keep the keyspace's choice.
+`ALTER KEYSPACE` needs the storage options of a keyspace on object storage also
+to change any of its other options, such as its replication, and leaving the
+option out then doesn't remove the cache.
 
 The object store holds every byte of every SSTable either way: the cache only
 holds copies, so losing it - for example, after a crash, or when its disk

@@ -907,11 +907,12 @@ future<> sstables_manager::evict_orphans_from_page_cache() noexcept {
     // This runs after the commitlog of the system tables was replayed.
     cache->system_tables_replayed();
     try {
-        // All the sstables of this shard, whether in use or being closed.
+        // All the sstables of this shard which cache pages, whether in use
+        // or being closed.
         std::unordered_set<sstable_id> live;
         for (auto* list : {&_active, &_undergoing_close}) {
             for (const auto& sst : *list) {
-                if (const auto& id = sst.sstable_identifier()) {
+                if (const auto& id = sst.sstable_identifier(); id && sst.get_storage().caches_pages(sst)) {
                     live.insert(*id);
                 }
             }
@@ -924,11 +925,42 @@ future<> sstables_manager::evict_orphans_from_page_cache() noexcept {
     }
 }
 
-future<> sstables_manager::copy_cached_pages(const data_dictionary::storage_options& so,
+future<> sstables_manager::evict_table_from_page_cache(table_storage_handle_ptr storage) noexcept {
+    // The sstables are listed first, as the evictions wait. Those which are
+    // deleted meanwhile no longer evict their pages when they are deleted
+    // (see object_storage_base::destroy()), so they are evicted here too.
+    std::vector<sstable_id> ssts;
+    for (auto* list : {&_active, &_undergoing_close}) {
+        for (const auto& sst : *list) {
+            if (const auto& sid = sst.sstable_identifier(); sid && sst.get_schema()->id() == storage->id()) {
+                ssts.push_back(*sid);
+            }
+        }
+    }
+    for (auto sid : ssts) {
+        auto* cache = _object_storage_page_cache;
+        if (!cache) {
+            // The cache was unplugged on shutdown. The remaining pages are
+            // evicted on the next startup (see
+            // evict_orphans_from_page_cache()).
+            co_return;
+        }
+        if (storage->caches_pages()) {
+            co_return;
+        }
+        try {
+            co_await cache->evict_sstable(sid);
+        } catch (...) {
+            cache->get_stats().eviction_errors++;
+            smlogger.warn("Failed to evict sstable {} from the object storage page cache: {}", sid, std::current_exception());
+        }
+    }
+}
+
+future<> sstables_manager::copy_cached_pages(const table_storage_handle& storage,
         const std::vector<sstable_id>& ssts, shard_id from) noexcept {
-    auto* os = std::get_if<data_dictionary::storage_options::object_storage>(&so.value);
     auto* cache = _object_storage_page_cache;
-    if (!os || os->disk_cache != data_dictionary::storage_options::disk_cache_mode::pages || !cache) {
+    if (!storage.caches_pages() || !cache) {
         co_return;
     }
     try {
@@ -957,6 +989,8 @@ table_storage_handle::table_storage_handle(table_id id, lw_shared_ptr<const data
     , _directories(std::move(directories))
     , _parent(std::move(parent))
 {
+    auto* os = std::get_if<data_dictionary::storage_options::object_storage>(&_options->value);
+    _caches_pages = os && os->disk_cache == data_dictionary::storage_options::disk_cache_mode::pages;
 }
 
 table_storage_handle::~table_storage_handle() = default;

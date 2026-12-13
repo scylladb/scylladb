@@ -3627,11 +3627,15 @@ async def sstables_registry_rows(cql, manager, servers, ks, cf):
     return rows
 
 
-@pytest.mark.parametrize("topology", [
-        topo(rf = 1, nodes = 2, racks = 1, dcs = 1),
-        topo(rf = 2, nodes = 2, racks = 2, dcs = 1),
+# disk_cache='pages' checks that the restore can load the backed up sstables,
+# which have no identifier, into a keyspace which caches pages: the object
+# storage page cache keys its pages by the sstables' identifiers.
+@pytest.mark.parametrize("topology,disk_cache", [
+        (topo(rf = 1, nodes = 2, racks = 1, dcs = 1), None),
+        (topo(rf = 1, nodes = 2, racks = 1, dcs = 1), 'pages'),
+        (topo(rf = 2, nodes = 2, racks = 2, dcs = 1), None),
     ])
-async def test_restore_tablets_into_object_storage_keyspace(build_mode: str, manager: ScyllaClusterManager, object_storage, topology):
+async def test_restore_tablets_into_object_storage_keyspace(build_mode: str, manager: ScyllaClusterManager, object_storage, topology, disk_cache):
     '''Restore into a keyspace which keeps its sstables in the same bucket as the backup.
     The components are copied inside the object storage, so every restored sstable is a
     separate copy: it has to be registered and sealed under its own identifier, and it
@@ -3651,7 +3655,8 @@ async def test_restore_tablets_into_object_storage_keyspace(build_mode: str, man
     backup_objects = bucket_objects(object_storage)
     backup_ids = backup_sstable_ids(object_storage, manifests)
 
-    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf)) as ks:
+    extra = {'disk_cache': disk_cache} if disk_cache else {}
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf, **extra)) as ks:
         # The same tablet count as the backup, so that the restore does not resize the
         # table. A resize splits the restored sstables and a compaction merges them,
         # and an entry of a split or a compaction which is still running would be read

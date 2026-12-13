@@ -601,10 +601,10 @@ all keyspaces.
 Object storage page cache
 =========================
 
-An object-storage keyspace created with the ``'disk_cache': 'pages'`` storage
-option caches, on the node's local disk, the byte ranges ("pages") of its
-SSTables which it reads from the object store - both their data and their
-indexes - so that reading them again doesn't need another request to the object
+An object-storage keyspace with the ``'disk_cache': 'pages'`` storage option
+caches, on the node's local disk, the byte ranges ("pages") of its SSTables
+which it reads from the object store - both their data and their indexes - so
+that reading them again doesn't need another request to the object
 store. See :ref:`Object storage page cache <cql-keyspace-disk-cache>` for the
 CQL syntax and for which reads populate the cache. The option is accepted only
 for keyspaces which use tablets, and only once all the nodes of the cluster
@@ -618,8 +618,9 @@ tables are never backed up incrementally, even with ``incremental_backups``
 enabled.
 
 The cache has no size limit: a page stays in it until its SSTable is deleted -
-for example, when compaction replaces it - so the cache may grow as large as
-the parts of the SSTables which were read. The cache takes more disk space than
+for example, when compaction replaces it - or ``ALTER KEYSPACE`` removes the
+``disk_cache`` option of its keyspace, so the cache may grow as large as the
+parts of the SSTables which were read. The cache takes more disk space than
 the pages which it holds: see
 :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
 

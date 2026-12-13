@@ -5541,7 +5541,7 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
                 sids.push_back(*sst_desc.sid);
             }
         }
-        co_await sstm.copy_cached_pages(table.get_storage_options(), sids, leaving.shard);
+        co_await sstm.copy_cached_pages(*table.get_table_storage(), sids, leaving.shard);
         // The pages are copied, so the leaving shard may delete its sstables
         // now (see above).
         co_await sources.destroy();

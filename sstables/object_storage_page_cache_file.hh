@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <functional>
 #include <seastar/core/file.hh>
 #include <seastar/core/shared_ptr.hh>
 #include "sstables/component_type.hh"
@@ -41,8 +42,14 @@ namespace sstables {
 //
 // Only reads go through the cache; other operations are forwarded to the
 // underlying file. The cache must outlive the returned file.
+//
+// If "caches" is given, a read goes through the cache only while it returns
+// true, and otherwise reads the underlying file directly: for a component
+// opened while its sstable didn't cache pages, which may start to cache them,
+// or vice versa (see table_storage_handle::caches_pages()).
 file make_page_cached_file(object_storage_page_cache& cache, sstable_id sst, component_type component, file underlying,
-        populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {});
+        populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {},
+        std::function<bool()> caches = {});
 
 // Returns a seastar::file which reads the given file - a component's file on
 // the object store - and counts each of its reads as a request to the object

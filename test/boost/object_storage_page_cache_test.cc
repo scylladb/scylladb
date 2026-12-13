@@ -16,6 +16,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/when_all.hh>
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/core/with_timeout.hh>
 #include <seastar/coroutine/as_future.hh>
@@ -857,6 +858,32 @@ SEASTAR_TEST_CASE(test_page_cache_evict_sstable) {
         check_pages(cache.get_pages(sst1, Rows, 0, 4096, 100, no_hits).get(), {});
         // Check that sst2's page remains.
         check_pages(cache.get_pages(sst2, Data, 0, 4096, 100, no_hits).get(), {{0, 'd'}});
+    });
+}
+
+// Two evictions of an sstable may run at once - say, when ALTER KEYSPACE
+// removes the 'disk_cache' option of the sstable's keyspace, adds it, and
+// removes it again, while the first eviction is still running. The second
+// waits for the first, so its pages are subtracted once from the count of the
+// cache's bytes. Otherwise, both subtracted them.
+SEASTAR_TEST_CASE(test_page_cache_concurrent_evictions_of_an_sstable) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        auto sst1 = new_sstable_id();
+        auto sst2 = new_sstable_id();
+        cache.put_page(sst1, Data, 0, make_page('a')).get();
+        cache.put_page(sst1, Data, 4096, make_page('b')).get();
+        cache.put_page(sst2, Data, 0, make_page('c')).get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 3 * 4096);
+
+        auto first = cache.evict_sstable(sst1);
+        auto second = cache.evict_sstable(sst1);
+        when_all_succeed(std::move(first), std::move(second)).get();
+
+        // Check that sst1's pages are gone, and that the count still counts
+        // sst2's page.
+        check_pages(cache.get_pages(sst1, Data, 0, 8192, 100, no_hits).get(), {});
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
     });
 }
 

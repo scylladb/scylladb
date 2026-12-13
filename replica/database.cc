@@ -1230,6 +1230,17 @@ void database::update_keyspace(std::unique_ptr<keyspace_change> change) {
             cf.set_durable_writes(new_durable_writes);
         }
     }
+    auto caches_pages = [] (const keyspace_metadata& ksm) {
+        auto* os = std::get_if<data_dictionary::storage_options::object_storage>(&ksm.get_storage_options().value);
+        return os && os->disk_cache == data_dictionary::storage_options::disk_cache_mode::pages;
+    };
+    bool old_caches_pages = caches_pages(*ks.metadata());
+    bool new_caches_pages = caches_pages(*change->metadata);
+    if (old_caches_pages != new_caches_pages) {
+        for (auto& [cf_name, cf_schema] : change->metadata->cf_meta_data()) {
+            find_column_family(cf_schema).set_caches_pages(new_caches_pages);
+        }
+    }
     ks.apply(*change);
 }
 

@@ -139,6 +139,11 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // starts, and flushes pagecache_hits as needed (see flush_if_needed()).
     condition_variable _background_wakeup;
     std::optional<future<>> _background_fiber;
+    // The sstables which evict_sstable() is evicting, and a condition
+    // variable signaled when it ends an eviction, for which another eviction
+    // of the same sstable waits.
+    std::unordered_set<utils::UUID> _sstables_being_evicted;
+    condition_variable _sstable_eviction_ended;
 
     // The cluster config manager, from which caches_flushes() reads the
     // object_storage_page_cache_populate_on_flush option of each table, while
