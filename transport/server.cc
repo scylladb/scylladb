@@ -10,6 +10,7 @@
 #include "gms/gossiper.hh"
 
 #include "cql3/cql3_type.hh"
+#include "db/cluster_config_cql_response_compression.hh"
 #include "db/cluster_config_registry.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
@@ -378,6 +379,15 @@ void cql_processor::register_forwarding_and_error_metrics() {
     _metrics.add_group("transport", std::move(transport_metrics));
 }
 
+static const db::cluster_config_registry::option& response_compression_threshold_option() {
+    constexpr auto name = db::cluster_config_registry::option_name::cql_response_compression_threshold_in_bytes;
+    const auto* found = db::cluster_config_registry::find(name);
+    if (!found) {
+        on_internal_error(clogger, format("{} is not a registered cluster config option", name));
+    }
+    return *found;
+}
+
 cql_server::cql_server(sharded<cql3::query_processor>& qp, cql_processor& processor, auth::service& auth_service,
         service::memory_limiter& ml, cql_server_config config,
         qos::service_level_controller& sl_controller, gms::gossiper& g, scheduling_group_key stats_key,
@@ -398,6 +408,14 @@ cql_server::cql_server(sharded<cql3::query_processor>& qp, cql_processor& proces
     , _max_type_nesting(cql3::cql3_type::max_nesting(ccm))
     , _max_type_nesting_callback(ccm.register_config_callback(sstring(db::cluster_config_registry::option_name::max_type_nesting), [this, &ccm] (const auto&, const auto&, std::optional<sstring>) {
         _max_type_nesting = cql3::cql3_type::max_nesting(ccm);
+        return make_ready_future<>();
+    }))
+    // Seeded here since callback delivery is asynchronous. The option is cluster-scoped, so the
+    // lookup context the callback receives doesn't affect its value.
+    , _response_compression_threshold(static_cast<size_t>(ccm.resolve_integer_config(response_compression_threshold_option(), {})))
+    , _response_compression_threshold_registration(ccm.register_config_callback(sstring(response_compression_threshold_option().name),
+            [this] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+        _response_compression_threshold = static_cast<size_t>(db::cluster_config_registry::to_integer(opt, value));
         return make_ready_future<>();
     }))
 {
@@ -2707,12 +2725,12 @@ void cql_server::connection::write_response(foreign_ptr<std::unique_ptr<cql_serv
     _ready_to_respond = _ready_to_respond.then([this, compression, response = std::move(response)] () mutable {
         cql_server::response& r = *response;
         auto del = make_deleter([response = std::move(response)] {});
-        return r.write_message(_write_buf, _version, compression, std::move(del));
+        return r.write_message(_write_buf, _version, compression, _server._response_compression_threshold, std::move(del));
     });
 }
 
-future<> cql_server::response::write_message(output_stream<char>& out, uint8_t version, cql_compression compression, seastar::deleter del) {
-    if (compression != cql_compression::none) {
+future<> cql_server::response::write_message(output_stream<char>& out, uint8_t version, cql_compression compression, size_t compression_threshold, seastar::deleter del) {
+    if (compression != cql_compression::none && _body.size() >= compression_threshold) {
         compress(compression);
     }
     utils::result_with_exception_ptr<cql_binary_frame_v3> frame = make_frame(version, _body.size());
