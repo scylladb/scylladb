@@ -920,11 +920,6 @@ class tablet_metadata {
 public:
     // We want both immutability and cheap updates, so we should use
     // hierarchical data structure with shared pointers and copy-on-write.
-    //
-    // Also, currently the copy constructor is invoked across shards, which precludes
-    // using shared pointers. We should change that and use a foreign_ptr<> to
-    // hold immutable tablet_metadata which lives on shard 0 only.
-    // See storage_service::replicate_to_all_cores().
     using tablet_map_ptr = foreign_ptr<lw_shared_ptr<const tablet_map>>;
     using table_to_tablet_map = std::unordered_map<table_id, tablet_map_ptr>;
     using table_group_map = std::unordered_map<table_id, table_group_set>;

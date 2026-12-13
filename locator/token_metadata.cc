@@ -196,7 +196,8 @@ private:
 
     std::optional<topology_change_info> _topology_change_info;
 
-    tablet_metadata _tablets;
+    // Shared with clones, also on other shards, so never modified. Null only after a move.
+    foreign_ptr<lw_shared_ptr<tablet_metadata>> _tablets;
 
     topology _topology;
 
@@ -218,14 +219,16 @@ private:
     // Applies the non-ring part of removing an endpoint.
     void forget_endpoint(host_id endpoint);
 
-    const tablet_metadata& tablets() const { return _tablets; }
+    const tablet_metadata& tablets() const { return *_tablets; }
 
     future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func) {
-        return func(_tablets);
+        auto tablets = make_lw_shared<tablet_metadata>(co_await _tablets->copy());
+        co_await func(*tablets);
+        _tablets = make_foreign(std::move(tablets));
     }
 
     void set_tablets(tablet_metadata&& tablets) {
-        _tablets = std::move(tablets);
+        _tablets = make_foreign(make_lw_shared<tablet_metadata>(std::move(tablets)));
         invalidate_cached_rings();
     }
 
@@ -234,7 +237,10 @@ public:
     token_metadata_impl(shallow_copy, const token_metadata_impl& o)
         : _topology(topology::shallow_copy{}, topology::config{})
     {}
-    token_metadata_impl(token_metadata::config cfg) : _topology(std::move(cfg.topo_cfg)) {};
+    token_metadata_impl(token_metadata::config cfg)
+        : _tablets(make_foreign(make_lw_shared<tablet_metadata>()))
+        , _topology(std::move(cfg.topo_cfg))
+    {}
     token_metadata_impl(const token_metadata_impl&) = delete; // it's too huge for direct copy, use clone_async()
     token_metadata_impl(token_metadata_impl&&) noexcept = default;
     const utils::chunked_vector<token>& sorted_tokens() const;
@@ -511,7 +517,8 @@ future<> token_metadata_impl::clear_gently() noexcept {
     co_await utils::clear_gently(_leaving_endpoints);
     co_await utils::clear_gently(_replacing_endpoints);
     co_await _topology.clear_gently();
-    co_await _tablets.clear_gently();
+    co_await utils::clear_gently(_tablets);
+    _tablets = make_foreign(make_lw_shared<tablet_metadata>());
     co_await utils::clear_gently(_topology_change_info);
     _topology_change_info.reset();
     co_return;

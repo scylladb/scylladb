@@ -11049,4 +11049,41 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_does_not_advance_tombstone_gc) {
     }
 }
 
+// Token metadata of all shards should point to the same tablet_metadata object.
+SEASTAR_TEST_CASE(test_shards_share_tablet_metadata) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& stm = e.shared_token_metadata();
+        auto ks_name = add_keyspace(e, {{stm.local().get()->get_topology().get_location().dc, 1}}, 2);
+        auto table = add_table(e, ks_name).get();
+
+        // Keeps concurrent token metadata updates away.
+        auto lock = stm.local().get_lock().get();
+
+        auto tablets_of_shards = stm.map([] (shared_token_metadata& stm) {
+            return &stm.get()->tablets();
+        }).get();
+        for (auto* tablets : tablets_of_shards) {
+            BOOST_REQUIRE(tablets == tablets_of_shards[0]);
+        }
+
+        // A clone points to the same tablet_metadata until it mutates tablets.
+        // The copy it switches to points to the same maps of unchanged tables.
+        auto tm = stm.local().get()->clone_async().get();
+        BOOST_REQUIRE(&tm.tablets() == tablets_of_shards[0]);
+        tm.mutate_tablets([] (tablet_metadata& tablets) {
+            tablets.set_balancing_enabled(!tablets.balancing_enabled());
+            return make_ready_future<>();
+        }).get();
+        BOOST_REQUIRE(&tm.tablets() != tablets_of_shards[0]);
+        BOOST_REQUIRE(tm.tablets().balancing_enabled() != tablets_of_shards[0]->balancing_enabled());
+        BOOST_REQUIRE(&tm.tablets().get_tablet_map(table) == &tablets_of_shards[0]->get_tablet_map(table));
+        tm.clear_gently().get();
+
+        // Clearing a clone leaves the tablet_metadata it shares intact.
+        auto shared_tm = stm.local().get()->clone_async().get();
+        shared_tm.clear_gently().get();
+        BOOST_REQUIRE(stm.local().get()->tablets().has_tablet_map(table));
+    }, tablet_cql_test_config());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
