@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "on_internal_error.hh"
+import utils.errors;
 import seastarx;
 import fmt;
 

@@ -13,7 +13,7 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "cql3/expr/expression.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/to_string.hh"
 #include "utils/chunked_string.hh"
 #include <cassert>

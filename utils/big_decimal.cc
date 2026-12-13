@@ -9,7 +9,7 @@
 #include "utils/assert.hh"
 #include "big_decimal.hh"
 #include <cassert>
-#include "marshal_exception.hh"
+import utils.errors;
 import std.compat;
 
 #ifdef __clang__

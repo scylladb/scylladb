@@ -20,7 +20,7 @@ import seastarx;
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "locator/token_metadata.hh"
 #include "auth/service.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 
 import fmt;
 using namespace qos;

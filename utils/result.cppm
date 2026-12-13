@@ -6,13 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.errors:result;
+
+import :exception_container;
+import boost;
+
+export {
 
 // Basic utilities which allow to start working with boost::outcome::result
 // in conjunction with our exception_container.
-
-#include "utils/exception_container.hh"
-import boost;
 
 namespace bo = boost::outcome_v2;
 
@@ -76,3 +78,5 @@ template<typename R>
 concept ExceptionPtrResult = bo::is_basic_result<R>::value && std::same_as<typename R::error_type, std::exception_ptr>;
 
 }
+
+} // export

@@ -24,7 +24,7 @@ import std.compat;
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 #include "auth/service.hh"
 import seastarx;
 

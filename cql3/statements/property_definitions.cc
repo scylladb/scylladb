@@ -12,7 +12,7 @@ import std.compat;
 
 #include "cql3/statements/property_definitions.hh"
 #include "exceptions/exceptions.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 
 namespace cql3 {
 

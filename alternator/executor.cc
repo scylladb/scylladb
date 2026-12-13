@@ -41,7 +41,7 @@ import bytes;
 #include "expressions.hh"
 #include "conditions.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "mutation/collection_mutation.hh"
 #include "schema/schema.hh"
 #include "db/tags/extension.hh"

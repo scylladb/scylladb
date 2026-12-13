@@ -16,7 +16,7 @@
 #include "cql3/util.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "locator/abstract_replication_strategy.hh"
 import fmt;
 import std.compat;

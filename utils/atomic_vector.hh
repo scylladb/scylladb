@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/on_internal_error.hh"
+import utils.errors;
 import seastarx;
 
 import std.compat;

@@ -21,7 +21,7 @@
 #include "cdc/cdc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "replica/database.hh"
 import std.compat;
 

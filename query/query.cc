@@ -17,7 +17,7 @@ import bytes;
 #include "partition_slice_builder.hh"
 #include "schema/schema_registry.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 import fmt;
 import std.compat;
 

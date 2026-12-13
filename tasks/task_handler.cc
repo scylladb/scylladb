@@ -9,7 +9,7 @@
 #include "db/timeout_clock.hh"
 #include "tasks/task_handler.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 
 import std.compat;
 

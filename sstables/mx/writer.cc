@@ -19,7 +19,7 @@
 #include "mutation/atomic_cell.hh"
 #include "utils/assert.hh"
 #include "utils/exceptions.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "keys/keys.hh"

@@ -59,7 +59,7 @@
 #include "locator/host_id.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "dht/token-sharding.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"

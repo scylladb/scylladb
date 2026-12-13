@@ -11,7 +11,7 @@
 #include "server.hh"
 #include "utils/utf8.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/result.hh"
+import utils.errors;
 #include "utils/chunked_string.hh"
 
 namespace cql_transport {

@@ -9,11 +9,12 @@
 #pragma once
 
 import std.compat;
+import boost;
 import bytes;
 #include "bytes_ostream.hh"
 #include "contiguous_shared_buffer.hh"
 #include "fragment_range.hh"
-#include "result.hh"
+import utils.errors;
 
 /// Fragmented buffer consisting of multiple Buffer objects.
 template <ContiguousSharedBuffer Buffer>

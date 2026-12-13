@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.errors:variant_element;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -25,3 +27,5 @@ template <typename T, typename Variant>
 concept VariantElement = is_variant_element<T, Variant>::value;
 
 }
+
+} // export

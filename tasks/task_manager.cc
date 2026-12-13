@@ -14,7 +14,7 @@ import std.compat;
 #include "message/messaging_service.hh"
 #include "utils/assert.hh"
 import utils.containers;
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "service/storage_service.hh"
 #include "gms/gossiper.hh"
 #include "tasks/task_handler.hh"

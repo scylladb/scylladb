@@ -25,7 +25,7 @@
 #include "dht/i_partitioner.hh"
 #include "db/schema_tables.hh"
 #include "types/tuple.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 import boost;
 import std.compat;
 

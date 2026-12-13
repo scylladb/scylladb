@@ -39,7 +39,7 @@
 #include "index/secondary_index_manager.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"

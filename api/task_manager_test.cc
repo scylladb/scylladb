@@ -16,7 +16,7 @@
 #include "api/api-doc/task_manager_test.json.hh"
 #include "tasks/test_module.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 
 namespace api {
 

@@ -30,7 +30,7 @@
 #include "db/consistency_level_type.hh"
 #include "db/write_type.hh"
 #include "utils/assert.hh"
-#include "utils/exception_container.hh"
+import utils.errors;
 #include "utils/log.hh"
 #include "utils/result_try.hh"
 #include "utils/result_combinators.hh"
@@ -59,7 +59,6 @@
 #include "idl/forward_cql.dist.hh"
 #include "utils/bit_cast.hh"
 #include "utils/labels.hh"
-#include "utils/result.hh"
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/error_injection.hh"

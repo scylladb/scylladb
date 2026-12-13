@@ -69,7 +69,7 @@
 import std.compat;
 
 import seastarx;
-#include "utils/on_internal_error.hh"
+import utils.errors;
 import boost;
 
 namespace utils {

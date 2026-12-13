@@ -9,7 +9,7 @@
 
 #include "UUID.hh"
 import std.compat;
-#include "marshal_exception.hh"
+import utils.errors;
 import boost;
 
 import fmt;

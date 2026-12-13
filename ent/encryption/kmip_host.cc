@@ -33,7 +33,7 @@
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/http.hh"
-#include "marshal_exception.hh"
+import utils.errors;
 #include "db/config.hh"
 
 using namespace std::chrono_literals;

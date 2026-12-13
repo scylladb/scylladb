@@ -7,8 +7,7 @@
  */
 
 import std.compat;
-#include "utils/exception_container.hh"
-#include "utils/result.hh"
+import utils.errors;
 #include "utils/result_combinators.hh"
 #include "utils/result_loop.hh"
 #include "utils/result_try.hh"

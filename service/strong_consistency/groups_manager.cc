@@ -35,7 +35,7 @@ import std.compat;
 #include "idl/strong_consistency/groups_manager.dist.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 #include "utils/chain_abort_source.hh"
 #include "utils/exponential_backoff_retry.hh"
 import seastarx;

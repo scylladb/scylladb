@@ -22,7 +22,7 @@ import std.compat;
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
 #include "types/json_utils.hh"
-#include "marshal_exception.hh"
+import utils.errors;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/set.hh"

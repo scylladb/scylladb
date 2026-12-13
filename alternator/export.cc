@@ -34,7 +34,7 @@ import bytes;
 #include "utils/base64.hh"
 #include "utils/error_injection.hh"
 #include "utils/hashers.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/rjson.hh"
 #include "utils/s3/client.hh"
 

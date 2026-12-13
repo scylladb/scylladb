@@ -14,7 +14,7 @@ import std.compat;
 #include "db_clock.hh"
 import bytes;
 #include "duration.hh"
-#include "marshal_exception.hh"
+import utils.errors;
 import utils.hashing;
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"
@@ -23,7 +23,6 @@ import utils.hashing;
 #include "utils/bit_cast.hh"
 import utils.containers;
 #include "utils/lexicographical_compare.hh"
-#include "utils/overloaded_functor.hh"
 #include "tasks/types.hh"
 import boost;
 

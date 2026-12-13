@@ -17,9 +17,12 @@
 // single logger for all internal errors - with no need to specify a logger
 // object to each call.
 
-#pragma once
+export module utils.errors:on_internal_error;
 
 import std.compat;
+
+// Defined in on_internal_error.cc, outside the module.
+export extern "C++" {
 
 namespace utils {
 
@@ -39,3 +42,5 @@ namespace utils {
 [[noreturn]] void on_fatal_internal_error(std::string_view reason) noexcept;
 
 }
+
+} // export

@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.errors:marshal_exception;
 
 import seastarx;
+
+export {
 
 class marshal_exception : public std::exception {
     sstring _why;
@@ -21,7 +23,11 @@ public:
 // Speed up compilation of code using throw_with_backtrace<marshal_exception,
 // sstring> by compiling it only once (in types.cc), and elsewhere say that
 // it is extern and not compile it again.
+extern "C++" {
 namespace seastar {
 template <class Exc, typename... Args> [[noreturn]] void throw_with_backtrace(Args&&... args);
 extern template void throw_with_backtrace<marshal_exception, sstring>(sstring&&);
 }
+}
+
+} // export

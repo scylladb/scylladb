@@ -15,7 +15,7 @@ import bytes;
 import std.compat;
 
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 import fmt;
 
 namespace cql3 {

@@ -6,7 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.errors:overloaded_functor;
+
+export {
 
 /**
  * A helper class to encompass multiple lambdas accepting different input types
@@ -16,3 +18,4 @@
 template<typename... Ts> struct overloaded_functor : Ts... { using Ts::operator()...; };
 template<typename... Ts> overloaded_functor(Ts...) -> overloaded_functor<Ts...>;
 
+} // export

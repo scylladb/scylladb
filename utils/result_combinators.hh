@@ -9,7 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "utils/result.hh"
+import boost;
+import utils.errors;
 import seastarx;
 
 namespace utils {

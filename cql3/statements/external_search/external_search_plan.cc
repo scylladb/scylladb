@@ -24,7 +24,7 @@
 #include "index/secondary_index_manager.hh"
 #include "types/types.hh"
 #include "utils/assert.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 
 import std.compat;
 

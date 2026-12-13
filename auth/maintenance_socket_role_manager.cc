@@ -13,7 +13,7 @@ import std.compat;
 #include "auth/config.hh"
 #include "cql3/description.hh"
 #include "utils/log.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 
 namespace auth {
 

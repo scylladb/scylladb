@@ -17,7 +17,7 @@
 #include "replica/logstor/types.hh"
 #include "serializer.hh"
 #include "utils/managed_bytes.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 import std.compat;
 
 namespace replica::logstor::ondisk {

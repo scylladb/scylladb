@@ -24,7 +24,7 @@
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
 #include "utils/error_injection.hh"
-#include "utils/result.hh"
+import utils.errors;
 import boost;
 
 

@@ -9,7 +9,7 @@
 #pragma once
 import std.compat;
 #include "mutation/position_in_partition.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/lsa/chunked_managed_vector.hh"
 #include "reader_permit.hh"
 #include "sstables/types.hh"

@@ -37,7 +37,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "mutation/timestamp.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/to_string.hh"
 #include "utils/error_injection.hh"
 #include "db/config.hh"

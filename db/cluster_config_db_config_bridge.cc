@@ -15,7 +15,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "utils/log.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 import fmt;
 import std.compat;
 

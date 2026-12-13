@@ -16,8 +16,7 @@
 #include "utils/chunked_string.hh"
 #include "utils/log.hh"
 #include "utils/logalloc.hh"
-#include "utils/on_internal_error.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 import seastarx;
 import fmt;
 import std.compat;

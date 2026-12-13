@@ -9,8 +9,8 @@
 #pragma once
 
 import std.compat;
-
-#include "marshal_exception.hh"
+import seastarx;
+import utils.errors;
 import bytes;
 #include "utils/bit_cast.hh"
 
