@@ -1900,7 +1900,7 @@ storage_service::get_range_to_address_map(sstring keyspace, std::optional<table_
 
     const auto& tm = *erm->get_token_metadata_ptr();
     if (erm->get_replication_strategy().uses_tablets()) {
-        const auto& tablets = tm.tablets().get_tablet_map(*table_id);
+        const auto& tablets = erm->get_tablet_map();
         tokens = co_await tablets.get_sorted_tokens();
     } else {
         tokens = tm.sorted_tokens();
@@ -4019,7 +4019,7 @@ storage_service::describe_ring_for_table(table_id tid) const {
         co_return ranges;
     }
     auto erm = t.get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(tid);
+    auto& tmap = erm->get_tablet_map();
     const auto& topology = erm->get_topology();
     utils::chunked_vector<dht::token_range_endpoints> ranges;
     ranges.reserve(tmap.tablet_count());

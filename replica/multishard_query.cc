@@ -813,7 +813,7 @@ future<foreign_ptr<lw_shared_ptr<typename ResultBuilder::result_type>>> do_query
     auto& table = db.local().find_column_family(s);
     auto erm = table.get_effective_replication_map();
     const auto& token_metadata = erm->get_token_metadata();
-    const auto& tablets = token_metadata.tablets().get_tablet_map(s->id());
+    const auto& tablets = erm->get_tablet_map();
     const auto this_node_id = token_metadata.get_topology().this_node()->host_id();
 
     auto query_cmd = cmd;

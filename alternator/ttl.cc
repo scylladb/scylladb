@@ -866,7 +866,7 @@ static future<bool> scan_table(
             {
                 auto erm = s->table().get_effective_replication_map();
                 auto my_host_id = erm->get_topology().my_host_id();
-                const auto& tablet_map = erm->get_token_metadata().tablets().get_tablet_map(s->id());
+                const auto& tablet_map = erm->get_tablet_map();
                 std::optional<locator::tablet_id> tablet = last_token ? tablet_map.get_tablet_id(dht::next_token(*last_token)) : tablet_map.first_tablet();
 
                 // The loop finds the tablet range to scan, one which we are the primary replica for,
