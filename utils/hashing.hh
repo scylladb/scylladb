@@ -10,6 +10,7 @@
 
 import std.compat;
 import seastarx;
+import utils.containers;
 
 //
 // This hashing differs from std::hash<> in that it decouples knowledge about
@@ -147,11 +148,6 @@ struct appending_hash<std::vector<T>> {
         }
     }
 };
-
-namespace utils {
-template <typename T, size_t max_contiguous_allocation>
-class chunked_vector;
-}
 
 template<typename T, size_t max_contiguous_allocation>
 struct appending_hash<utils::chunked_vector<T, max_contiguous_allocation>> {

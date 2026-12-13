@@ -10,7 +10,7 @@
 #pragma once
 import std.compat;
 #include "utils/interval.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace sstables {
 

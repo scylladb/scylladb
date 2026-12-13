@@ -6,7 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.containers:chunked_vector;
+
+import :small_vector;
+import std.compat;
+import fmt;
+
+// Declared here rather than by including the C header in the global module
+// fragment: glibc headers there clash with textual includes of the same
+// headers in importers.
+extern "C" std::size_t malloc_usable_size(void* ptr) noexcept;
+
+export {
 
 // chunked_vector is a vector-like container that uses discontiguous storage.
 // It provides fast random access, the ability to append at the end, and aims
@@ -39,12 +50,6 @@
 // This is why std::deque chose small 512-byte chunks. chunked_vector solves
 // this problem differently: It makes the last chunk variable in size,
 // possibly smaller than a full 128 KB.
-
-#include "utils/small_vector.hh"
-
-import std.compat;
-#include <malloc.h>
-import fmt;
 
 namespace utils {
 
@@ -86,7 +91,7 @@ private:
 public:
     using value_type = T;
     using size_type = size_t;
-    using difference_type = ssize_t;
+    using difference_type = std::ptrdiff_t;
     using reference = T&;
     using const_reference = const T&;
     using pointer = T*;
@@ -217,7 +222,7 @@ public:
     public:
         using iterator_category = std::random_access_iterator_tag;
         using value_type = ValueType;
-        using difference_type = ssize_t;
+        using difference_type = std::ptrdiff_t;
         using pointer = ValueType*;
         using reference = ValueType&;
     private:
@@ -234,7 +239,7 @@ public:
         pointer operator->() const {
             return addr();
         }
-        reference operator[](ssize_t n) const {
+        reference operator[](std::ptrdiff_t n) const {
             return *(*this + n);
         }
         iterator_type& operator++() {
@@ -255,26 +260,26 @@ public:
             --_i;
             return x;
         }
-        iterator_type& operator+=(ssize_t n) {
+        iterator_type& operator+=(std::ptrdiff_t n) {
             _i += n;
             return *this;
         }
-        iterator_type& operator-=(ssize_t n) {
+        iterator_type& operator-=(std::ptrdiff_t n) {
             _i -= n;
             return *this;
         }
-        iterator_type operator+(ssize_t n) const {
+        iterator_type operator+(std::ptrdiff_t n) const {
             auto x = *this;
             return x += n;
         }
-        iterator_type operator-(ssize_t n) const {
+        iterator_type operator-(std::ptrdiff_t n) const {
             auto x = *this;
             return x -= n;
         }
-        friend iterator_type operator+(ssize_t n, iterator_type a) {
+        friend iterator_type operator+(std::ptrdiff_t n, iterator_type a) {
             return a + n;
         }
-        friend ssize_t operator-(iterator_type a, iterator_type b) {
+        friend std::ptrdiff_t operator-(iterator_type a, iterator_type b) {
             return a._i - b._i;
         }
         bool operator==(iterator_type x) const {
@@ -420,7 +425,6 @@ chunked_vector<T, max_contiguous_allocation>::chunked_vector(size_t n, const T& 
         _size += now;
     }
 }
-
 
 template <typename T, size_t max_contiguous_allocation>
 chunked_vector<T, max_contiguous_allocation>&
@@ -700,3 +704,5 @@ std::ostream& operator<<(std::ostream& os, const chunked_vector<T, max_contiguou
 }
 
 }
+
+} // export

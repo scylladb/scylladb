@@ -12,7 +12,7 @@ import std.compat;
 import boost;
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import seastarx;
 
 namespace utils {

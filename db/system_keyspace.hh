@@ -25,7 +25,7 @@
 #include "auth_version.hh"
 #include "db/view/view_building_state.hh"
 #include "service/topology_state_machine_fwd.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import std.compat;
 
 class canonical_mutation;

@@ -11,7 +11,7 @@
 #pragma once
 
 #include "gms/gossip_digest.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/UUID.hh"
 import fmt;
 

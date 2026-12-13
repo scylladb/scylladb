@@ -23,7 +23,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "schema/schema_registry.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "repair/incremental.hh"
 #include "sstables/exceptions.hh"
 #include "db/config.hh"

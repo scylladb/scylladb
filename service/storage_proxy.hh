@@ -26,7 +26,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "db/hints/host_filter.hh"
 #include "utils/phased_barrier.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "exceptions/coordinator_result.hh"
 #include "replica/exceptions.hh"

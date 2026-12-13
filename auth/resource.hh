@@ -16,7 +16,7 @@
 #include "cql3/functions/function.hh"
 import seastarx;
 #include "utils/hash.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "cql3/cql3_type.hh"
 import fmt;
 import std.compat;

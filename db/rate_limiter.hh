@@ -11,7 +11,7 @@
 import std.compat;
 
 import seastarx;
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "db/per_partition_rate_limit_info.hh"
 
 // A data structure used to implement per-partition rate limiting. It accounts

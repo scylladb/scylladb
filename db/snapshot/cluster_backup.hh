@@ -14,7 +14,7 @@ import seastarx;
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import std.compat;
 
 namespace db {

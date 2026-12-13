@@ -14,7 +14,7 @@
 #include "db/write_type.hh"
 #include "db/operation_type.hh"
 #include "locator/host_id.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "bytes_fwd.hh"
 import std.compat;
 

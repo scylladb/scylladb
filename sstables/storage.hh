@@ -22,7 +22,7 @@ import seastarx;
 #include "sstables/types.hh"
 #include "locator/host_id.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 import std.compat;
 
 namespace data_dictionary {

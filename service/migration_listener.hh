@@ -12,7 +12,7 @@
 
 import std.compat;
 #include "utils/atomic_vector.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace data_dictionary {
 class keyspace_metadata;

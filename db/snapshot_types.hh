@@ -17,11 +17,7 @@
 #include "utils/UUID.hh"
 import fmt;
 import std.compat;
-
-namespace utils {
-template <typename, size_t>
-class chunked_vector;
-}
+import utils.containers;
 
 namespace db {
 

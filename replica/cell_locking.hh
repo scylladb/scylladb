@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "mutation/mutation_partition.hh"
 #include "utils/xx_hasher.hh"
 

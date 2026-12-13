@@ -16,7 +16,7 @@ import fmt;
 #include "mutation/mutation.hh"
 import seastarx;
 #include "mutation/timestamp.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace cql3 {
 class query_processor;

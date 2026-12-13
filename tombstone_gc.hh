@@ -13,7 +13,7 @@
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/interval.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import std.compat;
 
 namespace locator { class abstract_replication_strategy; }

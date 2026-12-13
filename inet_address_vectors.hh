@@ -10,7 +10,7 @@
 
 #include "gms/inet_address.hh"
 #include "locator/host_id.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 
 using inet_address_vector_replica_set = utils::small_vector<gms::inet_address, 3>;
 

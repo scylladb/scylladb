@@ -7,8 +7,7 @@
  */
 
 import std.compat;
-
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "utils/murmur_hash.hh"
 #include "db/rate_limiter.hh"
 

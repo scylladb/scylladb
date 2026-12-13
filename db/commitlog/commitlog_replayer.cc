@@ -8,7 +8,7 @@
  */
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 
 #include "commitlog.hh"

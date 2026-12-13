@@ -14,7 +14,7 @@ import std.compat;
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
 #include "utils/updateable_value.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 
 class schema;
 class rows_entry;

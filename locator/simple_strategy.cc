@@ -10,7 +10,7 @@
 #include "simple_strategy.hh"
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import boost;
 import std.compat;
 

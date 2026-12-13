@@ -17,7 +17,7 @@
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
 #include "utils/result.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "service/storage_proxy_fwd.hh"
 #include "locator/tablet_types.hh"
 import std.compat;

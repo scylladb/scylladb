@@ -25,7 +25,7 @@
 #include "readers/from_mutations.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import std.compat;
 
 

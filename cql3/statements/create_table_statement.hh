@@ -16,8 +16,7 @@
 #include "cql3/cql3_type.hh"
 
 #include "schema/schema_fwd.hh"
-
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import std.compat;
 
 

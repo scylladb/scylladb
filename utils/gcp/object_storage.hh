@@ -12,7 +12,7 @@ import std.compat;
 
 #include "utils/rjson.hh"
 #include "utils/object_storage_metrics.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/seekable_source.hh"
 
 namespace seastar {

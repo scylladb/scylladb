@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "schema/schema_fwd.hh"
 #include "gc_clock.hh"
 #include "mutation/atomic_cell.hh"

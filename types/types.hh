@@ -21,7 +21,7 @@ import std.compat;
 #include "utils/managed_bytes.hh"
 #include "utils/assert.hh"
 #include "utils/bit_cast.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/lexicographical_compare.hh"
 #include "utils/overloaded_functor.hh"
 #include "tasks/types.hh"

@@ -11,7 +11,7 @@
 
 #include "storage_service.hh"
 #include "db/view/view_building_worker.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/chain_abort_source.hh"
 #include "db/view/view_building_coordinator.hh"
 #include "utils/disk_space_monitor.hh"

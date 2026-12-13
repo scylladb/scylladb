@@ -10,7 +10,7 @@
 
 #include "bytes_fwd.hh"
 #include "types/types.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 #include <byteswap.h>
 #include "utils/assert.hh"

@@ -11,7 +11,7 @@
 import seastarx;
 import std.compat;
 #include "client_data.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 struct client_data;
 

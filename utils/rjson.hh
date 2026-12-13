@@ -28,7 +28,7 @@
 
 import std.compat;
 #include "utils/base64.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace seastar {
     template<typename> class output_stream;

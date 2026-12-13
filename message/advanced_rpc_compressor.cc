@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "utils/log.hh"
 #include "bytes.hh"
 #include "advanced_rpc_compressor.hh"

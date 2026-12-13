@@ -13,7 +13,7 @@
 #include "gms/gossip_digest.hh"
 #include "gms/inet_address.hh"
 #include "gms/endpoint_state.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import fmt;
 
 namespace gms {

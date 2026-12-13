@@ -9,7 +9,7 @@
 
 #include "types.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "write_buffer.hh"
 #include "utils/log_heap.hh"
 #include "segment_stats.hh"

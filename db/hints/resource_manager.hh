@@ -11,7 +11,7 @@
 #include <sys/types.h> // dev_t
 import std.compat;
 import seastarx;
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "utils/updateable_value.hh"
 #include "enum_set.hh"
 #include "db/hints/internal/common.hh"

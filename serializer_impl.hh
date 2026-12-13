@@ -12,9 +12,8 @@
 #include "serializer.hh"
 #include "utils/chunked_string.hh"
 #include "enum_set.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/input_stream.hh"
-#include "utils/small_vector.hh"
 #include "utils/log.hh"
 import abseil;
 import std.compat;

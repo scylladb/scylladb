@@ -12,7 +12,7 @@
 import std.compat;
 
 #include "utils/upload_progress.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "tasks/task_manager.hh"
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"

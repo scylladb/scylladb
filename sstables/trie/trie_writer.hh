@@ -34,7 +34,7 @@
 
 #include "bytes.hh"
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "common.hh"
 #include "writer_node.impl.hh"
 import std.compat;

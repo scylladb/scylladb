@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.containers:small_vector;
 
 import std.compat;
-#include <malloc.h>
 import fmt;
+
+// Declared here rather than by including the C header in the global module
+// fragment: glibc headers there clash with textual includes of the same
+// headers in importers.
+extern "C" std::size_t malloc_usable_size(void* ptr) noexcept;
+
+export {
 
 namespace utils {
 
@@ -477,3 +483,5 @@ std::ostream& operator<<(std::ostream& os, const utils::small_vector<T, N>& v) {
 }
 
 }
+
+} // export

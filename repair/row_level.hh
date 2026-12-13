@@ -19,7 +19,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/user_provided_param.hh"
 #include "locator/tablet_metadata_guard.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/disk_space_monitor.hh"
 import seastarx;
 import std.compat;

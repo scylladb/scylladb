@@ -18,7 +18,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/UUID.hh"
 #include "utils/hash.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "utils/tagged_integer.hh"
 import seastarx;
 #include "dht/token.hh"

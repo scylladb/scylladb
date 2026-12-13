@@ -14,7 +14,7 @@
 #include "locator/token_metadata_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "tasks/types.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/serialized_action.hh"
 #include "utils/updateable_value.hh"
 import std.compat;

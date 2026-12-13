@@ -12,7 +12,7 @@
 
 #include "schema/schema_fwd.hh"
 import seastarx;
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import std.compat;
 
 namespace db {

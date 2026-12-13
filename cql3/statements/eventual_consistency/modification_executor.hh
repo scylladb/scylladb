@@ -14,7 +14,7 @@
 #include "cql3/statements/modification_executor.hh"
 #include "db/timeout_clock.hh"
 #include "mutation/mutation.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace cql3::statements::eventual_consistency {
 

@@ -7,8 +7,7 @@
  */
 
 #include "stream_compressor.hh"
-
-#include "utils/small_vector.hh"
+import utils.containers;
 import seastarx;
 #include "utils/crc.hh"
 

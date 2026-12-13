@@ -16,8 +16,7 @@ import std.compat;
 #include "cql3/cql3_type.hh"
 #include "cql3/dialect.hh"
 #include "types/types.hh"
-
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/mutable_view.hh"
 
 namespace utils {

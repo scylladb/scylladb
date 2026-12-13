@@ -19,7 +19,7 @@
 #include "enum_set.hh"
 #include "utils/interval.hh"
 #include "tracing/tracing_fwd.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "db/per_partition_rate_limit_info.hh"
 #include "query_id.hh"
 #include "bytes.hh"

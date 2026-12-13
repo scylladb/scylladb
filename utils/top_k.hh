@@ -47,7 +47,7 @@ import seastarx;
 import std.compat;
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace utils {
 

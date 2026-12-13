@@ -21,7 +21,7 @@
 #include "utils/updateable_value.hh"
 #include "utils/labels.hh"
 #include "utils/error_injection.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 import fmt;
 import boost;
 
