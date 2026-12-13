@@ -165,6 +165,10 @@ std::unique_ptr<token_range_splitter> vnode_effective_replication_map::make_spli
     return locator::make_splitter(_tmptr);
 }
 
+const tablet_map& effective_replication_map::get_tablet_map() const {
+    on_internal_error(rslogger, "get_tablet_map() called on an effective_replication_map which isn't tablet-based");
+}
+
 const dht::sharder& vnode_effective_replication_map::get_sharder(const schema& s) const {
     return s.get_sharder();
 }
