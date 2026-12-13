@@ -134,14 +134,26 @@ async def test_long_query_timeout_erm(request, manager: ScyllaClusterManager, qu
             with pytest.raises(Exception, match="Operation failed for"):
                 await query_future
 
+class ErmBlocked(AssertionError):
+    pass
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.parametrize("enable_tablets", [True, False])
-async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaClusterManager, enable_tablets):
+@pytest.mark.parametrize("enable_tablets,injection", [
+    (True, "mapreduce_pause_parallel_dispatch"),
+    (False, "mapreduce_pause_parallel_dispatch"),
+    pytest.param(True, "mapreduce_pause_dispatch_to_shards",
+                 marks=pytest.mark.xfail(reason="SCYLLADB-6299", raises=ErmBlocked)),
+])
+async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaClusterManager, enable_tablets, injection):
     """
     Test verifies that a long mapreduce query does not block ERM.
-    The query is long because it is blocked by an injected error
-    that pauses reads during dispatching. When enable_tablet is False,
-    old mapreduce algorithm blocks ERM, so topology changes are also blocked.
+    The query is long because it is blocked by an injected error.
+    "mapreduce_pause_parallel_dispatch" pauses the super-coordinator before
+    it dispatches the sub-queries. "mapreduce_pause_dispatch_to_shards"
+    pauses a sub-query on the node that executes it, so the super-coordinator
+    waits for the sub-query (SCYLLADB-6299).
+    When enable_tablet is False, old mapreduce algorithm blocks ERM,
+    so topology changes are also blocked.
     When enable_tablets is True, the ERM is not blocked.
     """
     servers = await manager.servers_add(3)
@@ -158,11 +170,11 @@ async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaCl
     num_rows = 256
     await asyncio.gather(*[cql.run_async(f"INSERT INTO {table} (key, value) VALUES ({i}, {i})") for i in range(num_rows)])
 
-    logger.info("Enable injected errors that stop read before storage_proxy takes ERM")
+    logger.info(f"Enable injected error {injection} that pauses the query")
     injected_handlers = {}
     for server in servers:
         injected_handlers[server.ip_addr] = await inject_error_one_shot(
-            manager.api, server.ip_addr, 'mapreduce_pause_parallel_dispatch')
+            manager.api, server.ip_addr, injection)
 
     query = "SELECT count(*) FROM {}".format(table)
     query_timeout = 300
@@ -172,17 +184,31 @@ async def test_long_query_timeout_without_failure_erm(request, manager: ScyllaCl
     logger.info("Confirm reads are waiting on the injected error")
 
     await wait_for_first_completed([
-        manager.api.wait_for_injection_enter(server.ip_addr, "mapreduce_pause_parallel_dispatch")
+        manager.api.wait_for_injection_enter(server.ip_addr, injection)
         for server in servers
     ])
 
-    if enable_tablets:
-        logger.info("Add new node - ERM should not be blocked")
-        await manager.server_add()
+    node_added = True
+    add_task = None
+    try:
+        if enable_tablets:
+            logger.info("Add new node - ERM should not be blocked")
+            add_task = asyncio.create_task(manager.server_add())
+            # Adding a node waits for every older token metadata version
+            # to be released, so it does not end while the query holds the ERM.
+            # 120 s is more than adding a node takes, and less than the 300 s
+            # query timeout and the 5 min pause of the injection.
+            done, _ = await asyncio.wait([add_task], timeout=120)
+            node_added = add_task in done
+    finally:
+        logger.info("Unblock reads")
+        for server in servers:
+            await injected_handlers[server.ip_addr].message()
+        if add_task:
+            await add_task
 
-    logger.info("Unblock reads")
-    for server in servers:
-        await injected_handlers[server.ip_addr].message()
+    if not node_added:
+        raise ErmBlocked("adding a node waited for the paused mapreduce query to release the ERM")
 
     res = await query_future
     assert res[0][0] == num_rows
