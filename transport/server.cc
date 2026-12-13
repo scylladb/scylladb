@@ -1440,11 +1440,14 @@ future<> cql_server::connection::process_request() {
         // Cap the estimate, otherwise get_units call later would deadlock
         mem_estimate = std::min(mem_estimate, _server._total_memory);
 
-        if (_server._stats.requests_serving > _server._config.max_concurrent_requests) {
+        // A read repair that still runs after its read has answered counts as a request in flight.
+        const uint64_t in_flight = _server._stats.requests_serving
+                + _server._query_processor.local().proxy().get_global_stats().detached_read_repairs;
+        if (in_flight > _server._config.max_concurrent_requests) {
             ++_server._stats.requests_shed;
-            return _read_buf.skip(f.length).then([this, stream = f.stream] {
+            return _read_buf.skip(f.length).then([this, stream = f.stream, in_flight] {
                 const auto message = format("too many in-flight requests (configured via max_concurrent_requests_per_shard): {}",
-                                            _server._stats.requests_serving);
+                                            in_flight);
                 clogger.debug("{}: {}, request dropped", _client_state.get_remote_address(), message);
                 write_response(make_error(stream, exceptions::exception_code::OVERLOADED,
                     message,
