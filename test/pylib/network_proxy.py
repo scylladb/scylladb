@@ -142,6 +142,10 @@ class Connection:
     src_writer: asyncio.StreamWriter
     dst_writer: asyncio.StreamWriter
     closed: bool = False
+    # The node whose host "crashed" as far as this connection goes; see Proxy.orphan().
+    orphan_of: Optional[str] = None
+    # Whether that node's end of the connection is gone.
+    orphan_lost: bool = False
 
     def close(self, graceful: bool = False) -> None:
         """Close both ends: ``graceful`` delivers what is still buffered first, otherwise both are reset."""
@@ -202,6 +206,30 @@ class Proxy:
         self.rules = rules
         self.log.info("rules: %s", [asdict(r) for r in rules])
 
+    def orphan(self, node: str, peer: str) -> int:
+        """Make the open connections between ``node`` and ``peer`` look to ``peer`` as if the
+        host of ``node`` crashed; return how many there are.
+
+        Nothing from ``node`` reaches ``peer`` on them any more, not even the close of the
+        connection when ``node`` is killed. What ``peer`` sends is lost; once ``node`` is gone
+        and listens again, it is answered with a reset instead, as a rebooted host answers a
+        connection it does not know, unless the flow to ``node`` is cut. Connections opened
+        later are not affected.
+        """
+        conns = [c for c in self.connections if {c.src, c.dst} == {node, peer}]
+        for conn in conns:
+            conn.orphan_of = node
+        self.log.info("orphaned %d connections of %s with %s", len(conns), node, peer)
+        return len(conns)
+
+    async def listens(self, node: str, port: int) -> bool:
+        try:
+            _, writer = await asyncio.open_connection(node, port)
+        except OSError:
+            return False
+        writer.transport.abort()
+        return True
+
     def state(self) -> dict[str, Any]:
         return {"nodes": dict(self.nodes), "rules": [asdict(r) for r in self.rules],
                 "connections": sorted((c.src, c.dst, c.port) for c in self.connections),
@@ -249,10 +277,34 @@ class Proxy:
         queue: asyncio.Queue[tuple[float, bytes] | None] = asyncio.Queue(QUEUE_CHUNKS)
         flow = (src, dst, conn.port)
 
+        async def hold() -> None:
+            while not conn.closed:
+                await asyncio.sleep(0.05)
+
         async def read() -> None:
             try:
                 while True:
-                    data = await reader.read(CHUNK)
+                    try:
+                        data = await reader.read(CHUNK)
+                    except (OSError, asyncio.IncompleteReadError):
+                        if conn.orphan_of != src:
+                            raise
+                        data = b""
+                    if conn.orphan_of == src:
+                        # The lost node's bytes and its close stay hidden from its peer.
+                        if not data:
+                            conn.orphan_lost = True
+                            await hold()
+                            break
+                        continue
+                    if conn.orphan_of and data:
+                        # A reset is the answer of the node's next process; until the one
+                        # that had the connection is gone, the bytes are just lost.
+                        if conn.orphan_lost and self.policy_for(src, dst).action != "drop" and await self.listens(dst, conn.port):
+                            self.log.debug("reset orphaned %s -> %s:%d", conn.src, conn.dst, conn.port)
+                            conn.close()
+                            break
+                        continue
                     if not data:
                         break
                     eff = self.policy_for(src, dst)
@@ -324,6 +376,8 @@ async def control(proxy: Proxy, reader: asyncio.StreamReader, writer: asyncio.St
         elif op == "rules":
             proxy.set_rules([Rule(**r) for r in request["rules"]])
             reply = {}
+        elif op == "orphan":
+            reply = {"connections": proxy.orphan(request["node"], request["peer"])}
         elif op == "state":
             reply = proxy.state()
         else:
@@ -459,6 +513,9 @@ class ProxyServer:
     async def set_rules(self, rules: list[Rule]) -> None:
         await self._request({"op": "rules", "rules": [asdict(r) for r in rules]})
 
+    async def orphan(self, node: IPAddress, peer: IPAddress) -> int:
+        return (await self._request({"op": "orphan", "node": node, "peer": peer}))["connections"]
+
     async def state(self) -> dict[str, Any]:
         return await self._request({"op": "state"})
 
@@ -568,6 +625,20 @@ class NetworkProxy:
         flows = self._flows(str(node), direction)
         logger.info("Capping %s at %d kB/s (%s)", node, kbps, direction)
         await self._push(Rule(s, d, kbps=kbps) for s, d in flows)
+
+    async def orphan(self, node: IPAddress, peer: IPAddress) -> int:
+        """Make the open connections between ``node`` and ``peer`` half-open on the side of
+        ``peer``, as after a crash of the host of ``node``; return how many there are.
+
+        To be called before ``node`` is killed: ``peer`` does not see its connections to
+        ``node`` close. What it sends on them is lost. Once ``node`` is gone and listens
+        again, it gets a reset instead, as from a rebooted host, unless the flow from
+        ``peer`` to ``node`` is cut. Connections opened later work.
+        Not a rule: ``heal`` does not undo it, the connections stay orphaned until closed.
+        """
+        self.address_of(node), self.address_of(peer)
+        logger.info("Orphaning the connections of %s with %s", node, peer)
+        return await self.server.orphan(node, peer)
 
     async def heal(self) -> None:
         """Remove every rule: the withheld bytes are delivered."""
