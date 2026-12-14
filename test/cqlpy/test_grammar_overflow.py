@@ -107,6 +107,15 @@ def test_lots_of_opening_paren_not_closed(cql, table1, scylla_only):
     with pytest.raises(SyntaxException):
         cql.execute(f"SELECT * FROM {table1} WHERE " + "(" * DEPTH)
 
+def test_long_alter_type_rename_list(cql, test_keyspace, scylla_only):
+    """A long RENAME list in ALTER TYPE must be parsed without overflowing the stack.
+
+    Reproduces SCYLLADB-6879."""
+    renames = " AND ".join(["a TO b"] * 100000)
+    # The type does not exist, so the statement fails, but only after it is parsed.
+    with pytest.raises(InvalidRequest, match=f"No user type named {test_keyspace}.no_such_type exists"):
+        cql.execute(f"ALTER TYPE {test_keyspace}.no_such_type RENAME {renames}")
+
 # The default max_relations_in_where_clause is 100.
 OVER_LIMIT = 200
 
