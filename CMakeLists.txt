@@ -62,6 +62,14 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 add_compile_definitions(SEASTAR_NO_EXCEPTION_HACK)
 # Hacks needed to expose internal APIs for xxhash dependencies
 add_compile_definitions(XXH_PRIVATE_API)
+# Tell the code whether it is built against libstdc++, rather than have it
+# test __GLIBCXX__: that macro comes from the library's headers, which a C++20
+# module that imports the standard library does not see.
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(__GLIBCXX__ version SCYLLA_LIBSTDCXX)
+if(SCYLLA_LIBSTDCXX)
+  add_compile_definitions(SCYLLA_LIBSTDCXX)
+endif()
 
 # Build the bundled fmt submodule rather than relying on whatever version
 # happens to be installed on the host (matching configure.py). This must come
