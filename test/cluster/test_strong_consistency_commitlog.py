@@ -320,9 +320,10 @@ async def test_crash_recovery_after_flush(manager: ScyllaClusterManager):
 async def test_unapplied_entry_survives_aborted_apply(manager: ScyllaClusterManager):
     """
     Verify that a committed raft entry whose application is aborted is recovered
-    after a crash. When state_machine::apply() is aborted before the entry
-    reaches a memtable, the entry is committed but not applied, so the group's
-    record of its segment has to keep the segment for replay after a restart.
+    after a crash. Until state_machine::apply() puts the entry in a memtable, the
+    entry is committed but not applied, so the group's record of its segment has
+    to keep the segment for replay after a restart. The apply waits on an
+    injection, since a failed apply would take the node down.
 
     Reproducer of SCYLLADB-5053.
     """
@@ -333,11 +334,6 @@ async def test_unapplied_entry_survives_aborted_apply(manager: ScyllaClusterMana
     cmdline = [
         "--logger-log-level", "sc_state_machine=debug",
         "--logger-log-level", "raft_groups_storage=debug",
-        # The injected failure reaches the raft server as a background error of the
-        # applier fiber, which a strongly consistent group reports through
-        # on_internal_error. The node is started with --abort-on-internal-error,
-        # which would take it down, so disable this behavior.
-        "--abort-on-internal-error", "0"
     ]
     server = await manager.server_add(config=config, cmdline=cmdline)
     cql = await manager.get_cql_exclusive(server)
@@ -354,18 +350,13 @@ async def test_unapplied_entry_survives_aborted_apply(manager: ScyllaClusterMana
     # current one.
     await manager.api.flush_all_keyspaces(server.ip_addr)
 
-    log = await manager.server_open_log(server.server_id)
-    mark = await log.mark()
+    wait_injection = "strong_consistency_state_machine_wait_before_apply"
+    await manager.api.enable_injection(server.ip_addr, wait_injection, one_shot=True)
 
-    abort_injection = "strong_consistency_state_machine_abort_before_apply_in_memory"
-    await manager.api.enable_injection(server.ip_addr, abort_injection, one_shot=True)
-
-    # The single replica commits the entry right away, but its apply is aborted,
-    # so the write is never acknowledged.
+    # The single replica commits the entry right away, but its apply waits, so the
+    # write is never acknowledged.
     write = cql.run_async("INSERT INTO ks.tbl (pk, c) VALUES (1, 10)")
-    await log.wait_for(r"applier fiber stopped because of the error: "
-                       r".*strong_consistency_state_machine_abort_before_apply_in_memory",
-                       from_mark=mark)
+    await manager.api.wait_for_injection_enter(server.ip_addr, wait_injection)
 
     # The commitlog never deletes the active segment, so a crash alone cannot
     # lose the entry. Flushing closes the active segment and flushes every
