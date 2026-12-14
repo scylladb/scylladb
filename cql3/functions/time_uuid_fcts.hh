@@ -11,6 +11,7 @@
 #pragma once
 
 #include "castas_fcts.hh"
+import utils.uuid;
 #include "native_scalar_function.hh"
 import utils.uuid_gen;
 

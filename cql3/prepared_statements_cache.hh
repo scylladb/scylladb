@@ -13,7 +13,7 @@
 #include "utils/loading_cache.hh"
 import utils.hashers;
 #include "cql3/statements/prepared_statement.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 #include "cql3/dialect.hh"
 
 namespace cql3 {

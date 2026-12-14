@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "keys/compound.hh"
+import keys.compound;
 #include "mutation/position_in_partition.hh"
 import utils.managed_bytes;
 

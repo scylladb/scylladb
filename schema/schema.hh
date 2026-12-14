@@ -8,23 +8,25 @@
 
 #pragma once
 import cql3.description;
+import utils.big_decimal;
+import seastarx;
+import bytes;
 import utils.managed_string;
 #include "utils/assert.hh"
 import utils.containers;
-
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 import types;
-#include "keys/compound.hh"
+import keys.compound;
 import clocks;
-#include "sstables/compressor.hh"
-#include "compaction/compaction_strategy_type.hh"
-#include "caching_options.hh"
-#include "column_computation.hh"
-#include "tombstone_gc_options.hh"
+import sstables.compressor;
+import compaction.compaction_strategy_type;
+import schema.caching_options;
+import schema.column_computation;
+import tombstone_gc_options;
 import db.enums;
-#include "db/tablet_options.hh"
+import db.tablet_options;
 import schema.fwd;
-#include "db/view/base_info.hh"
+import db.view.base_info;
 import boost;
 import std.compat;
 

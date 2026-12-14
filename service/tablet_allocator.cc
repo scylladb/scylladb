@@ -31,7 +31,7 @@ import utils.errors;
 #include "db/cluster_config_manager.hh"
 import db.cluster_config_registry;
 #include "locator/abstract_replication_strategy.hh"
-#include "db/tablet_options.hh"
+import db.tablet_options;
 #include "locator/load_sketch.hh"
 #include "replica/database.hh"
 #include "gms/feature_service.hh"

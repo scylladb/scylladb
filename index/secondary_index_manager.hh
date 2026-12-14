@@ -11,6 +11,7 @@
 #pragma once
 
 #include "schema/schema.hh"
+import utils.uuid;
 import data_dictionary;
 #include "cql3/statements/index_target.hh"
 import utils.histograms;

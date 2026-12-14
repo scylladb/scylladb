@@ -8,9 +8,14 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module cql3.column_specification;
+
 import types;
 import seastarx;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace cql3 {
 
@@ -45,3 +50,5 @@ public:
 lw_shared_ptr<column_specification> make_column_spec(std::string_view ks_name, std::string_view cf_name, sstring name, data_type type);
 
 }
+
+} // export

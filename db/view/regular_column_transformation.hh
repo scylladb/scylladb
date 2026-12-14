@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/column_computation.hh"
+import schema.column_computation;
 import mutation.atomic_cell;
 import clocks;
 import std.compat;

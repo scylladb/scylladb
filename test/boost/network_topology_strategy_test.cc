@@ -7,7 +7,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include "db/tablet_options.hh"
+import db.tablet_options;
 import gms.inet_address;
 #include "gms/feature_service.hh"
 #include "inet_address_vectors.hh"

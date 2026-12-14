@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/view/base_info.hh"
+import db.view.base_info;
 #include "utils/assert.hh"
 
 #include "schema_registry.hh"

@@ -7,8 +7,7 @@
  */
 
 import std.compat;
-
-#include "keys/compound.hh"
+import keys.compound;
 #include "db/marshal/type_parser.hh"
 #include "schema/schema_builder.hh"
 #include "tools/utils.hh"

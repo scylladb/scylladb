@@ -7,6 +7,7 @@
  */
 
 #include "cql3/statements/external_search/filter.hh"
+import exceptions;
 
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/query_options.hh"

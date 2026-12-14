@@ -5,9 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "tombstone_gc_options.hh"
+import tombstone_gc_options;
+import seastarx;
 import exceptions;
 import std.compat;
 import utils.rjson;

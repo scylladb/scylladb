@@ -6,9 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module compaction.compaction_strategy_type;
 
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace compaction {
 
@@ -32,3 +36,5 @@ struct reshape_config {
 };
 
 }
+
+} // export

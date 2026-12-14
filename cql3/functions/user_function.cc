@@ -7,6 +7,7 @@
  */
 
 #include "user_function.hh"
+import exceptions;
 import cql3.description;
 #include "cql3/util.hh"
 import utils.log;

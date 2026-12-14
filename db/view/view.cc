@@ -13,7 +13,7 @@
 
 #include "db/config.hh"
 #include "schema/schema_builder.hh"
-#include "db/view/base_info.hh"
+import db.view.base_info;
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
 import mutation.canonical_mutation;

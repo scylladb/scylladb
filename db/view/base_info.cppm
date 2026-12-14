@@ -6,11 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module db.view.base_info;
 
 import std.compat;
 import bytes;
 import schema.fwd;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace db {
 
@@ -30,7 +34,6 @@ struct base_dependent_view_info {
     // succeeding to reliably build the former.
     bool has_base_non_pk_columns_in_view_pk;
 
-
     // A constructor for a base info that can facilitate reads and writes from the materialized view.
     base_dependent_view_info(bool has_computed_column_depending_on_base_non_primary_key,
             bool is_partition_key_permutation_of_base_partition_key,
@@ -40,3 +43,5 @@ struct base_dependent_view_info {
 }
 
 }
+
+} // export

@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module schema.column_computation;
+
 import bytes;
+import seastar;
 import clocks;
 import utils.managed_bytes;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 class schema;
 class partition_key;
@@ -70,7 +76,6 @@ public:
     virtual bytes serialize() const override;
     virtual bytes compute_value(const schema& schema, const partition_key& key) const override;
 };
-
 
 /*
  * Computes token value of partition key and returns it as long_type.
@@ -138,3 +143,5 @@ public:
     std::vector<db::view::view_key_and_action> compute_values_with_action(const schema& schema, const partition_key& key,
             const db::view::clustering_or_static_row& row, const std::optional<db::view::clustering_or_static_row>& existing) const;
 };
+
+} // export

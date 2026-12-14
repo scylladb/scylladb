@@ -11,7 +11,7 @@ import std.compat;
 import bytes;
 #include "schema/schema.hh"
 import serializer_impl;
-#include "tombstone_gc_options.hh"
+import tombstone_gc_options;
 
 class tombstone_gc_extension : public schema_extension {
     tombstone_gc_options _tombstone_gc_options;

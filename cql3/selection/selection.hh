@@ -16,7 +16,7 @@ import bytes;
 #include "cql3/expr/temporary_allocator.hh"
 import schema.fwd;
 #include "query/query-result-reader.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 #include "cql3/functions/function.hh"
 #include "cql3/values.hh"
 import exceptions;

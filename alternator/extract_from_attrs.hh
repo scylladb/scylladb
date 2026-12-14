@@ -11,7 +11,7 @@
 import std.compat;
 import utils.rjson;
 #include "serialization.hh"
-#include "schema/column_computation.hh"
+import schema.column_computation;
 #include "db/view/regular_column_transformation.hh"
 
 namespace alternator {

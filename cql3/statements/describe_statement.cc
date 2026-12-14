@@ -8,7 +8,7 @@
 
 #include "cdc/cdc_options.hh"
 #include "cdc/log.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
 import exceptions;

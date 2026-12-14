@@ -23,7 +23,7 @@ import db.cluster_config_registry;
 #include "config.hh"
 #include "locator/abstract_replication_strategy.hh"
 import db.extensions;
-#include "sstables/compressor.hh"
+import sstables.compressor;
 import utils.log;
 #include "service/tablet_allocator_fwd.hh"
 #include "replica/logstor/logstor_fwd.hh"

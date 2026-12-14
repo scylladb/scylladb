@@ -6,9 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module schema.caching_options;
+
 import std.compat;
 import seastarx;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 class schema;
 
@@ -46,3 +51,5 @@ public:
 
     bool operator==(const caching_options& other) const = default;
 };
+
+} // export

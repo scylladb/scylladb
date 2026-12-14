@@ -18,7 +18,7 @@ import utils.containers;
 #include "schema/schema_mutations.hh"
 import types.map;
 #include "query/query-result-set.hh"
-#include "db/view/base_info.hh"
+import db.view.base_info;
 import std.compat;
 
 

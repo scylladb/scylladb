@@ -8,6 +8,7 @@
 
 #pragma once
 import serializer;
+import utils.uuid;
 import std.compat;
 
 namespace replica::logstor::ondisk {

@@ -11,8 +11,8 @@
 #include "schema.hh"
 import replica.fwd;
 import clocks;
-#include "tombstone_gc_options.hh"
-#include "db/view/base_info.hh"
+import tombstone_gc_options;
+import db.view.base_info;
 
 namespace db {
 class per_partition_rate_limit_options;

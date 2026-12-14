@@ -5,8 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "caching_options.hh"
+import schema.caching_options;
+import seastarx;
 import std.compat;
 import exceptions;
 import utils.rjson;

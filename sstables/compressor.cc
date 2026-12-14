@@ -17,7 +17,7 @@
 import sstables.exceptions;
 import utils.hashers;
 #include "sstables/sstable_compressor_factory.hh"
-#include "compressor.hh"
+import sstables.compressor;
 import exceptions;
 #include "utils/config_file_impl.hh"
 #include "utils/unqualified_name.hh"

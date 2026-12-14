@@ -7,13 +7,16 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import utils.uuid;
+import utils.errors;
+import exceptions;
 import clocks;
 import types.duration;
 import utils.allocation_strategy;
 import utils.uuid_gen;
 import types;
 import types.tuple;
-#include "keys/compound.hh"
+import keys.compound;
 #include "db/marshal/type_parser.hh"
 import cql3.cql3_type;
 import utils.big_decimal;

@@ -9,7 +9,7 @@
  */
 
 #include "utils/assert.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 #include "cql3/column_identifier.hh"
 
 namespace cql3 {

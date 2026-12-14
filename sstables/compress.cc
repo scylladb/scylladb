@@ -9,7 +9,7 @@
 
 
 #include "compress.hh"
-#include "compressor.hh"
+import sstables.compressor;
 #include "framed_chunk.hh"
 import sstables.exceptions;
 #include "unimplemented.hh"

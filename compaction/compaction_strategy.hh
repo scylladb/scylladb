@@ -10,7 +10,7 @@
 import schema.fwd;
 import sstables.shared_sstable;
 import exceptions;
-#include "compaction_strategy_type.hh"
+import compaction.compaction_strategy_type;
 #include "compaction_group_view.hh"
 #include "strategy_control.hh"
 

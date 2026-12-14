@@ -29,7 +29,7 @@ import std.compat;
 #include <seastar/testing/thread_test_case.hh>
 
 #include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 #include "cql3/expr/expression.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include "cql3/statements/external_search/external_function.hh"

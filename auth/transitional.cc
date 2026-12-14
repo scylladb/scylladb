@@ -9,6 +9,7 @@
  */
 
 #include "auth/transitional.hh"
+import exceptions;
 import auth.authenticated_user;
 import auth.config;
 #include "auth/default_authorizer.hh"

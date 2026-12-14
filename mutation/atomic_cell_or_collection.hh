@@ -8,6 +8,7 @@
 
 #pragma once
 import mutation.atomic_cell;
+import utils.managed_bytes;
 import mutation.collection_mutation;
 #include "schema/schema.hh"
 

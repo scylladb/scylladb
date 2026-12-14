@@ -12,7 +12,7 @@
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"
-#include "sstables/compressor.hh"
+import sstables.compressor;
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/metadata_collector.hh"
 #include <seastar/testing/thread_test_case.hh>

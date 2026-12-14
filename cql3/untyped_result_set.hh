@@ -16,7 +16,7 @@ import types.set;
 import serializer;
 import bytes_ostream;
 #include "transport/messages/result_message_base.hh"
-#include "column_specification.hh"
+import cql3.column_specification;
 #include "query/query-result.hh"
 
 #pragma once

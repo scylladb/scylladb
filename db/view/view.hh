@@ -15,7 +15,7 @@ import schema.fwd;
 #include "mutation/frozen_mutation.hh"
 import data_dictionary;
 #include "locator/abstract_replication_strategy.hh"
-#include "db/view/base_info.hh"
+import db.view.base_info;
 
 class frozen_mutation_and_schema;
 

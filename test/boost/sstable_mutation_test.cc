@@ -14,7 +14,7 @@ import sstables.generation_type;
 
 #include "test/boost/sstable_test.hh"
 #include "sstables/key.hh"
-#include "sstables/compressor.hh"
+import sstables.compressor;
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
 #include "replica/database.hh"

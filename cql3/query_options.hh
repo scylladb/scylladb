@@ -10,6 +10,7 @@
 
 #pragma once
 import clocks;
+import exceptions;
 import bytes;
 import db.enums;
 #include "service/pager/paging_state.hh"

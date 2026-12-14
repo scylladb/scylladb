@@ -23,7 +23,7 @@ import utils.error_injection;
 #include "message/advanced_rpc_compressor.hh"
 import db.enums;
 #include "db/tri_mode_restriction.hh"
-#include "sstables/compressor.hh"
+import sstables.compressor;
 import std.compat;
 
 namespace boost::program_options {

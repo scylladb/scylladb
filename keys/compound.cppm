@@ -6,8 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-#include <sys/types.h>
+module;
+
+#include "utils/assert.hh"
+
+export module keys.compound;
+
 import utils.lexicographical_compare;
 import seastarx;
 import seastar;
@@ -18,9 +22,12 @@ import fmt;
 import bytes;
 import types;
 import std.compat;
-#include "utils/assert.hh"
 import utils.uuid;
 import exceptions;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 enum class allow_prefixes { no, yes };
 
@@ -268,7 +275,7 @@ public:
         if (_types.size() == 0) {
             return v.empty();
         }
-        return std::distance(begin(v), end(v)) == (ssize_t)_types.size();
+        return std::distance(begin(v), end(v)) == (std::ptrdiff_t)_types.size();
     }
     bool is_empty(managed_bytes_view v) const {
         return v.empty();
@@ -310,3 +317,5 @@ public:
 };
 
 using compound_prefix = compound_type<allow_prefixes::yes>;
+
+} // export

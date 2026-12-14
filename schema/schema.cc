@@ -7,7 +7,7 @@
  */
 import bytes_ostream;
 import cql3.description;
-#include "db/tablet_options.hh"
+import db.tablet_options;
 #include "db/view/view.hh"
 import clocks;
 #include "utils/assert.hh"
@@ -30,7 +30,7 @@ import db.extensions;
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 import utils.rjson;
-#include "tombstone_gc_options.hh"
+import tombstone_gc_options;
 #include "db/per_partition_rate_limit_extension.hh"
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"

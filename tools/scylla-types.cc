@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "keys/compound.hh"
+import keys.compound;
 import types.tuple;
 #include "types/json_utils.hh"
 import cql3.cql3_type;

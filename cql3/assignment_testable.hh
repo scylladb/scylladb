@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "column_specification.hh"
+import cql3.column_specification;
 import data_dictionary;
 
 namespace cql3 {

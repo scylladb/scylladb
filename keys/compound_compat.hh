@@ -9,8 +9,12 @@
 #pragma once
 
 import std.compat;
+import utils.uuid;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import utils.errors;
 import utils.lexicographical_compare;
-#include "compound.hh"
+import keys.compound;
 #include "schema/schema.hh"
 import sstables.version;
 import utils.log;
