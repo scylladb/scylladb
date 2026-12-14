@@ -72,6 +72,10 @@ option to ``NULL`` at both the keyspace and table scopes to make it follow the c
 
 Automatic repair relies on :doc:`Incremental Repair </features/incremental-repair>` and as such it only works with :doc:`tablet </architecture/tablets>` tables.
 
+While a node that left the cluster, such as a replaced node, still has tablet replicas, automatic repair
+is paused for all tables. It resumes when all tablets of that node are rebuilt. A repair that a user
+requests still runs.
+
 Tables of :ref:`strongly consistent keyspaces <consistency-option>` are never repaired automatically:
 repair doesn't apply to them, because Raft replicates their writes. Such a keyspace and its tables
 don't accept ``auto_repair_enabled`` and ``auto_repair_threshold_in_seconds``, and the values set for

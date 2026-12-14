@@ -993,6 +993,8 @@ class load_balancer {
     std::unordered_map<host_id, size_t> _repair_count;
     locator::load_stats_ptr _table_load_stats;
     load_balancer_stats_manager& _stats;
+    // The left node for which auto repair is paused, kept across plans to log each change once.
+    std::optional<host_id>& _auto_repair_paused_for;
     std::unordered_set<host_id> _skiplist;
     bool _use_table_aware_balancing = true;
     double _initial_scale = 1;
@@ -1140,6 +1142,7 @@ public:
             db::system_keyspace* sys_ks,
             locator::load_stats_ptr table_load_stats,
             load_balancer_stats_manager& stats,
+            std::optional<host_id>& auto_repair_paused_for,
             uint64_t target_tablet_size,
             unsigned tablets_per_shard_goal,
             std::unordered_set<host_id> skiplist)
@@ -1152,6 +1155,7 @@ public:
         , _sys_ks(sys_ks)
         , _table_load_stats(std::move(table_load_stats))
         , _stats(stats)
+        , _auto_repair_paused_for(auto_repair_paused_for)
         , _skiplist(std::move(skiplist))
         , _size_based_balance_threshold(db.get_config().size_based_balance_threshold_percentage() / 100.0)
         , _force_capacity_based_balancing(db.get_config().force_capacity_based_balancing())
@@ -1465,6 +1469,21 @@ public:
         const auto now = db_clock::now();
 
         utils::chunked_vector<repair_plan> plans;
+        // A left node that still has a tablet replica.
+        std::optional<host_id> left_node_with_replicas;
+        // Checked before the transition: a replica being rebuilt is still in the replica set.
+        auto check_left_replicas = [&] (const locator::tablet_info& info) {
+            if (left_node_with_replicas) {
+                return;
+            }
+            for (const auto& r : info.replicas) {
+                auto* node = topo.find_node(r.host);
+                if (node && node->left()) {
+                    left_node_with_replicas = r.host;
+                    return;
+                }
+            }
+        };
         auto migration_tablet_ids = co_await mplan.get_migration_tablet_ids();
         for (auto&& [table, tables] : _tm->tablets().all_table_groups()) {
             if (is_migrating_table(table)) {
@@ -1472,7 +1491,14 @@ public:
             }
             const auto& tmap = _tm->tablets().get_tablet_map(table);
             // Repair is not supported for strongly consistent tables: raft replicates their writes.
+            // Their rebuild still needs the streaming slots that auto repairs would take.
             if (tmap.has_raft_info()) {
+                if (!left_node_with_replicas) {
+                    co_await tmap.for_each_tablet([&] (locator::tablet_id, const locator::tablet_info& info) {
+                        check_left_replicas(info);
+                        return make_ready_future<>();
+                    });
+                }
                 continue;
             }
             co_await coroutine::maybe_yield();
@@ -1484,6 +1510,7 @@ public:
                 if (settings.enabled) {
                     auto_repair_stats.enabled_nr++;
                 }
+                check_left_replicas(info);
                 // Skip tablet that is in transitions.
                 auto* tti = tmap.get_tablet_transition_info(id);
                 if (tti) {
@@ -1530,9 +1557,26 @@ public:
                 auto range = tmap.get_token_range(id);
                 auto last_token = tmap.get_last_token(id);
                 plans.push_back(repair_plan{gid, info, range, last_token, diff, is_user_request});
-                ++_stats.for_cluster().repairs_produced;
             });
         }
+
+        // Hints to a left node wait for its tablets to be rebuilt, so the hints flush of a repair of any
+        // table fails until then. An auto repair would only take the streaming slots the rebuild needs.
+        if (left_node_with_replicas && !_auto_repair_paused_for) {
+            lblogger.info("Pausing auto repair: left node {} still has tablet replicas to rebuild", *left_node_with_replicas);
+        } else if (!left_node_with_replicas && _auto_repair_paused_for) {
+            lblogger.info("Resuming auto repair: left node {} and every other left node have no tablet replicas to rebuild", *_auto_repair_paused_for);
+        }
+        _auto_repair_paused_for = left_node_with_replicas;
+        if (left_node_with_replicas) {
+            auto it = std::remove_if(plans.begin(), plans.end(), [] (const repair_plan& p) { return !p.is_user_request; });
+            if (it != plans.end()) {
+                lblogger.debug("Skipped {} auto repairs: left node {} still has tablet replicas to rebuild",
+                        std::distance(it, plans.end()), *left_node_with_replicas);
+                plans.erase(it, plans.end());
+            }
+        }
+        _stats.for_cluster().repairs_produced += plans.size();
 
         _stats.for_cluster().auto_repair_needs_repair_nr = auto_repair_stats.needs_repair_nr;
         _stats.for_cluster().auto_repair_enabled_nr = auto_repair_stats.enabled_nr;
@@ -4981,6 +5025,7 @@ class tablet_allocator_impl : public tablet_allocator::impl
     replica::database& _db;
     sharded<db::cluster_config_manager>& _cluster_config_manager;
     load_balancer_stats_manager _load_balancer_stats;
+    std::optional<host_id> _auto_repair_paused_for;
     scheduling_group _background;
     bool _stopped = false;
     bool _use_tablet_aware_balancing = true;
@@ -4992,6 +5037,7 @@ private:
             locator::load_stats_ptr table_load_stats,
             std::unordered_set<host_id> skiplist) {
         load_balancer lb(_db, _cluster_config_manager.local(), tm, topology, sys_ks, std::move(table_load_stats), _load_balancer_stats,
+            _auto_repair_paused_for,
             _db.get_config().target_tablet_size_in_bytes(),
             _db.get_config().tablets_per_shard_goal(),
             std::move(skiplist));
