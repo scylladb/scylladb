@@ -11,7 +11,8 @@ import tempfile
 import itertools
 import aiohttp
 import codecs
-
+import struct
+import bisect
 import pytest
 import time
 import random
@@ -31,6 +32,7 @@ from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_
 from cassandra import ReadFailure
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
+from cassandra.metadata import Murmur3Token
 from collections import Counter, defaultdict
 from test.pylib.util import wait_for
 from test.pylib.rest_client import HTTPError
@@ -2989,9 +2991,9 @@ async def run_cluster_backup_and_check_redundancy(object_storage, rf, manager: S
 
 @pytest.mark.parametrize("topology", [
         topo(rf = 1, nodes = 3, racks = 1, dcs = 1),
-        topo(rf = 3, nodes = 5, racks = 1, dcs = 1),
+        topo(rf = 3, nodes = 5, racks = 3, dcs = 1),
         topo(rf = 1, nodes = 4, racks = 2, dcs = 1),
-        topo(rf = 3, nodes = 6, racks = 2, dcs = 1),
+        topo(rf = 3, nodes = 6, racks = 3, dcs = 1),
     ])
 @pytest.mark.asyncio
 async def test_cluster_snapshot_repair_set_unique(manager: ScyllaClusterManager, object_storage, topology):
@@ -3029,7 +3031,7 @@ async def run_cluster_backup_and_check_repair_state(object_storage, rf: int, man
             assert not 'additional_nodes' in sst
 
 @pytest.mark.parametrize("topology", [
-        topo(rf = 2, nodes = 4, racks = 1, dcs = 1),
+        topo(rf = 2, nodes = 4, racks = 2, dcs = 1),
         topo(rf = 3, nodes = 6, racks = 3, dcs = 1),
     ])
 @pytest.mark.asyncio
@@ -3248,7 +3250,7 @@ async def test_cluster_snapshot_backup_several_nodes_per_rack(manager: ScyllaClu
 
 @pytest.mark.parametrize("topology", [
         topo(rf = 1, nodes = 4, racks = 2, dcs = 2),
-        topo(rf = 2, nodes = 4, racks = 1, dcs = 2),
+        topo(rf = 2, nodes = 4, racks = 2, dcs = 2),
         topo(rf = 3, nodes = 6, racks = 3, dcs = 2),
     ])
 @pytest.mark.asyncio
@@ -3258,6 +3260,30 @@ async def test_cluster_snapshot_backup_multi_dc(manager: ScyllaClusterManager, o
     """
     await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup, object_storage, 'bamse'),
                                         object_storage, True, True, topology)
+
+async def check_backup_nodes(object_storage, prefix: str, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+    """
+    Helper to run a cluster backup
+    """
+    manifest = await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+    dcs = list({ n['datacenter'] for n in manifest['nodes'] })
+    assert len(dcs) == topology.dcs
+    for dc in dcs:
+        racks = { n['rack'] for n in manifest['nodes'] if n['datacenter'] == dc}
+        assert len(racks) == topology.racks
+
+@pytest.mark.parametrize("topology", [
+        topo(rf = 3, nodes = 6, racks = 3, dcs = 2),
+        topo(rf = 3, nodes = 3, racks = 3, dcs = 1),
+        topo(rf = 1, nodes = 2, racks = 1, dcs = 1),
+    ])
+@pytest.mark.asyncio
+async def test_cluster_snapshot_backup_all_nodes_in_manifest(manager: ScyllaClusterManager, object_storage, topology):
+    """
+    Tests a cluster snapshot, without data, still has all tablet nodes in manifest
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(check_backup_nodes, object_storage, 'bootymcboot', topology),
+                                        object_storage, True, True, topology, 0)
 
 
 async def run_cluster_backup_clear_and_restore(object_storage, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo],

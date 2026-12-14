@@ -28,6 +28,7 @@
 #include "db/system_distributed_keyspace.hh"
 #include "gms/feature_service.hh"
 #include "locator/token_metadata.hh"
+#include "locator/network_topology_strategy.hh"
 #include "mutation/timestamp.hh"
 #include "repair/incremental.hh"
 #include "service/storage_proxy.hh"
@@ -285,6 +286,12 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         auto& t = db.find_column_family(keyspace, table);
         auto schema = t.schema();
         auto tid = schema->id();
+        auto& rs = t.get_keyspace()->get_replication_strategy();
+
+        if (rs.get_type() != locator::replication_strategy_type::network_topology) {
+            throw std::invalid_argument(fmt::format("{}:{} - Cluster backup requires keyspace NetworkTopologyStrategy", keyspace, table));
+        }
+        auto& nts = static_cast<const locator::network_topology_strategy&>(rs);
 
         // The destination of an object-storage table is the table's own location, see
         // check_in_place_backup_destinations(). Its prefix is the unified layout prefix, so the manifest
@@ -301,7 +308,17 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         std::unordered_map<db::snapshot_dc_location, dst_data> dst_mapping;
         // redundant since we don't support per-dc tablets, but why not complicate things
         std::unordered_map<std::string, std::unordered_map<size_t, db::snapshot_tablet_entry>> dc_tablets;
-        for (auto& dc : dc_locations | std::views::keys) {
+        for (auto& [dc, dst] : dc_locations) {
+            auto dc_nodes = nodes | std::views::filter([&](auto& n) { return n.datacenter == dc; });
+
+            if (dc_nodes.empty()) {
+                continue;
+            }
+
+            if (!nts.is_rack_based(dc)) {
+                throw std::invalid_argument(fmt::format("{}: {}:{} - Cluster backup requires keyspaces rack list topology", dc, keyspace, table));
+            }
+
             dc_tablets.emplace(dc, 
                 (co_await sth.get_snapshot_tablets(*committed_name, keyspace, table, dc))
                 | std::views::transform([](auto& e) {
@@ -309,16 +326,9 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 })
                 | std::ranges::to<std::unordered_map>()
             );
-        }
 
-        auto node_map = nodes | std::views::transform([](auto& node) {
-            return std::make_pair(node.node, &node);
-        }) | std::ranges::to<std::unordered_map>();
-
-        for (auto& [dc, dst] : dc_locations) {
-            auto dc_nodes = nodes | std::views::filter([&](auto& n) { return n.datacenter == dc; });
-            auto racks = dc_nodes | std::views::transform(std::mem_fn(&db::snapshot_node_entry::rack)) | std::ranges::to<std::set>(); // need order
             auto& dst_info = dst_mapping[dst];
+            auto racks = dc_nodes | std::views::transform(std::mem_fn(&db::snapshot_node_entry::rack)) | std::ranges::to<std::set>(); // need order
 
             dst_info.datacenters.emplace(dc);
 
@@ -330,6 +340,10 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 dst_info.sstables.insert(dst_info.sstables.end(), sstables.begin(), sstables.end());
             }
         }
+
+        auto node_map = nodes | std::views::transform([](auto& node) {
+            return std::make_pair(node.node, &node);
+        }) | std::ranges::to<std::unordered_map>();
 
         for (auto& [dst, dst_info] : dst_mapping) {
             // partition so repaired data is at the tail
