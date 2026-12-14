@@ -8,8 +8,10 @@
 
 #pragma once
 import utils.managed_bytes;
+import seastarx;
+import bytes;
 import std.compat;
-#include "bytes_ostream.hh"
+import bytes_ostream;
 
 // A thin wrapper over `managed_bytes` representing a fragmented UTF-8 encoded string.
 class managed_string {

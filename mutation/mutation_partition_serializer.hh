@@ -9,7 +9,7 @@
 #pragma once
 
 #include "replica/database_fwd.hh"
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "mutation_fragment.hh"
 
 namespace ser {

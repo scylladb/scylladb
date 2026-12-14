@@ -11,8 +11,7 @@
 import std.compat;
 
 #include <boost/test/unit_test.hpp>
-
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "utils/linearizing_input_stream.hh"
 import utils.uuid;
 #include "test/lib/random_utils.hh"

@@ -9,6 +9,8 @@
 #pragma once
 
 import std.compat;
+import seastarx;
+import bytes;
 import utils.managed_bytes;
 import fmt;
 

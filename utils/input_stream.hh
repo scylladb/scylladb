@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes_ostream.hh"
+import bytes_ostream;
 import seastar;
 
 namespace utils {

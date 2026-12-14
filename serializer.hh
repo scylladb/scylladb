@@ -10,8 +10,7 @@
 #include "utils/assert.hh"
 import utils.managed_bytes;
 #include "utils/chunked_string.hh"
-#include "bytes_ostream.hh"
-#include "bytes_ostream.hh"
+import bytes_ostream;
 
 import boost;
 import std.compat;

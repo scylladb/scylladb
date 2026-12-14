@@ -9,9 +9,11 @@
 #pragma once
 
 import std.compat;
+import seastarx;
+import seastar;
 import boost;
 import bytes;
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "contiguous_shared_buffer.hh"
 import utils.managed_bytes;
 import utils.result;

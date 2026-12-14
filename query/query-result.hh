@@ -8,8 +8,7 @@
 
 #pragma once
 #include <sys/types.h>
-
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "utils/digest_algorithm.hh"
 #include "query-request.hh"
 #include "keys/full_position.hh"

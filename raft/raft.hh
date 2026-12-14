@@ -8,8 +8,9 @@
 #pragma once
 
 #include "utils/assert.hh"
+import bytes;
 import seastarx;
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "internal.hh"
 #include "raft/raft_fwd.hh"
 #include "logical_clock.hh"

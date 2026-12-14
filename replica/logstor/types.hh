@@ -10,7 +10,7 @@
 #include "dht/decorated_key.hh"
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/segment_types.hh"
-#include "bytes_ostream.hh"
+import bytes_ostream;
 import clocks;
 import fmt;
 import std.compat;

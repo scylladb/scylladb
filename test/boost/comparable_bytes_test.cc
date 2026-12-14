@@ -8,8 +8,7 @@
 #include "test/lib/scylla_test_case.hh"
 
 import std.compat;
-
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "db/marshal/type_parser.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"

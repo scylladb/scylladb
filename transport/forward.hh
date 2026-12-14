@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "cql3/dialect.hh"
 import clocks;
 #include "service/client_state.hh"

@@ -7,8 +7,7 @@
  */
 
 #include "types/comparable_bytes.hh"
-
-#include "bytes_ostream.hh"
+import bytes_ostream;
 #include "concrete_types.hh"
 #include "types/collection.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
