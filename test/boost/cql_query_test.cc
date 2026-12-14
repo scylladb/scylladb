@@ -30,9 +30,9 @@
 import types;
 #include "utils/assert.hh"
 #include "utils/big_decimal.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "types/vector.hh"
 #include "db/config.hh"
 import db.extensions;

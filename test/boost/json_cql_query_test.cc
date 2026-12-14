@@ -19,9 +19,9 @@ import types.duration;
 #include "transport/messages/result_message.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
-#include "types/tuple.hh"
+import types.tuple;
 #include "types/user.hh"
-#include "types/list.hh"
+import types.list;
 #include "utils/rjson.hh"
 #include "replica/database.hh"
 import boost;

@@ -40,8 +40,8 @@ import utils.log;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/util.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.list;
+import types.set;
 #include "replica/tablets.hh"
 
 #include "db/marshal/type_parser.hh"

@@ -9,8 +9,8 @@
 
 #include "cql3/untyped_result_set.hh"
 #include "db/system_keyspace.hh"
-#include "types/list.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.tuple;
 #include "raft/raft.hh"
 #include "replica/database.hh"
 import utils.uuid;

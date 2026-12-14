@@ -16,9 +16,9 @@ import data_dictionary;
 #include "data_dictionary/impl.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/config.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
+import types.list;
+import types.map;
+import types.set;
 #include "types/vector.hh"
 
 namespace cql3 {

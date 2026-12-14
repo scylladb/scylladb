@@ -11,11 +11,10 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
-
-#include "types/map.hh"
-#include "types/set.hh"
+import types.map;
+import types.set;
 #include "types/user.hh"
-#include "types/list.hh"
+import types.list;
 #include "test/lib/exception_utils.hh"
 #include "db/config.hh"
 #include "types/vector.hh"

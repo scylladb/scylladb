@@ -11,7 +11,7 @@
 #include "column_identifier.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/list.hh"
+import types.list;
 #include "utils/assert.hh"
 import utils.uuid_gen;
 #include "mutation/mutation.hh"

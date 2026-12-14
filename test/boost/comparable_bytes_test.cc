@@ -16,9 +16,9 @@ import bytes_ostream;
 #include "test/lib/sstable_test_env.hh"
 #include "types/comparable_bytes.hh"
 #include "types/json_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
+import types.list;
+import types.map;
+import types.set;
 import types;
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"

@@ -23,9 +23,9 @@
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
 #include "types/json_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
+import types.list;
+import types.map;
+import types.set;
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "validation.hh"

@@ -8,7 +8,7 @@
 
 #include "utils/assert.hh"
 #include "sets.hh"
-#include "types/set.hh"
+import types.set;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "mutation/mutation.hh"

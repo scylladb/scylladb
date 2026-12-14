@@ -16,7 +16,7 @@ import std.compat;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
 #include "schema/schema_builder.hh"
-#include "types/set.hh"
+import types.set;
 #include "utils/assert.hh"
 import utils.error_injection;
 import utils.uuid_gen;

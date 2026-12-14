@@ -22,7 +22,7 @@ import bytes;
 #include "db/schema_tables.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "query/query-result-set.hh"
-#include "types/list.hh"
+import types.list;
 #include "types/user.hh"
 #include "db/system_keyspace.hh"
 #include "test/lib/exception_utils.hh"

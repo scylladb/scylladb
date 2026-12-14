@@ -31,8 +31,8 @@ import auth.authenticated_user;
 #include "service/tablet_allocator.hh"
 #include "sstables/sstables.hh"
 #include "locator/load_sketch.hh"
-#include "types/list.hh"
-#include "types/map.hh"
+import types.list;
+import types.map;
 import types;
 #include "utils/build_id.hh"
 import utils.error_injection;

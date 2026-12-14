@@ -23,7 +23,7 @@
 #include "repair/reader.hh"
 #include "repair/row.hh"
 #include "repair/row_level.hh"
-#include "types/map.hh"
+import types.map;
 import types;
 import fmt;
 import std.compat;

@@ -16,7 +16,7 @@ import db.enums;
 
 #include "db/config.hh"
 #include "schema/schema_builder.hh"
-#include "types/map.hh"
+import types.map;
 #include "service/storage_proxy.hh"
 #include "db/config.hh"
 import db.extensions;

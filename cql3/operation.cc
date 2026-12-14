@@ -15,10 +15,10 @@ import std.compat;
 #include "user_types.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/tuple.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.tuple;
+import types.map;
+import types.list;
+import types.set;
 #include "types/user.hh"
 import types;
 

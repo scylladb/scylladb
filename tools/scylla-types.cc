@@ -9,7 +9,7 @@
 
 
 #include "keys/compound.hh"
-#include "types/tuple.hh"
+import types.tuple;
 #include "types/json_utils.hh"
 #include "cql3/cql3_type.hh"
 #include "db/marshal/type_parser.hh"

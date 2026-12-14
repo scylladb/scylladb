@@ -17,7 +17,7 @@
 #include "tools/json_writer.hh"
 #include "tools/lua_sstable_consumer.hh"
 import types.collection;
-#include "types/tuple.hh"
+import types.tuple;
 #include "dht/i_partitioner.hh"
 import fmt;
 import std.compat;

@@ -7,8 +7,7 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "vint-serialization.hh"
+import vint_serialization;
 import bytes;
 
 #include <boost/test/unit_test.hpp>

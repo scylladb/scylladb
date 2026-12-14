@@ -11,10 +11,10 @@ import types;
 import clocks;
 import utils.uuid;
 import types.duration;
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
 #include "types/vector.hh"
 #include "types/user.hh"
 #include "utils/big_decimal.hh"

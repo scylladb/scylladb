@@ -17,9 +17,9 @@
 #include "cql3/util.hh"
 #include "index/secondary_index_manager.hh"
 #include "types/concrete_types.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
+import types.list;
+import types.map;
+import types.set;
 #include "types/vector.hh"
 #include "utils/like_matcher.hh"
 #include "utils/big_decimal.hh"

@@ -7,10 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-
-
-#include "types/map.hh"
+import types.map;
 #include "auth/authentication_options.hh"
 #include "auth/service.hh"
 #include "auth/role_manager.hh"

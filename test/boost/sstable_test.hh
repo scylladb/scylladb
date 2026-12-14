@@ -10,13 +10,13 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "types/map.hh"
+import types.map;
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
-#include "types/set.hh"
-#include "types/list.hh"
+import types.set;
+import types.list;
 #include "test/lib/test_services.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"

@@ -29,8 +29,8 @@ import types;
 import data_dictionary;
 #include "service/storage_proxy.hh"
 #include "cql3/ut_name.hh"
-#include "types/map.hh"
-#include "types/list.hh"
+import types.map;
+import types.list;
 #include "cql3/functions/functions.hh"
 #include "types/user.hh"
 #include "utils/managed_string.hh"

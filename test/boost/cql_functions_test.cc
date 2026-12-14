@@ -21,12 +21,12 @@
 #include "utils/assert.hh"
 #include "utils/big_decimal.hh"
 #include "utils/unique_view.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "schema/schema_builder.hh"
 #include "cql3/functions/vector_similarity_fcts.hh"
-#include "types/tuple.hh"
+import types.tuple;
 import boost;
 import std.compat;
 

@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "vint-serialization.hh"
+import vint_serialization;
 #include "sstables/consumer.hh"
 import bytes;
 #include "test/lib/limiting_data_source.hh"

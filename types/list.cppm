@@ -6,12 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module types.list;
 
 import std.compat;
 import utils.managed_bytes;
+import seastarx;
 import types;
 import types.collection;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 class user_type_impl;
 
@@ -37,3 +42,4 @@ public:
 
 data_value make_list_value(data_type type, list_type_impl::native_type value);
 
+} // export

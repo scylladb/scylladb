@@ -14,7 +14,7 @@ import utils.hashing;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"
 #include "schema/schema_builder.hh"
-#include "types/map.hh"
+import types.map;
 import mutation.collection_mutation;
 #include "reader_concurrency_semaphore.hh"
 #include "tracing/trace_state.hh"

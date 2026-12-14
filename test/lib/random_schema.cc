@@ -18,10 +18,10 @@ import types.duration;
 #include "test/lib/eventually.hh"
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
 #include "types/user.hh"
 #include "types/vector.hh"
 #include "utils/assert.hh"

@@ -16,7 +16,7 @@ import schema.fwd;
 import utils.hashing;
 import utils.containers;
 #include "schema/schema_mutations.hh"
-#include "types/map.hh"
+import types.map;
 #include "query/query-result-set.hh"
 #include "db/view/base_info.hh"
 import std.compat;

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "vint-serialization.hh"
+import vint_serialization;
 #include "sstables/progress_monitor.hh"
 import bytes;
 #include "reader_permit.hh"

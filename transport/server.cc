@@ -16,9 +16,9 @@ import db.cluster_config_registry;
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 import types.collection;
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
+import types.list;
+import types.set;
+import types.map;
 #include "types/vector.hh"
 #include "dht/token-sharding.hh"
 #include "service/migration_manager.hh"

@@ -18,9 +18,9 @@
 #include "test/lib/test_utils.hh"
 
 #include "transport/messages/result_message.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "db/config.hh"
 #include "compaction/compaction_manager.hh"
 #include "schema/schema_builder.hh"

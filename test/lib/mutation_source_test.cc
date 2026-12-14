@@ -27,9 +27,9 @@ import std.compat;
 #include "test/lib/log.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "types/user.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "utils/assert.hh"
 import utils.uuid_gen;
 

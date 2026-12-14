@@ -15,9 +15,9 @@ import utils.log;
 #include "replica/tablets.hh"
 #include "sstables/sstables.hh"
 #include "tools/read_mutation.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.map;
+import types.tuple;
 
 namespace {
 

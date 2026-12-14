@@ -12,7 +12,7 @@
 #include "encoding_stats.hh"
 #include "schema/schema.hh"
 #include "mutation/mutation_fragment.hh"
-#include "vint-serialization.hh"
+import vint_serialization;
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"

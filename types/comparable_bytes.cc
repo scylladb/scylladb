@@ -10,12 +10,12 @@
 import bytes_ostream;
 #include "concrete_types.hh"
 import types.collection;
-#include "types/listlike_partial_deserializing_iterator.hh"
+import types.listlike_partial_deserializing_iterator;
 import types;
 #include "types/vector.hh"
 import utils.managed_bytes;
 #include "utils/multiprecision_int.hh"
-#include "vint-serialization.hh"
+import vint_serialization;
 
 logging::logger cblogger("comparable_bytes");
 

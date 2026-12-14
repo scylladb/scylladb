@@ -10,10 +10,10 @@
 import utils.uuid_gen;
 #include "db/system_keyspace.hh"
 #include "topology_mutation.hh"
-#include "types/tuple.hh"
+import types.tuple;
 import types;
-#include "types/set.hh"
-#include "types/map.hh"
+import types.set;
+import types.map;
 
 namespace db {
     extern thread_local data_type cdc_generation_ts_id_type;

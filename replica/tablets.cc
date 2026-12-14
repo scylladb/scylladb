@@ -6,9 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import types;
-#include "types/tuple.hh"
-#include "types/list.hh"
-#include "types/map.hh"
+import types.tuple;
+import types.list;
+import types.map;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "schema/schema_builder.hh"

@@ -21,7 +21,7 @@
 import db.cluster_config_registry;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
-#include "types/list.hh"
+import types.list;
 #include "utils/throttle.hh"
 #include "test/lib/cql_test_env.hh"
 #include "gms/feature_service.hh"

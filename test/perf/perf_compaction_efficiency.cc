@@ -21,7 +21,7 @@
 #include "schema/schema_registry.hh"
 import utils.histograms;
 #include "backlog_controller.hh"
-#include "types/map.hh"
+import types.map;
 #include "transport/messages/result_message.hh"
 import jsoncpp;
 import std.compat;

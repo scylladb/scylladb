@@ -12,7 +12,7 @@
 import data_dictionary;
 import exceptions;
 #include "schema/schema.hh"
-#include "types/tuple.hh"
+import types.tuple;
 import types;
 import utils.log;
 

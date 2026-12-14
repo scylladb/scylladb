@@ -39,7 +39,7 @@ import db.extensions;
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/exceptions.hh"
-#include "types/list.hh"
+import types.list;
 #include "data_dictionary/impl.hh"
 import data_dictionary;
 #include "gms/feature_service.hh"

@@ -19,7 +19,7 @@
 #include "sstables/sstable_writer.hh"
 #include "readers/from_mutations.hh"
 #include "tools/schema_loader.hh"
-#include "types/list.hh"
+import types.list;
 #include "view_info.hh"
 
 SEASTAR_THREAD_TEST_CASE(test_empty) {

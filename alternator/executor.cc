@@ -27,7 +27,7 @@ import utils.log;
 #include "schema/schema_builder.hh"
 import exceptions;
 #include "service/client_state.hh"
-#include "types/map.hh"
+import types.map;
 #include "schema/schema.hh"
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"

@@ -21,7 +21,7 @@
 import clocks;
 #include "view_info.hh"
 #include "mutation_cleaner.hh"
-#include "types/map.hh"
+import types.map;
 import compaction.garbage_collector;
 #include "keys/clustering_key_filter.hh"
 #include "frozen_mutation_consumer.hh"

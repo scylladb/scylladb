@@ -15,7 +15,7 @@ import utils.error_injection;
 import clocks;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
-#include "types/list.hh"
+import types.list;
 import utils.log;
 #include "utils/assert.hh"
 import std.compat;

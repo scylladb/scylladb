@@ -10,7 +10,7 @@
 
 #include "cql3/description.hh"
 import types;
-#include "types/tuple.hh"
+import types.tuple;
 
 import std.compat;
 

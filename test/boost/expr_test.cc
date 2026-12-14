@@ -4,8 +4,8 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
 import types;
-#include "types/list.hh"
-#include "types/map.hh"
+import types.list;
+import types.map;
 #include "types/vector.hh"
 #include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE core
@@ -21,7 +21,7 @@ import utils.chunked_string;
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/selection/selector.hh"
-#include "types/set.hh"
+import types.set;
 #include "types/user.hh"
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/test_utils.hh"

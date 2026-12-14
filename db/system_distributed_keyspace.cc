@@ -16,8 +16,8 @@ import db.enums;
 #include "schema/schema_builder.hh"
 #include "timeout_config.hh"
 import types;
-#include "types/tuple.hh"
-#include "types/set.hh"
+import types.tuple;
+import types.set;
 #include "cdc/generation.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/description.hh"

@@ -12,7 +12,7 @@ import types.duration;
 import utils.allocation_strategy;
 import utils.uuid_gen;
 import types;
-#include "types/tuple.hh"
+import types.tuple;
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
 #include "cql3/cql3_type.hh"
@@ -20,9 +20,9 @@ import types;
 import utils.chunked_string;
 import utils.managed_bytes;
 #include "types/json_utils.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "types/vector.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"

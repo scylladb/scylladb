@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module types.tuple;
 
 import std.compat;
 import utils.uuid;
@@ -15,6 +15,10 @@ import utils.managed_bytes;
 import seastarx;
 import bytes;
 import types;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 struct tuple_deserializing_iterator {
 public:
@@ -204,4 +208,4 @@ private:
 
 data_value make_tuple_value(data_type tuple_type, tuple_type_impl::native_type value);
 
-
+} // export

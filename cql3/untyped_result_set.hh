@@ -10,9 +10,9 @@
 import std.compat;
 import bytes;
 import types;
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 import serializer;
 import bytes_ostream;
 #include "transport/messages/result_message_base.hh"

@@ -19,9 +19,9 @@
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
+import types.list;
+import types.set;
+import types.map;
 #include "types/vector.hh"
 #include "types/user.hh"
 #include "exceptions/unrecognized_entity_exception.hh"

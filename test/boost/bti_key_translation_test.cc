@@ -9,6 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+import types.collection;
 #include "schema/schema_builder.hh"
 #include "sstables/trie/bti_key_translation.hh"
 #include "test/lib/key_utils.hh"
@@ -20,10 +21,10 @@ import std.compat;
 import utils.errors;
 import exceptions;
 #include "db/marshal/type_parser.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
 #include "utils/rjson.hh"
  
 static std::vector<std::byte> linearize(comparable_bytes_iterator auto&& it) {

@@ -27,7 +27,7 @@ import bytes;
 #include "service/migration_listener.hh"
 #include "service/storage_proxy.hh"
 #include "tombstone_gc_extension.hh"
-#include "types/tuple.hh"
+import types.tuple;
 #include "cql3/statements/select_statement.hh"
 #include "cql3/untyped_result_set.hh"
 #include "log.hh"
@@ -37,7 +37,7 @@ import utils.uuid_gen;
 import utils.managed_bytes;
 import types;
 #include "types/concrete_types.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
+import types.listlike_partial_deserializing_iterator;
 #include "tracing/trace_state.hh"
 #include "stats.hh"
 #include "utils/labels.hh"

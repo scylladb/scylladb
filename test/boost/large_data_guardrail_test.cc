@@ -20,7 +20,7 @@ import mutation.atomic_cell;
 import mutation.collection_mutation;
 #include "schema/schema_builder.hh"
 import exceptions;
-#include "types/set.hh"
+import types.set;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"

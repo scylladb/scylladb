@@ -17,7 +17,7 @@ import mutation.collection_mutation;
 import types;
 #include "utils/assert.hh"
 import utils.uuid;
-#include "vint-serialization.hh"
+import vint_serialization;
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
@@ -30,13 +30,13 @@ import utils.managed_bytes;
 import utils.chunked_string;
 
 #include "types/user.hh"
-#include "types/tuple.hh"
+import types.tuple;
 #include "types/vector.hh"
 import types.collection;
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
+import types.map;
+import types.list;
+import types.set;
+import types.listlike_partial_deserializing_iterator;
 import fmt;
 import boost;
 import std.compat;

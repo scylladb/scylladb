@@ -8,8 +8,11 @@
 
 #pragma once
 import types;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import bytes;
 import exceptions;
-#include "vint-serialization.hh"
+import vint_serialization;
 
 class vector_type_impl : public concrete_type<std::vector<data_value>> {
     using intern = type_interning_helper<vector_type_impl, data_type, vector_dimension_t>;

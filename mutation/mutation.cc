@@ -12,7 +12,7 @@
 #include "mutation_rebuilder.hh"
 #include "mutation/json.hh"
 import types.collection;
-#include "types/tuple.hh"
+import types.tuple;
 #include "dht/i_partitioner.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "readers/from_mutations.hh"

@@ -25,7 +25,7 @@ import clocks;
 #include "gms/feature_service.hh"
 #include "mutation/mutation.hh"
 import types;
-#include "types/map.hh"
+import types.map;
 #include "utils/assert.hh"
 #include "utils/rjson.hh"
 #include "utils/big_decimal.hh"

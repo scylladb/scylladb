@@ -20,8 +20,8 @@ import types;
 #include "utils/rjson.hh"
 #include "cql3/statements/external_search/filter.hh"
 #include "replica/database.hh"
-#include "types/tuple.hh"
-#include "types/list.hh"
+import types.tuple;
+import types.list;
 
 BOOST_AUTO_TEST_SUITE(filter_test)
 

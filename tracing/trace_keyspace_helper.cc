@@ -13,8 +13,8 @@ import types;
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
-#include "types/set.hh"
-#include "types/map.hh"
+import types.set;
+import types.map;
 #include "utils/assert.hh"
 import utils.uuid_gen;
 #include "service/storage_proxy.hh"

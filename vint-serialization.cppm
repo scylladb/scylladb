@@ -30,14 +30,16 @@
 //                       Decode with "(n >> 1) ^ -(n & 1)".
 //
 
-#pragma once
-import bytes;
+export module vint_serialization;
 
+import bytes;
 import std.compat;
+
+export {
 
 using vint_size_type = bytes::size_type;
 
-static constexpr size_t max_vint_length = 9;
+inline constexpr size_t max_vint_length = 9;
 
 struct unsigned_vint final {
     using value_type = uint64_t;
@@ -66,3 +68,5 @@ struct signed_vint final {
         return unsigned_vint::serialized_size_from_first_byte(first_byte);
     }
 };
+
+} // export

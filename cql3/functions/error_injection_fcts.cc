@@ -10,7 +10,7 @@
 
 #include "error_injection_fcts.hh"
 import utils.error_injection;
-#include "types/list.hh"
+import types.list;
 
 namespace cql3
 {

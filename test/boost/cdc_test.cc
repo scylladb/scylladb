@@ -24,9 +24,9 @@ import clocks;
 #include "test/lib/test_utils.hh"
 #include "transport/messages/result_message.hh"
 import types;
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "types/user.hh"
 #include "types/vector.hh"
 

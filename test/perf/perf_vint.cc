@@ -7,12 +7,12 @@
  */
 
 #include <seastar/testing/perf_tests.hh>
+import bytes;
 #include <seastar/testing/random.hh>
 #include <seastar/testing/test_runner.hh>
 
 import std.compat;
-
-#include "vint-serialization.hh"
+import vint_serialization;
 
 class vint {
 public:

@@ -7,6 +7,7 @@
  */
 
 #include "utils/assert.hh"
+import types.collection;
 
 #include "cql3_type.hh"
 #include "cql3/util.hh"
@@ -15,9 +16,9 @@ import exceptions;
 import data_dictionary;
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/list.hh"
+import types.map;
+import types.set;
+import types.list;
 #include "types/vector.hh"
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"

@@ -59,8 +59,8 @@ import utils.containers;
 #include "view_builder.hh"
 #include "view_info.hh"
 #include "view_update_checks.hh"
-#include "types/list.hh"
-#include "types/map.hh"
+import types.list;
+import types.map;
 import utils.error_injection;
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/labels.hh"

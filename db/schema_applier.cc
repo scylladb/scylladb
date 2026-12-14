@@ -46,8 +46,8 @@ import utils.log;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_aggregate.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.list;
+import types.set;
 #include "mutation/async_utils.hh"
 import fmt;
 import std.compat;

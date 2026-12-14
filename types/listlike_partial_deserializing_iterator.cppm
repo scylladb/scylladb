@@ -6,12 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module types.listlike_partial_deserializing_iterator;
 
 import std.compat;
+import bytes;
 import utils.managed_bytes;
 import exceptions;
 import types;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 int read_collection_size(bytes_view& in);
 bytes_view read_collection_key(bytes_view& in);
@@ -112,3 +117,5 @@ private:
         }
     }
 };
+
+} // export
