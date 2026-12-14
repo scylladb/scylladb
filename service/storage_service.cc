@@ -486,6 +486,14 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
 
     std::vector<future<>> sys_ks_futures;
 
+    // The nodes' ring changes, applied together after all nodes are processed,
+    // so that the token ring is changed once.
+    std::unordered_map<locator::host_id, std::unordered_set<dht::token>> normal_tokens;
+    std::unordered_map<locator::host_id, std::unordered_set<dht::token>> bootstrap_tokens;
+    std::vector<locator::host_id> leaving_endpoints;
+    // Formatted only if updating the topology change info fails.
+    std::vector<std::function<sstring()>> topology_change_reasons;
+
     auto process_left_node = [&] (raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, bool notify) -> future<> {
         if (ip) {
             sys_ks_futures.push_back(_sys_ks.local().remove_endpoint(*ip));
@@ -511,7 +519,7 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             co_await _gossiper.add_local_application_state(std::pair(gms::application_state::STATUS, gms::versioned_value::normal(rs.ring.value().tokens)));
         }
         update_topology(host_id, rs);
-        co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
+        normal_tokens[host_id] = rs.ring.value().tokens;
     };
 
     auto process_transition_node = [&](raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, const replica_state& rs) -> future<> {
@@ -530,10 +538,10 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                     // so we can perform writes to regular 'distributed' tables during the bootstrap procedure
                     // (such as the CDC generation write).
                     // It doesn't break anything to set the tokens to normal early in this single-node case.
-                    co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
+                    normal_tokens[host_id] = rs.ring.value().tokens;
                 } else {
-                    tmptr->add_bootstrap_tokens(rs.ring.value().tokens, host_id);
-                    co_await update_topology_change_info(tmptr, ::format("bootstrapping node {}/{}", id, ip));
+                    bootstrap_tokens[host_id] = rs.ring.value().tokens;
+                    topology_change_reasons.push_back([id, ip] { return ::format("bootstrapping node {}/{}", id, ip); });
                 }
             }
             break;
@@ -554,9 +562,9 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                 break;
             }
             update_topology(host_id, rs);
-            co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
-            tmptr->add_leaving_endpoint(host_id);
-            co_await update_topology_change_info(tmptr, ::format("{} {}/{}", rs.state, id, ip));
+            normal_tokens[host_id] = rs.ring.value().tokens;
+            leaving_endpoints.push_back(host_id);
+            topology_change_reasons.push_back([state = rs.state, id, ip] { return ::format("{} {}/{}", state, id, ip); });
             break;
         case node_state::replacing: {
             if (!_topology_state_machine._topology.req_param.contains(id)) {
@@ -569,7 +577,9 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             tmptr->add_replacing_endpoint(replaced_host_id, host_id);
             if (rs.ring.has_value()) {
                 update_topology(host_id, rs);
-                co_await update_topology_change_info(tmptr, ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip));
+                topology_change_reasons.push_back([replaced_id, existing_ip, id, ip] {
+                    return ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip);
+                });
             }
         }
             break;
@@ -607,6 +617,20 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
         if (ip) {
             sys_ks_futures.push_back(raft_topology_update_ip(host_id, *ip, id_to_ip_map, nullptr));
         }
+    }
+    // Normal tokens go first: they drop their nodes from the bootstrap tokens and
+    // the leaving endpoints, and bootstrap tokens are checked against them.
+    co_await tmptr->update_normal_tokens(std::move(normal_tokens));
+    for (auto& [host_id, tokens] : bootstrap_tokens) {
+        tmptr->add_bootstrap_tokens(std::move(tokens), host_id);
+    }
+    for (auto host_id : leaving_endpoints) {
+        tmptr->add_leaving_endpoint(host_id);
+    }
+    if (!topology_change_reasons.empty()) {
+        co_await update_topology_change_info(tmptr, [&] {
+            return ::format("{}", fmt::join(topology_change_reasons | std::views::transform([] (auto& f) { return f(); }), ", "));
+        });
     }
     for (auto id : t.excluded_tablet_nodes) {
         tmptr->set_node_flag(locator::host_id(id.uuid()), locator::node::flag::excluded, true);
@@ -4109,7 +4133,7 @@ future<> storage_service::mutate_token_metadata(std::function<future<> (mutable_
     co_await replicate_to_all_cores(std::move(tmptr));
 }
 
-future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr tmptr, sstring reason) {
+future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr tmptr, std::function<sstring()> reason) {
     SCYLLA_ASSERT(this_shard_id() == 0);
 
     try {
@@ -4127,14 +4151,14 @@ future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr
         co_await tmptr->update_topology_change_info(get_dc_rack_by_host_id);
     } catch (...) {
         auto ep = std::current_exception();
-        slogger.error("Failed to update topology change info for {}: {}", reason, ep);
+        slogger.error("Failed to update topology change info for {}: {}", reason(), ep);
         std::rethrow_exception(std::move(ep));
     }
 }
 
 future<> storage_service::update_topology_change_info(sstring reason, acquire_merge_lock acquire_merge_lock) {
     return mutate_token_metadata([this, reason = std::move(reason)] (mutable_token_metadata_ptr tmptr) mutable {
-        return update_topology_change_info(std::move(tmptr), std::move(reason));
+        return update_topology_change_info(std::move(tmptr), [reason = std::move(reason)] { return reason; });
     }, acquire_merge_lock);
 }
 
