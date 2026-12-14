@@ -285,12 +285,6 @@ async def manager(request: pytest.FixtureRequest,
                 pytest.fail(f"\n{'\n'.join(teardown_failures)}")
 
 
-# "cql" fixture: set up client object for communicating with the CQL API.
-# Since connection is managed by manager just return that object
-@pytest.fixture(scope="function")
-def cql(manager):
-    yield manager.cql
-
 # "random_tables" fixture: Creates and returns a temporary RandomTables object
 # used in tests to make schema changes.  Nothing is dropped afterwards: the
 # cluster lives only as long as the test.
