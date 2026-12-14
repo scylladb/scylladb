@@ -1411,9 +1411,6 @@ private:
         }
 
         if (ex) {
-            if (!_bg_flushes.is_closed()) {
-                co_await _bg_flushes.close();
-            }
             co_await abort_upload();
             std::rethrow_exception(ex);
         }
@@ -1652,6 +1649,11 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
 }
 
 future<> client::multipart_upload::abort_upload() {
+    // Part uploads still running in the background refer to this object, so wait
+    // for them. finalize_upload() may have closed the gate already.
+    if (!_bg_flushes.is_closed()) {
+        co_await _bg_flushes.close();
+    }
     s3l.trace("DELETE upload {}", _upload_id);
     auto req = http::request::make("DELETE", _client->_host, _object_name);
     req.set_query_param("uploadId", std::exchange(_upload_id, "")); // now upload_started() returns false
@@ -1772,14 +1774,6 @@ future<> client::upload_sink_base::close() {
     }
     if (upload_started()) {
         s3l.warn("closing incomplete multipart upload -> aborting");
-        // If we got here, we need to pick up any background activity as it may
-        // still trying to handle successful request and 'this' should remain alive
-        //
-        // The gate might have been closed by finalize_upload() so need to avoid
-        // double close
-        if (!_bg_flushes.is_closed()) {
-            co_await _bg_flushes.close();
-        }
         co_await abort_upload();
     } else {
         s3l.trace("closing multipart upload");
@@ -2481,9 +2475,6 @@ class client::do_upload_file : private multipart_upload {
             ex = std::current_exception();
         }
         if (ex) {
-            if (!_bg_flushes.is_closed()) {
-                co_await _bg_flushes.close();
-            }
             co_await abort_upload();
             std::rethrow_exception(ex);
         }
