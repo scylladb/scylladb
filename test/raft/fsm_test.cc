@@ -341,6 +341,23 @@ BOOST_AUTO_TEST_CASE(test_log_last_conf_idx) {
     BOOST_CHECK_EQUAL(log.last_conf_idx(), log.last_idx());
 }
 
+BOOST_AUTO_TEST_CASE(test_log_term_of_empty_log) {
+    server_id id1 = id();
+    raft::configuration cfg = config_from_ids({id1});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+    for (int i = 0; i < 3; ++i) {
+        add_entry(log, create_command(i));
+    }
+    // A snapshot that keeps every entry: the log still starts at index 1.
+    log.apply_snapshot(log_snapshot(log, index_t{3}), 10, std::numeric_limits<size_t>::max());
+    // So a member with no entries can get them all.
+    BOOST_CHECK(log.term_for(index_t{0}) == term_t{0});
+
+    // Once entry 1 is gone, index 0 is no longer known.
+    log.drop_trailing(index_t{1});
+    BOOST_CHECK(!log.term_for(index_t{0}));
+}
+
 BOOST_AUTO_TEST_CASE(test_log_drop_trailing) {
     server_id id1 = id();
     raft::configuration cfg = config_from_ids({id1});

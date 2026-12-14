@@ -166,6 +166,12 @@ std::optional<term_t> log::term_for(index_t idx) const {
     if (idx == _snapshot.idx) {
         return _snapshot.term;
     }
+    // Index 0 has term 0. Report it only while the log is continuous from
+    // index 0, so nothing was truncated from its start. Otherwise callers
+    // could not send the entries after it and need the empty result.
+    if (idx == index_t{0} && _first_idx == index_t{1}) {
+        return term_t{0};
+    }
     return {};
 }
 
