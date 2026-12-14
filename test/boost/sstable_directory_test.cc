@@ -278,6 +278,24 @@ SEASTAR_TEST_CASE(sstable_directory_test_unlink_sstable_leaves_no_orphans) {
     });
 }
 
+// The scan deletes the sstables it is told to delete, and only them.
+SEASTAR_TEST_CASE(sstable_directory_test_deletes_named_sstables) {
+    return sstables::test_env::do_with_async([] (test_env& env) {
+        auto kept = make_sstable_for_this_shard(std::bind(new_env_sstable, std::ref(env)));
+        auto deleted = make_sstable_for_this_shard(std::bind(new_env_sstable, std::ref(env)));
+        const std::unordered_set<sstables::generation_type> to_delete{deleted->generation()};
+
+        with_sstable_directory(env, [&] (sharded<sstables::sstable_directory>& sstdir) {
+            distributed_loader_for_tests::process_sstable_dir(sstdir, { .throw_on_missing_toc = true, .sstables_to_delete = &to_delete }).get();
+        });
+
+        BOOST_REQUIRE(file_exists(test(kept).filename(sstables::component_type::TOC).native()).get());
+        for (const auto type : {sstables::component_type::TOC, sstables::component_type::Data}) {
+            BOOST_REQUIRE(!file_exists(test(deleted).filename(type).native()).get());
+        }
+    });
+}
+
 // Test the absence of TOC. Behavior is controllable by a flag
 SEASTAR_TEST_CASE(sstable_directory_test_table_missing_toc) {
     return sstables::test_env::do_with_async([] (test_env& env) {
