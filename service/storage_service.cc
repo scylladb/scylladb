@@ -22,8 +22,8 @@ import clocks;
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
 #include "service/qos/service_level_controller.hh"
 #include "locator/token_metadata.hh"
-#include "service/topology_guard.hh"
-#include "service/session.hh"
+import service.topology_guard;
+import service.session;
 #include "dht/boot_strapper.hh"
 #include "gms/endpoint_state.hh"
 #include "locator/snitch_base.hh"

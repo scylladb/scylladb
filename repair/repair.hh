@@ -8,7 +8,7 @@
 
 #pragma once
 import gms.inet_address;
-#include "service/topology_guard.hh"
+import service.topology_guard;
 import streaming.stream_reason;
 #include "locator/abstract_replication_strategy.hh"
 import replica.fwd;

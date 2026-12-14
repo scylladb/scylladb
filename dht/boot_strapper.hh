@@ -15,7 +15,7 @@ import dht.token;
 import std.compat;
 import replica.fwd;
 import streaming.stream_reason;
-#include "service/topology_guard.hh"
+import service.topology_guard;
 
 namespace streaming { class stream_manager; }
 namespace gms { class gossiper; }

@@ -15,7 +15,7 @@ import utils.interval;
 import schema.fwd;
 import streaming.fwd;
 import locator.host_id;
-#include "service/session.hh"
+import service.session;
 #include "service/maintenance_mode.hh"
 #include "gms/gossip_address_map.hh"
 import tasks.types;

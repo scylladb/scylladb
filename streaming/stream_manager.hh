@@ -17,7 +17,7 @@ import utils.observable;
 import gms.inet_address;
 #include "gms/endpoint_state.hh"
 import gms.application_state;
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "readers/mutation_reader.hh"
 
 namespace db {

@@ -15,7 +15,7 @@ import schema.fwd;
 import dht.token;
 #include "raft/raft.hh"
 import utils.uuid;
-#include "service/session.hh"
+import service.session;
 import mutation.canonical_mutation;
 import replica.fwd;
 import locator.host_id;

@@ -12,7 +12,7 @@
 import clocks;
 import dht.token;
 import locator.token_metadata.fwd;
-#include "service/session.hh"
+import service.session;
 import dht.fwd;
 import dht.token_sharding;
 import dht.ring_position;

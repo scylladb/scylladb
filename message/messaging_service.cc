@@ -45,7 +45,7 @@ import serializer;
 import db.enums;
 #include "service/tablet_operation.hh"
 #include "service/topology_state_machine.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "service/raft/join_node.hh"
 #include "db/view/view_building_state.hh"
 #include "transport/forward.hh"

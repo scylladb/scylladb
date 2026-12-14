@@ -27,7 +27,7 @@ import locator.host_id;
 import sstables.generation_type;
 #include "sstables/types.hh"
 #include "idl/streaming.dist.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
 import utils.labels;

@@ -14,7 +14,7 @@ import gms.inet_address;
 #include "repair/repair.hh"
 #include "repair/task_manager_module.hh"
 #include "service/tablet_operation.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "tasks/task_manager.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/user_provided_param.hh"

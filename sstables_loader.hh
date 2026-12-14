@@ -15,7 +15,7 @@ import sstables.shared_sstable;
 import db.enums;
 #include "db/snapshot_types.hh"
 #include "locator/tablets.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 import seastarx;
 #include "utils/assert.hh"
 import std.compat;

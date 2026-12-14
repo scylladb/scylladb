@@ -14,7 +14,7 @@
 #include "streaming/stream_plan.hh"
 #include "streaming/stream_state.hh"
 import streaming.stream_reason;
-#include "service/topology_guard.hh"
+import service.topology_guard;
 import gms.inet_address;
 import std.compat;
 

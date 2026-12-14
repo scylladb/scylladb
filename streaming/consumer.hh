@@ -10,7 +10,7 @@
 
 #include "sstables/sstable_set.hh"
 import streaming.stream_reason;
-#include "service/topology_guard.hh"
+import service.topology_guard;
 import std.compat;
 
 namespace replica {

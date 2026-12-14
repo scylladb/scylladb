@@ -10,7 +10,7 @@ import schema.fwd;
 #include "query/query_id.hh"
 import locator.host_id;
 import tasks.types;
-#include "service/session.hh"
+import service.session;
 
 namespace utils {
 class UUID final {

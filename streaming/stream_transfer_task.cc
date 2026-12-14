@@ -15,7 +15,7 @@ import streaming.fwd;
 #include "streaming/stream_manager.hh"
 import streaming.stream_reason;
 #include "streaming/stream_mutation_fragments_cmd.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
 #include "mutation/frozen_mutation.hh"

@@ -19,7 +19,7 @@
 #include "streaming/stream_manager.hh"
 import streaming.stream_reason;
 #include "streaming/session_info.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 import std.compat;
 
 namespace db {

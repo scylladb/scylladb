@@ -29,7 +29,7 @@ import utils.log;
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "consumer.hh"
 #include "readers/generating.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "utils/assert.hh"
 import utils.error_injection;
 #include "db/config.hh"

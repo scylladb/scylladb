@@ -9,6 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include "utils/assert.hh"
+import boost;
 #include <boost/test/unit_test.hpp>
 
 

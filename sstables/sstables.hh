@@ -35,7 +35,7 @@ import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 import dht.decorated_key;
-#include "service/session.hh"
+import service.session;
 #include "sstables/trie/bti_index.hh"
 #include "sstables/framed_chunk.hh"
 #include "utils/file_size_stats.hh"

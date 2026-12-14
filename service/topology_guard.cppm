@@ -6,9 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module service.topology_guard;
 
-#include "service/session.hh"
+import service.session;
+import std.compat;
+import seastar;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace service {
 
@@ -77,3 +83,5 @@ static_assert(TopologyGuard<session_topology_guard>);
 using topology_guard = session_topology_guard;
 
 } // namespace service
+
+} // export

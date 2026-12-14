@@ -15,7 +15,7 @@ import utils.uuid;
 import bytes;
 import replica.fwd;
 import locator.host_id;
-#include "service/topology_guard.hh"
+import service.topology_guard;
 import streaming.stream_reason;
 #include "sstables/open_info.hh"
 import fmt;

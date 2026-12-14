@@ -6,13 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module service.session;
+
 import utils.uuid;
 import seastarx;
 import seastar;
-
 import std.compat;
 import boost;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace service {
 
@@ -141,3 +145,5 @@ public:
 };
 
 } // namespace service
+
+} // export
