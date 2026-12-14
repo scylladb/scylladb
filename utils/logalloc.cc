@@ -8,10 +8,11 @@
 
 #include <sys/mman.h>
 #include <stdlib.h> // posix_memalign()
+import utils.lsa_containers;
 
 
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/log.hh"
 #include "utils/dynamic_bitset.hh"
 #include "utils/log_heap.hh"

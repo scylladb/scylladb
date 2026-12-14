@@ -7,7 +7,7 @@
  */
 
 #include "utils/managed_bytes.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/UUID_gen.hh"
 #include "db/row_cache.hh"
 #include "utils/log.hh"

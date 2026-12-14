@@ -7,7 +7,7 @@
  */
 
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "db/row_cache.hh"
 #include "utils/log.hh"
 #include "schema/schema_builder.hh"

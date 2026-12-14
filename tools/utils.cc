@@ -12,7 +12,7 @@ import fmt;
 #include "db/extensions.hh"
 #include "tools/utils.hh"
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "init.hh"
 import boost;
 

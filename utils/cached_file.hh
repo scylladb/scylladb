@@ -13,7 +13,7 @@
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
 import utils.lsa_containers;
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/lru.hh"
 #include "utils/error_injection.hh"
 #include "tracing/trace_state.hh"

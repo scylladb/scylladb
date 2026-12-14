@@ -15,7 +15,7 @@
 #include "types/types.hh"
 #include "utils/chunked_string.hh"
 #include "utils/log.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 import utils.errors;
 import seastarx;
 import fmt;

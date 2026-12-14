@@ -12,7 +12,7 @@
 #include "mutation_partition_v2.hh"
 #include "utils/assert.hh"
 #include "utils/anchorless_list.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/coroutine.hh"
 import utils.containers;
 import boost;

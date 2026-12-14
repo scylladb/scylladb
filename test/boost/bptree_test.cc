@@ -8,6 +8,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import seastarx;
 
 #include <seastar/testing/thread_test_case.hh>
 #include "utils/assert.hh"

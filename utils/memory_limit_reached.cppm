@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.logalloc:memory_limit_reached;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -26,3 +28,5 @@ public:
 };
 
 } // namespace utils
+
+} // export

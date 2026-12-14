@@ -8,7 +8,7 @@
 
 import std.compat;
 import utils.lsa_containers;
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/log.hh"
 #include "test/perf/perf.hh"
 

@@ -6,10 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.logalloc:abstract_formatter;
 
 import std.compat;
 import fmt;
+
+export {
 
 /// Makes a callable usable as a "{}" argument of fmt::format and friends.
 /// The callable receives the enclosing format context and writes into it,
@@ -59,3 +61,5 @@ struct fmt::formatter<lambda_formatter<Func>> {
 /// Unlike a lambda_formatter over a concrete lambda, constructing it may
 /// allocate, so prefer lambda_formatter where the type needn't be erased.
 using abstract_formatter = lambda_formatter<std::function<void(fmt::format_context&)>>;
+
+} // export

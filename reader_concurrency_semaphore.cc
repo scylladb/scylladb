@@ -15,7 +15,7 @@
 #include "utils/exceptions.hh"
 #include "schema/schema.hh"
 #include "utils/human_readable.hh"
-#include "utils/memory_limit_reached.hh"
+import utils.logalloc;
 #include "tracing/trace_state.hh"
 import std.compat;
 

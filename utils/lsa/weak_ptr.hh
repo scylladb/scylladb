@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/entangled.hh"
+import utils.logalloc;
 
 namespace lsa {
 

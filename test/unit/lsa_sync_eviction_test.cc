@@ -8,7 +8,7 @@
 
 import std.compat;
 #include "utils/managed_bytes.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/log.hh"
 
 import boost;

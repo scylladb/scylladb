@@ -16,7 +16,7 @@ import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
 import utils.observable;
 #endif
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "replica/dirty_memory_manager.hh"
 import utils.lsa_containers;
 #include "utils/managed_bytes.hh"

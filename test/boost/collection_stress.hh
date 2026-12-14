@@ -9,8 +9,9 @@
 #pragma once
 
 import std.compat;
+import utils.lsa_containers;
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 
 struct stress_config {
     int count;

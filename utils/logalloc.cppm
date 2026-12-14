@@ -6,16 +6,21 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-#include <sys/types.h>
+module;
 
+#include "utils/assert.hh"
+
+export module utils.logalloc:logalloc;
+
+import :entangled;
+import :memory_limit_reached;
+import :abstract_formatter;
 import std.compat;
 import utils.lsa_containers;
 import seastarx;
-#include "utils/assert.hh"
-#include "utils/entangled.hh"
-#include "utils/memory_limit_reached.hh"
-#include "utils/abstract_formatter.hh"
+
+// Defined in utils/logalloc.cc, outside the module.
+export extern "C++" {
 
 namespace logalloc {
 
@@ -47,9 +52,9 @@ public:
     virtual void add(region* r) = 0;
     virtual void del(region* r) = 0;
     virtual void moved(region* old_address, region* new_address) = 0;
-    virtual void increase_usage(region* r, ssize_t delta) = 0;
+    virtual void increase_usage(region* r, std::ptrdiff_t delta) = 0;
     virtual void decrease_evictable_usage(region* r) = 0;
-    virtual void decrease_usage(region* r, ssize_t delta) = 0;
+    virtual void decrease_usage(region* r, std::ptrdiff_t delta) = 0;
 };
 
 // Controller for all LSA regions. There's one per shard.
@@ -558,3 +563,5 @@ template <> struct fmt::formatter<logalloc::occupancy_stats> : fmt::formatter<st
                               stats.used_fraction() * 100, stats.used_space(), stats.total_space());
     }
 };
+
+} // export

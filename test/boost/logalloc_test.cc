@@ -15,14 +15,13 @@ import std.compat;
 #include <seastar/testing/thread_test_case.hh>
 
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 import utils.lsa_containers;
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
 import utils.containers;
-#include "utils/logalloc.hh"
 #include "utils/lsa/weak_ptr.hh"
 #include "test/lib/make_random_string.hh"
 #endif

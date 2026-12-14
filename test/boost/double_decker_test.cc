@@ -13,7 +13,7 @@
 import std.compat;
 
 #include "utils/double-decker.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "test/lib/random_utils.hh"
 
 import fmt;

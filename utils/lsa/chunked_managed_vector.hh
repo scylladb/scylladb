@@ -12,8 +12,7 @@
 // the ability to append at the end, and limited contiguous allocations.
 //
 // std::deque would be a good fit, except the backing array can grow quite large.
-
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/managed_vector.hh"
 
 import std.compat;

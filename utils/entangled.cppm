@@ -6,11 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
+
+export module utils.logalloc:entangled;
+
 import boost;
 import std.compat;
+
+export {
 
 //  A movable pointer-like object paired with exactly one other object of the same type. 
 //  The two objects which are paired with each other point at each other.
@@ -97,3 +102,5 @@ public:
         return boost::intrusive::get_parent_from_member(get(), paired_member);
     }
 };
+
+} // export

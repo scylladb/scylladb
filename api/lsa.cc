@@ -8,8 +8,7 @@
 
 #include "api/api-doc/lsa.json.hh"
 #include "api/lsa.hh"
-
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/log.hh"
 
 namespace api {

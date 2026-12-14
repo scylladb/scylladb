@@ -10,11 +10,10 @@
 #include "dht/i_partitioner.hh"
 #include "dht/token.hh"
 #include "types.hh"
-#include "utils/abstract_formatter.hh"
+import utils.logalloc;
 #include "utils/assert.hh"
 import utils.lsa_containers;
 #include "utils/double-decker.hh"
-#include "utils/logalloc.hh"
 import utils.errors;
 import utils.observable;
 #include "replica/logstor/cache.hh"
