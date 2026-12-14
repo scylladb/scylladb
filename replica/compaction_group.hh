@@ -403,6 +403,13 @@ public:
 // ranges handle_tablet_split_completion() installs once the split completes.
 std::optional<std::pair<dht::token_range, dht::token_range>> split_token_range(const dht::token_range& range);
 
+// Classifies the tokens of tablet `id` of `tmap` by the side of its split token, the way
+// tablet_map::get_tablet_range_side() does. When `tmap` has no split decision, all tokens
+// of the tablet fall into one group. The split point is taken when the classifier is
+// created. Group ids grow with the token, as mutation_writer::segregate_by_token_group()
+// requires.
+mutation_writer::classify_by_token_group split_classifier(const locator::tablet_map& tmap, locator::tablet_id id);
+
 // Storage group is responsible for storage that belongs to a single tablet.
 // A storage group can manage 1 or more compaction groups, each of which can be compacted independently.
 // If a tablet needs splitting, the storage group can be put in splitting mode, allowing the storage
