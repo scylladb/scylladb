@@ -54,6 +54,7 @@
 #include "db/config.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/commitlog/commitlog.hh"
+#include "db/commitlog/commitlog_entry.hh"
 #include "test/lib/tmpdir.hh"
 #include "db/data_listeners.hh"
 #include "replica/multishard_query.hh"
@@ -356,6 +357,68 @@ SEASTAR_TEST_CASE(test_drop_does_not_save_truncation_records) {
         BOOST_REQUIRE_EQUAL(truncated_flushes() - flushes_before, 0);
         BOOST_REQUIRE_EQUAL(truncation_records(table_uuid), 0);
     }, cfg);
+}
+
+// A write that entered a table before DROP TABLE holds only the compaction group's
+// gate, so it can land after the truncate of the drop has cleared the memtables. When
+// the table is stopped, its memtable then holds references to the write's commitlog
+// segment. A flush of that memtable is not retried once the table is being stopped,
+// so a flush that fails leaves the references in place. The stop must release them,
+// or the segment is never deleted.
+SEASTAR_TEST_CASE(test_drop_table_releases_commitlog_segment_of_late_write) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#else
+    auto cfg = make_shared<db::config>();
+    // The truncate of the drop clears the memtables instead of flushing them.
+    cfg->auto_snapshot.set(false);
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // The flush failure injected below hits every flush on the node.
+        stop_system_memtable_pressure_flushes(e);
+        e.execute_cql("CREATE KEYSPACE ks_drop WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}").get();
+        e.execute_cql("CREATE TABLE ks_drop.test (pk int PRIMARY KEY, c int)").get();
+        auto& db = e.local_db();
+        auto& log = *db.commitlog();
+        auto table = db.find_column_family("ks_drop", "test").shared_from_this();
+        const auto s = table->schema();
+
+        // Holds the drop between the truncate and the stop of the table.
+        scoped_error_injection truncate_wait("database_truncate_wait");
+        auto drop = e.execute_cql("DROP TABLE ks_drop.test");
+        wait_for_injection_enter("database_truncate_wait").get();
+
+        // The late write, as database::apply_with_commitlog() does it.
+        mutation m(s, partition_key::from_singular(*s, 1));
+        m.set_cell(clustering_key::make_empty(), "c", data_value(1), api::new_timestamp());
+        const auto fm = freeze(m);
+        commitlog_mutation_entry_writer cew(s, fm, db::commitlog::force_sync::no);
+        auto handle = log.add_entry(s->id(), cew, db::no_timeout).get();
+        const auto segment = handle.rp().id;
+        table->apply(m, std::move(handle));
+
+        {
+            scoped_error_injection flush_fails("table_seal_active_memtable_try_flush");
+            utils::get_local_injector().receive_message("database_truncate_wait");
+            drop.get();
+        }
+
+        // Other tables may hold references to the segment too, until they flush.
+        log.force_new_active_segment().get();
+        const auto segment_is_active = [&] {
+            return std::ranges::any_of(log.get_active_segment_names(), [segment] (const sstring& name) {
+                return db::commitlog::descriptor(name).id == segment;
+            });
+        };
+        const auto deadline = lowres_clock::now() + std::chrono::seconds(60);
+        while (segment_is_active()) {
+            BOOST_REQUIRE_MESSAGE(lowres_clock::now() < deadline,
+                    "segment " << segment << " of a write to the dropped table was not released");
+            db.flush_all_tables().get();
+            sleep(std::chrono::milliseconds(100)).get();
+        }
+    }, cfg);
+#endif
 }
 
 SEASTAR_TEST_CASE(test_querying_with_limits) {

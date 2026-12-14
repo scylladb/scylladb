@@ -17,6 +17,7 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/with_timeout.hh>
 #include <seastar/util/defer.hh>
 
 #include "clocks-impl.hh"
@@ -1301,8 +1302,8 @@ SEASTAR_TEST_CASE(test_purge_stale_truncations_drops_only_the_dropped_segments) 
     });
 }
 
-// Test: clone(cf) charges the table it is given. Drop one table's counts and see which
-// reference still holds the segment.
+// Test: clone(cf) charges the table it is given. Release the clone under each of the two
+// tables and see which release frees the segment.
 SEASTAR_TEST_CASE(test_rp_handle_clone_charges_the_given_table) {
     return cl_test([](commitlog& log) -> future<> {
         auto gid = make_group_id();
@@ -1310,18 +1311,21 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_charges_the_given_table) {
         auto rg_tid = make_table_id();
 
         auto entry = make_command_entry(raft::term_t(1), raft::index_t(1));
-        auto handle = co_await write_raft_entry_to_commitlog(log, tid, gid, entry);
-        auto cloned = handle.clone(rg_tid);
+        std::optional handle = co_await write_raft_entry_to_commitlog(log, tid, gid, entry);
+        db::rp_set cloned;
+        cloned.put(handle->clone(rg_tid));
+        // Leaves the clone as the segment's only reference.
+        handle.reset();
 
         // Only a sealed segment reports as dirty.
         co_await log.force_new_active_segment();
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 1);
 
         // A clone() that charged tid would free the segment here.
-        log.discard_completed_segments(tid);
+        log.discard_completed_segments(tid, cloned);
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 1);
 
-        log.discard_completed_segments(rg_tid);
+        log.discard_completed_segments(rg_tid, cloned);
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 0);
     });
 }
@@ -1369,7 +1373,7 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_of_empty_handle) {
 }
 
 // Test: cloning a handle whose segment the commitlog already discarded is an internal
-// error. A dropped table's counts are wiped while its handles still live.
+// error. Releasing the same rp_set twice takes the count of a live handle away.
 SEASTAR_TEST_CASE(test_rp_handle_clone_of_released_segment) {
     return cl_test([](commitlog& log) -> future<> {
         seastar::testing::scoped_no_abort_on_internal_error no_abort;
@@ -1377,8 +1381,11 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_of_released_segment) {
 
         auto entry = make_command_entry(raft::term_t(1), raft::index_t(1));
         auto handle = co_await write_raft_entry_to_commitlog(log, tid, make_group_id(), entry);
+        db::rp_set released_twice;
+        released_twice.put(handle.clone(tid));
         co_await log.force_new_active_segment();
-        log.discard_completed_segments(tid);
+        log.discard_completed_segments(tid, released_twice);
+        log.discard_completed_segments(tid, released_twice);
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 0);
 
         BOOST_REQUIRE_THROW((void)handle.clone(make_table_id()), std::runtime_error);
@@ -2776,6 +2783,60 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 BOOST_REQUIRE_EQUAL(db.get_stats().total_writes - writes_before, 3);
             });
         });
+    }, std::move(db_cfg_ptr));
+}
+
+// Only the holder of a segment reference releases it. When the commitlog asks the
+// database to flush a table it no longer has, a live rp_handle of that table must keep
+// its segment, and must still be cloneable.
+SEASTAR_TEST_CASE(test_flush_request_for_dropped_table_keeps_live_handles) {
+    auto db_cfg_ptr = make_shared<db::config>();
+    db_cfg_ptr->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
+    // The commitlog timer, here every 100 ms, asks to flush every table with data in a
+    // segment older than a second.
+    db_cfg_ptr->commitlog_max_data_lifetime_in_seconds(1);
+    db_cfg_ptr->commitlog_sync_period_in_ms(100);
+
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        auto& log = *db.commitlog();
+
+        env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int)").get();
+        const auto tid = db.find_uuid("ks", "tbl");
+        env.execute_cql("DROP TABLE ks.tbl").get();
+        BOOST_REQUIRE(!db.get_tables_metadata().contains(tid));
+
+        // The commitlog calls every flush handler for every table in one loop that does
+        // not yield, so the wait below ends only after the database's handler has run.
+        promise<> flush_requested;
+        bool seen = false;
+        auto handler = log.add_flush_handler([&] (cf_id_type id, replay_position) {
+            if (id == tid && !std::exchange(seen, true)) {
+                flush_requested.set_value();
+            }
+        });
+
+        // The commitlog does not know which tables exist, so the handle can be written
+        // after the drop, and the first flush request for the table comes after the
+        // handler above is in place. The handle goes to a segment of its own, so the
+        // segment is deleted as soon as nothing references it, and the check below
+        // shows whether the handle's reference was taken away.
+        log.force_new_active_segment().get();
+        auto handle = write_raft_entry_to_commitlog(log, tid, make_group_id(),
+                make_command_entry(raft::term_t(1), raft::index_t(1))).get();
+        log.force_new_active_segment().get();
+        // Other tables may have written to the segment as well.
+        db.flush_all_tables().get();
+
+        with_timeout(lowres_clock::now() + std::chrono::seconds(60), flush_requested.get_future()).get();
+
+        const auto segment = handle.rp().id;
+        BOOST_REQUIRE_MESSAGE(std::ranges::any_of(log.get_active_segment_names(), [segment] (const sstring& name) {
+            return commitlog::descriptor(name).id == segment;
+        }), "segment " << segment << " of a live handle was deleted");
+        // What the raft group does when it applies a command.
+        auto cloned = handle.clone(make_table_id());
+        BOOST_REQUIRE(bool(cloned));
     }, std::move(db_cfg_ptr));
 }
 

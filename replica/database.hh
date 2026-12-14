@@ -576,6 +576,7 @@ private:
     // The flag is set to false in mark_ready_for_writes function, which
     // is called when the commitlog is created and the table is ready to accept writes.
     bool _readonly;
+    bool _dropped = false;
     bool _durable_writes;
     sstables::sstables_manager& _sstables_manager;
     secondary_index::secondary_index_manager _index_manager;
@@ -1129,6 +1130,10 @@ public:
     const locator::effective_replication_map_ptr& get_effective_replication_map() const { return _erm; }
     const keyspace* get_keyspace() const { return _keyspace; }
     void detach_from_keyspace() noexcept { _keyspace = nullptr; }
+    // Called by DROP TABLE after its truncate, so stop() discards what is left in the
+    // memtables instead of flushing it.
+    void mark_dropped() noexcept { _dropped = true; }
+    bool is_dropped() const noexcept { return _dropped; }
     void update_effective_replication_map(locator::effective_replication_map_ptr);
     [[gnu::always_inline]] bool uses_tablets() const;
     // True for a table of a keyspace whose consistency option is not eventual:

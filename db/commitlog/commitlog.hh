@@ -252,8 +252,6 @@ public:
      */
     void discard_completed_segments(const cf_id_type&, const rp_set&);
 
-    void discard_completed_segments(const cf_id_type&);
-
     /**
      * Forces active segment switch.
      * Called from API calls to help tests that need predictable
