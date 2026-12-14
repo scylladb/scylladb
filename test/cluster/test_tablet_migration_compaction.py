@@ -110,10 +110,10 @@ async def assert_all_rows(manager: ScyllaClusterManager, ks: str, expected: int 
     assert rows[0].count == expected
 
 
-async def start_cluster(manager: ScyllaClusterManager, storage_config: FeatureConfig = FeatureConfig(), nodes: int = 2) -> list[ServerInfo]:
+async def start_cluster(manager: ScyllaClusterManager, storage_config: FeatureConfig = FeatureConfig(), nodes: int = 2, smp: int = 1) -> list[ServerInfo]:
     # The compaction log level makes each compaction log when it starts, which the tests look for.
     # The short refresh interval lets the coordinator learn quickly that a split is ready.
-    servers = await manager.servers_add(nodes, cmdline=['--smp', '1', '--logger-log-level', 'compaction=debug:compaction_manager=debug:table=debug:storage_service=debug'],
+    servers = await manager.servers_add(nodes, cmdline=['--smp', str(smp), '--logger-log-level', 'compaction=debug:compaction_manager=debug:table=debug:storage_service=debug'],
                                         config=storage_config.get_cluster_cfg({'tablet_load_stats_refresh_interval_in_seconds': 1}))
     await manager.disable_tablet_balancing()
     return servers
@@ -309,6 +309,38 @@ async def test_split_waits_for_streaming_to_complete(manager: ScyllaClusterManag
         await assert_all_rows(manager, ks)
 
 
+# The smallest fragment size there is, and no compression so that the sizes are predictable.
+ICS_TABLE_OPTS = "WITH compaction = {'class': 'IncrementalCompactionStrategy', 'sstable_size_in_mb': 1} AND compression = {}"
+
+
+async def write_large_and_small_runs(manager: ScyllaClusterManager, src: ServerInfo, ks: str) -> list[int]:
+    """
+    Writes a large sstable run of several fragments and a small single-sstable run, about the
+    size of one fragment, to the table `test`, which was created with ICS_TABLE_OPTS. That's a
+    stable layout, which ICS has no job for. Returns the sizes of the sstables, sorted.
+    """
+    cql = manager.get_cql()
+    value = 'x' * 4096
+
+    async def write(keys: range):
+        for i in range(keys.start, keys.stop, 250):
+            await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, '{value}')")
+                                   for k in range(i, min(i + 250, keys.stop))])
+        await manager.api.keyspace_flush(src.ip_addr, ks, 'test')
+
+    # About 6MB, which major compaction turns into a run of 1MB fragments.
+    await write(range(0, 1500))
+    await manager.api.keyspace_compaction(src.ip_addr, ks, 'test')
+    fragments = await get_sstable_count(manager, src, ks)
+    assert fragments >= 4, f"expected a run of several fragments, got {fragments} sstables"
+    # About 1MB, the size of a fragment.
+    await write(range(1500, 1750))
+    sizes = await get_data_sizes(manager, src, ks)
+    assert len(sizes) == fragments + 1
+    assert await get_pending_compactions(manager, src, ks) == 0
+    return sizes
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_split_is_acked_while_tablet_is_streamed_in_split_mode(manager: ScyllaClusterManager):
     """
@@ -403,28 +435,8 @@ async def test_fragments_of_sstable_runs_are_not_compacted_while_streamed(manage
     """
     servers = await start_cluster(manager)
     async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
-        # The smallest fragment size there is, and no compression so that the sizes are predictable.
-        src, dst, replica, dst_host_id = await create_table(manager, servers, ks,
-            "WITH compaction = {'class': 'IncrementalCompactionStrategy', 'sstable_size_in_mb': 1} AND compression = {}")
-        cql = manager.get_cql()
-        value = 'x' * 4096
-
-        async def write(keys: range):
-            for i in range(keys.start, keys.stop, 250):
-                await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, '{value}')")
-                                       for k in range(i, min(i + 250, keys.stop))])
-            await manager.api.keyspace_flush(src.ip_addr, ks, 'test')
-
-        # About 6MB, which major compaction turns into a run of 1MB fragments.
-        await write(range(0, 1500))
-        await manager.api.keyspace_compaction(src.ip_addr, ks, 'test')
-        fragments = await get_sstable_count(manager, src, ks)
-        assert fragments >= 4, f"expected a run of several fragments, got {fragments} sstables"
-        # About 1MB, the size of a fragment.
-        await write(range(1500, 1750))
-        sizes = await get_data_sizes(manager, src, ks)
-        assert len(sizes) == fragments + 1
-        assert await get_pending_compactions(manager, src, ks) == 0
+        src, dst, replica, dst_host_id = await create_table(manager, servers, ks, ICS_TABLE_OPTS)
+        sizes = await write_large_and_small_runs(manager, src, ks)
 
         log = await manager.server_open_log(dst.server_id)
         mark = await log.mark()
@@ -481,3 +493,32 @@ async def test_table_dropped_while_streamed_sstables_are_held_back(manager: Scyl
         assert (await get_tablet_replica(manager, servers[0], ks, 'other', 0))[0] == other_dst
         rows = await cql.run_async(f"SELECT c FROM {ks}.other WHERE pk = 1")
         assert rows[0].c == 1
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_fragments_of_sstable_runs_are_not_compacted_by_intranode_migration(manager: ScyllaClusterManager):
+    """
+    Intra-node migration clones the sstables of the tablet into the pending shard and adds
+    them there one at a time. Like with streaming, compaction must not see them until all of
+    them were added, or it compacts the small run with the first fragments of the large one.
+    """
+    servers = await start_cluster(manager, nodes=1, smp=2)
+    async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
+        server = servers[0]
+        await manager.get_cql().run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c text) {ICS_TABLE_OPTS}")
+        sizes = await write_large_and_small_runs(manager, server, ks)
+        host_id, src_shard = await get_tablet_replica(manager, server, ks, 'test', 0)
+
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
+        # Gives compaction time to run between one sstable and the next.
+        await manager.api.enable_injection(server.ip_addr, "clone_locally_tablet_storage_delay_adding_sstable", one_shot=False)
+        await manager.api.move_tablet(server.ip_addr, ks, 'test', host_id, src_shard, host_id, 1 - src_shard, 0)
+        assert await get_tablet_replica(manager, server, ks, 'test', 0) == (host_id, 1 - src_shard)
+
+        # The runs were handed over to compaction whole, so ICS has no job for them, as on the source shard.
+        await log.wait_for(f'Integrated {len(sizes)} sstables of the maintenance set', from_mark=mark)
+        assert await get_pending_compactions(manager, server, ks) == 0
+        assert await get_data_sizes(manager, server, ks) == sizes
+        assert await log.grep(rf'\[Compact {ks}\.test ', from_mark=mark) == []
+        await assert_all_rows(manager, ks, 1750)

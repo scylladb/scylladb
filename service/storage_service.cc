@@ -5467,7 +5467,7 @@ future<service::tablet_operation_repair_result> storage_service::repair_tablet(l
     on_internal_error(slogger, "Got wrong tablet_operation_repair_result");
 }
 
-future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id tablet, locator::tablet_replica leaving, locator::tablet_replica pending) {
+future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id tablet, dht::token_range range, locator::tablet_replica leaving, locator::tablet_replica pending) {
     if (leaving.host != pending.host) {
         throw std::runtime_error(fmt::format("Leaving and pending tablet replicas belong to different nodes, {} and {} respectively",
                                              leaving.host, pending.host));
@@ -5499,7 +5499,7 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
         co_return sst;
     };
 
-    co_await smp::submit_to(pending.shard, [this, tablet, load_sstable, d = std::move(d)] () mutable -> future<> {
+    co_await smp::submit_to(pending.shard, [this, tablet, range = std::move(range), load_sstable, d = std::move(d)] () mutable -> future<> {
         // Loads cloned sstables from leaving replica into pending one.
         auto& table = _db.local().find_column_family(tablet.table);
         auto& sstm = table.get_sstables_manager();
@@ -5511,13 +5511,18 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
             ssts.insert(co_await load_sstable(sharder, table, std::move(sst_desc)));
         }
         auto on_add = [&ssts, &sstm] (sstables::shared_sstable loading_sst) -> future<> {
+            co_await utils::get_local_injector().inject("clone_locally_tablet_storage_delay_adding_sstable", std::chrono::milliseconds(100));
             if (ssts.contains(loading_sst)) {
                 auto cfg = sstm.configure_writer(loading_sst->get_origin());
                 co_await loading_sst->seal_sstable(cfg.backup);
             }
             co_return;
         };
-        co_await table.add_new_sstables_and_update_cache(std::vector(ssts.begin(), ssts.end()), on_add);
+        // The sstables are added one at a time. Like the ones which file streaming receives, they
+        // are held back from compaction in the maintenance set until all of them are there.
+        // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+        co_await table.add_new_sstables_and_update_cache(std::vector(ssts.begin(), ssts.end()), on_add, sstables::offstrategy::yes);
+        co_await table.integrate_streamed_sstables(std::move(range));
     });
     rtlogger.debug("Successfully loaded storage of tablet {} into pending replica {}", tablet, pending);
 }
@@ -5584,7 +5589,7 @@ future<> storage_service::clone_tablets_in_intranode_migration() {
             auto tablet = locator::global_tablet_id{table, tid};
             rtlogger.info("Cloning tablet {} in intra-node migration at stage {} from shard {} to {}",
                     tablet, trinfo.stage, leaving->shard, trinfo.pending_replica->shard);
-            co_await clone_locally_tablet_storage(tablet, *leaving, *trinfo.pending_replica);
+            co_await clone_locally_tablet_storage(tablet, tmap->get_token_range(tid), *leaving, *trinfo.pending_replica);
         }
     }
 }
@@ -5723,7 +5728,7 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
             });
 
             rtlogger.info("Starting intra-node streaming of tablet {} from shard {} to {}", tablet, leaving_replica->shard, pending_replica->shard);
-            co_await clone_locally_tablet_storage(tablet, *leaving_replica, *pending_replica);
+            co_await clone_locally_tablet_storage(tablet, range, *leaving_replica, *pending_replica);
             rtlogger.info("Finished intra-node streaming of tablet {} from shard {} to {}", tablet, leaving_replica->shard, pending_replica->shard);
         } else {
             if (leaving_replica && leaving_replica->host == tm->get_my_id()) {

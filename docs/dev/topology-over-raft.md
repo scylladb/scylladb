@@ -648,6 +648,13 @@ and scrub writes its output to the main set. Running one of them on a table
 while one of its tablets is being streamed in exposes that tablet's SSTables
 to compaction early.
 
+Intra-node migration, which clones the SSTables of the leaving shard into the
+pending one rather than streaming them, does the same: the clones are added to
+the maintenance set and `clone_locally_tablet_storage()` moves them into the
+main set when all of them were added. If it fails midway, the clones which
+were added wait in the maintenance set for the retry or for cleanup, like
+streamed SSTables do.
+
 Mutation-based streaming, the fallback when file streaming is disabled, is
 not affected: the destination writes its own SSTables from the merged stream
 of the source's, so there are no partial runs.

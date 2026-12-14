@@ -673,7 +673,8 @@ public:
                                      sstables::offstrategy offstrategy = sstables::offstrategy::no);
     [[nodiscard]] future<std::vector<sstables::shared_sstable>>
     add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
-                                      std::function<future<>(sstables::shared_sstable)> on_add);
+                                      std::function<future<>(sstables::shared_sstable)> on_add,
+                                      sstables::offstrategy offstrategy = sstables::offstrategy::no);
 
     // Hands the streamed sstables of the tablets in the token range over to compaction: moves
     // them from the maintenance set into the main set, without reshaping them, and triggers

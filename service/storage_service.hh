@@ -245,7 +245,9 @@ private:
     future<> stream_tablet(locator::global_tablet_id);
     // Clones storage of leaving tablet into pending one. Done in the context of intra-node migration,
     // when both of which sit on the same node. So all the movement is local.
-    future<> clone_locally_tablet_storage(locator::global_tablet_id, locator::tablet_replica leaving, locator::tablet_replica pending);
+    // `range` is the token range of the tablet, taken from the token metadata version in which
+    // the tablet id is valid.
+    future<> clone_locally_tablet_storage(locator::global_tablet_id, dht::token_range range, locator::tablet_replica leaving, locator::tablet_replica pending);
     future<> cleanup_tablet(locator::global_tablet_id);
     // Handler for table load stats RPC.
     future<locator::load_stats> load_stats_for_tablet_based_tables();

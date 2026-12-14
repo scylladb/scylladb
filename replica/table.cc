@@ -2094,7 +2094,8 @@ table::add_new_sstable_and_update_cache(sstables::shared_sstable new_sst,
 
 future<std::vector<sstables::shared_sstable>>
 table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
-                                         std::function<future<>(sstables::shared_sstable)> on_add) {
+                                         std::function<future<>(sstables::shared_sstable)> on_add,
+                                         sstables::offstrategy offstrategy) {
     std::exception_ptr ex;
     std::vector<sstables::shared_sstable> ret;
     log_level failure_log_level = log_level::error;
@@ -2103,7 +2104,7 @@ table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> n
     // so the exception handling below will only have to unlink sstables not processed yet.
     try {
         for (auto& sst: new_ssts) {
-            auto ssts = co_await add_new_sstable_and_update_cache(std::exchange(sst, nullptr), on_add);
+            auto ssts = co_await add_new_sstable_and_update_cache(std::exchange(sst, nullptr), on_add, offstrategy);
             std::ranges::move(ssts, std::back_inserter(ret));
 
         }
