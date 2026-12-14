@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "service/raft/raft_rpc.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "serializer_impl.hh"
 #include "message/msg_addr.hh"
 #include "message/messaging_service.hh"

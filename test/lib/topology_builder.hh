@@ -11,7 +11,7 @@
 
 #include "cql_test_env.hh"
 #include "locator/topology.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "service/topology_mutation.hh"
 #include "service/topology_state_machine.hh"
 #include "service/raft/raft_group0_client.hh"

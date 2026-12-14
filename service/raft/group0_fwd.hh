@@ -9,7 +9,9 @@
 #pragma once
 
 #include "raft/raft_fwd.hh"
-#include "gms/inet_address.hh"
+import seastarx;
+import seastar;
+import gms.inet_address;
 import std.compat;
 
 namespace service {

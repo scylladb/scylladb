@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 #pragma once
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "dht/token.hh"

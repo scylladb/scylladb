@@ -9,7 +9,7 @@
  */
 #pragma once
 import clocks;
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import utils.log;
 #include "tracing/tracing_fwd.hh"
 import std.compat;

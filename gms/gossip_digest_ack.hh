@@ -11,7 +11,7 @@
 #pragma once
 
 #include "gms/gossip_digest.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/endpoint_state.hh"
 import utils.containers;
 import fmt;

@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "streaming/stream_coordinator.hh"
 #include "streaming/stream_event_handler.hh"
 #include "streaming/stream_state.hh"

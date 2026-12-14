@@ -9,7 +9,7 @@
 import std.compat;
 
 import seastarx;
-#include "gms/inet_address.hh"
+import gms.inet_address;
 
 namespace dht {
 struct endpoint_details {

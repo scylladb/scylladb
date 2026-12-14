@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/token_range_splitter.hh"
 #include "dht/token-sharding.hh"
 #include "token_metadata.hh"

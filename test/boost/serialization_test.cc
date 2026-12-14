@@ -11,7 +11,7 @@
 #include <boost/test/unit_test.hpp>
 import utils.uuid;
 #include "types/types.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/inet_address_serializer.hh"
 #include "test/lib/test_utils.hh"
 #include "serializer_impl.hh"

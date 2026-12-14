@@ -10,7 +10,7 @@
 import std.compat;
 #include <boost/test/unit_test.hpp>
 #include "locator/snitch_base.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "test/lib/scylla_test_case.hh"
 import seastarx;
 

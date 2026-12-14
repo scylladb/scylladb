@@ -12,7 +12,7 @@
 #include "test/lib/test_utils.hh"
 import std.compat;
 #include "locator/snitch_base.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import seastarx;
 #include "locator/production_snitch_base.hh"
 

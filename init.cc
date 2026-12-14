@@ -7,7 +7,7 @@
  */
 
 #include "init.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import seastarx;
 #include "db/config.hh"
 

@@ -10,7 +10,7 @@
 
 #pragma once
 import utils.uuid_gen;
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "query/query-request.hh"
 #include "streaming/stream_fwd.hh"
 #include "streaming/stream_coordinator.hh"

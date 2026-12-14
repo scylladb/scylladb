@@ -14,7 +14,7 @@
 
 #include "gms/endpoint_state.hh"
 #include "locator/types.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import utils.log;
 import boost;
 

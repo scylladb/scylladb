@@ -12,7 +12,7 @@
 import std.compat;
 
 #include "service/address_map.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import utils.uuid;
 
 using namespace service;

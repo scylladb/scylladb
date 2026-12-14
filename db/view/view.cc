@@ -41,7 +41,7 @@
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"
 #include "dht/sharder.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/feature_service.hh"
 #include "keys/keys.hh"
 #include "locator/abstract_replication_strategy.hh"

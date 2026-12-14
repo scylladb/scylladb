@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "db/commitlog/replay_position.hh"
 #include "locator/host_id.hh"
 

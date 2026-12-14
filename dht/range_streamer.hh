@@ -15,7 +15,7 @@
 #include "streaming/stream_state.hh"
 #include "streaming/stream_reason.hh"
 #include "service/topology_guard.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import std.compat;
 
 namespace gms { class gossiper; }

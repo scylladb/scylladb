@@ -20,7 +20,7 @@
 #include "gms/endpoint_state.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/host_id.hh"
 #include "locator/token_metadata.hh"

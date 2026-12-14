@@ -14,7 +14,7 @@
 
 #include "locator/network_topology_strategy.hh"
 #include "streaming/stream_reason.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"

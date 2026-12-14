@@ -7,7 +7,7 @@
  */
 
 #include "gms/generation-number.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "message/msg_addr.hh"
 #include "utils/assert.hh"
 

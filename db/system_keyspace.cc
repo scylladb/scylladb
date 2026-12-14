@@ -25,7 +25,7 @@ import clocks;
 import utils.error_injection;
 import utils.hashers;
 import utils.log;
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"
 #include "sstables/sstables.hh"

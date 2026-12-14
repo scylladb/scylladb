@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import seastarx;
 import utils.uuid;
 import utils.error_injection;

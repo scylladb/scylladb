@@ -20,7 +20,7 @@
 #include "db/hints/resource_manager.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "replica/database.hh"
 #include "schema/schema_fwd.hh"
 #include "service/storage_proxy.hh"

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "gms/gossip_digest.hh"
+import seastarx;
 import utils.containers;
 import utils.uuid;
 import fmt;

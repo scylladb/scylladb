@@ -14,7 +14,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/feature_service.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "streaming/stream_reason.hh"

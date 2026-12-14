@@ -14,7 +14,7 @@
 #include "streaming/stream_reason.hh"
 import utils.observable;
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/endpoint_state.hh"
 #include "gms/application_state.hh"
 #include "service/topology_guard.hh"

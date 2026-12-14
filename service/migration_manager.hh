@@ -12,7 +12,7 @@
 
 #include "service/migration_listener.hh"
 #include "gms/endpoint_state.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/feature.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "schema/schema_fwd.hh"

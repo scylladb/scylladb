@@ -15,7 +15,7 @@ import utils.containers;
 import utils.observable;
 import db.enums;
 #include "db/hints/internal/common.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 
 // Usually we don't define namespace aliases in our headers
 // but this one is already entrenched.

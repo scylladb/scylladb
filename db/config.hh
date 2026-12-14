@@ -16,7 +16,7 @@
 import seastarx;
 #include "utils/config_file.hh"
 #include "utils/enum_option.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "db/hints/host_filter.hh"
 import utils.error_injection;
 #include "message/dict_trainer.hh"

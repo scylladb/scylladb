@@ -9,9 +9,7 @@
  */
 
 #pragma once
-
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/host_id.hh"
 import seastarx;
 import std.compat;

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "inet_address.hh"
+import gms.inet_address;
 #include "serializer.hh"
 
 namespace ser {

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "tasks/task_manager.hh"
 import utils.containers;
 

@@ -46,7 +46,7 @@ import clocks;
 #include "utils/assert.hh"
 import utils.uuid;
 #include "utils/to_string.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 import utils.log;
 #include "service/migration_manager.hh"
 #include "schema/schema_builder.hh"
