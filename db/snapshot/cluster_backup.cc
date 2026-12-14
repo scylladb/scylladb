@@ -26,7 +26,9 @@
 #include "db/config.hh"
 #include "db/snapshot-ctl.hh"
 #include "db/system_distributed_keyspace.hh"
+#include "gms/feature_service.hh"
 #include "locator/token_metadata.hh"
+#include "locator/network_topology_strategy.hh"
 #include "mutation/timestamp.hh"
 #include "repair/incremental.hh"
 #include "service/storage_proxy.hh"
@@ -41,6 +43,7 @@
 #include "utils/error_injection.hh"
 #include "utils/upload_progress.hh"
 #include "utils/memory_data_sink.hh"
+#include "utils/io-wrappers.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/assert.hh"
 
@@ -283,6 +286,13 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         auto& t = db.find_column_family(keyspace, table);
         auto schema = t.schema();
         auto tid = schema->id();
+        // TODO: extract this from the catalogue keyspace schema instead.
+        auto rs = t.get_keyspace()->get_replication_strategy().shared_from_this();
+
+        if (rs->get_type() != locator::replication_strategy_type::network_topology) {
+            throw std::invalid_argument(fmt::format("{}:{} - Cluster backup requires keyspace NetworkTopologyStrategy", keyspace, table));
+        }
+        auto& nts = static_cast<const locator::network_topology_strategy&>(*rs);
 
         // The destination of an object-storage table is the table's own location, see
         // check_in_place_backup_destinations(). Its prefix is the unified layout prefix, so the manifest
@@ -290,14 +300,26 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         const bool remote_table = t.get_storage_options().is_object_storage_type();
 
         struct dst_data {
-            utils::chunked_vector<db::snapshot_sstable_entry> sstables;
-            std::unordered_set<std::string> datacenters;
+            utils::chunked_vector<db::snapshot_sstable_entry> repaired, unrepaired;
+            std::map<std::string, std::set<std::string>> datacenter_racks;
+            std::unordered_map<size_t /*tablet id*/, std::unordered_set<locator::host_id>> dedup_nodes;
+            size_t num_racks = 0;
         };
 
         std::unordered_map<db::snapshot_dc_location, dst_data> dst_mapping;
         // redundant since we don't support per-dc tablets, but why not complicate things
         std::unordered_map<std::string, std::unordered_map<size_t, db::snapshot_tablet_entry>> dc_tablets;
-        for (auto& dc : dc_locations | std::views::keys) {
+        for (auto& [dc, dst] : dc_locations) {
+            auto dc_nodes = nodes | std::views::filter([&](auto& n) { return n.datacenter == dc; });
+
+            if (dc_nodes.empty()) {
+                continue;
+            }
+
+            if (!nts.is_rack_based(dc)) {
+                throw std::invalid_argument(fmt::format("{}: {}:{} - Cluster backup requires keyspaces rack list topology", dc, keyspace, table));
+            }
+
             dc_tablets.emplace(dc, 
                 (co_await sth.get_snapshot_tablets(*committed_name, keyspace, table, dc))
                 | std::views::transform([](auto& e) {
@@ -305,63 +327,12 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 })
                 | std::ranges::to<std::unordered_map>()
             );
-        }
-
-        struct dedup_state {
-            locator::host_id owner;
-            std::unordered_set<locator::host_id> others;
-        };
-
-        std::unordered_map<db::snapshot_dc_location, std::unordered_map<dht::token, dedup_state>> repair_masters;
-        std::unordered_map<locator::host_id, std::tuple<size_t, size_t, std::string>> node_sstables_dc;
-
-        for (const db::snapshot_node_entry& node : nodes_for_location) {
-            if (auto e = as.abort_requested_exception_ptr(); e) {
-                snap_log.warn("Abort {} requested when processing {}, {}:{}", snapshot_name, node.node, keyspace, table);
-                std::rethrow_exception(e);
-            }
-            snap_log.info("Calculating sstable set for {} node {}, {}:{}", snapshot_name, node.node, keyspace, table);
-
-            SCYLLA_ASSERT(state_filter.count(node.datacenter));
-            SCYLLA_ASSERT(dc_locations.count(node.datacenter));
-
-            auto& dst = dc_locations.at(node.datacenter);
-            auto& repair_master = repair_masters[dst];
-            auto sstables = co_await sth.get_snapshot_sstables(*committed_name, keyspace, table, node.datacenter, node.rack);
-            auto& tablets = dc_tablets.at(node.datacenter);
-
-            // eliminate all but one of the completed repair set.
-            // for each tablet/dc, we include sstables that are either 
-            // not repaired, or if they are, if we are the first node
-            // to process the tablet.
-            sstables = sstables | std::views::filter([&](auto& e) {
-                if (e.node != node.node) {
-                    return false; // cannot claim sstable not on my node.
-                }
-                auto& ti = tablets.at(e.tablet_id);
-
-                // SCYLLADB-6079. Ensure we use repair::is_repaired condition
-                if (!repair::is_repaired(ti.repaired_at, e.repaired_at)) {
-                    return true; // must include
-                }
-                auto i = repair_master.find(ti.first_token);
-                if (i == repair_master.end()) {
-                    i = repair_master.emplace(ti.first_token, dedup_state{ .owner = node.node }).first;
-                }
-                auto include = i->second.owner == node.node;
-                if (!include) {
-                    snap_log.debug("De-duplicating sstable {} from {}:{} for {}", e.sstable_id, node.datacenter, node.rack, node.node);
-                    i->second.others.emplace(node.node);
-                }
-                return include; // we claimed the token range
-            }) | std::ranges::to<utils::chunked_vector<db::snapshot_sstable_entry>>();
 
             auto& dst_info = dst_mapping[dst];
-            auto off = dst_info.sstables.size(), n = sstables.size();
-            dst_info.sstables.insert(dst_info.sstables.end(), sstables.begin(), sstables.end());
-            dst_info.datacenters.emplace(node.datacenter);
+            auto racks = dc_nodes | std::views::transform(std::mem_fn(&db::snapshot_node_entry::rack)) | std::ranges::to<std::set>(); // need order
 
-            node_sstables_dc.emplace(node.node, std::make_tuple(off, n, node.datacenter));
+            dst_info.num_racks += racks.size();
+            dst_info.datacenter_racks.emplace(dc, std::move(racks));
         }
 
         co_await coroutine::parallel_for_each(nodes_for_location, [&](const db::snapshot_node_entry& node) -> future<>{
@@ -373,17 +344,75 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
 
             snap_log.info("Processing {} node {}, {}:{}", snapshot_name, node.node, keyspace, table);
 
-            SCYLLA_ASSERT(state_filter.count(node.datacenter));
-            SCYLLA_ASSERT(dc_locations.count(node.datacenter));
+            auto& dc = node.datacenter;
+            auto& rack = node.rack;
 
-            auto [off, n, _]= node_sstables_dc.at(node.node);
-            auto filter = state_filter.at(node.datacenter);
-            auto& dst = dc_locations.at(node.datacenter);
+            SCYLLA_ASSERT(state_filter.count(dc));
+            SCYLLA_ASSERT(dc_locations.count(dc));
+
+            auto filter = state_filter.at(dc);
+            auto& dst = dc_locations.at(dc);
             auto& dst_info = dst_mapping[dst];
 
+            size_t dedup_index = 0;
+
+            {
+                // give ourselves an index based on our dc and rack
+                // in the full set of dcs and racks making up this
+                // tables data
+                auto i = dst_info.datacenter_racks.begin();
+                for (; i != dst_info.datacenter_racks.end(); ++i) {
+                    if (i->first == dc) {
+                        break;
+                    }
+                    dedup_index += i->second.size();
+                }
+                auto j = i->second.find(rack);
+                dedup_index += std::distance(i->second.begin(), j);
+            }
+
+            auto sstables = (co_await sth.get_snapshot_sstables(*committed_name, keyspace, table, dc, rack)) | std::views::filter([&node](auto& e) {
+                return node.node == e.node;
+            }) | std::ranges::to<utils::chunked_vector<db::snapshot_sstable_entry>>();
+
+            auto tail = std::ranges::partition(sstables, [&](auto& e) {
+                auto& tablets = dc_tablets.at(dc);
+                auto& ti = tablets.at(e.tablet_id);
+
+                // SCYLLADB-6079. Ensure we use repair::is_repaired condition
+                if (!repair::is_repaired(ti.repaired_at, e.repaired_at)) {
+                    return true; // must include
+                }
+                return false;
+            });
+
+            // partition could be on a large set
+            co_await seastar::maybe_yield();
+
+            auto out = tail.begin();
+            auto i = tail.begin();
+            auto end = tail.end();
+
+            while (i != end) {
+                auto& e = *i++;
+                auto index = e.tablet_id % dst_info.num_racks;
+                if (index != dedup_index) {
+                    // We are not the node to process this.
+                    // Add us to the dedup set for the tablet
+                    dst_info.dedup_nodes[e.tablet_id].emplace(node.node);
+                    continue;
+                }
+                *out++ = std::move(e);
+            }
+
+            dst_info.unrepaired.insert(dst_info.unrepaired.end(), sstables.begin(), tail.begin());
+            dst_info.repaired.insert(dst_info.repaired.end(), tail.begin(), out);
+
+            sstables.erase(out, end);
+
             // filter out sstables already backed up
-            auto sstables = std::ranges::subrange(dst_info.sstables.begin() + off, dst_info.sstables.begin() + off + n) | std::views::filter([&node, filter](auto& e) { 
-                return e.node == node.node && e.state < filter;
+            sstables = sstables | std::views::filter([filter](auto& e) {
+                return e.state < filter;
             }) | std::ranges::to<utils::chunked_vector<db::snapshot_sstable_entry>>();
 
             if (sstables.empty()) {
@@ -432,7 +461,6 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         // Now generate a manifest
         co_await coroutine::parallel_for_each(dst_mapping, [&](const auto& pair) -> future<> {
             auto& [dst, info] = pair;
-            auto& repair_master = repair_masters[dst];
 
             snap_log.info("Generate manifest for {} {}:{} ({})", snapshot_name, keyspace, table, dst);
 
@@ -440,7 +468,7 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
             // each of which can shared dest with others. Thus we also need to change manifest grammar to allow
             // tablet info per dc.
             // Only the nodes of a dc record its tablets, so read them from a dc this destination has nodes in.
-            auto tablets = co_await sth.get_snapshot_tablets(*committed_name, keyspace, table, *info.datacenters.begin());
+            auto tablets = co_await sth.get_snapshot_tablets(*committed_name, keyspace, table, info.datacenter_racks.begin()->first);
 
             manifest_json manifest;
 
@@ -467,33 +495,78 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 manifest.tablets.push(t);
             }
 
-            for (auto& s : info.sstables) {
+            for (auto& s : info.unrepaired) {
                 manifest_json::sstable_info sst(s);
-                auto& tablet_map = dc_tablets.at(std::get<2>(node_sstables_dc.at(s.node)));
-                auto& ti = tablet_map.at(s.tablet_id);
+                manifest.sstables.push(sst);
+            }
+            for (auto& s : info.repaired) {
+                manifest_json::sstable_info sst(s);
                 // was this a de-duplicated sstable? If so, with mark additional nodes
-                if (repair::is_repaired(ti.repaired_at, s.repaired_at)) {
-                    auto i = repair_master.find(ti.first_token);
-                    if (i != repair_master.end()) {
-                        for (auto& n : i->second.others) {
-                            snap_log.debug("Adding additional (deduplicated) node  {} for sstable {}", n, s.sstable_id);
-                            sst.additional_nodes.push(n.to_sstring());
-                        }
+                if (info.dedup_nodes.contains(s.tablet_id)) {
+                    for (auto& n : info.dedup_nodes.at(s.tablet_id)) {
+                        snap_log.debug("Adding additional (deduplicated) node  {} for sstable {}", n, s.sstable_id);
+                        sst.additional_nodes.push(n.to_sstring());
                     }
                 }
                 manifest.sstables.push(sst);
             }
+
             for (auto& n : nodes_for_location) {
-                if (info.datacenters.contains(n.datacenter)) {
+                if (info.datacenter_racks.contains(n.datacenter)) {
                     manifest.nodes.push(n);
                 }
             }
 
-            auto client = manager.get_endpoint_client(dst.endpoint);
             auto prefix = db::snapshot::snapshot_meta_location(dst.prefix, t, snapshot_name);
-            output_stream<char> out(client->make_upload_sink(sstables::object_name(dst.bucket, prefix, "manifest.json"), sstables::object_storage_attributes{}, &as));
-            auto streamer = json::stream_object(std::move(manifest));
-            co_await streamer(std::move(out));
+            if (manager.is_known_endpoint(dst.endpoint)) {
+                auto client = manager.get_endpoint_client(dst.endpoint);
+                output_stream<char> out(client->make_upload_sink(sstables::object_name(dst.bucket, prefix, "manifest.json"), sstables::object_storage_attributes{}, &as));
+                auto streamer = json::stream_object(std::move(manifest));
+                co_await streamer(std::move(out));
+            } else {
+                snap_log.info("Endpoint {}:{} not defined on this node. Will attempt call via remote node", dst.endpoint, dst.bucket);
+
+                if (!snap_ctl.sp().local().features().store_backup_snapshot_manifest) {
+                    throw std::invalid_argument("Cannot send manifest to other node(s). Feature 'store_backup_snapshot_manifest' is not available in cluster");
+                }
+
+                bool done = false;
+                for (auto& n : nodes_for_location) {
+                    if (!info.datacenter_racks.contains(n.datacenter)) {
+                        continue;
+                    }
+
+                    bytes_ostream data;
+                    output_stream<char> out(create_memory_sink(data));
+
+                    std::exception_ptr e;
+                    try {
+                        co_await manifest.write(out);
+                    } catch (...) {
+                        e = std::current_exception();
+                    }
+
+                    co_await out.close();
+
+                    if (e) {
+                        std::rethrow_exception(e);
+                    }
+
+                    as.check();
+
+                    try {
+                        co_await ser::snapshot_backup_rpc_verbs::send_store_backup_snapshot_manifest(&snap_ctl.ms(), n.node, snapshot_name, dst.endpoint, dst.bucket, prefix, std::move(data));
+                        done = true;
+                        break;
+                    } catch (...) {
+                        snap_log.warn("Error uploading manifest via node {}: {}", n.node, std::current_exception());
+                    }
+                }
+                if (!done) {
+                    throw std::runtime_error(fmt::format("Could not upload manifest via any node for datacenters {}", info.datacenter_racks | std::views::keys));
+                }
+            }
+
             total_progress.completed += 1;
         });
 
@@ -755,7 +828,7 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
     auto sstables = co_await sth.get_snapshot_sstables(tag, ksname, cfname 
         , local.dc
         , local.rack
-        , db::consistency_level::ONE // we are querying our own data
+        , db::consistency_level::QUORUM
         , first_token
         , last_token
     );
@@ -954,4 +1027,23 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
             co_await coroutine::return_exception_ptr(std::move(p));
         }
     });
+}
+
+future<>
+db::snapshot::write_backup_manifest(sstables::storage_manager& manager, sstring tag,  snapshot_dc_location location, bytes_ostream manifest, abort_source* as) {
+    snap_log.debug("Writing manifest for snapshot {} -> {}", tag, location);
+    auto client = manager.get_endpoint_client(location.endpoint);
+    output_stream<char> out(client->make_upload_sink(sstables::object_name(location.bucket, location.prefix, "manifest.json"), sstables::object_storage_attributes{}, as));
+    std::exception_ptr e;
+    try {
+        for (auto&& view : manifest) {
+            co_await out.write(reinterpret_cast<const char*>(view.data()), view.size());
+        }
+    } catch (...) {
+        e = std::current_exception();
+    }
+    co_await out.close();
+    if (e) {
+        std::rethrow_exception(e);
+    }
 }

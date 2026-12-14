@@ -19,11 +19,13 @@ import urllib.request
 import re
 import sys
 import uuid
+import time
 from collections.abc import Awaitable, Callable
 from operator import attrgetter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
+from urllib.parse import urlparse
 
 import boto3
 import pytest
@@ -32,12 +34,13 @@ import requests
 from test.pylib.dockerized_service import DockerizedServer
 from test.pylib.host_registry import HostRegistry
 from test.pylib.s3mock_server import S3MockServer, create_bucket, create_conf
-
+from test.pylib.s3_proxy import S3ProxyServer, NoErrorPolicyHandler
 
 type StorageKind = Literal["s3", "gs"]
 type Storage = S3Server | GSFront
 type StorageFactory = Callable[[StorageKind], Awaitable[Storage]]
 
+localhost = '127.0.0.1'
 
 def format_tuples(tuples=None, **kwargs):
     '''format a dict to structured values (tuples) in CQL'''
@@ -141,6 +144,19 @@ class S3Server:
     async def stop(self):
         pass
 
+    async def create_proxy(self):
+        proxy = S3ProxyServer(localhost, 0, self.address, max_retries=3, seed=int(time.time()), logger=logging.getLogger('s3-proxy'), policies=NoErrorPolicyHandler())
+
+        class ProxyS3Server(S3Server):
+            async def __aenter__(self):
+                await proxy.start()
+                return self
+
+            async def __aexit__(self, exception_type, exception_value, exception_traceback):
+                await proxy.stop()
+
+        addr = proxy.server.socket.getsockname()
+        return ProxyS3Server(self.tempdir, addr[0], addr[1], self.acc_key, self.secret_key, self.region, self.bucket_name)
 
 # Keep the old name as an alias for backward compatibility
 S3_Server = S3Server
@@ -252,11 +268,24 @@ class GSFront:
     async def stop(self):
         pass
 
+    async def create_proxy(self):
+        url = urlparse(self.endpoint)
+        validator, validator_port = await start_gcs_upload_validator(url.hostname, url.port, None, 30, localhost)
+
+        class ProxyGSServer(GSFront):
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exception_type, exception_value, exception_traceback):
+                await stop_gcs_upload_validator(validator)
+
+        return ProxyGSServer(f'{url.scheme}://{localhost}:{validator_port}', self.bucket_name, self.credentials_file)
+
 
 VALIDATOR_PORT_RE = re.compile(r"Starting GCS upload validator on \('[^']+', (\d+)\)")
 
 
-async def start_gcs_upload_validator(upstream_host, upstream_port, log_dir, timeout=30):
+async def start_gcs_upload_validator(upstream_host, upstream_port, log_dir, timeout=30, bind_host = None):
     """Run test/pylib/gcs_upload_validator.py in front of a fake-gcs-server.
 
     Returns (handle, port). See the script for what it enforces and why.
@@ -276,7 +305,9 @@ async def start_gcs_upload_validator(upstream_host, upstream_port, log_dir, time
             sys.executable, str(script),
             '--upstream-host', str(upstream_host),
             '--upstream-port', str(upstream_port),
-            '--bind-host', str(upstream_host),
+            # removed --bind-host. default is localhost -> what we want
+            # at least when used as proxy.
+            '--bind-host', str(bind_host or upstream_host),
             '--port', '0',
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
@@ -392,7 +423,7 @@ class GSServerImpl(GSFront):
     def _image_args(self, host, port):
         # pylint: disable=unused-argument
         # note: need to set 'public-host' to the IP we connect to, to make XML (s3) API work for listing
-        return ["-scheme", "http", "-backend", "memory", "-log-level", "debug", "--port", f'{port}', '-public-host', '127.0.0.1']
+        return ["-scheme", "http", "-backend", "memory", "-log-level", "debug", "--port", f'{port}', '-public-host', localhost]
 
     async def start(self):
         self.server = DockerizedServer("docker.io/fsouza/fake-gcs-server:1.54.0", self.log_dir,
@@ -422,6 +453,7 @@ class GSServerImpl(GSFront):
                 self.server = None
                 raise
             self.port = validator_port
+            self.host = localhost
 
         self.publish()
 
