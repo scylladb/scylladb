@@ -901,6 +901,9 @@ public:
 
     // Expires cells and tombstones. Removes items covered by higher level
     // tombstones.
+    // Pass only the external tombstone covering the row. If the row's own
+    // tombstone compares less than or equal to tomb, compaction drops it as
+    // redundant even if it is too young to purge.
     // Returns true iff the row is still alive.
     // When empty() after the call, the row can be removed without losing writes
     // given that tomb will be still in effect for the row after it is removed,
