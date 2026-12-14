@@ -932,6 +932,9 @@ arg_parser.add_argument('--date-stamp', dest='date_stamp', type=str,
                         help='Set datestamp for SCYLLA-VERSION-GEN')
 add_tristate(arg_parser, name='lto', dest='lto', default=True,
                         help='link-time optimization.')
+arg_parser.add_argument('--local-module-all-dependencies', dest='local_module_all_dependencies', action='store_true', default=False,
+                        help="Rebuild a translation unit when the BMI of any Scylla module it imports, even indirectly, changes. "
+                             "By default only the BMIs whose declarations it can see count, relying on clang's non-cascading BMIs.")
 arg_parser.add_argument('--use-profile', dest='use_profile', action='store',
                         help='Path to the (optional) profile file to be used in the build. Meant to be used with the profile file (build/release/profiles/merged.profdata) generated during a previous build of build/release/scylla with --pgo (--cspgo).')
 arg_parser.add_argument('--pgo', dest='pgo', action='store_true', default=False,
@@ -3249,10 +3252,19 @@ def write_build_file(f,
             # compiled like any other Scylla source, plus the flags for the
             # local modules they import ($local_module_flags, an @file written
             # by module_collate).
+            #
+            # The BMI is replaced only when its content changes, and the edge
+            # is restat, so that importers of an unchanged BMI are not rebuilt.
+            # A module's own BMI changes on nearly any edit of its interface
+            # (clang records source locations and input file sizes), but the
+            # BMI of a module that imports it usually does not: reduced BMIs
+            # record no non-inline function bodies, so the edit stops one
+            # module down.
             rule cxx_local_module.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags_{mode} $local_module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {seastar_cflags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags_{mode} $local_module_flags -x c++-module -fmodule-output=$pcm.tmp -c -o $out $in && {{ cmp -s $pcm.tmp $pcm && rm $pcm.tmp || mv $pcm.tmp $pcm; }}
               description = CXX-MODULE $out
               depfile = $out.d
+              restat = 1
             # Scan a translation unit for the modules it provides and imports
             # (P1689). $scan_flags and $scan_in reproduce the compile command
             # of the edge being scanned. The output is replaced only when it
@@ -3266,7 +3278,7 @@ def write_build_file(f,
             # Turn a scan into the dyndep file and the -fmodule-file= response
             # file of one compile; see scripts/module-collate.py.
             rule module_collate.{mode}
-              command = scripts/module-collate.py --map $local_module_map --object $scan_obj --dyndep $dyndep_out --modmap $modmap_out $in
+              command = scripts/module-collate.py --map $local_module_map --object $scan_obj --dyndep $dyndep_out --modmap $modmap_out {collate_flags}$in
               description = COLLATE $scan_obj
               restat = 1
             rule link.{mode}
@@ -3314,7 +3326,8 @@ def write_build_file(f,
               command = CARGO_BUILD_DEP_INFO_BASEDIR='.' CARGO_NET_RETRY=10 {rustc_wrapper}cargo build --locked --manifest-path=rust/Cargo.toml --target-dir=$builddir/{mode} --profile=rust-{mode} $
                         && touch $out
               description = RUST_LIB $out
-            ''').format(mode=mode, antlr3_exec=args.antlr3_exec, fmt_libs=fmt_libs, test_repeat=args.test_repeat, test_timeout=args.test_timeout, rustc_wrapper=rustc_wrapper, **modeval))
+            ''').format(mode=mode, antlr3_exec=args.antlr3_exec, fmt_libs=fmt_libs, test_repeat=args.test_repeat, test_timeout=args.test_timeout, rustc_wrapper=rustc_wrapper,
+                collate_flags='--all-dependencies ' if args.local_module_all_dependencies else '', **modeval))
         f.write(
             'build {mode}-build: phony {artifacts} {wasms}\n'.format(
                 mode=mode,
