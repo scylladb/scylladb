@@ -10,8 +10,7 @@
 
 import seastarx;
 import bytes;
-#include "utils/managed_bytes.hh"
-#include "utils/fragment_range.hh"
+import utils.managed_bytes;
 #include "schema/schema_fwd.hh"
 #include "sstables/shared_sstable.hh"
 #include "sstables/types.hh"

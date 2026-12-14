@@ -7,6 +7,7 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import utils.lsa_containers;
 #include "utils/UUID_gen.hh"
 #include "types/types.hh"
 #include "types/tuple.hh"
@@ -15,7 +16,7 @@
 #include "cql3/cql3_type.hh"
 #include "utils/big_decimal.hh"
 #include "utils/chunked_string.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "types/json_utils.hh"
 #include "types/map.hh"
 #include "types/list.hh"

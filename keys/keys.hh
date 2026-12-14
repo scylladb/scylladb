@@ -10,7 +10,7 @@
 import bytes;
 #include "types/types.hh"
 #include "keys/compound_compat.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 import utils.hashing;
 #include "utils/utf8.hh"
 #include "replica/database_fwd.hh"

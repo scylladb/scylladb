@@ -10,7 +10,7 @@
 
 #include "column_translation.hh"
 #include "types/concrete_types.hh"
-#include "utils/fragment_range.hh"
+import utils.managed_bytes;
 #include "utils/to_string.hh"
 import boost;
 

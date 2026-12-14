@@ -6,9 +6,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+import utils.managed_bytes;
+import bytes;
+import seastarx;
+import std.compat;
 
-
-#include "managed_bytes.hh"
 
 bytes_opt
 to_bytes_opt(const managed_bytes_opt& mbo) {

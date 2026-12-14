@@ -13,7 +13,7 @@
 import clocks;
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/fragment_range.hh"
+import utils.managed_bytes;
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
 #include "schema.hh"

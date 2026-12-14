@@ -24,7 +24,7 @@
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "exceptions/coordinator_result.hh"
 import std.compat;
 

@@ -34,7 +34,7 @@ import bytes;
 #include "utils/assert.hh"
 #include "utils/rjson.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "types/types.hh"
 #include "types/concrete_types.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"

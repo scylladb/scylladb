@@ -10,7 +10,7 @@
 
 import std.compat;
 import bytes;
-#include "managed_bytes_fwd.hh"
+import utils.managed_bytes.fwd;
 import utils.hashing;
 
 template<typename H>

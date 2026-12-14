@@ -9,7 +9,7 @@
 #include "utils/hashers.hh"
 #include "utils/xx_hasher.hh"
 import utils.hashing;
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 
 #include "utils/assert.hh"
 import cryptopp;

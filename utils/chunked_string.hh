@@ -7,8 +7,11 @@
  */
 
 #pragma once
-
-#include "utils/managed_bytes.hh"
+#include <cstddef>
+import std;
+import seastarx;
+import bytes;
+import utils.managed_bytes;
 
 namespace utils {
 

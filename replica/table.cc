@@ -30,7 +30,7 @@
 #include "utils/assert.hh"
 import utils.logalloc;
 #include "utils/checked-file-impl.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/div_ceil.hh"
 #include "view_info.hh"
 #include "db/data_listeners.hh"

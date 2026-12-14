@@ -22,8 +22,7 @@ import std.compat;
 #include "types/types.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/multiprecision_int.hh"
 import utils.uuid;
 #include "utils/UUID_gen.hh"

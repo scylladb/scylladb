@@ -9,7 +9,7 @@
 #pragma once
 import bytes;
 import clocks;
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 import std.compat;
 
 class schema;

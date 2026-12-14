@@ -17,7 +17,7 @@
 #include "types/tuple.hh"
 #include "types/user.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/chunked_string.hh"
 #include "exceptions/exceptions.hh"
 import boost;

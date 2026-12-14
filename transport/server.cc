@@ -53,7 +53,7 @@ import utils.log;
 #include "transport/cql_protocol_extension.hh"
 #include "message/messaging_service.hh"
 #include "idl/forward_cql.dist.hh"
-#include "utils/bit_cast.hh"
+import utils.managed_bytes;
 #include "utils/labels.hh"
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"

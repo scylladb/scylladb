@@ -10,7 +10,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message_base.hh"
 import bytes;

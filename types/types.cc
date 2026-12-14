@@ -24,8 +24,7 @@ import utils.uuid;
 #include "utils/date.h"
 #include "utils/utf8.hh"
 #include "utils/ascii.hh"
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/managed_string.hh"
 #include "utils/chunked_string.hh"
 

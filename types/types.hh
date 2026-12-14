@@ -17,9 +17,8 @@ import utils.errors;
 import utils.hashing;
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/assert.hh"
-#include "utils/bit_cast.hh"
 import utils.containers;
 #include "utils/lexicographical_compare.hh"
 #include "tasks/types.hh"

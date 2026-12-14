@@ -9,9 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "exceptions/exceptions.hh"
 #include "types/types.hh"
 

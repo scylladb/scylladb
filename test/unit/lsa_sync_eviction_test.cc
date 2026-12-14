@@ -7,7 +7,9 @@
  */
 
 import std.compat;
-#include "utils/managed_bytes.hh"
+import seastarx;
+import bytes;
+import utils.managed_bytes;
 import utils.logalloc;
 import utils.log;
 

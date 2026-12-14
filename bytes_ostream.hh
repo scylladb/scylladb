@@ -8,8 +8,10 @@
 
 #pragma once
 import bytes;
+import seastarx;
+import seastar;
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 import std.compat;
 
 

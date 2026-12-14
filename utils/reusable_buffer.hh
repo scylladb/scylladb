@@ -11,7 +11,7 @@
 #include "utils/assert.hh"
 import utils.result;
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 import std.compat;
 
 namespace utils {

@@ -7,8 +7,9 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
+import utils.hashing;
+import utils.lsa_containers;
 #include "utils/chunked_string.hh"
 import utils.uuid;
 #include "test/lib/random_utils.hh"

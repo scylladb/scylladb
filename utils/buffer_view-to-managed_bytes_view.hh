@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 #pragma once
-
-#include "managed_bytes.hh"
+import utils.managed_bytes;
 #include "serializer.hh"
 #include "bytes_ostream.hh"
 

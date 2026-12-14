@@ -11,7 +11,7 @@
 
 #pragma once
 import bytes;
-#include "fragment_range.hh"
+import utils.managed_bytes;
 import std.compat;
 
 namespace utils {

@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/fragment_range.hh"
+import utils.managed_bytes;
 import std.compat;
-#include "utils/managed_bytes.hh"
 #include "bytes_ostream.hh"
 
 // A thin wrapper over `managed_bytes` representing a fragmented UTF-8 encoded string.

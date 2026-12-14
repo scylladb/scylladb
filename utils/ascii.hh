@@ -10,7 +10,7 @@
 
 #pragma once
 import bytes;
-#include "utils/managed_bytes_fwd.hh"
+import utils.managed_bytes.fwd;
 import std.compat;
 
 namespace utils {

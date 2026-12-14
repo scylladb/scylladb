@@ -8,6 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
+import bytes;
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
@@ -17,7 +18,7 @@ import std.compat;
 #include "utils/assert.hh"
 import utils.logalloc;
 import utils.lsa_containers;
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "test/lib/log.hh"
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR

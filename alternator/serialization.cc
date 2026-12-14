@@ -16,7 +16,7 @@ import utils.log;
 #include "types/json_utils.hh"
 #include "mutation/position_in_partition.hh"
 #include "alternator/executor_util.hh"
-#include "utils/bit_cast.hh"
+import utils.managed_bytes;
 import std.compat;
 
 static logging::logger slogger("alternator-serialization");

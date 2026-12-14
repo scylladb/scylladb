@@ -16,7 +16,7 @@ import utils.errors;
 #include "sstables/shared_sstable.hh"
 #include "sstables/mx/parsers.hh"
 import utils.lsa_containers;
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/managed_vector.hh"
 #include "dht/i_partitioner.hh"
 

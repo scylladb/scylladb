@@ -16,7 +16,7 @@
 #include "replica/logstor/fixed_serializer.hh"
 #include "replica/logstor/types.hh"
 #include "serializer.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 import utils.errors;
 import std.compat;
 

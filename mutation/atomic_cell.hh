@@ -9,7 +9,7 @@
 #pragma once
 import clocks;
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "utils/fragmented_temporary_buffer.hh"
 
 #include "serializer.hh"

@@ -8,6 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
+import bytes;
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
@@ -19,7 +20,7 @@ import utils.observable;
 import utils.logalloc;
 #include "replica/dirty_memory_manager.hh"
 import utils.lsa_containers;
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "test/lib/log.hh"
 import utils.log;
 

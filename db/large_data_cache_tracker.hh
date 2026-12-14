@@ -10,7 +10,7 @@
 
 import std.compat;
 import bytes;
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
 import utils.observable;

@@ -7,15 +7,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.managed_bytes:managed_bytes;
+
+import :fragment_range;
 import bytes;
 import utils.hashing;
 import xxhash;
 import utils.lsa_containers;
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes_fwd.hh"
+import utils.managed_bytes.fwd;
 import fmt;
 import std.compat;
+
+// Attached to the global module: utils.managed_bytes.fwd declares
+// managed_bytes_basic_view there, and bytes_ostream.hh defines
+// bytes_ostream outside any module.
+extern "C++" {
+export {
 
 class bytes_ostream;
 
@@ -563,16 +570,22 @@ bytes_opt to_bytes_opt(const managed_bytes_opt&);
 /// \note copies data
 managed_bytes_opt to_managed_bytes_opt(const bytes_opt&);
 
+} // export
+
+// Out-of-line member definitions cannot be in an export block.
+
 template<FragmentedView View>
 inline managed_bytes::managed_bytes(View v) : managed_bytes(initialized_later(), v.size_bytes()) {
     managed_bytes_mutable_view self(*this);
     write_fragmented(self, v);
 }
 
+export {
 inline
 managed_bytes_view
 build_managed_bytes_view_from_internals(bytes_view current_fragment, multi_chunk_blob_storage* next_fragment, size_t size) {
     return managed_bytes_view(current_fragment, next_fragment, size);
+}
 }
 
 inline bytes_view::value_type& managed_bytes::operator[](size_type index) {
@@ -616,6 +629,8 @@ inline managed_bytes::managed_bytes(const managed_bytes& o) {
         write_fragmented(self, managed_bytes_view(o));
     }
 }
+
+export {
 
 inline
 void write_fragmented(managed_bytes_mutable_view& out, std::string_view val) {
@@ -705,3 +720,6 @@ template <> struct fmt::formatter<managed_bytes_opt> : fmt::formatter<string_vie
         return fmt::format_to(ctx.out(), "null");
     }
 };
+
+} // export
+} // extern "C++"

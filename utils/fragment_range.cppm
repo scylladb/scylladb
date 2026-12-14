@@ -6,13 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.managed_bytes:fragment_range;
 
+import :bit_cast;
 import std.compat;
 import seastarx;
 import utils.errors;
 import bytes;
-#include "utils/bit_cast.hh"
+
+export {
 
 /// Fragmented buffer
 ///
@@ -38,7 +40,7 @@ template<typename T>
 struct is_fragment_range<T, std::void_t<typename T::fragment_type>> : std::true_type { };
 
 template<typename T>
-static constexpr bool is_fragment_range_v = is_fragment_range<T>::value;
+inline constexpr bool is_fragment_range_v = is_fragment_range<T>::value;
 
 /// A non-mutable view of a FragmentRange
 ///
@@ -421,3 +423,5 @@ struct fmt::formatter<View> : fmt::formatter<string_view> {
         return out;
     }
 };
+
+} // export

@@ -13,7 +13,7 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/exceptions.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 
 import xxhash;
 import seastarx;
