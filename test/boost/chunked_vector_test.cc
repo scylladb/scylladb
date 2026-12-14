@@ -8,6 +8,8 @@
 
 #define BOOST_TEST_MODULE core
 
+#include <generator>
+#include <memory>
 #include <ranges>
 #include <stdexcept>
 #include <optional>
@@ -476,6 +478,38 @@ BOOST_AUTO_TEST_CASE(test_range_ctor) {
     auto range = std::views::iota(0, 12345);
     auto vec = range | std::ranges::to<utils::chunked_vector<int, 512>>();
     BOOST_REQUIRE(std::ranges::equal(range, vec));
+}
+
+// Like the standard containers' container-compatible-range, the from_range
+// constructor is constrained on the range's reference type, not its value type,
+// so that a range of lvalue move-only elements is rejected by overload
+// resolution instead of failing to compile inside the constructor body.
+using unique_ptr_vector = utils::chunked_vector<std::unique_ptr<int>, 512>;
+static_assert(!std::constructible_from<unique_ptr_vector, std::from_range_t, std::vector<std::unique_ptr<int>>&>);
+static_assert(std::constructible_from<unique_ptr_vector, std::from_range_t,
+        std::ranges::as_rvalue_view<std::ranges::owning_view<std::vector<std::unique_ptr<int>>>>>);
+
+static std::generator<std::unique_ptr<int>> generate_unique_ptrs(int n) {
+    for (int i = 0; i < n; ++i) {
+        co_yield std::make_unique<int>(i);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_from_range_moves_elements) {
+    std::vector<std::unique_ptr<int>> source;
+    for (int i = 0; i < 10; ++i) {
+        source.push_back(std::make_unique<int>(i));
+    }
+    // Forward range
+    auto from_forward = std::move(source) | std::views::as_rvalue | std::ranges::to<unique_ptr_vector>();
+    // Input range
+    auto from_input = generate_unique_ptrs(10) | std::ranges::to<unique_ptr_vector>();
+    BOOST_REQUIRE_EQUAL(from_forward.size(), 10);
+    BOOST_REQUIRE_EQUAL(from_input.size(), 10);
+    for (int i = 0; i < 10; ++i) {
+        BOOST_REQUIRE_EQUAL(*from_forward[i], i);
+        BOOST_REQUIRE_EQUAL(*from_input[i], i);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_value_default_init_ctor) {

@@ -147,8 +147,9 @@ public:
 
     // This constructor supports converting ranges to small vectors via
     // std::range::to<utils::small_vector<T, N>>().
-    small_vector(std::from_range_t, std::ranges::range auto&& range) : small_vector() {
-        using Range = decltype(range);
+    template <std::ranges::input_range Range>
+    requires std::convertible_to<std::ranges::range_reference_t<Range>, T>
+    small_vector(std::from_range_t, Range&& range) : small_vector() {
         if constexpr (std::ranges::sized_range<Range> || std::ranges::forward_range<Range>) {
             auto n = std::ranges::distance(range);
             reserve(n);

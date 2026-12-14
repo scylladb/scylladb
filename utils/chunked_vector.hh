@@ -105,8 +105,8 @@ public:
     template <typename Iterator>
     chunked_vector(Iterator begin, Iterator end);
 
-    template <std::ranges::range Range>
-    requires std::convertible_to<std::ranges::range_value_t<Range>, T>
+    template <std::ranges::input_range Range>
+    requires std::convertible_to<std::ranges::range_reference_t<Range>, T>
     chunked_vector(std::from_range_t, Range&& range);
 
     chunked_vector(std::initializer_list<T> x);
@@ -390,8 +390,8 @@ chunked_vector<T, max_contiguous_allocation>::chunked_vector(Iterator begin, Ite
 }
 
 template <typename T, size_t max_contiguous_allocation>
-template <std::ranges::range Range>
-requires std::convertible_to<std::ranges::range_value_t<Range>, T>
+template <std::ranges::input_range Range>
+requires std::convertible_to<std::ranges::range_reference_t<Range>, T>
 chunked_vector<T, max_contiguous_allocation>::chunked_vector(std::from_range_t, Range&& range)
         : chunked_vector() {
     if constexpr (std::ranges::forward_range<Range>) {
