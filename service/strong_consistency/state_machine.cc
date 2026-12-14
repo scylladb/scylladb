@@ -62,6 +62,11 @@ struct fetched_snapshot {
     received_snapshot data;
 };
 
+// Nothing else paces the transfers: a node which was down may need one for each of its
+// tablets at once. Of the shard.
+constexpr size_t max_concurrent_snapshot_fetches = 2;
+thread_local semaphore snapshot_fetches{max_concurrent_snapshot_fetches};
+
 } // anonymous namespace
 
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker) {
@@ -523,6 +528,7 @@ public:
         }
         _fetching = true;
         auto fetched = defer([this] () noexcept { _fetching = false; });
+        const auto units = co_await get_units(snapshot_fetches, 1, _as);
         auto data = co_await receive_snapshot(from, snp.idx);
         _fetched.emplace(std::move(snp), std::move(data));
     }
