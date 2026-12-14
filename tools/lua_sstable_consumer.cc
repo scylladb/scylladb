@@ -16,7 +16,7 @@
 #include "sstables/sstables.hh"
 #include "tools/json_writer.hh"
 #include "tools/lua_sstable_consumer.hh"
-#include "types/collection.hh"
+import types.collection;
 #include "types/tuple.hh"
 #include "dht/i_partitioner.hh"
 import fmt;

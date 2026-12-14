@@ -9,6 +9,7 @@
  */
 
 import std.compat;
+import utils.log;
 import seastarx;
 
 #include "cql3/prepare_context.hh"

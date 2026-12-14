@@ -7,6 +7,7 @@
  */
 
 #include "lua.hh"
+import utils.log;
 import utils.errors;
 #include "lang/lua_scylla_types.hh"
 import exceptions;

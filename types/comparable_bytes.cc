@@ -9,7 +9,7 @@
 #include "types/comparable_bytes.hh"
 import bytes_ostream;
 #include "concrete_types.hh"
-#include "types/collection.hh"
+import types.collection;
 #include "types/listlike_partial_deserializing_iterator.hh"
 import types;
 #include "types/vector.hh"

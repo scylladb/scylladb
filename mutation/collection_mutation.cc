@@ -8,15 +8,14 @@
 
 #include "utils/assert.hh"
 import utils.errors;
-#include "types/collection.hh"
+import types.collection;
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "mutation/mutation_partition.hh"
 import compaction.garbage_collector;
 #include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
-
-#include "collection_mutation.hh"
+import mutation.collection_mutation;
 
 collection_mutation::collection_mutation() : _data(managed_bytes::initialized_later{}, sizeof(uint8_t) + sizeof(int32_t)) {
     auto out = managed_bytes_mutable_view(_data);

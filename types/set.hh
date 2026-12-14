@@ -10,7 +10,7 @@
 
 import std.compat;
 import types;
-#include "types/collection.hh"
+import types.collection;
 
 class user_type_impl;
 

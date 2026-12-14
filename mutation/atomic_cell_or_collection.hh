@@ -8,7 +8,7 @@
 
 #pragma once
 import mutation.atomic_cell;
-#include "collection_mutation.hh"
+import mutation.collection_mutation;
 #include "schema/schema.hh"
 
 // A variant type that can hold either an atomic_cell, or a serialized collection.

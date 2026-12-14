@@ -6,7 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module mutation.collection_mutation;
+
 import utils.containers;
 import utils.managed_bytes.fwd;
 import utils.managed_bytes;
@@ -18,6 +19,10 @@ import mutation.atomic_cell;
 import mutation.compact_and_expire_result;
 import compaction.garbage_collector;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 class abstract_type;
 class compaction_garbage_collector;
@@ -208,3 +213,5 @@ struct fmt::formatter<collection_mutation_view::printer> : fmt::formatter<string
     auto format(const collection_mutation_view::printer&, fmt::format_context& ctx) const
       -> decltype(ctx.out());
 };
+
+} // export

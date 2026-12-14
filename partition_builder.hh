@@ -17,7 +17,7 @@ import std.compat;
 import clocks;
 import mutation.atomic_cell;
 #include "mutation/range_tombstone.hh"
-#include "mutation/collection_mutation.hh"
+import mutation.collection_mutation;
 
 // Partition visitor which builds mutation_partition corresponding to the data its fed with.
 class partition_builder final : public mutation_partition_visitor {

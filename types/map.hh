@@ -9,9 +9,13 @@
 #pragma once
 
 import std.compat;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import seastarx;
+import bytes;
 import exceptions;
 import types;
-#include "types/collection.hh"
+import types.collection;
 
 class user_type_impl;
 

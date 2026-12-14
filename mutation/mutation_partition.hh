@@ -8,6 +8,7 @@
 
 #pragma once
 import schema.fwd;
+import compaction.garbage_collector;
 import clocks;
 #include "keys/keys.hh"
 #include "position_in_partition.hh"

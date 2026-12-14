@@ -7,6 +7,7 @@
  */
 
 #include "cql3/cql3_type.hh"
+import mutation.collection_mutation;
 #include "cql3/description.hh"
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
@@ -31,7 +32,7 @@ import utils.chunked_string;
 #include "types/user.hh"
 #include "types/tuple.hh"
 #include "types/vector.hh"
-#include "types/collection.hh"
+import types.collection;
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"
@@ -2342,6 +2343,10 @@ template data_value collection_type_impl::deserialize_impl<>(ser::buffer_view<by
 template data_value collection_type_impl::deserialize_impl<>(fragmented_temporary_buffer::view) const;
 template data_value collection_type_impl::deserialize_impl<>(single_fragmented_view) const;
 template data_value collection_type_impl::deserialize_impl<>(managed_bytes_view) const;
+
+data_value collection_type_impl::deserialize_value(bytes_view v) const {
+    return deserialize_impl(single_fragmented_view(v));
+}
 
 template int read_collection_size(ser::buffer_view<bytes_ostream::fragment_iterator>& in);
 template ser::buffer_view<bytes_ostream::fragment_iterator> read_collection_value_nonnull(ser::buffer_view<bytes_ostream::fragment_iterator>& in);

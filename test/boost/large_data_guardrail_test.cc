@@ -17,7 +17,7 @@
 #include "replica/database.hh"
 #include "mutation/mutation.hh"
 import mutation.atomic_cell;
-#include "mutation/collection_mutation.hh"
+import mutation.collection_mutation;
 #include "schema/schema_builder.hh"
 import exceptions;
 #include "types/set.hh"

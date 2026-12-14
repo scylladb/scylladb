@@ -7,6 +7,7 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import clocks;
 import types.duration;
 import utils.allocation_strategy;
 import utils.uuid_gen;

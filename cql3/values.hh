@@ -8,8 +8,9 @@
 
 #pragma once
 import types;
+import seastarx;
 import utils.managed_bytes;
-#include "types/collection.hh"
+import types.collection;
 import bytes;
 
 import std.compat;

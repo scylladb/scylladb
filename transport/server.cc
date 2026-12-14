@@ -15,7 +15,7 @@ import db.cluster_config_registry;
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "types/collection.hh"
+import types.collection;
 #include "types/list.hh"
 #include "types/set.hh"
 #include "types/map.hh"

@@ -7,6 +7,7 @@
  */
 
 #include "wasm.hh"
+import utils.log;
 import utils.errors;
 #include "wasm_instance_cache.hh"
 #include "types/concrete_types.hh"

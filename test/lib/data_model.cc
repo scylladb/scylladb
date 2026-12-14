@@ -13,7 +13,7 @@ import std.compat;
 
 #include "schema/schema_builder.hh"
 #include "types/concrete_types.hh"
-#include "mutation/collection_mutation.hh"
+import mutation.collection_mutation;
 
 namespace tests::data_model {
 
