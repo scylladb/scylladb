@@ -475,6 +475,7 @@ public:
         // size allocated on disk - i.e. files created (new, reserve, recycled)
         uint64_t total_size_on_disk = 0;
         uint64_t requests_blocked_memory = 0;
+        uint64_t oversized_allocations = 0;
         uint64_t blocked_on_new_segment = 0;
         uint64_t active_allocations = 0;
     };
@@ -1771,6 +1772,7 @@ future<R> db::commitlog::segment_manager::allocate_when_possible(T writer, db::t
 
 future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writer, db::timeout_clock::time_point timeout) {
     clogger.debug("Attempting oversized alloc of {} entry writer", writer.num_entries);
+    ++totals.oversized_allocations;
 
     auto size = writer.size();
 
@@ -2374,6 +2376,10 @@ void db::commitlog::segment_manager::create_counters(const sstring& metrics_cate
         sm::make_counter("requests_blocked_memory", totals.requests_blocked_memory,
                        sm::description("Counts number of requests blocked due to memory pressure. "
                                        "A non-zero value indicates that the commitlog memory quota is not enough to serve the required amount of requests."))(basic_level),
+
+        sm::make_counter("oversized_allocations", totals.oversized_allocations,
+                       sm::description("Counts entries larger than half a segment, which are written in fragments. "
+                                       "Every other write to this commitlog waits while such an entry is written.")),
 
         sm::make_counter("flush_limit_exceeded", totals.flush_limit_exceeded,
                        sm::description(
