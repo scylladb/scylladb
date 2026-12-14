@@ -139,18 +139,18 @@ inline T* try_catch(std::exception_ptr& eptr) noexcept {
             "T must not be a reference");
     static_assert(!optimized || utils::internal::optimized_exception_handling_available);
 
-  if constexpr (optimized) {
-    void* opt_ptr = utils::internal::try_catch_dynamic(eptr, &typeid(std::remove_const_t<T>));
-    return reinterpret_cast<T*>(opt_ptr);
-  } else {
-    try {
-        std::rethrow_exception(eptr);
-    } catch (T& t) {
-        return &t;
-    } catch (...) {
+    if constexpr (optimized) {
+        void* opt_ptr = utils::internal::try_catch_dynamic(eptr, &typeid(std::remove_const_t<T>));
+        return reinterpret_cast<T*>(opt_ptr);
+    } else {
+        try {
+            std::rethrow_exception(eptr);
+        } catch (T& t) {
+            return &t;
+        } catch (...) {
+        }
+        return nullptr;
     }
-    return nullptr;
-  }
 }
 
 /// The same as try_catch, but also unwraps if the exception was nested.
@@ -187,32 +187,32 @@ inline std::exception_ptr make_nested_exception_ptr(Ex&& ex, std::exception_ptr 
             "make_nested_exception_ptr argument must be CopyConstructible");
     static_assert(!optimized || utils::internal::optimized_exception_handling_available);
 
-  if constexpr (optimized) {
-    // std::rethrow_with_nested wraps the exception type if and only if
-    // it is a non-final non-union class type
-    // and is neither std::nested_exception nor derived from it.
-    // Ref: https://en.cppreference.com/w/cpp/error/throw_with_nested
-    constexpr bool wrap = std::is_class_v<ExDecayed>
-            && !std::is_final_v<ExDecayed>
-            && !std::is_base_of_v<std::nested_exception, ExDecayed>;
+    if constexpr (optimized) {
+        // std::rethrow_with_nested wraps the exception type if and only if
+        // it is a non-final non-union class type
+        // and is neither std::nested_exception nor derived from it.
+        // Ref: https://en.cppreference.com/w/cpp/error/throw_with_nested
+        constexpr bool wrap = std::is_class_v<ExDecayed>
+                && !std::is_final_v<ExDecayed>
+                && !std::is_base_of_v<std::nested_exception, ExDecayed>;
 
-    if constexpr (wrap) {
-        return std::make_exception_ptr(utils::internal::nested_exception<ExDecayed>(
-                std::forward<Ex>(ex), std::move(nested)));
+        if constexpr (wrap) {
+            return std::make_exception_ptr(utils::internal::nested_exception<ExDecayed>(
+                    std::forward<Ex>(ex), std::move(nested)));
+        } else {
+            return std::make_exception_ptr<Ex>(std::forward<Ex>(ex));
+        }
     } else {
-        return std::make_exception_ptr<Ex>(std::forward<Ex>(ex));
-    }
-  } else {
-    try {
-        std::rethrow_exception(std::move(nested));
-    } catch (...) {
         try {
-            std::throw_with_nested(std::forward<Ex>(ex));
+            std::rethrow_exception(std::move(nested));
         } catch (...) {
-            return std::current_exception();
+            try {
+                std::throw_with_nested(std::forward<Ex>(ex));
+            } catch (...) {
+                return std::current_exception();
+            }
         }
     }
-  }
 }
 
 namespace exception::internal {
