@@ -943,9 +943,13 @@ private:
 
     // When false, tablet load balancer makes no tablet split or merge decisions.
     bool _resize_enabled = true;
+
+    // The host whose shard 0 gets fewer tablets, set from system.topology.
+    std::optional<host_id> _shard0_skew_host;
 public:
     bool balancing_enabled() const { return _balancing_enabled; }
     bool resize_enabled() const { return _resize_enabled; }
+    const std::optional<host_id>& shard0_skew_host() const { return _shard0_skew_host; }
     const tablet_map& get_tablet_map(table_id id) const;
     bool has_tablet_map(table_id id) const;
     size_t external_memory_usage() const;
@@ -996,6 +1000,7 @@ public:
 
     void set_balancing_enabled(bool value) { _balancing_enabled = value; }
     void set_resize_enabled(bool value) { _resize_enabled = value; }
+    void set_shard0_skew_host(std::optional<host_id> value) { _shard0_skew_host = value; }
     void set_tablet_map(table_id, tablet_map);
     future<> set_colocated_table(table_id id, table_id base_id);
     void drop_tablet_map(table_id);

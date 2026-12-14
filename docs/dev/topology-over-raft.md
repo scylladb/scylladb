@@ -1048,6 +1048,7 @@ CREATE TABLE system.topology (
     session uuid static,
     tablet_balancing_enabled boolean static,
     tablet_resize_enabled boolean static,
+    tablets_shard0_skew_host uuid static,
     upgrade_state text static,
     new_cdc_generation_data_uuid timeuuid static,
     new_keyspace_rf_change_ks_name text static,
@@ -1105,6 +1106,7 @@ There are also a few static columns for cluster-global properties:
 - `tablet_resize_enabled` - if false, tablet splits and merges have been disabled: the load balancer
   makes no resize decisions. The pending ones are revoked in the same group0 command which disables
   resize.
+- `tablets_shard0_skew_host` - the host whose shard 0 gets fewer tablets, see `tablets_group0_leader_shard_ratio`. The topology coordinator moves it to itself once it has been coordinator for a while (or at once if the current one is not a normal node). Written only when the `TABLETS_SHARD0_SKEW` feature is enabled.
 
 # Join procedure
 

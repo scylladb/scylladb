@@ -754,6 +754,7 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         }
         tablets->set_balancing_enabled(topology.tablet_balancing_enabled);
         tablets->set_resize_enabled(topology.tablet_resize_enabled);
+        tablets->set_shard0_skew_host(topology.shard0_skew_host_id());
         tmptr->set_tablets(std::move(*tablets));
 
         // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
@@ -4154,6 +4155,7 @@ future<locator::mutable_token_metadata_ptr> storage_service::prepare_tablet_meta
     }
     pending_token_metadata->tablets().set_balancing_enabled(_topology_state_machine._topology.tablet_balancing_enabled);
     pending_token_metadata->tablets().set_resize_enabled(_topology_state_machine._topology.tablet_resize_enabled);
+    pending_token_metadata->tablets().set_shard0_skew_host(_topology_state_machine._topology.shard0_skew_host_id());
     co_return pending_token_metadata;
 }
 
