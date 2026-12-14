@@ -153,6 +153,10 @@ public:
     // older schema, it is upgraded in place to the returned schema, using the column
     // mapping fetched from `system.scylla_table_schema_history`.
     future<schema_ptr> resolve_and_upgrade(frozen_mutation& m);
+
+    // The same, but null instead of an internal error when this node has no schema
+    // version `m` was written with.
+    future<schema_ptr> try_resolve_and_upgrade(frozen_mutation& m);
 };
 
 namespace detail {

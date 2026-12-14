@@ -296,6 +296,12 @@ public:
 // starting commit index. Every committed command that is read is applied again, in
 // log order. The row's index only bounds where applying may start, and is taken
 // into account again at the end.
+//
+// Replay stops applying a group at the first committed entry it cannot apply yet:
+// a write in a schema version this node does not have, which only a group0 barrier
+// could fetch, or an entry that does not follow what was applied. From there on
+// nothing of the group is applied. Raft gets that entry and the rest of the log
+// back, and the state machine applies them after startup.
 class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
@@ -324,10 +330,12 @@ private:
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
     // to the group's row in system.raft_groups, a truncate to the tablet. A
-    // configuration is remembered for the row that finalize() writes.
-    future<> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
+    // configuration is remembered for the row that finalize() writes. False, with
+    // nothing applied, if the entry cannot be applied yet.
+    future<bool> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
-    // Apply and drop the buffered entries at or below `up_to`.
+    // Apply and drop the buffered entries at or below `up_to`, until one cannot be
+    // applied yet.
     future<> apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to);
 
 public:
@@ -346,8 +354,9 @@ public:
     // stay of the tablet on this shard.
     //
     // An internal error if part of the group's log is missing: the batch starts
-    // beyond the end of the previous one, or it commits an entry that does not
-    // follow what was applied before.
+    // beyond the end of the previous one. A committed entry that does not follow
+    // what was applied is left for finalize() to judge: a later batch may bring
+    // the entries in between.
     future<> add_batch(::raft_commitlog_batch batch, const hosted_group& hosted);
 
     // Called after commitlog replay completes, but before the old segments are
