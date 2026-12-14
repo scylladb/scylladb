@@ -44,6 +44,8 @@
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/core/sleep.hh>
 #include "utils/chain_abort_source.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"
@@ -155,6 +157,30 @@ public:
             return;
         }
         service::raft_rpc::send_append_entries_reply(id, reply);
+    }
+
+    // Raft sends a snapshot again at the next tick after a failure, and a follower which
+    // can't take one now refuses at once. So a failure is held back for a second.
+    future<raft::snapshot_reply> send_snapshot(raft::server_id id, const raft::install_snapshot& snap, abort_source& as) override {
+        raft::snapshot_reply reply;
+        std::exception_ptr ex;
+        try {
+            reply = co_await service::raft_rpc::send_snapshot(id, snap, as);
+            if (reply.success) {
+                co_return reply;
+            }
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        try {
+            co_await sleep_abortable(1s, as);
+        } catch (const sleep_aborted&) {
+            // Raft checks the abort source itself.
+        }
+        if (ex) {
+            co_return coroutine::exception(std::move(ex));
+        }
+        co_return reply;
     }
 };
 
@@ -1982,8 +2008,8 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
         // state machine reaches its bound after a few thousand small writes instead of
         // ~21MB of them, or so that a small commitlog can hold a follower's whole log.
         // The trailing part is half of the log: a follower which stopped taking
-        // entries stays reachable until its leader writes that much more, and with no
-        // snapshot transfer it is lost after that. A snapshot keeps at most
+        // entries stays reachable until its leader writes that much more, and gets a
+        // snapshot after that. A snapshot keeps at most
         // snapshot_trailing entries as well, 200 by default, which small writes reach
         // long before the byte limit, so that one is lifted. The value has to be at
         // least twice max_command_size, or raft::server refuses the configuration.

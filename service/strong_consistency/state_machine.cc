@@ -354,10 +354,8 @@ public:
     }
 
     future<raft::snapshot_id> take_snapshot() override {
-        // Until snapshot transfer is fully implemented, return a fake ID
-        // and don't actually do anything. As long as we don't do snapshot
-        // transfers (attempting to do that throws an exception), we should
-        // be safe.
+        // There is nothing to take: the tablet's data is the snapshot, and a replica which
+        // needs it gets the data as it is when it asks. The id only names the snapshot.
         return make_ready_future<raft::snapshot_id>(raft::snapshot_id(utils::make_random_uuid()));
     }
 
@@ -609,9 +607,8 @@ public:
     }
 
     // FIXME: the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
-    // FIXME: call fetch_snapshot() once a starting node deletes the sstables on the group's list.
     future<> transfer_snapshot(raft::server_id from_id, raft::snapshot_descriptor snp) override {
-        throw std::runtime_error("transfer_snapshot() not implemented");
+        return fetch_snapshot(from_id, std::move(snp));
     }
 };
 
