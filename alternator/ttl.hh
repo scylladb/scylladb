@@ -9,7 +9,7 @@
 #pragma once
 
 import seastarx;
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 namespace gms {
 class gossiper;

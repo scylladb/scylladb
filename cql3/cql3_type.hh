@@ -11,7 +11,7 @@
 #pragma once
 
 #include "types/types.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 import db.enums;
 import std.compat;
 

@@ -7,8 +7,9 @@
  */
 
 #pragma once
-
-#include "data_dictionary.hh"
+import data_dictionary;
+import schema.fwd;
+import clocks;
 
 // Interface for implementing data_dictionary classes
 

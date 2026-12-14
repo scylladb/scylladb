@@ -11,7 +11,7 @@
 #pragma once
 
 #include "cql3/cql3_type.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "update_parameters.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/expr/expression.hh"

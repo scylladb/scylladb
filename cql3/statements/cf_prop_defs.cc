@@ -14,7 +14,7 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "alternator/ttl_tag.hh"
 #include "compaction/compaction_strategy_impl.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "db/extensions.hh"
 #include "db/tags/extension.hh"
 #include "cdc/log.hh"

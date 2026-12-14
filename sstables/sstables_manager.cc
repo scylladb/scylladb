@@ -13,7 +13,7 @@ import utils.error_injection;
 #include "sstables/partition_index_cache.hh"
 #include "sstables/sstables.hh"
 #include "object_storage_client.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature.hh"

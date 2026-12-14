@@ -26,7 +26,7 @@ import exceptions;
 #include "transport/messages/result_message_base.hh"
 #include "service/query_state.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "service/storage_proxy.hh"
 #include "cql3/ut_name.hh"
 #include "types/map.hh"

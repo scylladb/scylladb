@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cql3/statements/external_search/external_search_plan.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "index/secondary_index.hh"
 #include "schema/schema.hh"
 

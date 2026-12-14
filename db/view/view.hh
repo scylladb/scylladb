@@ -13,7 +13,7 @@ import locator.token_metadata.fwd;
 import schema.fwd;
 #include "readers/mutation_reader.hh"
 #include "mutation/frozen_mutation.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "locator/abstract_replication_strategy.hh"
 #include "db/view/base_info.hh"
 

@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-
-
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 #include "gms/gossip_address_map.hh"
 import replica.fwd;

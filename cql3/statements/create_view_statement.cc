@@ -23,7 +23,7 @@ import exceptions;
 #include "schema/schema_builder.hh"
 #include "service/storage_proxy.hh"
 #include "validation.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "gms/feature_service.hh"
 #include "db/view/view.hh"
 #include "service/migration_manager.hh"

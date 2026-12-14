@@ -50,7 +50,7 @@ import exceptions;
 #include "cql3/untyped_result_set.hh"
 import clocks;
 #include "db/consistency_level_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "gms/feature_service.hh"
 #include "utils/assert.hh"
 #include "utils/result_combinators.hh"

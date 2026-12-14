@@ -11,7 +11,7 @@
 
 #include "batchlog_manager.hh"
 #include "batchlog.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "mutation/canonical_mutation.hh"
 #include "service/storage_proxy.hh"
 #include "system_keyspace.hh"

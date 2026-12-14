@@ -12,7 +12,7 @@
 
 #include "replica/database_config.hh"
 #include "locator/token_metadata.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/storage_options.hh"
 #include "transport/messages/result_message_base.hh"
 #include "cql3/query_options.hh"

@@ -13,7 +13,7 @@
 #include "auth/service.hh"
 #include "cdc/log.hh"
 #include "cql3/statements/index_target.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "db/tags/utils.hh"
 #include "replica/database.hh"
 #include "schema/schema.hh"

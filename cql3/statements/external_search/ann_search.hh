@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cql3/expr/expression.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "index/secondary_index.hh"
 import schema.fwd;
 

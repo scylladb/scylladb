@@ -30,7 +30,7 @@ import utils.uuid_gen;
 #include "executor.hh"
 #include "streams.hh"
 #include "alternator/executor_util.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"

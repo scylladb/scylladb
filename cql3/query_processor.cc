@@ -27,7 +27,7 @@
 #include "cql3/untyped_result_set.hh"
 #include "transport/messages/result_message.hh"
 #include "db/config.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 import utils.hashers;
 import utils.error_injection;
 #include "service/migration_manager.hh"

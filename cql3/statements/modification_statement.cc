@@ -19,7 +19,7 @@
 #include "validation.hh"
 #include "db/consistency_level_validations.hh"
 #include "transport/messages/result_message.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
 #include "service/storage_proxy.hh"

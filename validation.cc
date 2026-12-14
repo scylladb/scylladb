@@ -11,7 +11,7 @@
 #include "validation.hh"
 #include "schema/schema.hh"
 #include "keys/keys.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 import exceptions;
 
 namespace validation {

@@ -11,8 +11,7 @@
 #pragma once
 
 #include "schema/schema.hh"
-
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "cql3/statements/index_target.hh"
 import utils.histograms;
 import std.compat;

@@ -26,7 +26,7 @@ import locator.token_metadata.fwd;
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "request_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "index/target_parser.hh"
 #include "gms/feature_service.hh"
 #include "cql3/query_processor.hh"

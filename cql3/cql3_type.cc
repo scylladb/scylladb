@@ -12,7 +12,7 @@
 #include "cql3/util.hh"
 import exceptions;
 #include "ut_name.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "types/map.hh"

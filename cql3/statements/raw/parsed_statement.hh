@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "cql3/prepare_context.hh"
 #include "cql3/column_specification.hh"
 

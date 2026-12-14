@@ -14,7 +14,7 @@
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "view_info.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 namespace cql3 {
 

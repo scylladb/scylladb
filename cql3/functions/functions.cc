@@ -19,7 +19,7 @@
 #include "cql3/functions/uuid_fcts.hh"
 #include "cql3/functions/vector_similarity_fcts.hh"
 #include "cql3/functions/scoring_fcts.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "as_json_function.hh"
 #include "cql3/prepare_context.hh"
 #include "user_aggregate.hh"

@@ -44,7 +44,7 @@ import utils.error_injection;
 #include "readers/multishard_fwd.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "absl-flat_hash_map.hh"
 #include "utils/cross-shard-barrier.hh"
 #include "sstables/generation_type.hh"

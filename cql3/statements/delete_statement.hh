@@ -12,7 +12,7 @@
 
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 namespace cql3 {
 

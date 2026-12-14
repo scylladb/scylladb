@@ -18,7 +18,7 @@
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 import exceptions;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "index/secondary_index_manager.hh"

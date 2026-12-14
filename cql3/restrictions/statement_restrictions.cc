@@ -12,7 +12,7 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "statement_restrictions.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "cartesian_product.hh"
 
 #include "cql3/cql_config.hh"

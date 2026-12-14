@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import schema.fwd;
 
 #include "absl-flat_hash_map.hh"
 

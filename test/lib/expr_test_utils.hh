@@ -12,7 +12,7 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/query_options.hh"
 #include "cql3/selection/selection.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/impl.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/config.hh"
