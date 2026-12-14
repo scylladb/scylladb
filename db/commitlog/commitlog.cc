@@ -301,6 +301,10 @@ public:
     using request_controller_type = basic_semaphore<timeout_exception_factory, db::timeout_clock>;
     using request_controller_units = semaphore_units<timeout_exception_factory, db::timeout_clock>;
     request_controller_type _request_controller;
+    // The number of oversized entries waiting for all units of _request_controller.
+    // While it is not zero, segment::allocate() writes out the buffer of every
+    // entry it adds, so that no unit waits for the sync timer.
+    uint64_t _oversized_waiting = 0;
 
     class named_file : public seastar::file {
         sstring _name;
@@ -1579,8 +1583,9 @@ public:
         } else {
             // If this buffer alone is too big, potentially bigger than the maximum allowed size,
             // then no other request will be allowed in to force the cycle()ing of this buffer. We
-            // have to do it ourselves.
-            if ((npos >= (db::commitlog::segment::default_size))) {
+            // have to do it ourselves. An oversized entry needs all units, so while one
+            // waits for them, a buffer of any size is too big.
+            if (npos >= db::commitlog::segment::default_size || _segment_manager->_oversized_waiting != 0) {
                 background_cycle();
             }
         }
@@ -1798,13 +1803,29 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
 
     scope_increment_counter allocating(totals.active_allocations);
 
-    // #27992 - whitebox testing. signal we are trying to lock out 
-    // all allocators
-    if (_oversized_pre_wait_memory_func) {
-        co_await _oversized_pre_wait_memory_func();
-    }
+    request_controller_units permit;
+    {
+        // A unit comes back once the buffer holding its entry is written. In periodic
+        // mode a buffer below default_size waits for a later entry or for the sync
+        // timer. That never blocks a regular entry: the controller has default_size
+        // units more than the largest one takes. This entry takes every unit, and all
+        // later entries queue behind it, so only the timer would write such a buffer,
+        // up to commitlog_sync_period_in_ms away. Write out the buffers there are, and
+        // have segment::allocate() write out the buffer of every entry that is added
+        // while we wait: an entry queued before this one reaches its buffer only now.
+        scope_increment_counter waiting(_oversized_waiting);
+        if (!fut.available()) {
+            sync();
+        }
 
-    auto permit = co_await std::move(fut);
+        // #27992 - whitebox testing. signal we are trying to lock out
+        // all allocators
+        if (_oversized_pre_wait_memory_func) {
+            co_await _oversized_pre_wait_memory_func();
+        }
+
+        permit = co_await std::move(fut);
+    }
     // #27992 - task reordering _can_ force the available units to negative. this is ok.
     SCYLLA_ASSERT(_request_controller.available_units() <= 0);
 
