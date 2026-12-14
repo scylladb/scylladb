@@ -8,10 +8,13 @@
 
 #pragma once
 import bytes;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import types;
 import schema.fwd;
 import replica.fwd;
-#include "keys/keys.hh"
-#include "keys/compound_compat.hh"
+import keys;
+import keys.compound_compat;
 import dht.token;
 
 namespace sstables {

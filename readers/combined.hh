@@ -8,7 +8,7 @@
 
 #pragma once
 import schema.fwd;
-#include "dht/ring_position.hh"
+import dht.ring_position;
 import readers.fwd;
 #include "readers/mutation_reader.hh"
 

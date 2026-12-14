@@ -9,6 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+import dht.token;
 import types.collection;
 #include "schema/schema_builder.hh"
 #include "sstables/trie/bti_key_translation.hh"

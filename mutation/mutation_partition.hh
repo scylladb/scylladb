@@ -10,7 +10,7 @@
 import schema.fwd;
 import compaction.garbage_collector;
 import clocks;
-#include "keys/keys.hh"
+import keys;
 #include "position_in_partition.hh"
 #include "atomic_cell_or_collection.hh"
 #include "hashing_partition_visitor.hh"

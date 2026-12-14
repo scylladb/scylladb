@@ -22,7 +22,7 @@ import utils.exceptions;
 import utils.errors;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
-#include "keys/keys.hh"
+import keys;
 
 import boost;
 import std.compat;

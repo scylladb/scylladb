@@ -7,6 +7,8 @@
  */
 
 #include "types/comparable_bytes.hh"
+import utils.log;
+import utils.errors;
 import clocks;
 import boost;
 import types.tuple;

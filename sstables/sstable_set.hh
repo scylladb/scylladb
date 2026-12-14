@@ -14,7 +14,7 @@ import utils.histograms;
 #include "sstables/types_fwd.hh"
 #include "utils/file_size_stats.hh"
 import sstables.shared_sstable;
-#include "dht/ring_position.hh"
+import dht.ring_position;
 import std.compat;
 
 struct combined_reader_statistics;

@@ -7,6 +7,7 @@
  */
 #pragma once
 #include <sys/types.h>
+import seastarx;
 
 
 #include "replica/logstor/ondisk.hh"

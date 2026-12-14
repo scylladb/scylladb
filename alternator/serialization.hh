@@ -9,9 +9,12 @@
 #pragma once
 
 import std.compat;
+import schema;
+import replica.fwd;
+import bytes;
 import types;
 import schema.fwd;
-#include "keys/keys.hh"
+import keys;
 import utils.rjson;
 import utils.big_decimal;
 

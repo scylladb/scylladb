@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import schema;
 import seastarx;
 import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"

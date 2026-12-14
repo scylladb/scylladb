@@ -9,7 +9,7 @@
 #pragma once
 
 #include "mutation_partition.hh"
-#include "keys/keys.hh"
+import keys;
 import schema.fwd;
 #include "utils/assert.hh"
 import utils.hashing;

@@ -8,6 +8,7 @@
 
 #pragma once
 #include "raft/raft.hh"
+import utils.log;
 #include "db/commitlog/commitlog.hh"
 import utils.containers;
 import std.compat;

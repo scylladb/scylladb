@@ -6,9 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module keys.compound_compat;
 
 import std.compat;
+import bytes;
 import types;
 import seastarx;
 import seastar;
@@ -22,6 +23,11 @@ import keys.compound;
 import schema;
 import sstables.version;
 import utils.log;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+extern "C++" {
+export {
 
 //FIXME: de-inline methods and define this as static in a .cc file.
 extern logging::logger compound_logger;
@@ -654,10 +660,14 @@ struct fmt::formatter<composite_view> : fmt::formatter<string_view> {
     }
 };
 
+} // export
+
 inline
 composite::composite(const composite_view& v)
     : composite(bytes(v._bytes), v._is_compound)
 { }
+
+export {
 
 template <>
 struct fmt::formatter<composite> : fmt::formatter<string_view> {
@@ -666,6 +676,8 @@ struct fmt::formatter<composite> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", composite_view(v));
     }
 };
+
+} // export
 
 inline
 std::strong_ordering composite::tri_compare::operator()(const composite& v1, const composite& v2) const {
@@ -699,3 +711,5 @@ std::strong_ordering composite::tri_compare::operator()(composite_view v1, compo
         b_values.begin(), b_values.end(),
         cmp);
 }
+
+} // extern "C++"

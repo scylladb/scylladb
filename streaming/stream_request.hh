@@ -10,6 +10,8 @@
 
 #pragma once
 import utils.interval;
+import utils.big_decimal;
+import fmt;
 #include "partition_range_compat.hh"
 import std.compat;
 

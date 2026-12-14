@@ -20,6 +20,8 @@
 #pragma once
 
 import std.compat;
+import schema.fwd;
+import bytes;
 import replica.fwd;
 import clocks;
 import dht.token;

@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
+import types;
 import clocks;
 import dht.token;
 import schema;

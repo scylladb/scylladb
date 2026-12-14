@@ -7,6 +7,8 @@
  */
 
 import std.compat;
+import utils.log;
+import bytes;
 import rapidjson;
 #include "alternator/conditions.hh"
 #include "alternator/error.hh"

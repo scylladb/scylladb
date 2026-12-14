@@ -8,13 +8,14 @@
  */
 
 #pragma once
-
-#include "keys/keys.hh"
+import keys;
+import schema;
+import dht.fwd;
 import utils.containers;
 import std.compat;
 import dht.token;
 #include "dht/token-sharding.hh"
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 #include "utils/maybe_yield.hh"
 
 namespace dht {

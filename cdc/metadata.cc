@@ -7,6 +7,7 @@
  */
 
 #include "dht/token-sharding.hh"
+import utils.log;
 import exceptions;
 
 #include "cdc/generation.hh"

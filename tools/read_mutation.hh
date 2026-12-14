@@ -15,7 +15,7 @@ import std.compat;
 #include "db/config.hh"
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
-#include "keys/keys.hh"
+import keys;
 #include "query/query-result-set.hh"
 import schema.fwd;
 #include "sstables/sstable_directory.hh"

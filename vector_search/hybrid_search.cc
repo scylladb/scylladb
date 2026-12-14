@@ -7,8 +7,8 @@
  */
 
 #include "vector_search/hybrid_search.hh"
-
-#include "keys/keys.hh"
+import bytes;
+import keys;
 import schema;
 #include "utils/chain_abort_source.hh"
 import utils.errors;

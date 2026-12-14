@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "keys/keys.hh"
+import keys;
 import utils.managed_bytes;
 
 namespace replica::logstor {

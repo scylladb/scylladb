@@ -10,7 +10,7 @@
 
 #pragma once
 import bytes;
-#include "keys/keys.hh"
+import keys;
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"
 #include "mutation/position_in_partition.hh"

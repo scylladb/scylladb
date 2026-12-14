@@ -18,7 +18,7 @@ import readers.fwd;
 #include "write_buffer.hh"
 #include "cache.hh"
 #include "mutation/mutation.hh"
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 import utils.observable;
 #include "replica/logstor/logstor_fwd.hh"
 import std.compat;

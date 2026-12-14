@@ -7,8 +7,9 @@
  */
 
 #pragma once
-
-#include "dht/ring_position.hh"
+import dht.ring_position;
+import schema;
+import dht.fwd;
 #include "dht/token-sharding.hh"
 import utils.interval;
 import utils.containers;

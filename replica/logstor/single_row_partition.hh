@@ -8,7 +8,7 @@
 #pragma once
 
 import std.compat;
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 #include "mutation/mutation_partition.hh"
 import clocks;
 import schema.fwd;

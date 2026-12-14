@@ -17,7 +17,7 @@ import utils.rjson;
 #include "consumed_capacity.hh"
 #include "executor.hh"
 #include "tracing/trace_state.hh"
-#include "keys/keys.hh"
+import keys;
 
 namespace alternator {
 

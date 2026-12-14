@@ -10,6 +10,7 @@
 #pragma once
 
 #include "cql3/functions/functions.hh"
+import utils.log;
 #include "mutation/mutation.hh"
 import schema.fwd;
 #include "schema_features.hh"

@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 import tombstone_gc_options;
 import utils.uuid_gen;
 import utils.exceptions;

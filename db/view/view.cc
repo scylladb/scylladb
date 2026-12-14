@@ -43,7 +43,7 @@ import utils.exceptions;
 #include "dht/sharder.hh"
 import gms.inet_address;
 #include "gms/feature_service.hh"
-#include "keys/keys.hh"
+import keys;
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablet_replication_strategy.hh"

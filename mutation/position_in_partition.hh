@@ -9,8 +9,10 @@
 #pragma once
 
 #include "utils/assert.hh"
+import utils.hashing;
+import keys.compound_compat;
 import types;
-#include "keys/keys.hh"
+import keys;
 #include "keys/clustering_bounds_comparator.hh"
 #include "query/query-request.hh"
 

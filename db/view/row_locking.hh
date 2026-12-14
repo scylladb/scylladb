@@ -20,12 +20,13 @@
 // the new.
 
 import std.compat;
+import seastarx;
 import clocks;
 import schema.fwd;
 import dht.fwd;
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 import utils.histograms;
-#include "keys/keys.hh"
+import keys;
 
 class row_locker {
 public:

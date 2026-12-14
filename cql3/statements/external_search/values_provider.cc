@@ -7,8 +7,7 @@
  */
 
 #include "values_provider.hh"
-
-#include "keys/keys.hh"
+import keys;
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
 import schema;

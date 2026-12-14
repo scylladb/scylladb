@@ -34,7 +34,7 @@ import sstables.generation_type;
 import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 #include "service/session.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/framed_chunk.hh"

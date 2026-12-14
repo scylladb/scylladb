@@ -11,6 +11,8 @@
 
 
 #include "mutation/mutation_partition.hh"
+import dht.ring_position;
+import dht.token;
 import utils.observable;
 import utils.histograms;
 #include "mutation/partition_version.hh"

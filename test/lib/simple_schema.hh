@@ -11,7 +11,7 @@
 #pragma once
 import schema;
 #include "schema/schema_registry.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"

@@ -7,6 +7,7 @@
  */
 
 #include "cql3/statements/request_validations.hh"
+import utils.log;
 import exceptions;
 import schema;
 #include "cql3/prepare_context.hh"

@@ -7,6 +7,8 @@
  */
 
 #include "mutation/mutation_fragment_stream_validator.hh"
+import utils.log;
+import dht.token;
 import seastarx;
 import fmt;
 

@@ -24,7 +24,7 @@ import db.extensions;
 #include "gms/gossiper.hh"
 #include "audit/audit.hh"
 #include "audit/audit_rule.hh"
-#include "keys/keys.hh"
+import keys;
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
 import seastarx;

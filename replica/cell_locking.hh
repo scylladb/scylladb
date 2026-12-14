@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import dht.decorated_key;
 
 #include "utils/assert.hh"
 import utils.containers;

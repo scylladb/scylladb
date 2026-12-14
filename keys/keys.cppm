@@ -6,16 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module keys;
+
 import bytes;
+import utils.lexicographical_compare;
+import seastarx;
+import keys.compound;
 import types;
-#include "keys/compound_compat.hh"
+import keys.compound_compat;
 import utils.managed_bytes;
 import utils.hashing;
 import utils.utf8;
 import replica.fwd;
 import schema.fwd;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 //
 // This header defines type system for primary key holders.
@@ -860,3 +868,5 @@ struct appending_hash<clustering_key_prefix> {
         appending_hash<clustering_key_prefix_view>()(h, ck.view(), s);
     }
 };
+
+} // export

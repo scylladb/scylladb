@@ -9,6 +9,7 @@
 
 
 #include "compress.hh"
+import utils.log;
 import sstables.compressor;
 #include "framed_chunk.hh"
 import sstables.exceptions;

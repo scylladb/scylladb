@@ -8,6 +8,7 @@
 
 #pragma once
 import schema.fwd;
+import utils.log;
 import sstables.shared_sstable;
 import exceptions;
 import compaction.compaction_strategy_type;

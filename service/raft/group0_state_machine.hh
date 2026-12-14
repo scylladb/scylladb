@@ -7,7 +7,7 @@
  */
 #pragma once
 import data_dictionary;
-#include "keys/keys.hh"
+import keys;
 #include "raft/raft.hh"
 #include "service/raft/group0_state_id_handler.hh"
 import mutation.canonical_mutation;

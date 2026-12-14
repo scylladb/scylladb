@@ -9,6 +9,7 @@
  */
 
 #include "cql3/selection/selection.hh"
+import utils.log;
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/result_set.hh"
 #include "cql3/query_options.hh"

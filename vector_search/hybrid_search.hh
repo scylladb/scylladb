@@ -9,6 +9,7 @@
 #pragma once
 
 #include "vector_search/vector_store_client.hh"
+import schema.fwd;
 import utils.rjson;
 
 import std.compat;

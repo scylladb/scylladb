@@ -8,8 +8,8 @@
 
 #pragma once
 import replica.fwd;
-#include "dht/decorated_key.hh"
-#include "dht/ring_position.hh"
+import dht.decorated_key;
+import dht.ring_position;
 import schema.fwd;
 #include "encoding_stats.hh"
 #include "dirty_memory_manager.hh"

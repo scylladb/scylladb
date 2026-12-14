@@ -7,7 +7,7 @@
 import utils.containers;
 #include "cql3/expr/temporary_allocator.hh"
 import bytes;
-#include "keys/keys.hh"
+import keys;
 import utils.interval;
 #include "cql3/expr/restrictions.hh"
 #include "cql3/assignment_testable.hh"

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/ring_position.hh"
+import dht.ring_position;
 #include "sstable_set.hh"
 #include "readers/clustering_combined.hh"
 #include "sstables/types_fwd.hh"

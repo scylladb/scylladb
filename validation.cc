@@ -9,8 +9,9 @@
  */
 
 #include "validation.hh"
+import utils.errors;
 import schema;
-#include "keys/keys.hh"
+import keys;
 import data_dictionary;
 import exceptions;
 

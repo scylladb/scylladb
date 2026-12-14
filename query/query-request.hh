@@ -11,12 +11,16 @@
 
 
 #include "db/functions/function_name.hh"
+import schema.fwd;
+import schema;
+import replica.fwd;
+import dht.fwd;
 import clocks;
 #include "db/functions/function.hh"
 #include "db/functions/aggregate_function.hh"
 import db.enums;
-#include "keys/keys.hh"
-#include "dht/ring_position.hh"
+import keys;
+import dht.ring_position;
 import utils.interval;
 #include "tracing/tracing_fwd.hh"
 import utils.containers;

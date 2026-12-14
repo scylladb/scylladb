@@ -7,6 +7,7 @@
  */
 
 #include "query-request.hh"
+import utils.log;
 #include "query-result.hh"
 #include "query-result-writer.hh"
 #include "query-result-set.hh"

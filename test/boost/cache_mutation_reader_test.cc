@@ -13,7 +13,7 @@
 
 #include "test/lib/scylla_test_case.hh"
 #include "schema/schema_builder.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/mutation_partition.hh"
 #include "mutation/partition_version.hh"
 #include "mutation/mutation.hh"

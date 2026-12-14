@@ -7,8 +7,7 @@
  */
 
 import std.compat;
-
-#include "keys/keys.hh"
+import keys;
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"

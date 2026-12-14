@@ -10,7 +10,9 @@
 
 #pragma once
 import gms.inet_address;
-#include "dht/ring_position.hh"
+import dht.token;
+import dht.fwd;
+import dht.ring_position;
 import utils.interval;
 import utils.containers;
 import utils.observable;

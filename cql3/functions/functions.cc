@@ -7,6 +7,7 @@
  */
 
 #include "utils/assert.hh"
+import utils.log;
 #include "functions.hh"
 #include "token_fct.hh"
 #include "cql3/ut_name.hh"

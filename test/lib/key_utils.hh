@@ -7,8 +7,10 @@
  */
 
 #pragma once
-
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
+import std.compat;
+import schema.fwd;
+import replica.fwd;
 import seastarx;
 
 struct local_shard_only_tag { };

@@ -7,12 +7,18 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module dht.decorated_key;
 
-#include "keys/keys.hh"
+import keys;
+import std.compat;
+import fmt;
 import schema.fwd;
 import dht.token;
 import dht.fwd;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace dht {
 
@@ -106,3 +112,5 @@ template <> struct fmt::formatter<dht::decorated_key> {
         return fmt::format_to(ctx.out(), "{{key: {}, token: {}}}", dk._key, dk.token());
     }
 };
+
+} // export

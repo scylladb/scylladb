@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/ring_position.hh"
+import dht.ring_position;
 import dht.token;
 import locator.token_metadata.fwd;
 

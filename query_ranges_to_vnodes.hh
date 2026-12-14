@@ -8,6 +8,7 @@
 
 #pragma once
 import dht.fwd;
+import schema.fwd;
 #include "locator/token_range_splitter.hh"
 
 class query_ranges_to_vnodes_generator {

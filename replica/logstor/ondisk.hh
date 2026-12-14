@@ -8,8 +8,9 @@
 
 #pragma once
 import dht.token;
-#include "dht/decorated_key.hh"
-#include "keys/keys.hh"
+import seastar;
+import dht.decorated_key;
+import keys;
 #include "replica/logstor/fixed_serializer.hh"
 #include "replica/logstor/types.hh"
 import serializer;

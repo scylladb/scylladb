@@ -11,7 +11,7 @@ import utils.allocation_strategy;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/large_data_handler.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/mutation_partition.hh"
 import mutation.atomic_cell;
 #include "mutation/mutation_partition_v2.hh"

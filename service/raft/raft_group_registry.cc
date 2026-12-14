@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "service/raft/raft_group_registry.hh"
+import utils.log;
 #include "raft/raft.hh"
 #include "service/raft/raft_rpc.hh"
 #include "service/raft/raft_timeout.hh"

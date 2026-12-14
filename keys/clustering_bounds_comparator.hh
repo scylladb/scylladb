@@ -10,7 +10,10 @@
 #pragma once
 
 import std.compat;
-#include "keys.hh"
+import utils.lexicographical_compare;
+import types;
+import fmt;
+import keys;
 import schema.fwd;
 import utils.interval;
 

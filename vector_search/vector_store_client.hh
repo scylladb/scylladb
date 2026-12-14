@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "dht/decorated_key.hh"
-#include "keys/keys.hh"
+import dht.decorated_key;
+import keys;
 import seastarx;
 #include "error.hh"
 import utils.rjson;

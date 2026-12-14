@@ -7,6 +7,7 @@
  */
 
 #include "expression.hh"
+import utils.log;
 #include "expr-utils.hh"
 #include "evaluate.hh"
 #include "cql3/functions/functions.hh"

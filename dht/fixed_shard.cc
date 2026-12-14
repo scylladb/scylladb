@@ -7,11 +7,12 @@
  */
 
 #include "dht/fixed_shard.hh"
+import utils.managed_bytes;
 import dht.token;
 import schema;
 #include "sstables/key.hh"
-#include "keys/keys.hh"
-#include "keys/compound_compat.hh"
+import keys;
+import keys.compound_compat;
 #include "utils/murmur_hash.hh"
 import utils.log;
 

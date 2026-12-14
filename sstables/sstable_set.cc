@@ -10,8 +10,7 @@
 #include "utils/assert.hh"
 
 #include "sstables.hh"
-
-#include "dht/ring_position.hh"
+import dht.ring_position;
 
 #include "sstable_set_impl.hh"
 

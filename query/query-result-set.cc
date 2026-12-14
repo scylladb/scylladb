@@ -7,6 +7,7 @@
  */
 
 #include "query-result-set.hh"
+import utils.log;
 #include "query-result-reader.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/mutation.hh"

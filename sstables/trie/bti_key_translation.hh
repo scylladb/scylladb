@@ -18,9 +18,10 @@
 #pragma once
 
 #include "mutation/position_in_partition.hh"
+import sstables.version;
 #include "types/comparable_bytes.hh"
 #include "common.hh"
-#include "dht/ring_position.hh"
+import dht.ring_position;
 #include "comparable_bytes_iterator.hh"
 
 namespace sstables {

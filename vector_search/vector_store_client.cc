@@ -7,6 +7,7 @@
  */
 
 #include "vector_store_client.hh"
+import schema.fwd;
 #include "dns.hh"
 #include "clients.hh"
 #include "uri.hh"
@@ -15,7 +16,7 @@
 #include "db/config.hh"
 import exceptions;
 #include "dht/i_partitioner.hh"
-#include "keys/keys.hh"
+import keys;
 import utils.rjson;
 #include "types/json_utils.hh"
 import schema;

@@ -8,6 +8,7 @@
 
 #pragma once
 import gms.inet_address;
+import utils.log;
 import utils.errors;
 #include "locator/token_range_splitter.hh"
 #include "dht/token-sharding.hh"

@@ -9,6 +9,7 @@
 
 
 #include "cql3/expr/expression.hh"
+import keys.compound;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "statement_restrictions.hh"

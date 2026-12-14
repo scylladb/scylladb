@@ -7,6 +7,7 @@
  */
 
 #include "mutation_writer/token_group_based_splitting_writer.hh"
+import utils.log;
 
 #include "mutation_writer/feed_writers.hh"
 import utils.error_injection;

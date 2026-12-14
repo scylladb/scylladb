@@ -274,7 +274,7 @@
 #include <seastar/testing/test_runner.hh>
 
 #include "dht/i_partitioner.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition_serializer.hh"

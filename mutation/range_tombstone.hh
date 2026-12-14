@@ -10,7 +10,7 @@
 
 import std.compat;
 import utils.hashing;
-#include "keys/keys.hh"
+import keys;
 import clocks;
 #include "keys/clustering_bounds_comparator.hh"
 #include "mutation/position_in_partition.hh"

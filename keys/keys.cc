@@ -7,8 +7,10 @@
  */
 
 import std.compat;
-
-#include "keys.hh"
+import utils.log;
+import keys.compound_compat;
+import bytes;
+import keys;
 #include "dht/i_partitioner.hh"
 #include "clustering_bounds_comparator.hh"
 import utils.chunked_string;

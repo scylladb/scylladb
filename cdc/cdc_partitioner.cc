@@ -11,7 +11,7 @@ import dht.token;
 import schema;
 #include "sstables/key.hh"
 #include "cdc/generation.hh"
-#include "keys/keys.hh"
+import keys;
 
 namespace cdc {
 

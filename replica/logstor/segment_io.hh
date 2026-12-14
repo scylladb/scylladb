@@ -11,6 +11,7 @@
 
 
 #include "replica/logstor/ondisk.hh"
+import seastarx;
 import std.compat;
 
 namespace replica::logstor {

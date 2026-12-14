@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/logstor.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/frozen_mutation.hh"
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/record_value.hh"
