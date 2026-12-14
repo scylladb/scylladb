@@ -153,7 +153,8 @@ public:
     // Clears a cluster snapshot. It deletes the snapshot directories of the tag,
     // the bucket references of its object-storage tables and its catalog
     // rows. A backup of the tag stays.
-    future<tasks::task_id> clear_cluster_snapshot(sstring tag);
+    // With `table`, a (keyspace, table) pair, it clears that table alone.
+    future<tasks::task_id> clear_cluster_snapshot(sstring tag, std::optional<std::pair<sstring, sstring>> table = std::nullopt);
 
     struct cluster_snapshot_info {
         sstring tag;

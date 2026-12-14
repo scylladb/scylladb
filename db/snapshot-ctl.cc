@@ -447,21 +447,24 @@ future<tasks::task_id> snapshot_ctl::start_backup(snapshot_dc_location location,
     co_return task->id();
 }
 
-future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag) {
+future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag, std::optional<std::pair<sstring, sstring>> table) {
     if (this_shard_id() != 0) {
         co_return co_await container().invoke_on(0, [&] (auto& local) {
-            return local.clear_cluster_snapshot(tag);
+            return local.clear_cluster_snapshot(tag, table);
         });
     }
     if (!_sp.local().features().cluster_clear_snapshot) {
         throw std::invalid_argument("Cannot clear a cluster snapshot. Feature 'cluster_clear_snapshot' is not available in cluster");
+    }
+    if (table && !_sp.local().features().cluster_clear_snapshot_table) {
+        throw std::invalid_argument("Cannot clear one table of a cluster snapshot. Feature 'cluster_clear_snapshot_table' is not available in cluster");
     }
     if (!db::is_valid_user_snapshot_tag(tag)) {
         throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty and must not contain '/'", tag));
     }
     co_await coroutine::switch_to(_config.backup_sched_group);
     co_return co_await snapshot::start_cluster_clear_snapshot(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module),
-            std::string(tag));
+            std::string(tag), std::move(table));
 }
 
 future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstring, snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag, bool move_files) {
