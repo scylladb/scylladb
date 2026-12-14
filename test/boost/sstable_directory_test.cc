@@ -29,7 +29,7 @@ import sstables.shared_sstable;
 #include "test/lib/cql_assertions.hh"
 import utils.lister;
 #include "db/config.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 
 import fmt;
 class distributed_loader_for_tests {

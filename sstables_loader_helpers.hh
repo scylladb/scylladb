@@ -12,7 +12,7 @@ import dht.token;
 import sstables.generation_type;
 import sstables.shared_sstable;
 #include "sstables/types.hh"
-#include "sstables/version.hh"
+import sstables.version;
 import utils.log;
 import std.compat;
 

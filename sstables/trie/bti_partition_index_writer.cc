@@ -14,7 +14,7 @@
 #include "bti_node_sink.hh"
 #include "bti_page_footer.hh"
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
 #include "utils/i_filter.hh"

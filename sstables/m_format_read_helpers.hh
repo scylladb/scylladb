@@ -11,7 +11,7 @@
 import std.compat;
 import clocks;
 #include "sstables/types.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 
 namespace sstables {
 

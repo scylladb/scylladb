@@ -14,8 +14,8 @@ import locator.host_id;
 import utils.histograms;
 #include "sstables/key.hh"
 #include "sstables/file_writer.hh"
-#include "db/commitlog/replay_position.hh"
-#include "version.hh"
+import db.commitlog.replay_position;
+import sstables.version;
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
 import schema.fwd;

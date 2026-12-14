@@ -8,15 +8,14 @@
  */
 
 #pragma once
-
-#include "sstables/component_type.hh"
+import sstables.component_type;
 #include "sstables/types_fwd.hh"
 #include "sstables/sstable_set.hh"
 #include "compaction_fwd.hh"
 import db.enums;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 import utils.containers;
-#include "tombstone_gc.hh"
+import tombstone_gc;
 import schema.fwd;
 import std.compat;
 

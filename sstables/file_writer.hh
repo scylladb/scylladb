@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "sstables/progress_monitor.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 import bytes;
 import seastarx;
 

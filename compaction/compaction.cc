@@ -12,7 +12,7 @@ import compaction.garbage_collector;
 import utils.exceptions;
 #include "compaction/exceptions.hh"
 #include "dht/i_partitioner.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/sstables.hh"
 #include "sstables/sstable_writer.hh"
 #include "sstables/progress_monitor.hh"
@@ -35,7 +35,7 @@ import utils.containers;
 #include "utils/pretty_printers.hh"
 #include "readers/multi_range.hh"
 #include "readers/compacting.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "replica/database.hh"
 import std.compat;
 #include <cassert>

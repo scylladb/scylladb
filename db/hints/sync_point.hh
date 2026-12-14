@@ -9,8 +9,9 @@
 #pragma once
 
 import std.compat;
+import seastarx;
 import gms.inet_address;
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 import locator.host_id;
 
 namespace db {

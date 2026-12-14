@@ -7,13 +7,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module sstables.exceptions;
 
 import std.compat;
-
-#include "sstables/component_type.hh"
+import sstables.component_type;
 import sstables.generation_type;
 import seastarx;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace sstables {
 class malformed_sstable_exception final : public std::exception {
@@ -109,3 +112,5 @@ public:
 };
 
 }
+
+} // export

@@ -8,6 +8,7 @@
 
 #pragma once
 import utils.uuid;
+import seastarx;
 
 namespace sstables {
 

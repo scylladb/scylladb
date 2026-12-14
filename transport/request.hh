@@ -9,7 +9,7 @@
 #pragma once
 
 #include "server.hh"
-#include "utils/utf8.hh"
+import utils.utf8;
 import utils.fragmented_temporary_buffer;
 import utils.result;
 import utils.chunked_string;

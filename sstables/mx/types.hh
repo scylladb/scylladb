@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "keys/clustering_bounds_comparator.hh"
 import std.compat;
 

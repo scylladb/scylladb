@@ -9,7 +9,7 @@
 
 
 #include "types.hh"
-#include "exceptions.hh"
+import sstables.exceptions;
 #include "checksum_utils.hh"
 #include "data_source_types.hh"
 #include "checksummed_data_source.hh"

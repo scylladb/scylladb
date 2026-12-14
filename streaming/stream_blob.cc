@@ -11,7 +11,7 @@
 #include "db/config.hh"
 #include "message/messaging_service.hh"
 #include "streaming/stream_blob.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "streaming/stream_plan.hh"
 #include "utils/pretty_printers.hh"
 import utils.error_injection;

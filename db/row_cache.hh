@@ -20,7 +20,7 @@ import utils.containers;
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"
 import compaction.garbage_collector;
-#include "tombstone_gc.hh"
+import tombstone_gc;
 import boost;
 
 class row_cache;

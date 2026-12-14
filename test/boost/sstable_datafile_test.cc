@@ -48,7 +48,7 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/gcs_fixture.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "db/config.hh"
 import fmt;
 import boost;

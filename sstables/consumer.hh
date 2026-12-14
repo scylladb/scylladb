@@ -13,7 +13,7 @@ import bytes;
 #include "reader_permit.hh"
 import utils.fragmented_temporary_buffer;
 import utils.containers;
-#include "exceptions.hh"
+import sstables.exceptions;
 import std.compat;
 
 

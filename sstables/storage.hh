@@ -17,7 +17,7 @@ import schema.fwd;
 import seastarx;
 import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 import sstables.generation_type;
 #include "sstables/types.hh"
 import locator.host_id;

@@ -24,7 +24,7 @@ import utils.to_string;
 #include "incremental_compaction_strategy.hh"
 #include "incremental_backlog_tracker.hh"
 #include "sstables/sstable_set_impl.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 import fmt;
 import std.compat;
 

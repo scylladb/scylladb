@@ -23,7 +23,7 @@ import vint_serialization;
 #include <netinet/in.h>
 import utils.big_decimal;
 #include "utils/date.h"
-#include "utils/utf8.hh"
+import utils.utf8;
 #include "utils/ascii.hh"
 import utils.managed_bytes;
 import utils.managed_string;

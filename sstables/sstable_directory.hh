@@ -12,7 +12,7 @@ import std.compat;
 import seastarx;
 import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/version.hh"                   // sstable versions
+import sstables.version;
 #include "data_dictionary/storage_options.hh"
 #include "sstables/open_info.hh"                 // for entry_descriptor and foreign_sstable_open_info, chunked_vector wants to know if they are move constructible
 import utils.containers;

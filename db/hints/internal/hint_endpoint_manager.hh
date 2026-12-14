@@ -11,7 +11,7 @@
 // Seastar features.
 
 // Scylla includes.
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_sender.hh"
 #include "db/hints/internal/hint_storage.hh"

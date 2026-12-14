@@ -12,7 +12,7 @@ import sstables.generation_type;
 #include "sstables/sstables.hh"
 #include "sstables/key.hh"
 #include "sstables/open_info.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_schema.hh"
@@ -29,7 +29,7 @@ import sstables.generation_type;
 #include "partition_slice_builder.hh"
 #include "sstables/sstable_mutation_reader.hh"
 #include "sstables/binary_search.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/consumer.hh"

@@ -7,12 +7,17 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module db.commitlog.replay_position;
+
 import schema.fwd;
 import utils.hashers;
-#include "sstables/version.hh"
+import sstables.version;
 import seastarx;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace db {
 
@@ -118,3 +123,5 @@ template <> struct fmt::formatter<db::replay_position> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
     auto format(const db::replay_position&, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

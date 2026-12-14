@@ -12,6 +12,7 @@
 
 // Scylla includes.
 import locator.host_id;
+import seastar;
 import std.compat;
 
 // STD.

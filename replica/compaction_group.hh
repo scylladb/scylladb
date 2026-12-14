@@ -19,7 +19,7 @@ import replica.fwd;
 #include "sstables/sstable_set.hh"
 import utils.containers;
 #include "utils/moving_average_rate.hh"
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 import abseil;
 
 #pragma once

@@ -8,9 +8,7 @@
  */
 
 #pragma once
-
-
-#include "replay_position.hh"
+import db.commitlog.replay_position;
 import std.compat;
 
 namespace db {

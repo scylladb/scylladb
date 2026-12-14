@@ -51,7 +51,7 @@ import utils.uuid_gen;
 #include "mx/reader.hh"
 import utils.managed_bytes;
 #include "utils/cached_file.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "reader_concurrency_semaphore.hh"
 #include "readers/mutation_source.hh"
 #include "readers/reversing.hh"

@@ -6,14 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module tombstone_gc;
+
 import clocks;
-#include "db/commitlog/replay_position.hh"
+import seastarx;
+import db.commitlog.replay_position;
 import dht.token;
 import schema.fwd;
 import utils.interval;
 import utils.containers;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace locator { class abstract_replication_strategy; }
 namespace db { class system_keyspace; }
@@ -223,3 +229,5 @@ std::map<sstring, sstring> get_default_tombstone_gc_mode(const locator::abstract
 std::map<sstring, sstring> get_default_tombstone_gc_mode(data_dictionary::database db, sstring ks_name, bool supports_repair);
 
 void validate_tombstone_gc_options(const tombstone_gc_options* options, data_dictionary::database db, sstring ks_name);
+
+} // export

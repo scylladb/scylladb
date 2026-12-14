@@ -23,14 +23,14 @@ import utils.lister;
 import clocks;
 #include "repair/incremental.hh"
 #include "service/storage_proxy.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
 #include "sstables/object_storage_client.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 import utils.error_injection;
 #include "utils/upload_progress.hh"
 #include "utils/memory_data_sink.hh"

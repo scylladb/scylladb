@@ -12,7 +12,7 @@
 
 import seastarx;
 #include "sstables/checksum_utils.hh"
-#include "sstables/version.hh"
+import sstables.version;
 import std.compat;
 
 class compressor;

@@ -9,10 +9,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.utf8;
+
 import bytes;
 import utils.managed_bytes;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace utils {
 
@@ -29,7 +34,6 @@ struct partial_validation_results {
 partial_validation_results validate_partial(const uint8_t* data, size_t len);
 
 }
-
 
 bool validate(const uint8_t *data, size_t len);
 
@@ -106,3 +110,5 @@ std::optional<size_t> validate_with_error_position_fragmented(FragmentedView aut
 } // namespace utf8
 
 } // namespace utils
+
+} // export

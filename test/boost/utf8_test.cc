@@ -11,8 +11,7 @@
 import std.compat;
 import seastarx;
 #include <boost/test/unit_test.hpp>
-
-#include "utils/utf8.hh"
+import utils.utf8;
 import utils.fragmented_temporary_buffer;
 
 struct test_str {

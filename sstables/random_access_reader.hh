@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
+import sstables.exceptions;
 import seastarx;
 #include "sstables/checksum_utils.hh"
 import std.compat;

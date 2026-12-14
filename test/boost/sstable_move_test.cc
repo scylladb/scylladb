@@ -16,7 +16,7 @@ import utils.lister;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/error_injection.hh"
 #include "sstable_test.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 
 using namespace sstables;
 namespace fs = std::filesystem;

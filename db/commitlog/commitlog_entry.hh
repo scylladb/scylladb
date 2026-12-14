@@ -15,7 +15,7 @@ import utils.fragmented_temporary_buffer;
 import schema.fwd;
 #include "schema/schema.hh"
 #include "raft/raft.hh"
-#include "replay_position.hh"
+import db.commitlog.replay_position;
 import std.compat;
 
 namespace detail {

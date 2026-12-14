@@ -11,10 +11,10 @@
 #include "compress.hh"
 #include "compressor.hh"
 #include "framed_chunk.hh"
-#include "exceptions.hh"
+import sstables.exceptions;
 #include "unimplemented.hh"
 #include "sstables/stats.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "sstables/checksum_utils.hh"
 #include "segmented_compress_params.hh"
 #include "utils/assert.hh"

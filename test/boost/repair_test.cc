@@ -25,7 +25,7 @@
 #include "schema/schema_registry.hh"
 import utils.containers;
 #include "repair/incremental.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "db/config.hh"
 import boost;
 import std.compat;

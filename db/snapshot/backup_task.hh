@@ -14,7 +14,7 @@ import std.compat;
 #include "utils/upload_progress.hh"
 import utils.containers;
 #include "tasks/task_manager.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 import sstables.generation_type;
 #include "sstables/sstables_manager_subscription.hh"
 #include "db/snapshot_types.hh"

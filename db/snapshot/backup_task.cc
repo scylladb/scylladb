@@ -14,7 +14,7 @@ import utils.lister;
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 #include "sstables/object_storage_client.hh"
 import utils.error_injection;
 

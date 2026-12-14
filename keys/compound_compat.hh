@@ -12,7 +12,7 @@ import std.compat;
 import utils.lexicographical_compare;
 #include "compound.hh"
 #include "schema/schema.hh"
-#include "sstables/version.hh"
+import sstables.version;
 import utils.log;
 
 //FIXME: de-inline methods and define this as static in a .cc file.

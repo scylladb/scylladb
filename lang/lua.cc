@@ -17,7 +17,7 @@ import utils.errors;
 import exceptions;
 import types.concrete_types;
 #include "utils/assert.hh"
-#include "utils/utf8.hh"
+import utils.utf8;
 #include "utils/ascii.hh"
 #include "utils/date.h"
 #include <lua.hpp>

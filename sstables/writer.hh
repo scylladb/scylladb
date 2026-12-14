@@ -9,10 +9,10 @@
 #pragma once
 
 #include "sstables/types.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 #include "checksum_utils.hh"
 import vint_serialization;
-#include "version.hh"
+import sstables.version;
 #include "mutation/counters.hh"
 import dht.fwd;
 import std.compat;

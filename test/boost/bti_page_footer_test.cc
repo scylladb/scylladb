@@ -14,7 +14,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/framed_chunk.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/trie/bti_index.hh"

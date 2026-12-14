@@ -10,7 +10,7 @@
 import utils.containers;
 #include "raft/raft.hh"
 import dht.token;
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/state_machine.hh"
 import std.compat;

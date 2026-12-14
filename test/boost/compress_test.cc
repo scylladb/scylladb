@@ -13,7 +13,7 @@
 
 
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/framed_chunk.hh"
 import std.compat;
 

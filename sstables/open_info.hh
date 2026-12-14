@@ -10,8 +10,8 @@
 #pragma once
 
 import std.compat;
-#include "sstables/version.hh"
-#include "sstables/component_type.hh"
+import sstables.version;
+import sstables.component_type;
 #include "sstables/shareable_components.hh"
 import sstables.generation_type;
 #include "sstables/types.hh"

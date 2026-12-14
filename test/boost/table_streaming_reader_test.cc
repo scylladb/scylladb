@@ -19,7 +19,7 @@ import types;
 #include "locator/tablets.hh"
 #include "readers/mutation_reader.hh"
 #include "mutation/mutation.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "test/lib/sstable_utils.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"

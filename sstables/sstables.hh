@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "version.hh"
+import sstables.version;
 import sstables.shared_sstable;
 #include "open_info.hh"
 #include "sstables_registry.hh"
@@ -18,9 +17,9 @@ import schema.fwd;
 #include "filter.hh"
 #include "utils/disk-error-handler.hh"
 #include "sstables/progress_monitor.hh"
-#include "db/commitlog/replay_position.hh"
-#include "component_type.hh"
-#include "sstables/exceptions.hh"
+import db.commitlog.replay_position;
+import sstables.component_type;
+import sstables.exceptions;
 #include "sstables/abstract_index_reader.hh"
 #include "column_translation.hh"
 #include "stats.hh"

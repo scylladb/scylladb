@@ -19,7 +19,7 @@ import utils.observable;
 #include "backlog_controller.hh"
 import seastarx;
 #include "compaction/exceptions.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "compaction/compaction_reenabler.hh"
 #include "utils/disk_space_monitor.hh"
 import std.compat;

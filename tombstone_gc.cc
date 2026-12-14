@@ -8,7 +8,7 @@
 
 #include "schema/schema.hh"
 import clocks;
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "tombstone_gc-internals.hh"
 #include "locator/token_metadata.hh"
 import exceptions;

@@ -12,7 +12,7 @@
 #include "partition_slice_builder.hh"
 #include "gms/feature_service.hh"
 import db.extensions;
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 
 import std.compat;
 

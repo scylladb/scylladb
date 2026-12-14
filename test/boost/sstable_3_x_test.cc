@@ -37,7 +37,7 @@ import types.user;
 #include "db/large_data_handler.hh"
 #include "db/config.hh"
 #include "readers/combined.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 import utils.chunked_string;
 import boost;
 import std.compat;

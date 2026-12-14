@@ -8,9 +8,7 @@
  */
 
 #pragma once
-
-
-#include "replay_position.hh"
+import db.commitlog.replay_position;
 #include "commitlog_entry.hh"
 import clocks;
 import utils.fragmented_temporary_buffer;

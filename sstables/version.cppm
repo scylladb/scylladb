@@ -6,11 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module sstables.version;
 
 import seastarx;
 import fmt;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace sstables {
 
@@ -74,3 +78,5 @@ struct fmt::formatter<sstables::sstable_format_types> : fmt::formatter<string_vi
         return fmt::format_to(ctx.out(), "{}", sstables::format_string.at(format));
     }
 };
+
+} // export

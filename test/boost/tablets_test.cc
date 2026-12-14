@@ -29,7 +29,7 @@ import mutation.atomic_cell;
 #include "cql3/util.hh"
 #include "db/schema_tables.hh"
 #include "schema/schema_builder.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 
 #include "replica/compaction_group.hh"
 #include "test/boost/sstable_test.hh"

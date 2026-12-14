@@ -12,7 +12,7 @@ import types;
 #include "keys/compound_compat.hh"
 import utils.managed_bytes;
 import utils.hashing;
-#include "utils/utf8.hh"
+import utils.utf8;
 import replica.fwd;
 import schema.fwd;
 import std.compat;

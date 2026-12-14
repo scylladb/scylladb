@@ -20,7 +20,7 @@ import utils.hashers;
 #include "cell_locking.hh"
 import clocks;
 import types;
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "db/commitlog/commitlog_types.hh"
 import schema.fwd;
 #include "mutation/frozen_mutation.hh"

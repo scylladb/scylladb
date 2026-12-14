@@ -12,7 +12,7 @@ import utils.exceptions;
 #include "compaction_strategy.hh"
 #include "compaction_backlog_manager.hh"
 #include "compaction_weight_registration.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"

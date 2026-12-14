@@ -11,7 +11,7 @@ import compaction.garbage_collector;
 #include "mutation_fragment.hh"
 #include "mutation_fragment_stream_validator.hh"
 #include "mutation_tombstone_stats.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "keys/full_position.hh"
 import std.compat;
 import utils.log;

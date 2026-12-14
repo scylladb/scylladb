@@ -22,7 +22,7 @@ import db.extensions;
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
 #include "tombstone_gc_extension.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "db/per_partition_rate_limit_extension.hh"
 import db.enums;
 #include "db/tablet_options.hh"

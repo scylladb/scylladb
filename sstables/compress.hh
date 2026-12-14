@@ -37,7 +37,7 @@
 #include "utils/div_ceil.hh"
 import types;
 #include "sstables/types.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "sstables/sstable_position.hh"
 #include "checksum_utils.hh"
 import std.compat;

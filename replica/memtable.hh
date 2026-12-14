@@ -13,7 +13,7 @@ import replica.fwd;
 import schema.fwd;
 #include "encoding_stats.hh"
 #include "dirty_memory_manager.hh"
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "db/commitlog/rp_set.hh"
 #include "utils/extremum_tracking.hh"
 #include "mutation/mutation_cleaner.hh"
@@ -21,7 +21,7 @@ import schema.fwd;
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"
 #include "db/large_data_handler.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 import fmt;
 
 class frozen_mutation;

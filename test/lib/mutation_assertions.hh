@@ -15,7 +15,7 @@
 import utils.log;
 #include "mutation/mutation_partition_v2.hh"
 #include "dht/i_partitioner.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 
 extern logging::logger testlog;
 

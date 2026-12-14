@@ -14,7 +14,7 @@
 
 #include "db/config.hh"
 import db.extensions;
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"

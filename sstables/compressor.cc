@@ -14,7 +14,7 @@
 #include <snappy-c.h>
 #include "utils/reusable_buffer.hh"
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 import utils.hashers;
 #include "sstables/sstable_compressor_factory.hh"
 #include "compressor.hh"

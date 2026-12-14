@@ -7,7 +7,7 @@
  */
 import vint_serialization;
 #include "sstables/m_format_read_helpers.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/random_access_reader.hh"
 #include "sstables/mx/types.hh"
 
