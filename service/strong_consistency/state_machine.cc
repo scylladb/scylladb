@@ -24,6 +24,7 @@
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
 #include "utils/latency.hh"
+#include "utils/exponential_backoff_retry.hh"
 
 using namespace std::chrono_literals;
 
@@ -86,6 +87,26 @@ public:
         }
     }
 
+    // A committed write cannot be skipped, and an error out of apply() stops the
+    // group's applier for good, so the barrier is retried until it succeeds or the
+    // state machine is aborted.
+    future<> wait_for_group0_barrier() {
+        static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
+        auto backoff = exponential_backoff_retry(100ms, 10s);
+        while (true) {
+            try {
+                co_await _mm.get_group0_barrier().trigger(false, &_as);
+                co_return;
+            } catch (...) {
+                // An abort is not a failure: the group is being torn down.
+                _as.check();
+                logger.log(log_level::warn, rate_limit, "apply(): the group0 barrier for tablet {}, group_id={} failed, retrying: {}",
+                    _tablet, _group_id, std::current_exception());
+            }
+            co_await backoff.retry(_as);
+        }
+    }
+
     future<> apply(raft::log_entry_ptr_list command) override {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
         try {
@@ -100,7 +121,7 @@ public:
                     utils::get_local_injector().disable("raft_drop_incoming_append_entries_for_specified_group");
                 }
                 logger.debug("apply(): waiting for the group0 barrier for tablet {}, group_id={}", _tablet, _group_id);
-                co_await _mm.get_group0_barrier().trigger(false, &_as);
+                co_await wait_for_group0_barrier();
             });
             // Apply the commands sequentially to preserve linearizability.
             // E.g., for writes A-B-C-D, a reader must observe
