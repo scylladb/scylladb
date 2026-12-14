@@ -10,7 +10,7 @@
 
 #include "db/system_keyspace.hh"
 import utils.uuid;
-#include "utils/pluggable.hh"
+import utils.observable;
 
 class reader_concurrency_semaphore;
 class reader_permit;

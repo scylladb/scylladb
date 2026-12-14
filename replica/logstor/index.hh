@@ -16,7 +16,7 @@ import utils.lsa_containers;
 #include "utils/double-decker.hh"
 #include "utils/logalloc.hh"
 import utils.errors;
-#include "utils/phased_barrier.hh"
+import utils.observable;
 #include "replica/logstor/cache.hh"
 import std.compat;
 

@@ -15,7 +15,7 @@ import std.compat;
 #include "timeout_config.hh"
 #include "service/qos/service_level_controller.hh"
 import utils.containers;
-#include "utils/updateable_value.hh"
+import utils.observable;
 
 struct client_data;
 

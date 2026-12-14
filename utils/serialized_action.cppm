@@ -6,10 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.observable:serialized_action;
 
 import seastar;
 import std.compat;
+
+export {
 
 // An async action wrapper which ensures that at most one action
 // is running at any time.
@@ -127,3 +129,5 @@ public:
         return observing_adaptor(*this);
     }
 };
+
+} // export

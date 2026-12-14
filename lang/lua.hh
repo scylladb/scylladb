@@ -9,7 +9,7 @@
 #pragma once
 
 #include "types/types.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 
 namespace db {
 class config;

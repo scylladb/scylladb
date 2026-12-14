@@ -11,7 +11,7 @@
 #include "utils/log.hh"
 
 import seastarx;
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "utils/scoped_item_list.hh"
 
 import std.compat;

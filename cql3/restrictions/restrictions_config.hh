@@ -11,7 +11,7 @@
 #pragma once
 
 #include "db/config.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 namespace cql3::restrictions {

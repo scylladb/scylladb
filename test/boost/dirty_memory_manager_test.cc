@@ -14,7 +14,7 @@ import std.compat;
 #include <seastar/testing/thread_test_case.hh>
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
-#include "utils/phased_barrier.hh"
+import utils.observable;
 #endif
 #include "utils/logalloc.hh"
 #include "replica/dirty_memory_manager.hh"

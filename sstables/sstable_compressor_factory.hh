@@ -10,7 +10,7 @@
 
 #include "compress.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 namespace db {

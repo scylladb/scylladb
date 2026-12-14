@@ -9,7 +9,7 @@
 #pragma once
 import clocks;
 #include "schema/schema_fwd.hh"
-#include "utils/phased_barrier.hh"
+import utils.observable;
 #include "readers/multishard.hh"
 import std.compat;
 

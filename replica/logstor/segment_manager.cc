@@ -21,7 +21,7 @@
 #include "replica/logstor/write_buffer.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
-#include "utils/serialized_action.hh"
+import utils.observable;
 #include "replica/logstor/recovery_catalog.hh"
 import abseil;
 import std.compat;

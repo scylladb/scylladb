@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/refcounted.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "utils/enum_option.hh"
 #include "shared_dict.hh"
 import std.compat;

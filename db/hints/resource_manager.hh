@@ -12,7 +12,7 @@
 import std.compat;
 import seastarx;
 import utils.containers;
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "enum_set.hh"
 #include "db/hints/internal/common.hh"
 #include "gms/inet_address.hh"

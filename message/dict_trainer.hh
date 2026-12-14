@@ -9,7 +9,8 @@
 #pragma once
 
 #include "utils/reservoir_sampling.hh"
-#include "utils/updateable_value.hh"
+import seastar;
+import utils.observable;
 
 namespace utils {
 class alien_worker;

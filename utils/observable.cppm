@@ -6,10 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.observable:observable;
 
 import seastarx;
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -145,3 +147,5 @@ inline observer<Args...> dummy_observer() {
 }
 
 }
+
+} // export

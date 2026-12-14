@@ -8,11 +8,7 @@
  */
 
 #pragma once
-
-
-
-
-#include "utils/updateable_value.hh"
+import utils.observable;
 
 import seastarx;
 import fmt;

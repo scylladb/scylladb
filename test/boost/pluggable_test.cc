@@ -8,9 +8,9 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+import seastarx;
 import std.compat;
-
-#include "utils/pluggable.hh"
+import utils.observable;
 
 BOOST_AUTO_TEST_SUITE(pluggable_test)
 

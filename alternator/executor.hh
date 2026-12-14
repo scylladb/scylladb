@@ -25,7 +25,7 @@ import clocks;
 #include "alternator/executor_util.hh"
 
 #include "utils/rjson.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 
 #include "tracing/trace_state.hh"
 #include "cdc/cdc_options.hh"

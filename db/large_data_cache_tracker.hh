@@ -13,7 +13,7 @@ import bytes;
 #include "utils/managed_bytes.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import utils.containers;
 
 class schema;

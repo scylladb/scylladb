@@ -8,8 +8,7 @@
 
 #pragma once
 import std.compat;
-
-#include "utils/updateable_value.hh"
+import utils.observable;
 import seastarx;
 #include "backlog_controller_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"

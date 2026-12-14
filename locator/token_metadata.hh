@@ -14,7 +14,7 @@
 #include "dht/ring_position.hh"
 import utils.interval;
 import utils.containers;
-#include "utils/phased_barrier.hh"
+import utils.observable;
 #include "service/topology_state_machine_fwd.hh"
 
 #include "locator/types.hh"

@@ -9,10 +9,9 @@
 
 import seastarx;
 #include "utils/log.hh"
-#include "utils/observable.hh"
+import utils.observable;
 #include "service/client_state.hh"
 #include "db/consistency_level_type.hh"
-#include "utils/serialized_action.hh"
 #include "audit/audit_info.hh"
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"

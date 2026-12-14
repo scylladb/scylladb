@@ -9,7 +9,7 @@
 
 #pragma once
 import clocks;
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 namespace db { class config; }

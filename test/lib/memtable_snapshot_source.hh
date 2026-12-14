@@ -11,7 +11,7 @@
 #include "readers/combined.hh"
 #include "readers/mutation_reader.hh"
 #include "replica/memtable.hh"
-#include "utils/phased_barrier.hh"
+import utils.observable;
 #include "test/lib/reader_concurrency_semaphore.hh"
 
 // in-memory snapshottable mutation source.

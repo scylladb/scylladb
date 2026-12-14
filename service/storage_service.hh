@@ -44,7 +44,7 @@ import clocks;
 import utils.uuid;
 #include "utils/user_provided_param.hh"
 #include "utils/sequenced_set.hh"
-#include "utils/serialized_action.hh"
+import utils.observable;
 #include "service/topology_coordinator.hh"
 import std.compat;
 

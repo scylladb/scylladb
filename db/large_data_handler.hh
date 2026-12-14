@@ -17,8 +17,7 @@ import bytes;
 #include "sstables/types.hh"
 #include "utils/assert.hh"
 #include "utils/hash.hh"
-#include "utils/updateable_value.hh"
-#include "utils/pluggable.hh"
+import utils.observable;
 #include "db/large_data_cache_tracker.hh"
 import boost;
 import std.compat;

@@ -25,7 +25,7 @@ import seastarx;
 import utils.errors;
 #include "utils/aws_sigv4.hh"
 #include "client_data.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "utils/exceptions.hh"
 #include <zlib.h>
 #include "alternator/http_compression.hh"

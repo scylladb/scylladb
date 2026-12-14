@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/updateable_value.hh"
+import utils.observable;
 
 namespace auth {
 

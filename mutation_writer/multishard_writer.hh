@@ -11,7 +11,7 @@
 #include "schema/schema_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "dht/i_partitioner_fwd.hh"
-#include "utils/phased_barrier.hh"
+import utils.observable;
 
 namespace mutation_writer {
 

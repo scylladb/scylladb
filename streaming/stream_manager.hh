@@ -12,8 +12,7 @@
 #include "streaming/stream_fwd.hh"
 #include "streaming/progress_info.hh"
 #include "streaming/stream_reason.hh"
-#include "utils/updateable_value.hh"
-#include "utils/serialized_action.hh"
+import utils.observable;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/inet_address.hh"
 #include "gms/endpoint_state.hh"

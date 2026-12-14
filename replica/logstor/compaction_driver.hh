@@ -8,9 +8,10 @@
 #pragma once
 
 #include "replica/logstor/compaction_policy.hh"
+import seastarx;
 #include "replica/logstor/compaction_rate_controller.hh"
 #include "replica/logstor/segment_stats.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 namespace replica::logstor {

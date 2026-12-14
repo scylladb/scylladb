@@ -24,7 +24,7 @@
 #include "sstables/abstract_index_reader.hh"
 #include "column_translation.hh"
 #include "stats.hh"
-#include "utils/observable.hh"
+import utils.observable;
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
 #include "sstables/table_storage_handle.hh"
@@ -35,7 +35,6 @@
 #include "readers/mutation_reader_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
-#include "utils/updateable_value.hh"
 #include "dht/decorated_key.hh"
 #include "service/session.hh"
 #include "sstables/trie/bti_index.hh"

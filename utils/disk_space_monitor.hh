@@ -14,8 +14,7 @@ import seastarx;
 import boost;
 
 namespace bi = boost::intrusive;
-#include "utils/updateable_value.hh"
-#include "utils/phased_barrier.hh"
+import utils.observable;
 
 namespace utils {
 

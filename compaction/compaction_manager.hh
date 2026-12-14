@@ -10,8 +10,7 @@
 
 #include "sstables/shared_sstable.hh"
 #include "utils/exponential_backoff_retry.hh"
-#include "utils/updateable_value.hh"
-#include "utils/serialized_action.hh"
+import utils.observable;
 #include "compaction.hh"
 #include "compaction_backlog_manager.hh"
 #include "compaction/compaction_descriptor.hh"
@@ -22,7 +21,6 @@
 import seastarx;
 #include "compaction/exceptions.hh"
 #include "tombstone_gc.hh"
-#include "utils/pluggable.hh"
 #include "compaction/compaction_reenabler.hh"
 #include "utils/disk_space_monitor.hh"
 import std.compat;

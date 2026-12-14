@@ -14,8 +14,7 @@ import clocks;
 #include "schema/schema_fwd.hh"
 #include "tasks/types.hh"
 import utils.containers;
-#include "utils/serialized_action.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 namespace repair {

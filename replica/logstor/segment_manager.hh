@@ -13,7 +13,7 @@ import bytes;
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "types.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 namespace replica {

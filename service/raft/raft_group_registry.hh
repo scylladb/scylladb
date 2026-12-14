@@ -15,7 +15,7 @@
 #include "utils/recent_entries_map.hh"
 #include "service/direct_failure_detector/failure_detector.hh"
 #include "service/raft/group0_fwd.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 
 namespace db {
 class system_keyspace;

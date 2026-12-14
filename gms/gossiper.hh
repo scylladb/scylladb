@@ -20,7 +20,7 @@ import utils.uuid;
 #include "gms/gossip_digest_syn.hh"
 #include "gms/gossip_digest.hh"
 #include "utils/loading_shared_values.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "message/messaging_service_fwd.hh"
 #include "locator/token_metadata.hh"
 #include "locator/types.hh"

@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "utils/log.hh"
 import std.compat;
 

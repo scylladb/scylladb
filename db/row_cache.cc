@@ -18,7 +18,7 @@
 #include "replica/partition_snapshot_reader.hh"
 #include "keys/clustering_key_filter.hh"
 #include "utils/assert.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "utils/labels.hh"
 #include "utils/error_injection.hh"
 import utils.containers;

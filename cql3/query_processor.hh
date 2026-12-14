@@ -28,7 +28,7 @@ import clocks;
 #include "service/query_state.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils/assert.hh"
-#include "utils/observable.hh"
+import utils.observable;
 #include "utils/rolling_max_tracker.hh"
 #include "service/raft/group0_fwd.hh"
 #include "types/types.hh"

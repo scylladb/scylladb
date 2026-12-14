@@ -9,7 +9,7 @@
 #pragma once
 import clocks;
 #include "locator/host_id.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import seastarx;
 import std.compat;
 

@@ -10,8 +10,7 @@
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-
-#include "utils/observable.hh"
+import utils.observable;
 
 using namespace utils;
 

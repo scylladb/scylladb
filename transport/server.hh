@@ -18,7 +18,7 @@
 #include "utils/fragmented_temporary_buffer.hh"
 import utils.result;
 #include "service_permit.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "generic_server.hh"
 #include "service/query_state.hh"
 #include "cql3/query_options.hh"

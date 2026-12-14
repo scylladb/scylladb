@@ -6,14 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+export module utils.observable:updateable_value;
 
-
-#pragma once
-
+import :observable;
+import :serialized_action;
 import std.compat;
-#include "observable.hh"
-#include "serialized_action.hh"
 import seastarx;
+
+export {
 
 namespace utils {
 
@@ -51,7 +51,6 @@ public:
 
     friend class updateable_value_source_base;
 };
-
 
 // A T that can be updated at runtime; uses updateable_value_base to track
 // the source as the object is moved or copied. Copying across shards is supported
@@ -235,3 +234,5 @@ public:
 };
 
 }
+
+} // export

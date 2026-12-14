@@ -23,7 +23,7 @@
 #include "db/hints/sync_point.hh"
 #include "gms/inet_address.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 import std.compat;
 
 // STD.
