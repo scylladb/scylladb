@@ -289,6 +289,10 @@ std::tuple<size_t, index_t> log::apply_snapshot(snapshot_descriptor&& snp, size_
         _log.clear();
         _log.shrink_to_fit();
         _first_idx = idx + index_t{1};
+    } else if (max_trailing_bytes == std::numeric_limits<size_t>::max()
+            && max_trailing_entries >= _log.size() - (last_idx() - idx).value()) {
+        // Every entry up to the snapshot stays as a trailing one.
+        released_memory = 0;
     } else {
         auto entries_to_remove = _log.size() - (last_idx() - idx).value();
         size_t trailing_bytes = 0;
