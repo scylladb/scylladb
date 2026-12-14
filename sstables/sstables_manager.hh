@@ -17,7 +17,7 @@ import std.compat;
 import clocks;
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
 #include "sstables/version.hh"
 #include "db/cache_tracker.hh"

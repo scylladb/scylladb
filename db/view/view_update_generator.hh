@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
+import std.compat;
 import clocks;
 import utils.containers;
 import schema.fwd;

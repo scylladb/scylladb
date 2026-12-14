@@ -11,7 +11,7 @@
 #include "reader_permit.hh"
 #include "sstables/index_reader.hh"
 #include "sstables/sstable_position.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 
 namespace tracing { class trace_state_ptr; }
 

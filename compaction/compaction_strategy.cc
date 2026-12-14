@@ -8,8 +8,7 @@
 
 /*
  */
-
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstables.hh"
 #include "compaction_strategy.hh"
 #include "compaction_strategy_impl.hh"

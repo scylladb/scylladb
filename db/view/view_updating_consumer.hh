@@ -9,7 +9,7 @@
 #pragma once
 import schema.fwd;
 #include "mutation/mutation_fragment.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "reader_permit.hh"
 #include "db/view/row_locking.hh"
 #include "mutation/mutation.hh"

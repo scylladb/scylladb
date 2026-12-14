@@ -13,7 +13,7 @@
 #include "compaction_strategy_impl.hh"
 #include "incremental_compaction_strategy.hh"
 import clocks;
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 
 namespace compaction {
 

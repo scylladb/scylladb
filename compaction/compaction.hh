@@ -10,7 +10,7 @@
 #pragma once
 
 #include "readers/combined_reader_stats.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/generation_type.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "mutation/mutation_tombstone_stats.hh"

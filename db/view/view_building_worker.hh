@@ -13,7 +13,7 @@
 #include "raft/raft_fwd.hh"
 import dht.fwd;
 #include "db/view/view_building_state.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 import utils.uuid;
 #include "service/migration_listener.hh"
 import std.compat;

@@ -9,7 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "sstables/shared_sstable.hh"
+import seastarx;
+import sstables.shared_sstable;
 import clocks;
 import schema.fwd;
 import utils.log;

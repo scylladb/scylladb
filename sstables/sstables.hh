@@ -10,7 +10,7 @@
 #pragma once
 
 #include "version.hh"
-#include "shared_sstable.hh"
+import sstables.shared_sstable;
 #include "open_info.hh"
 #include "sstables_registry.hh"
 import schema.fwd;

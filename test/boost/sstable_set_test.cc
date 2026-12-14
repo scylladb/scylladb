@@ -14,7 +14,7 @@
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "sstables/sstable_set_impl.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
 #include "sstable_test.hh"

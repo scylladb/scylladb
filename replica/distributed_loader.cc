@@ -7,7 +7,7 @@
  */
 
 #include "db/view/view_building_worker.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "utils/assert.hh"
 import utils.error_injection;
 #include "distributed_loader.hh"

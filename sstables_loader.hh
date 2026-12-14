@@ -10,7 +10,7 @@
 import dht.fwd;
 #include "dht/token.hh"
 import schema.fwd;
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "tasks/task_manager.hh"
 import db.enums;
 #include "db/snapshot_types.hh"

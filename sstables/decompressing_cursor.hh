@@ -14,7 +14,7 @@
 #include "sstables/consumer.hh"
 #include "sstables/framed_chunk.hh"
 #include "sstables/sstable_position.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "tracing/trace_state.hh"
 import std.compat;
 

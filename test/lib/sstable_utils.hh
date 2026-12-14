@@ -10,7 +10,7 @@
 
 
 #include "sstables/sstables.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/index_reader.hh"
 #include "sstables/writer.hh"
 #include "compaction/compaction_manager.hh"

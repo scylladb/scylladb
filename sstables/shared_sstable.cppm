@@ -7,14 +7,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-
+export module sstables.shared_sstable;
 
 import seastarx;
-
 import fmt;
 import boost;
 import std.compat;
+
+// Attached to the global module: sstables/sstables.cc defines the
+// functions, and headers forward-declare sstables::sstable textually.
+export extern "C++" {
 
 namespace sstables {
 
@@ -47,3 +49,5 @@ inline std::ostream& operator<<(std::ostream& os, const sstables::shared_sstable
 }
 
 } // namespace std
+
+} // export

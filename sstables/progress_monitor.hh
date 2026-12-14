@@ -8,9 +8,7 @@
  */
 
 #pragma once
-
-
-#include "shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstable_position.hh"
 
 namespace sstables {

@@ -13,7 +13,7 @@ import std.compat;
 #include "reader_permit.hh"
 import schema.fwd;
 import seastarx;
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 import utils.log;
 import boost;
 

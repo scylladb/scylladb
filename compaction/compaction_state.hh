@@ -13,7 +13,7 @@ import seastarx;
 
 #include "compaction/compaction_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 import clocks;
 
 namespace sstables { class test_env_compaction_manager; }

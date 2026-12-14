@@ -12,7 +12,7 @@ import seastarx;
 import bytes;
 import utils.managed_bytes;
 import schema.fwd;
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/types.hh"
 #include "utils/assert.hh"
 import utils.hashers;

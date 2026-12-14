@@ -10,7 +10,7 @@
 import dht.fwd;
 #include "dht/token.hh"
 #include "sstables/generation_type.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/types.hh"
 #include "sstables/version.hh"
 import utils.log;

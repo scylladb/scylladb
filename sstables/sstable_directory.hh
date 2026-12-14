@@ -10,7 +10,7 @@
 
 import std.compat;
 import seastarx;
-#include "sstables/shared_sstable.hh"            // sstables::shared_sstable
+import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
 #include "sstables/version.hh"                   // sstable versions
 #include "data_dictionary/storage_options.hh"

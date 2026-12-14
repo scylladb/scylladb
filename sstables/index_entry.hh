@@ -13,7 +13,7 @@ import utils.errors;
 #include "utils/lsa/chunked_managed_vector.hh"
 #include "reader_permit.hh"
 #include "sstables/types.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/mx/parsers.hh"
 import utils.allocation_strategy;
 import utils.managed_bytes;

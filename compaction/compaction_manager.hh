@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "utils/exponential_backoff_retry.hh"
 import utils.observable;
 #include "compaction.hh"

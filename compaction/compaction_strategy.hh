@@ -8,7 +8,7 @@
 
 #pragma once
 import schema.fwd;
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 import exceptions;
 #include "compaction_strategy_type.hh"
 #include "compaction_group_view.hh"
