@@ -25,6 +25,7 @@
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/abstract_formatter.hh"
 #include "tracing/trace_state.hh"
+#include <seastar/coroutine/try_future.hh>
 
 #include <fmt/ranges.h>
 #include <fmt/std.h>
@@ -560,6 +561,16 @@ coordinator::coordinator(groups_manager& groups_manager, replica::database& db, 
 {
 }
 
+auto coordinator::child_operation_ctx(const replica_selector& replicas, const schema& schema, dht::token token,
+        abort_source& as) -> future<operation_ctx> {
+    auto child = replicas.for_split_child(token);
+    auto server = co_await coroutine::try_future(_groups_manager.acquire_server(schema.id(), child.group_id(), as));
+    co_return operation_ctx{
+        .replicas = std::move(child),
+        .raft_server = std::move(server),
+    };
+}
+
 auto coordinator::mutate(schema_ptr schema,
         const dht::token& token,
         db::consistency_level cl,
@@ -593,6 +604,10 @@ auto coordinator::mutate(schema_ptr schema,
     };
     ++get_stats().foreground_writes;
     auto end_foreground_write = defer([this] noexcept { --get_stats().foreground_writes; });
+
+    // The timestamp which a handed-off write got from the parent. The child hands the write a
+    // higher one, so that the write stays ordered after everything committed in the parent.
+    std::optional<api::timestamp_type> parent_timestamp;
 
     // State of the request as it advances through its stages. Each is
     // unset until the corresponding stage has been reached, so log messages
@@ -718,8 +733,15 @@ auto coordinator::mutate(schema_ptr schema,
             co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
         }
 
-        auto disposition = op->raft_server.begin_mutate(aoe.abort_source());
+        auto disposition = op->raft_server.begin_mutate(aoe.abort_source(), parent_timestamp);
         if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
+            if (parent_timestamp) {
+                // A handed-off write has to be timestamped by the clock of the node which led
+                // the parent, so we do not forward it.
+                logger.debug("mutate(): got not_a_leader {} from the child, table {}.{}, {}",
+                    *not_a_leader, schema->ks_name(), schema->cf_name(), state_fmt);
+                co_await coroutine::return_exception_ptr(filter_error(std::make_exception_ptr(*not_a_leader)));
+            }
             const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
             const auto* target = op->replicas.find_replica(leader_host_id);
             if (!target) {
@@ -786,6 +808,27 @@ auto coordinator::mutate(schema_ptr schema,
         // which cells from the second entry are visible while the first entry
         // still wins on the cells they share. Such a history is not
         // linearizable.
+        //
+        // The same holds for the check below, because a write which found start_resize not yet
+        // applied has to be appended to the parent's log ahead of the end_resize marker, and that
+        // marker is appended once start_resize is already applied.
+        if (_groups_manager.should_handoff_requests(op->replicas.group_id())) {
+            auto child_future = co_await coroutine::as_future(
+                    child_operation_ctx(op->replicas, *schema, token, aoe.abort_source()));
+            if (child_future.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(child_future).get_exception()));
+            }
+            auto child = std::move(child_future).get();
+            logger.debug("Handing off the write of table {}.{}, tablet {} from raft group {} to its child {}.",
+                    schema->ks_name(), schema->cf_name(), op->replicas.tablet_id(), op->replicas.group_id(),
+                    child.replicas.group_id());
+            tracing::trace(trace_state, "Handing the request off from raft group {} to its child {}",
+                    op->replicas.group_id(), child.replicas.group_id());
+            parent_timestamp = ts_with_term->timestamp;
+            op.emplace(std::move(child));
+            continue;
+        }
+
         write_mutation write {
             .mutation{mutation_gen(ts_with_term->timestamp)}
         };
@@ -946,6 +989,7 @@ auto coordinator::query(schema_ptr schema,
         mark_read_latency.cancel();
         co_return std::move(*redirect);
     }
+    bool handed_off = false;
     std::optional<operation_ctx> op(std::move(get<operation_ctx>(op_result)));
     table_stats = op->raft_server.table_stats();
 
@@ -959,6 +1003,13 @@ auto coordinator::query(schema_ptr schema,
 
             auto disposition = op->raft_server.begin_read(aoe.abort_source());
             if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
+                if (handed_off) {
+                    // The child serves a handed-off read only on the node which leads the parent, so we
+                    // do not forward it.
+                    logger.debug("query(): got not_a_leader {} from the child, table {}.{}, tablet {}, raft group {}",
+                        *not_a_leader, schema->ks_name(), schema->cf_name(), op->replicas.tablet_id(), op->replicas.group_id());
+                    co_await coroutine::return_exception_ptr(filter_error(std::make_exception_ptr(*not_a_leader)));
+                }
                 const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
                 const auto* target = op->replicas.find_replica(leader_host_id);
                 if (!target) {
@@ -999,18 +1050,35 @@ auto coordinator::query(schema_ptr schema,
                 }
                 continue;
             }
+
+            co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
+                utils::wait_for_message(5min));
+
+            tracing::trace(trace_state, "Running a read barrier on raft group {}", op->replicas.group_id());
+            future<> f = co_await coroutine::as_future(op->raft_server.server().read_barrier(&aoe.abort_source()));
+            if (f.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
+            }
+            tracing::trace(trace_state, "The read barrier on raft group {} completed", op->replicas.group_id());
+            // Check after the barrier because the barrier may be what applies start_resize.
+            if (_groups_manager.should_handoff_requests(op->replicas.group_id())) {
+                auto child_future = co_await coroutine::as_future(child_operation_ctx(op->replicas, *schema,
+                        ranges[0].start()->value().token(), aoe.abort_source()));
+                if (child_future.failed()) {
+                    co_await coroutine::return_exception_ptr(filter_error(std::move(child_future).get_exception()));
+                }
+                auto child = std::move(child_future).get();
+                logger.debug("Handing off the read of table {}.{}, tablet {} from raft group {} to its child {}.",
+                        schema->ks_name(), schema->cf_name(), op->replicas.tablet_id(), op->replicas.group_id(),
+                        child.replicas.group_id());
+                tracing::trace(trace_state, "Handing the request off from raft group {} to its child {}",
+                        op->replicas.group_id(), child.replicas.group_id());
+                handed_off = true;
+                op.emplace(std::move(child));
+                continue;
+            }
             break;
         }
-
-        co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
-            utils::wait_for_message(5min));
-
-        tracing::trace(trace_state, "Running a read barrier on raft group {}", op->replicas.group_id());
-        future<> f = co_await coroutine::as_future(op->raft_server.server().read_barrier(&aoe.abort_source()));
-        if (f.failed()) {
-            co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
-        }
-        tracing::trace(trace_state, "The read barrier on raft group {} completed", op->replicas.group_id());
     }
 
     // The local query can succeed even if its deadline has already passed.

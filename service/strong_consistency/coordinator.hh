@@ -104,6 +104,10 @@ private:
         abort_source& as,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
+    // Returns the operation context of the child of the group of `replicas` which covers `token`, for
+    // a request which that group hands off during a split.
+    future<operation_ctx> child_operation_ctx(const replica_selector& replicas, const schema& schema,
+        dht::token token, abort_source& as);
 public:
     coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
         scheduling_group_key stats_key);
