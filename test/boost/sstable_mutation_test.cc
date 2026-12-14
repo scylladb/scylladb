@@ -2169,3 +2169,136 @@ SEASTAR_TEST_CASE(test_index_keys_with_nans_and_varints_in_each_format) {
         }
     });
 }
+
+namespace {
+
+using seastar::testing::exception_predicate::message_contains;
+
+constexpr int32_t reversed_read_ck_base = 0x7a7b7c00;
+
+// One partition with three rows in an uncompressed sstable, and where each row
+// starts in Data.db and has its previous-row size.
+struct reversed_read_corruption_fixture {
+    schema_ptr s;
+    partition_key pk;
+    shared_sstable sst;
+    sstring data;
+    std::vector<uint64_t> row_starts;
+    std::vector<uint64_t> prev_size_pos;
+};
+
+reversed_read_corruption_fixture make_reversed_read_corruption_fixture(test_env& env,
+        sstable_version_types version = sstables::get_highest_sstable_version()) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("v", int32_type)
+            .set_compressor_params(compression_parameters::no_compression())
+            .build();
+    auto pk = partition_key::from_single_value(*s, int32_type->decompose(1));
+    mutation m(s, pk);
+    for (int32_t i = 0; i < 3; ++i) {
+        m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(reversed_read_ck_base + i)), to_bytes("v"), data_value(i), 1);
+    }
+    auto sst = make_sstable_containing(env.make_sstable(s, version), {std::move(m)}).get();
+    BOOST_REQUIRE(!sst->has_component(component_type::CompressionInfo));
+    auto data = util::read_entire_file_contiguous(test(sst).filename(component_type::Data).native()).get();
+
+    // The mx layout of these rows: a flags byte, a one-byte clustering block
+    // header, the 4-byte key, then the row_body_size and prev_unfiltered_size
+    // vints, one byte each for rows this small. The previous-row sizes are
+    // checked against the row starts below, so a layout change fails here.
+    constexpr uint64_t key_offset = 2;
+    std::vector<uint64_t> row_starts;
+    std::vector<uint64_t> prev_size_pos;
+    std::string_view view(data);
+    for (int32_t i = 0; i < 3; ++i) {
+        auto ck = int32_type->decompose(reversed_read_ck_base + i);
+        auto pos = view.find(std::string_view(reinterpret_cast<const char*>(ck.data()), ck.size()));
+        BOOST_REQUIRE(pos != std::string_view::npos && pos >= key_offset);
+        row_starts.push_back(pos - key_offset);
+        prev_size_pos.push_back(pos + ck.size() + 1);
+        BOOST_REQUIRE_LT(prev_size_pos.back(), view.size());
+        // The partition starts at offset 0, so row 0's previous unfiltered (the partition header) starts there.
+        const uint64_t prev_start = i ? row_starts[i - 1] : 0;
+        BOOST_REQUIRE_EQUAL(uint8_t(view[prev_size_pos.back()]), row_starts.back() - prev_start);
+    }
+    BOOST_REQUIRE_LT(row_starts.back() - row_starts.front(), 0x7f);
+    return {std::move(s), std::move(pk), std::move(sst), std::move(data), std::move(row_starts), std::move(prev_size_pos)};
+}
+
+void write_data(const shared_sstable& sst, std::string_view contents) {
+    auto f = open_file_dma(test(sst).filename(component_type::Data).native(), open_flags::wo | open_flags::truncate).get();
+    auto out = make_file_output_stream(std::move(f)).get();
+    out.write(contents.data(), contents.size()).get();
+    out.close().get();
+}
+
+// Reads the partition reversed, with a range ending at reversed_read_ck_base + last_ck if given.
+mutation_opt read_reversed(const reversed_read_corruption_fixture& fx, test_env& env, std::optional<int32_t> last_ck = {}) {
+    auto slice = fx.s->full_slice();
+    if (last_ck) {
+        auto ck = clustering_key::from_single_value(*fx.s, int32_type->decompose(reversed_read_ck_base + *last_ck));
+        slice = partition_slice_builder(*fx.s).with_range(query::clustering_range::make_ending_with({ck})).build();
+    }
+    slice = query::reverse_slice(*fx.s, std::move(slice));
+    auto pr = dht::partition_range::make_singular(dht::decorate_key(*fx.s, fx.pk));
+    auto rd = fx.sst->make_reader(fx.s->make_reversed(), env.make_reader_permit(), pr, slice);
+    auto close_rd = deferred_close(rd);
+    return read_mutation_from_mutation_reader(rd).get();
+}
+
+} // anonymous namespace
+
+// A Data.db that ends before the end of partition flag must fail a reversed
+// read, not make it loop forever looking for the last row (SCYLLADB-6533).
+SEASTAR_TEST_CASE(test_reversed_read_truncated_data) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto fx = make_reversed_read_corruption_fixture(env);
+        // A single partition Data.db ends with the end of partition flag.
+        write_data(fx.sst, std::string_view(fx.data).substr(0, fx.data.size() - 1));
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env), malformed_sstable_exception, message_contains("no end of partition"));
+    });
+}
+
+// A previous-row size that reaches before the first row must fail a reversed
+// read, not parse bytes of the partition header as a row (SCYLLADB-6534).
+// Reading the first row itself starts exactly at the first row.
+SEASTAR_TEST_CASE(test_reversed_read_prev_row_size_before_first_row) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto fx = make_reversed_read_corruption_fixture(env);
+        BOOST_REQUIRE(read_reversed(fx, env));
+        auto data = fx.data;
+        ++data[fx.prev_size_pos[1]];
+        write_data(fx.sst, data);
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env), malformed_sstable_exception, message_contains("previous row start"));
+    });
+}
+
+// Same, when the range ends before the last row, so the read starts from the
+// first row after the range, found through the promoted index.
+SEASTAR_TEST_CASE(test_reversed_read_prev_row_size_before_first_row_at_range_end) {
+    return test_env::do_with_async([] (test_env& env) {
+        env.manager().set_promoted_index_block_size(1);
+        auto fx = make_reversed_read_corruption_fixture(env);
+        BOOST_REQUIRE(read_reversed(fx, env, 0));
+        auto data = fx.data;
+        ++data[fx.prev_size_pos[1]];
+        write_data(fx.sst, data);
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env, 0), malformed_sstable_exception, message_contains("previous row start"));
+    });
+}
+
+// Same, when the range ends before the first row. Only the bsearch promoted
+// index of `me` gives the first row's start as the reverse upper bound.
+SEASTAR_TEST_CASE(test_reversed_read_range_before_first_row) {
+    return test_env::do_with_async([] (test_env& env) {
+        env.manager().set_promoted_index_block_size(1);
+        auto fx = make_reversed_read_corruption_fixture(env, sstable_version_types::me);
+        read_reversed(fx, env, -1);
+        auto data = fx.data;
+        ++data[fx.prev_size_pos[0]];
+        write_data(fx.sst, data);
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env, -1), malformed_sstable_exception, message_contains("doesn't lead to the partition start"));
+    });
+}
