@@ -53,6 +53,9 @@ public:
     virtual future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const = 0;
     // True iff any sstable of this view (main or maintenance) satisfies `pred`; need not materialize the view's sets.
     virtual future<bool> has_sstable(std::function<bool(const sstables::shared_sstable&)> pred) const;
+    // All the sstables of this view, of both the main and the maintenance sets. An sstable which
+    // is moved from one set to the other meanwhile must be returned exactly once.
+    virtual future<std::vector<sstables::shared_sstable>> all_sstables() const;
     // The sstable set tombstone gc consults, and whether it has to consult the memtables at
     // all: not when it considers only the repaired sstable set, whose data is always newer
     // than any GC-eligible tombstone. Both depend on the tombstone_gc mode, hence the schema

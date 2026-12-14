@@ -3706,6 +3706,22 @@ public:
         }
         co_return false;
     }
+    future<std::vector<sstables::shared_sstable>> all_sstables() const override {
+        // Both snapshots taken before the first yield, so an sstable which is moved from one set
+        // to the other meanwhile is neither missed nor returned twice.
+        // Relies on the group replacing its sets rather than mutating them in place.
+        std::array lists{_cg.main_sstables()->all(), _cg.maintenance_sstables()->all()};
+        std::vector<sstables::shared_sstable> ret;
+        for (auto& list : lists) {
+            for (auto& sst : *list) {
+                if (belongs_to_this_view(sst)) {
+                    ret.push_back(sst);
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+        co_return ret;
+    }
 private:
     // Returns true when tombstone GC is restricted to the repaired set:
     // tombstone_gc=repair mode and this view is the repaired view.
