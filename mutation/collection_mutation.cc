@@ -9,8 +9,8 @@
 #include "utils/assert.hh"
 import utils.errors;
 import types.collection;
-#include "types/user.hh"
-#include "types/concrete_types.hh"
+import types.user;
+import types.concrete_types;
 #include "mutation/mutation_partition.hh"
 import compaction.garbage_collector;
 #include "combine.hh"

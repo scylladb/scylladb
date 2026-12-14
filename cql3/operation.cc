@@ -19,7 +19,7 @@ import types.tuple;
 import types.map;
 import types.list;
 import types.set;
-#include "types/user.hh"
+import types.user;
 import types;
 
 namespace cql3 {

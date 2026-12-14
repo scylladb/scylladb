@@ -8,7 +8,7 @@
 
 #include "types/json_utils.hh"
 import utils.errors;
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "mutation/counters.hh"
 import types.vector;
 #include "utils/rjson.hh"
@@ -16,7 +16,7 @@ import types.list;
 import types.map;
 import types.set;
 import types.tuple;
-#include "types/user.hh"
+import types.user;
 import types.listlike_partial_deserializing_iterator;
 import utils.managed_bytes;
 import utils.chunked_string;

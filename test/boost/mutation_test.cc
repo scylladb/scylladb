@@ -42,7 +42,7 @@ import utils.uuid_gen;
 import types.map;
 import types.list;
 import types.set;
-#include "types/user.hh"
+import types.user;
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/mutation_partition.hh"
 #include "mutation/async_utils.hh"

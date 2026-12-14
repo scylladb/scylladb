@@ -20,7 +20,7 @@ import types.duration;
 import types.vector;
 import utils.big_decimal;
 import types.tuple;
-#include "types/user.hh"
+import types.user;
 import types.list;
 #include "utils/rjson.hh"
 #include "replica/database.hh"

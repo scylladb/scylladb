@@ -36,7 +36,7 @@ import data_dictionary;
 #include "mutation/mutation.hh"
 #include "db/schema_tables.hh"
 #include "index/secondary_index_manager.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 import types.vector;
 #include "db/tags/extension.hh"
 #include "tombstone_gc_extension.hh"

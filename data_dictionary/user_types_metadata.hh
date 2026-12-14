@@ -9,9 +9,10 @@
 #pragma once
 
 #include "utils/assert.hh"
+import types;
 import std.compat;
 import bytes;
-#include "types/user.hh"
+import types.user;
 
 namespace data_dictionary {
 

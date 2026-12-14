@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "cql3/description.hh"
+import cql3.description;
+import utils.managed_string;
 #include "utils/assert.hh"
 import utils.containers;
 

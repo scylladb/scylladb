@@ -14,7 +14,7 @@
 #include "replica/global_table_ptr.hh"
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
-#include "types/user.hh"
+import types.user;
 #include "utils/assert.hh"
 import utils.hashers;
 #include "cell_locking.hh"

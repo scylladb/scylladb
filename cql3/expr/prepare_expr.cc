@@ -23,7 +23,7 @@ import types.list;
 import types.set;
 import types.map;
 import types.vector;
-#include "types/user.hh"
+import types.user;
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"
 import utils.chunked_string;

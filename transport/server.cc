@@ -48,8 +48,7 @@ import utils.chunked_string;
 
 #include "response.hh"
 #include "request.hh"
-
-#include "types/user.hh"
+import types.user;
 
 #include "transport/cql_protocol_extension.hh"
 #include "message/messaging_service.hh"

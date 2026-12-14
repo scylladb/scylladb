@@ -18,7 +18,7 @@ import exceptions;
 #include "index/secondary_index.hh"
 #include "index/secondary_index_manager.hh"
 #include "index/target_parser.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 import types;
 #include "cql3/statements/index_prop_defs.hh"
 import boost;

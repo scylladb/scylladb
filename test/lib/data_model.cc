@@ -7,12 +7,13 @@
  */
 
 import std.compat;
+import types.user;
 
 #include "utils/assert.hh"
 #include "test/lib/data_model.hh"
 
 #include "schema/schema_builder.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 import mutation.collection_mutation;
 
 namespace tests::data_model {

@@ -22,7 +22,7 @@ import utils.chunked_string;
 #include "cql3/selection/selection.hh"
 #include "cql3/selection/selector.hh"
 import types.set;
-#include "types/user.hh"
+import types.user;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "cql3/expr/evaluate.hh"

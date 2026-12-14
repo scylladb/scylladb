@@ -11,7 +11,7 @@
 #include "cdc/log.hh"
 #include "index/external_index.hh"
 import types;
-#include "types/user.hh"
+import types.user;
 #include "utils/assert.hh"
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"

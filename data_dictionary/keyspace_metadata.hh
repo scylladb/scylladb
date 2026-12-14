@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "cql3/description.hh"
+import cql3.description;
 #include "schema/schema.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "data_dictionary/user_types_metadata.hh"

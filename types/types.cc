@@ -7,13 +7,14 @@
  */
 
 #include "cql3/cql3_type.hh"
+import types.duration;
 import mutation.collection_mutation;
-#include "cql3/description.hh"
+import cql3.description;
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/util.hh"
-#include "concrete_types.hh"
+import types.concrete_types;
 import types;
 #include "utils/assert.hh"
 import utils.uuid;
@@ -28,8 +29,7 @@ import utils.big_decimal;
 import utils.managed_bytes;
 import utils.managed_string;
 import utils.chunked_string;
-
-#include "types/user.hh"
+import types.user;
 import types.tuple;
 import types.vector;
 import types.collection;

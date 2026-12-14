@@ -10,7 +10,7 @@
 import auth.authenticated_user;
 import seastarx;
 #include "auth/service.hh"
-#include "cql3/description.hh"
+import cql3.description;
 #include "qos_common.hh"
 #include "mutation/mutation.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"

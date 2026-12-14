@@ -14,7 +14,7 @@ import exceptions;
 import std.compat;
 
 #include "cql3/cql3_type.hh"
-#include "types/user.hh"
+import types.user;
 import types.map;
 import types.list;
 import types.set;

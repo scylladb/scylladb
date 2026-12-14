@@ -9,7 +9,7 @@
 #include "sstable_mutation_reader.hh"
 
 #include "column_translation.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 import utils.managed_bytes;
 #include "utils/to_string.hh"
 import boost;

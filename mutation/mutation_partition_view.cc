@@ -16,8 +16,8 @@ import mutation.atomic_cell;
 #include "frozen_mutation.hh"
 #include "partition_builder.hh"
 #include "converting_mutation_partition_applier.hh"
-#include "types/concrete_types.hh"
-#include "types/user.hh"
+import types.concrete_types;
+import types.user;
 import boost;
 
 using namespace db;

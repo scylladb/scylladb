@@ -20,7 +20,7 @@ import types.tuple;
 import types.set;
 #include "cdc/generation.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/description.hh"
+import cql3.description;
 #include "cql3/dialect.hh"
 #include "cql3/statements/create_keyspace_statement.hh"
 #include "cql3/statements/ks_prop_defs.hh"

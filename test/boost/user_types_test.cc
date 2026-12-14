@@ -13,7 +13,7 @@
 #include "test/lib/cql_assertions.hh"
 import types.map;
 import types.set;
-#include "types/user.hh"
+import types.user;
 import types.list;
 #include "test/lib/exception_utils.hh"
 #include "db/config.hh"

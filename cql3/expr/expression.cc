@@ -16,7 +16,7 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/util.hh"
 #include "index/secondary_index_manager.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 import types.list;
 import types.map;
 import types.set;
@@ -25,7 +25,7 @@ import types.vector;
 import utils.big_decimal;
 import utils.multiprecision_int;
 #include "query/query-result-reader.hh"
-#include "types/user.hh"
+import types.user;
 #include "cql3/functions/scalar_function.hh"
 #include "cql3/functions/first_function.hh"
 #include "cql3/functions/aggregate_fcts.hh"

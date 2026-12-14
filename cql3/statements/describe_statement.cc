@@ -32,7 +32,7 @@ import data_dictionary;
 import types.map;
 import types.list;
 #include "cql3/functions/functions.hh"
-#include "types/user.hh"
+import types.user;
 import utils.managed_string;
 #include "view_info.hh"
 #include "validation.hh"
@@ -48,7 +48,7 @@ import db.extensions;
 import utils.containers;
 #include "utils/sorting.hh"
 #include "replica/database.hh"
-#include "cql3/description.hh"
+import cql3.description;
 #include "cql3/util.hh"
 #include "replica/schema_describe_helper.hh"
 #include "service/raft/raft_group0_client.hh"

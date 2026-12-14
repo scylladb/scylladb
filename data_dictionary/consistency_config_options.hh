@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import seastar;
 
 namespace data_dictionary {
 enum class consistency_config_option : uint8_t {

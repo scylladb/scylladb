@@ -6,8 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module types.concrete_types;
+
 import types;
+import std.compat;
+import seastar;
+import bytes;
 import clocks;
 import utils.uuid;
 import types.duration;
@@ -16,8 +20,12 @@ import types.map;
 import types.set;
 import types.tuple;
 import types.vector;
-#include "types/user.hh"
+import types.user;
 import utils.big_decimal;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 struct empty_type_impl final : public abstract_type {
     using native_type = empty_type_representation;
@@ -264,3 +272,5 @@ template <typename Func> inline auto visit(const abstract_type& t, const void* v
 template <typename Func> inline auto visit(const data_value& v, Func&& f) {
     return ::visit(*v.type(), v._value, f);
 }
+
+} // export

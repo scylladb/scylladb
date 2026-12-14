@@ -6,15 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module types.user;
 
-#include "cql3/description.hh"
+import cql3.description;
+import seastarx;
 import utils.managed_bytes.fwd;
 import bytes;
 import types;
 import types.tuple;
-
 import std.compat;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 class user_type_impl : public tuple_type_impl {
     using intern = type_interning_helper<user_type_impl, sstring, bytes, std::vector<bytes>, std::vector<data_type>, bool>;
@@ -85,3 +89,5 @@ constexpr size_t max_udt_fields = std::numeric_limits<int16_t>::max();
 bytes serialize_field_index(size_t);
 size_t deserialize_field_index(const bytes_view&);
 size_t deserialize_field_index(managed_bytes_view);
+
+} // export

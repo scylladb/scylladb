@@ -20,7 +20,7 @@ import types.map;
 import types.set;
 import types.list;
 import types.vector;
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "db/cluster_config_manager.hh"
 import db.cluster_config_registry;
 import boost;

@@ -26,8 +26,8 @@
 import types.list;
 import types.map;
 import types.set;
-#include "types/user.hh"
-#include "types/concrete_types.hh"
+import types.user;
+import types.concrete_types;
 #include "validation.hh"
 #include "dht/i_partitioner.hh"
 import std.compat;

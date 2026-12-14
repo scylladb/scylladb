@@ -36,7 +36,7 @@ import types.tuple;
 import utils.uuid_gen;
 import utils.managed_bytes;
 import types;
-#include "types/concrete_types.hh"
+import types.concrete_types;
 import types.listlike_partial_deserializing_iterator;
 #include "tracing/trace_state.hh"
 #include "stats.hh"

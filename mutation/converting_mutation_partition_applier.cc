@@ -7,8 +7,9 @@
  */
 
 #include "utils/assert.hh"
+import types.user;
 #include "converting_mutation_partition_applier.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 
 #include "mutation/mutation_partition_view.hh"
 #include "mutation/mutation_partition.hh"

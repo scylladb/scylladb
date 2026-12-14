@@ -6,13 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module cql3.description;
+
 import utils.managed_string;
 import utils.managed_bytes;
-
 import std.compat;
-
 import seastarx;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace cql3 {
 
@@ -90,3 +93,5 @@ struct description {
 };
 
 } // namespace cql3
+
+} // export

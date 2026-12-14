@@ -25,7 +25,7 @@
 #include "schema/schema_builder.hh"
 import data_dictionary;
 #include "service/raft/raft_group0_client.hh"
-#include "types/user.hh"
+import types.user;
 #include "gms/feature_service.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"

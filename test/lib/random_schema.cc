@@ -11,7 +11,7 @@
 
 #include "cql3/cql3_type.hh"
 import types.duration;
-#include "cql3/description.hh"
+import cql3.description;
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
 #include "test/lib/cql_test_env.hh"
@@ -22,7 +22,7 @@ import types.list;
 import types.map;
 import types.set;
 import types.tuple;
-#include "types/user.hh"
+import types.user;
 import types.vector;
 #include "utils/assert.hh"
 import utils.big_decimal;

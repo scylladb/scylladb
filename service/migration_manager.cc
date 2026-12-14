@@ -36,7 +36,7 @@ import utils.error_injection;
 import db.extensions;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
-#include "types/user.hh"
+import types.user;
 #include "db/system_keyspace.hh"
 #include "cql3/functions/user_aggregate.hh"
 #include "cql3/functions/user_function.hh"

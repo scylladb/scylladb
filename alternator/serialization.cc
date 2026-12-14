@@ -12,7 +12,7 @@ import utils.log;
 import utils.chunked_string;
 #include "serialization.hh"
 #include "error.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "types/json_utils.hh"
 #include "mutation/position_in_partition.hh"
 #include "alternator/executor_util.hh"

@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 import bytes;
-#include "cql3/description.hh"
+import cql3.description;
 import types;
 import types.tuple;
 #include "cql3/functions/scalar_function.hh"

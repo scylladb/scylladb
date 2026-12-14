@@ -7,6 +7,7 @@
  */
 
 #include "sstables/consumer.hh"
+import types.user;
 #include "sstables/kl/reader.hh"
 #include "sstables/processing_result_generator.hh"
 #include "sstables/sstable_mutation_reader.hh"
@@ -14,7 +15,7 @@
 #include "sstables/types.hh"
 #include "keys/clustering_key_filter.hh"
 #include "keys/clustering_ranges_walker.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "utils/value_or_reference.hh"
 
 namespace sstables {

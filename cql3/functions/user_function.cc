@@ -7,7 +7,7 @@
  */
 
 #include "user_function.hh"
-#include "cql3/description.hh"
+import cql3.description;
 #include "cql3/util.hh"
 import utils.log;
 #include "lang/wasm.hh"

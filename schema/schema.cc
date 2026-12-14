@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import bytes_ostream;
-#include "cql3/description.hh"
+import cql3.description;
 #include "db/tablet_options.hh"
 #include "db/view/view.hh"
 import clocks;

@@ -28,7 +28,7 @@ import fmt;
 #include "sstables/types.hh"
 #include "keys/keys.hh"
 import types;
-#include "types/user.hh"
+import types.user;
 #include "partition_slice_builder.hh"
 #include "schema/schema.hh"
 #include "encoding_stats.hh"

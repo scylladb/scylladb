@@ -17,7 +17,7 @@ import auth.permission;
 #include "auth/cache.hh"
 #include "auth/role_manager.hh"
 #include "auth/common.hh"
-#include "cql3/description.hh"
+import cql3.description;
 import seastarx;
 #include "service/raft/group0_fwd.hh"
 import utils.observable;

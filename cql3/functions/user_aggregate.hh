@@ -9,7 +9,7 @@
 #pragma once
 
 #include "scalar_function.hh"
-#include "cql3/description.hh"
+import cql3.description;
 #include "cql3/functions/function_name.hh"
 #include "db/functions/aggregate_function.hh"
 

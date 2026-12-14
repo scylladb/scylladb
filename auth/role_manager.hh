@@ -12,7 +12,7 @@
 
 #include "auth/common.hh"
 #include "auth/resource.hh"
-#include "cql3/description.hh"
+import cql3.description;
 import seastarx;
 import exceptions;
 #include "service/raft/group0_fwd.hh"

@@ -7,11 +7,15 @@
  */
 
 #include "lua.hh"
+import utils.uuid;
+import utils.big_decimal;
+import types.duration;
+import clocks;
 import utils.log;
 import utils.errors;
 #include "lang/lua_scylla_types.hh"
 import exceptions;
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "utils/assert.hh"
 #include "utils/utf8.hh"
 #include "utils/ascii.hh"

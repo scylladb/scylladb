@@ -27,7 +27,7 @@ import types;
 import types.map;
 import types.list;
 import types.set;
-#include "types/user.hh"
+import types.user;
 import types.vector;
 
 #include "cql3/column_identifier.hh"

@@ -8,6 +8,7 @@
 
 #pragma once
 import data_dictionary;
+import seastarx;
 import schema.fwd;
 import clocks;
 

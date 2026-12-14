@@ -10,7 +10,7 @@
 import utils.log;
 import utils.errors;
 #include "wasm_instance_cache.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "db/config.hh"
 import exceptions;
 import seastarx;
