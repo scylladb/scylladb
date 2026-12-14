@@ -120,14 +120,13 @@ private:
     // ever arise.
     bool _loading_new_sstables = false;
 
-    future<> load_and_stream(sstring ks_name, sstring cf_name,
-            table_id, std::vector<sstables::shared_sstable> sstables,
+    future<> load_and_stream(table_id, std::vector<sstables::shared_sstable> sstables,
             bool_class<struct primary_replica_only_tag> primary_replica_only, bool unlink_sstables, stream_scope scope,
             shared_ptr<stream_progress> progress);
 
     // Downloads the sstables from the object store and streams them with load_and_stream()
     // on every shard, reporting through the progress. Called on the shard that owns the task.
-    future<> download_and_stream(download_progress& progress, const db::snapshot_dc_location& location, const sstring& ks, const sstring& cf,
+    future<> download_and_stream(download_progress& progress, const db::snapshot_dc_location& location, ::table_id table_id,
             const std::vector<sstring>& sstable_names, stream_scope scope, bool_class<struct primary_replica_only_tag> primary_replica, abort_source& as);
 
     // Pins the table at tablet_count tablets, restores them from the snapshot and alters the table back
@@ -159,21 +158,20 @@ public:
      * This should not be called in parallel for the same keyspace / column family, and doing
      * so will throw an std::runtime_exception.
      *
-     * @param ks_name the keyspace in which to search for new SSTables.
-     * @param cf_name the column family in which to search for new SSTables.
+     * @param table_id the table in which to search for new SSTables.
      * @param load_and_stream load SSTables that do not belong to this node and stream them to the appropriate nodes.
      * @param primary_replica_only whether to stream only to the primary replica that owns the data.
      * @param skip_cleanup whether to skip the cleanup step when loading SSTables.
      * @param skip_reshape whether to skip the reshape step when loading SSTables.
      * @return a future<> when the operation finishes.
      */
-    future<> load_new_sstables(sstring ks_name, sstring cf_name,
+    future<> load_new_sstables(::table_id table_id,
             bool load_and_stream, bool primary_replica_only, bool skip_cleanup, bool skip_reshape, stream_scope scope);
 
     /**
      * Download new SSTables not currently tracked by the system from object store
      */
-    future<tasks::task_id> download_new_sstables(sstring ks_name, sstring cf_name,
+    future<tasks::task_id> download_new_sstables(::table_id table_id,
             db::snapshot_dc_location location, std::vector<sstring> sstables,
             stream_scope scope, bool primary_replica);
 

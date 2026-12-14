@@ -335,8 +335,9 @@ static sstables_loader::stream_scope parse_stream_scope(const sstring& scope_str
 
 void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>& sst_loader) {
     ss::load_new_ss_tables.set(r, [&ctx, &sst_loader](std::unique_ptr<http::request> req) {
-        auto ks = validate_keyspace(ctx, req);
+        auto ks = req->get_path_param("keyspace");
         auto cf = req->get_query_param("cf");
+        auto table_id = validate_table(ctx.data_dict(), ks, cf);
         bool load_and_stream = get_query_param<bool>(*req, "load_and_stream");
         bool primary_replica_only = get_query_param<bool>(*req, "primary_replica_only");
         bool skip_cleanup = get_query_param<bool>(*req, "skip_cleanup");
@@ -351,9 +352,9 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         // CPU. Even then I am being overzealous here. This is not something that happens all the time.
         auto coordinator = std::hash<sstring>()(cf) % this_smp_shard_count();
         return sst_loader.invoke_on(coordinator,
-                [ks = std::move(ks), cf = std::move(cf),
+                [table_id,
                 load_and_stream, primary_replica_only, skip_cleanup, skip_reshape, scope] (sstables_loader& loader) {
-            return loader.load_new_sstables(ks, cf, load_and_stream, primary_replica_only, skip_cleanup, skip_reshape, scope);
+            return loader.load_new_sstables(table_id, load_and_stream, primary_replica_only, skip_cleanup, skip_reshape, scope);
         }).then_wrapped([] (auto&& f) {
             if (f.failed()) {
                 auto msg = fmt::format("Failed to load new sstables: {}", f.get_exception());
@@ -363,10 +364,11 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         });
     });
 
-    ss::start_restore.set(r, [&sst_loader] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+    ss::start_restore.set(r, [&ctx, &sst_loader] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
         auto endpoint = req->get_query_param("endpoint");
         auto keyspace = req->get_query_param("keyspace");
         auto table = req->get_query_param("table");
+        auto table_id = validate_table(ctx.data_dict(), keyspace, table);
         auto bucket = req->get_query_param("bucket");
         auto prefix = req->get_query_param("prefix");
         auto scope = parse_stream_scope(req->get_query_param("scope"));
@@ -392,7 +394,7 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
                     sstables.size(),
                     scope,
                     primary_replica_only);
-        auto task_id = co_await sst_loader.local().download_new_sstables(keyspace, table, std::move(location), std::move(sstables), scope, primary_replica_only);
+        auto task_id = co_await sst_loader.local().download_new_sstables(table_id, std::move(location), std::move(sstables), scope, primary_replica_only);
         co_return json::json_return_type(fmt::to_string(task_id));
     });
 
