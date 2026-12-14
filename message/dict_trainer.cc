@@ -159,7 +159,9 @@ seastar::future<> dict_training_loop::start(
         } catch (...) {
             if (_cancelled.abort_requested()) {
                 dict_trainer_logger.debug("dict_training_loop: cancelled");
-            } else if (_paused) {
+            } else if (_pause_as.abort_requested()) {
+                // Do not read _paused here. An unpause() after the pause() can clear it
+                // before this handler runs.
                 dict_trainer_logger.debug("dict_training_loop: paused");
             } else  {
                 dict_trainer_logger.error("Failed to train a dictionary: {:t}.", std::current_exception());
