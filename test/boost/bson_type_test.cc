@@ -19,6 +19,11 @@
 #include "db/marshal/type_parser.hh"
 #include "cql3/functions/castas_fcts.hh"
 #include "lang/lua_scylla_types.hh"
+#include "test/lib/cql_test_env.hh"
+#include "test/lib/cql_assertions.hh"
+#include "transport/messages/result_message.hh"
+#include <seastar/core/memory.hh>
+#include <seastar/util/defer.hh>
 #include <lua.hpp>
 
 namespace {
@@ -1060,3 +1065,161 @@ SEASTAR_THREAD_TEST_CASE(bson_lua_rejects_invalid_values) {
     lua_rawset(L, -3);
     BOOST_REQUIRE_THROW(lua::pop_data_value(L, bson_type), exceptions::invalid_request_exception);
 }
+
+// Large values. A bson value can be 16 MiB long, far more than the largest
+// allocation that is safe to make in one piece, so working with one must not
+// need a contiguous buffer for the value, or for a large part of it.
+//
+// The tests below build a value of about 1.4 MiB, with many small members
+// and with a large string, a large blob, a large document and a large array,
+// and check that operations on it make no large allocation.
+//
+// ASAN replaces the allocator, so the allocations can't be counted with it.
+#ifndef SEASTAR_ASAN_ENABLED
+
+namespace {
+
+constexpr size_t large_allocation_threshold = 128 * 1024;
+constexpr int large_value_member_count = 20000;
+constexpr size_t large_value_string_size = 300 * 1024;
+
+// Runs `operation`, and fails the test if it made an allocation larger than
+// large_allocation_threshold.
+template <typename Operation>
+auto without_large_allocation(std::string_view description, Operation&& operation) {
+    const seastar::memory::scoped_large_allocation_warning_threshold threshold{large_allocation_threshold + 1};
+    const auto large_allocations_before = seastar::memory::stats().large_allocations();
+    auto report = seastar::defer([&] () noexcept {
+        const auto large_allocations = seastar::memory::stats().large_allocations() - large_allocations_before;
+        BOOST_CHECK_MESSAGE(large_allocations == 0, fmt::format("{} made {} large allocation(s)", description, large_allocations));
+    });
+    return operation();
+}
+
+bson::document many_small_members() {
+    bson::writer w;
+    for (int i = 0; i < large_value_member_count; ++i) {
+        w.add_int32(fmt::format("k{}", i), i);
+    }
+    return std::move(w).finish();
+}
+
+bson::document many_array_elements() {
+    bson::writer w;
+    for (int i = 0; i < large_value_member_count; ++i) {
+        w.add_int32(fmt::to_string(i), i);
+    }
+    return std::move(w).finish();
+}
+
+// The large value: small members first and last, so that finding the last
+// one walks over all the large members.
+bson::document large_bson_value() {
+    const sstring large_string(large_value_string_size, 'x');
+    const bytes large_blob(bytes::initialized_later(), large_value_string_size);
+    const auto large_document = many_small_members();
+    const auto large_array = many_array_elements();
+    return without_large_allocation("writing a large bson value", [&] {
+        bson::writer w;
+        w.add_int32("first", 1);
+        w.add_string("s", large_string);
+        w.add_binary("b", large_blob);
+        w.add_document("d", large_document);
+        w.add_array("a", large_array);
+        w.add_int32("last", 2);
+        return std::move(w).finish();
+    });
+}
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(bson_large_value_write) {
+    const auto value = large_bson_value();
+    BOOST_REQUIRE_GT(value.as_managed_bytes().size(), 1024 * 1024);
+}
+
+SEASTAR_THREAD_TEST_CASE(bson_large_value_validate) {
+    const auto value = large_bson_value();
+    const auto view = managed_bytes_view(value.as_managed_bytes());
+    without_large_allocation("validating a large bson value", [&] {
+        bson::validate(view);
+        bson_type->validate(view);
+    });
+}
+
+SEASTAR_THREAD_TEST_CASE(bson_large_value_read) {
+    const auto value = large_bson_value();
+    without_large_allocation("reading a large bson value", [&] {
+        with_simplified(managed_bytes_view(value.as_managed_bytes()), [] (auto view) {
+            size_t member_count = 0;
+            for (auto&& member : bson::reader(view)) {
+                (void)member;
+                ++member_count;
+            }
+            BOOST_REQUIRE_EQUAL(member_count, 6);
+
+            BOOST_REQUIRE_EQUAL(bson::reader(view).find("last")->as_int32(), 2);
+            BOOST_REQUIRE_EQUAL(bson::reader(view).find("s")->value.size_bytes(), 4 + large_value_string_size + 1);
+            BOOST_REQUIRE_EQUAL(bson::reader(view).find("b")->as_binary().size_bytes(), large_value_string_size);
+
+            const auto document = bson::reader(view).find("d")->as_document();
+            const auto last_key = fmt::format("k{}", large_value_member_count - 1);
+            BOOST_REQUIRE_EQUAL(bson::reader(document).find(last_key)->as_int32(), large_value_member_count - 1);
+
+            const auto array = bson::reader(view).find("a")->as_document();
+            BOOST_REQUIRE_EQUAL(bson::reader(array).find_nth(large_value_member_count - 1)->as_int32(), large_value_member_count - 1);
+        });
+    });
+}
+
+SEASTAR_THREAD_TEST_CASE(bson_large_value_compare_and_hash) {
+    const auto value = large_bson_value();
+    const auto other = large_bson_value();
+    const auto view = managed_bytes_view(value.as_managed_bytes());
+    const auto other_view = managed_bytes_view(other.as_managed_bytes());
+    without_large_allocation("comparing and hashing a large bson value", [&] {
+        BOOST_REQUIRE(bson_type->equal(view, other_view));
+        BOOST_REQUIRE(bson_type->compare(view, other_view) == std::strong_ordering::equal);
+        BOOST_REQUIRE_EQUAL(bson_type->hash(view), bson_type->hash(other_view));
+    });
+}
+
+SEASTAR_TEST_CASE(bson_large_value_cql) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE t (p int PRIMARY KEY, doc bson, v int)").get();
+        const auto value = large_bson_value();
+        const auto insert = e.prepare("INSERT INTO t (p, doc, v) VALUES (1, ?, 0)").get();
+        without_large_allocation("INSERT of a large bson value", [&] {
+            e.execute_prepared(insert, {cql3::raw_value::make_value(value.as_managed_bytes())}).get();
+        });
+        const auto last_member = large_value_member_count - 1;
+        const std::vector<sstring> statements = {
+            "SELECT doc FROM t WHERE p = 1",
+            "SELECT (int)doc.last FROM t WHERE p = 1",
+            "SELECT doc.last FROM t WHERE p = 1",
+            "SELECT (text)doc.s FROM t WHERE p = 1",
+            "SELECT doc.s FROM t WHERE p = 1",
+            "SELECT (blob)doc.b FROM t WHERE p = 1",
+            "SELECT doc.b FROM t WHERE p = 1",
+            "SELECT (bson)doc.d FROM t WHERE p = 1",
+            "SELECT doc.d FROM t WHERE p = 1",
+            "SELECT doc.a FROM t WHERE p = 1",
+            fmt::format("SELECT (int)doc.d.k{} FROM t WHERE p = 1", last_member),
+            fmt::format("SELECT (int)doc.a[{}] FROM t WHERE p = 1", last_member),
+            "SELECT CAST(doc AS blob) FROM t WHERE p = 1",
+            "SELECT CAST(CAST(doc AS blob) AS bson) FROM t WHERE p = 1",
+            "SELECT p FROM t WHERE (int)doc.last = 2 ALLOW FILTERING",
+            fmt::format("SELECT p FROM t WHERE (int)doc.d.k{0} = {0} ALLOW FILTERING", last_member),
+        };
+        for (const auto& statement : statements) {
+            // Prepare first, so that only the execution is measured.
+            const auto prepared = e.prepare(statement).get();
+            const auto result = without_large_allocation(statement, [&] {
+                return e.execute_prepared(prepared, {}).get();
+            });
+            assert_that(result).is_rows().with_size(1);
+        }
+    });
+}
+
+#endif // SEASTAR_ASAN_ENABLED
