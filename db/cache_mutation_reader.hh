@@ -819,7 +819,7 @@ void cache_mutation_reader::copy_from_cache_to_buffer() {
 
                 with_allocator(_snp->region().allocator(), [&] {
                     deletable_row row_copy(row_schema, row);
-                    row_copy.compact_and_expire(row_schema, t.tomb(), _read_time, mutation_can_gc, get_gc_before(), nullptr);
+                    row_copy.compact_and_expire(row_schema, range_tomb, _read_time, mutation_can_gc, get_gc_before(), nullptr);
                     std::swap(row, row_copy);
                 });
                 remove_row = row.empty();
