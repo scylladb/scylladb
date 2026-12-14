@@ -12,7 +12,7 @@
 
 
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/config.hh"
 import utils.log;
 import utils.errors;

@@ -25,7 +25,7 @@ import gms.inet_address;
 #include "sstables/sstables.hh"
 #include "partition_range_compat.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
 import utils.error_injection;

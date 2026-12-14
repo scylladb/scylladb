@@ -13,7 +13,7 @@
 
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"

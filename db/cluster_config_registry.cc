@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 
 
 

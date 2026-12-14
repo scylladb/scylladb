@@ -16,7 +16,7 @@ import std.compat;
 #include "cql3/query_processor.hh"
 #include "cql3/statements/alter_cluster_config_statement.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 import utils.log;

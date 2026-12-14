@@ -12,7 +12,7 @@ import std.compat;
 
 #include "cql3/statements/property_definitions.hh"
 #include "cql3/statements/request_validations.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 import exceptions;
 #include "gms/feature_service.hh"
 import seastarx;

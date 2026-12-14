@@ -6,11 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module db.cluster_config_registry;
+
 import db.enums;
 import utils.interval;
 import seastarx;
 import std.compat;
+
+// Attached to the global module: db/cluster_config_registry.cc, an
+// ordinary translation unit, defines the members.
+export extern "C++" {
 
 namespace seastar {
 template <typename T> class sharded;
@@ -204,3 +209,5 @@ seastar::future<> add_test_only_option_on_all_shards(seastar::sharded<gms::featu
 seastar::future<> clear_test_only_options_on_all_shards();
 
 }
+
+} // export

@@ -41,7 +41,7 @@ import data_dictionary;
 #include "cql3/functions/user_aggregate.hh"
 import utils.errors;
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 import db.extensions;

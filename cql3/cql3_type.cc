@@ -21,7 +21,7 @@ import data_dictionary;
 #include "types/vector.hh"
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 import boost;
 import std.compat;
 

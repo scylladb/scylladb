@@ -15,7 +15,7 @@ import std.compat;
 
 #include "cql3/query_processor.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/initial_cluster_config.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/cql_test_env.hh"

@@ -10,7 +10,7 @@
 #include "gms/gossiper.hh"
 
 #include "cql3/cql3_type.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"

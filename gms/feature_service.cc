@@ -8,7 +8,7 @@
 import utils.log;
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"

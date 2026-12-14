@@ -29,7 +29,7 @@ import db.enums;
 #include "utils/bloom_calculations.hh"
 import utils.errors;
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "cql3/statements/cluster_config_props.hh"
 import clocks;
 import boost;

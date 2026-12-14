@@ -57,7 +57,7 @@ import utils.uuid_gen;
 #include "compaction/compaction_manager.hh"
 #include "service/query_state.hh"
 #include "service_permit.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
 import seastarx;

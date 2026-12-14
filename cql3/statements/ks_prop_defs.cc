@@ -18,7 +18,7 @@ import data_dictionary;
 import exceptions;
 #include "gms/feature_service.hh"
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "cql3/statements/cluster_config_props.hh"
 #include "locator/tablets.hh"
 import std.compat;
