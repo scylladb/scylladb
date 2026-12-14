@@ -24,7 +24,7 @@
 #include "cql3/statements/list_roles_statement.hh"
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/request_validations.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/storage_proxy.hh"
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"

@@ -18,7 +18,7 @@ import std.compat;
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
 import utils.errors;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "db/marshal/type_parser.hh"
 #include "types/list.hh"
 #include "types/map.hh"

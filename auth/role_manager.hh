@@ -14,7 +14,7 @@
 #include "auth/resource.hh"
 #include "cql3/description.hh"
 import seastarx;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/raft/group0_fwd.hh"
 import std.compat;
 

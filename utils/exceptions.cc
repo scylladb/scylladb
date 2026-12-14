@@ -8,7 +8,7 @@
 import std.compat;
 #include <cerrno>
 #include "utils/exceptions.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/abi/eh_ia64.hh"
 
 bool check_exception(system_error_lambda_t f)

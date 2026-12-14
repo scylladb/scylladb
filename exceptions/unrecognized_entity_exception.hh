@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
+import exceptions;
 #include "cql3/column_identifier.hh"
 
 namespace exceptions {

@@ -11,7 +11,7 @@
 #pragma once
 import bytes;
 #include "cql3/error_listener.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import utils.chunked_string;
 
 namespace cql3 {

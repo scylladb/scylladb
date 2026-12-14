@@ -11,7 +11,7 @@
 #pragma once
 
 #include "auth/command_desc.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "timeout_config.hh"
 import clocks;
 #include "replica/database_fwd.hh"

@@ -11,8 +11,7 @@
 
 
 #include <seastar/testing/thread_test_case.hh>
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_file.hh"
 #include "test/lib/eventually.hh"

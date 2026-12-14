@@ -10,7 +10,7 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/functions.hh"
 #include "data_dictionary/data_dictionary.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "schema/schema.hh"
 #include "types/tuple.hh"
 #include "types/types.hh"

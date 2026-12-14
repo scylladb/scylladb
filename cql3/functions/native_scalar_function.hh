@@ -12,7 +12,7 @@
 
 #include "native_function.hh"
 #include "scalar_function.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import utils.errors;
 
 namespace cql3 {

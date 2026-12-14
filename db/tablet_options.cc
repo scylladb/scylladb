@@ -7,8 +7,7 @@
 
 #include <cstdlib>
 #include <strings.h>
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "db/tablet_options.hh"
 #include "gms/feature_service.hh"
 import utils.log;

@@ -18,7 +18,7 @@
 #include "db/hints/internal/hint_endpoint_manager.hh"
 #include "db/hints/manager.hh"
 #include "db/hints/resource_manager.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/gossiper.hh"
 import gms.inet_address;
 #include "replica/database.hh"

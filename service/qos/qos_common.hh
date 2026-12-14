@@ -10,7 +10,7 @@
 import db.enums;
 import seastarx;
 import std.compat;
-#include "exceptions/exceptions.hh"
+import exceptions;
 
 namespace cql3 {
 class query_processor;

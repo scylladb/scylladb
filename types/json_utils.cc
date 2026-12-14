@@ -19,7 +19,7 @@
 #include "types/listlike_partial_deserializing_iterator.hh"
 import utils.managed_bytes;
 import utils.chunked_string;
-#include "exceptions/exceptions.hh"
+import exceptions;
 import boost;
 import std.compat;
 

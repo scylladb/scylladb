@@ -9,7 +9,7 @@
 #include "statement_helpers.hh"
 
 #include "db/cluster_config_registry.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "transport/messages/result_message_base.hh"
 #include "cql3/query_options.hh"
 #include "cql3/query_processor.hh"

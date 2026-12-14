@@ -10,7 +10,7 @@
 
 #include "cql3/functions/functions.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
 #include "schema/schema.hh"

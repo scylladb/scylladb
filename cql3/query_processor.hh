@@ -20,7 +20,7 @@
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/query_options.hh"
 #include "cql3/stats.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/migration_listener.hh"
 import clocks;
 #include "transport/messages/result_message_base.hh"

@@ -28,7 +28,7 @@ import clocks;
 #include "cql3/untyped_result_set_idl_utils.hh"
 #include "service_permit.hh"
 #include "cql3/query_processor.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/feature_service.hh"
 #include "db/commitlog/commitlog.hh"
 import std.compat;

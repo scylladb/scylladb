@@ -11,7 +11,7 @@
 #include "cdc/log.hh"
 #include "cql3/statements/index_target.hh"
 #include "cql3/util.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "schema/schema.hh"
 #include "index/vector_index.hh"
 #include "index/index_option_utils.hh"

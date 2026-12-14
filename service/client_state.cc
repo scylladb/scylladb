@@ -13,7 +13,7 @@
 #include "auth/common.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
 #include "tracing/trace_keyspace_helper.hh"

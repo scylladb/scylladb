@@ -10,7 +10,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "utils/big_decimal.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"

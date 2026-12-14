@@ -17,7 +17,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "cql3/query_processor.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "backlog_controller.hh"
 #include "compaction/compaction_manager.hh"
 #include "replica/database.hh"

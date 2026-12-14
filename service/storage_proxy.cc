@@ -29,7 +29,7 @@ import locator.host_id;
 #include "db/hints/manager.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/assert.hh"
 import utils.containers;
 import utils.histograms;

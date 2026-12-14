@@ -11,7 +11,7 @@
 #include "cql3/column_specification.hh"
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "index/vector_index.hh"
 #include "schema/schema.hh"
 #include "service/client_state.hh"

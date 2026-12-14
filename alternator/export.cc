@@ -17,7 +17,7 @@ import clocks;
 #include "db/config.hh"
 #include "db/consistency_level.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/feature_service.hh"
 #include "partition_slice_builder.hh"
 #include "query/query-request.hh"

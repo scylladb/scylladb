@@ -9,7 +9,7 @@
 #include "cdc/cdc_options.hh"
 #include "cql3/statements/index_target.hh"
 #include "cql3/util.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "index/external_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"

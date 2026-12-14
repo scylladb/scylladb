@@ -28,7 +28,7 @@ import clocks;
 #include "transport/messages/result_message.hh"
 import utils.containers;
 #include "exceptions/coordinator_result.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import db.enums;
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"

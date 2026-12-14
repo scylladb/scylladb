@@ -20,7 +20,7 @@
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "index/secondary_index_manager.hh"
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"

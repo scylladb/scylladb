@@ -7,11 +7,7 @@
  */
 
 #pragma once
-
-
-
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/assert.hh"
 #include "utils/loading_shared_values.hh"
 import utils.containers;

@@ -8,7 +8,7 @@
 
 #include "coordinator.hh"
 import db.enums;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "raft/raft.hh"
 #include "locator/tablets.hh"
 #include "schema/schema.hh"

@@ -11,7 +11,7 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "index/pattern_index.hh"
 #include "index/secondary_index_manager.hh"
 #include "types/types.hh"

@@ -17,7 +17,7 @@
 #include "alternator/error.hh"
 #include "alternator/rmw_operation.hh"
 #include "cdc/metadata.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/storage_proxy.hh"
 #include "service/client_state.hh"
 #include "service_permit.hh"

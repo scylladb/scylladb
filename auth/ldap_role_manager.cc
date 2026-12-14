@@ -12,7 +12,7 @@
 
 #include "common.hh"
 #include "auth/config.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import seastarx;
 #include "service/raft/raft_group0_client.hh"
 #include "db/config.hh"

@@ -10,7 +10,7 @@ import utils.log;
 import utils.error_injection;
 #include "utils/exceptions.hh"
 #include "utils/to_string.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "data_dictionary/storage_options.hh"
 #include "dht/sharder.hh"
 #include "writer.hh"

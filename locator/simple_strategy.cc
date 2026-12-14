@@ -8,7 +8,7 @@
 
 
 #include "simple_strategy.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/assert.hh"
 import utils.containers;
 import boost;

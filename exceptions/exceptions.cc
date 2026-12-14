@@ -7,8 +7,8 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
+module exceptions;
 
-#include "exceptions.hh"
 import bytes;
 import fmt;
 import std.compat;

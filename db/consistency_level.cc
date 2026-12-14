@@ -10,8 +10,7 @@
 
 #include "db/consistency_level.hh"
 #include "db/consistency_level_validations.hh"
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 import locator.host_id;
 #include "schema/schema.hh"
 #include "replica/database.hh"

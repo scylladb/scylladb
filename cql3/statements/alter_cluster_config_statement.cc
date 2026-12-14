@@ -17,7 +17,7 @@ import std.compat;
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "locator/topology.hh"
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"

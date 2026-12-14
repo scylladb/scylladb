@@ -9,8 +9,8 @@
  */
 
 #pragma once
-
-#include "exceptions/exceptions.hh"
+import exceptions;
+import fmt;
 
 import std.compat;
 

@@ -20,7 +20,7 @@
 #include "cql3/util.hh"
 import db.enums;
 #include "db/system_keyspace.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import utils.error_injection;
 import utils.log;
 #include "service/raft/raft_group0_client.hh"

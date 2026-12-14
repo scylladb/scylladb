@@ -12,7 +12,7 @@
 #include "locator/simple_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/everywhere_replication_strategy.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "replica/database.hh"
 import utils.stall_free;
 

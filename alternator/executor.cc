@@ -25,7 +25,7 @@ import clocks;
 #include "locator/abstract_replication_strategy.hh"
 import utils.log;
 #include "schema/schema_builder.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/client_state.hh"
 #include "types/map.hh"
 #include "schema/schema.hh"

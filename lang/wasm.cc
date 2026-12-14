@@ -10,7 +10,7 @@
 #include "wasm_instance_cache.hh"
 #include "types/concrete_types.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import seastarx;
 #include "rust/cxx.h"
 #include "rust/wasmtime_bindings.hh"

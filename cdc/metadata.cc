@@ -7,7 +7,7 @@
  */
 
 #include "dht/token-sharding.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 
 #include "cdc/generation.hh"
 import utils.stall_free;

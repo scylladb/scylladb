@@ -13,7 +13,7 @@
 #include "utils.hh"
 #include "truststore.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "dht/i_partitioner.hh"
 #include "keys/keys.hh"
 #include "utils/rjson.hh"

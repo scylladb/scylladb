@@ -11,7 +11,7 @@
 
 #include "db/consistency_level.hh"
 #include "dht/sharder.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/gossiper.hh"
 #include "idl/mapreduce_request.dist.hh"
 #include "locator/abstract_replication_strategy.hh"

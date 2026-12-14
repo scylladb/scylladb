@@ -7,10 +7,7 @@
  */
 #include "replica/logstor/segment_file.hh"
 #include <cerrno>
-
-
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "replica/logstor/ondisk.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"

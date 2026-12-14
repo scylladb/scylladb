@@ -19,7 +19,7 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "data_dictionary/data_dictionary.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "index/secondary_index_manager.hh"
 #include "types/types.hh"

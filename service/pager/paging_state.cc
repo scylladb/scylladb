@@ -12,7 +12,7 @@ import bytes;
 #include "paging_state.hh"
 #include "idl/paging_state.dist.hh"
 #include "idl/paging_state.dist.impl.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "message/messaging_service.hh"
 import utils.managed_bytes;
 

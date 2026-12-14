@@ -19,7 +19,7 @@
 #include "mutation/atomic_cell.hh"
 #include "mutation/collection_mutation.hh"
 #include "schema/schema_builder.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "types/set.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"

@@ -11,8 +11,7 @@
 #include "secondary_index.hh"
 #include "index/target_parser.hh"
 #include "cql3/statements/index_target.hh"
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/rjson.hh"
 import boost;
 

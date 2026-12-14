@@ -10,7 +10,7 @@
 
 import std.compat;
 import utils.managed_bytes;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "types/types.hh"
 
 int read_collection_size(bytes_view& in);

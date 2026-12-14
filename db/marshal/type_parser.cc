@@ -9,8 +9,7 @@
  */
 
 #include "db/marshal/type_parser.hh"
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 
 import std.compat;
 

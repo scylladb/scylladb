@@ -11,7 +11,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "exceptions/exceptions.hh"
+import std.compat;
+import seastarx;
+import exceptions;
 
 namespace utils {
 

@@ -7,7 +7,7 @@
  */
 
 import std.compat;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "serializer.hh"
 #include "schema/schema.hh"
 import utils.log;

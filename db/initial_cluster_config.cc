@@ -20,7 +20,7 @@ import std.compat;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 import utils.log;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 

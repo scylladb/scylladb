@@ -8,7 +8,7 @@
 
 #include "transport/cql_protocol_extension.hh"
 #include "cql3/result_set.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import std.compat;
 
 

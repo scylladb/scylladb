@@ -5,11 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/raft/raft_group0_client.hh"
 
 #undef SEASTAR_TESTING_MAIN

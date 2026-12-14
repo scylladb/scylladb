@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "cql3/statements/property_definitions.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import utils.errors;
 
 namespace cql3 {

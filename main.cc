@@ -11,7 +11,7 @@
 #include <gnutls/pkcs11.h>
 import clocks;
 #include "db/view/view_building_worker.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import gms.inet_address;
 #include "auth/allow_all_authenticator.hh"
 #include "auth/allow_all_authorizer.hh"

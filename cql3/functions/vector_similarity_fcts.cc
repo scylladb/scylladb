@@ -9,7 +9,7 @@
 #include "vector_similarity_fcts.hh"
 #include "types/types.hh"
 #include "types/vector.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import std.compat;
 
 namespace cql3 {

@@ -15,7 +15,7 @@
 #include "cql3/statements/strong_consistency/modification_executor.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 import clocks;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/strong_consistency/coordinator.hh"
 #include "transport/messages/result_message.hh"
 

@@ -9,7 +9,7 @@
 #include <seastar/testing/test_case.hh>
 
 #include "cql3/restrictions/statement_restrictions.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "test/lib/exception_utils.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/util.hh"

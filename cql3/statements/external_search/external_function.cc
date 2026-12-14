@@ -12,7 +12,7 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "schema/schema.hh"
 #include "types/types.hh"
 #include "utils/assert.hh"

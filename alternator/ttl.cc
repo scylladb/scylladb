@@ -8,7 +8,7 @@
 
 
 #include "cdc/log.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/gossiper.hh"
 import gms.inet_address;
 #include "inet_address_vectors.hh"

@@ -12,7 +12,7 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/qos/service_level_controller.hh"
 #include "types/types.hh"
 import std.compat;

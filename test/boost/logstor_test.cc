@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include <boost/test/unit_test.hpp>
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "mutation/canonical_mutation.hh"
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/index.hh"

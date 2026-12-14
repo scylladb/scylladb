@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
+import exceptions;
 import utils.result;
 import boost;
 

@@ -14,7 +14,7 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 import db.enums;
 import clocks;
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/strong_consistency/coordinator.hh"
 #include "transport/messages/result_message.hh"
 import utils.error_injection;

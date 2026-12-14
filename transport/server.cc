@@ -35,7 +35,7 @@ import utils.log;
 #include "utils/result_combinators.hh"
 #include "service/query_state.hh"
 #include "service/client_state.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 import utils.chunked_string;
 #include "client_data.hh"
 #include "cql3/query_processor.hh"

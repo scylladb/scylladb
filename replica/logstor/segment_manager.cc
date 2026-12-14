@@ -9,7 +9,7 @@
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_io.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "replica/compaction_group.hh"
 #include "backlog_controller.hh"
 #include "replica/logstor/index.hh"

@@ -20,7 +20,7 @@ import bytes;
 #include "user_function.hh"
 #include "functions.hh"
 #include "first_function.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/multiprecision_int.hh"
 #include <cstddef>
 import std.compat;
