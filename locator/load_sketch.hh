@@ -15,7 +15,7 @@
 #include "locator/tablets.hh"
 import utils.stall_free;
 #include "utils/extremum_tracking.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "utils/pretty_printers.hh"
 
 

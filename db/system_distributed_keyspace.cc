@@ -21,7 +21,7 @@ import types.set;
 #include "cdc/generation.hh"
 #include "cql3/query_processor.hh"
 import cql3.description;
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/statements/create_keyspace_statement.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "data_dictionary/storage_options.hh"

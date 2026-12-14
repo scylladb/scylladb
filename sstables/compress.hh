@@ -35,7 +35,7 @@
 
 #include "utils/assert.hh"
 import sstables.compressor;
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import types;
 #include "sstables/types.hh"
 import sstables.version;

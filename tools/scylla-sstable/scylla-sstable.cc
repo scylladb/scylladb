@@ -59,7 +59,7 @@ import schema.schema_builder;
 #include "tools/utils.hh"
 import locator.host_id;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 import utils.errors;
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"

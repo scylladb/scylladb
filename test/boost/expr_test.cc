@@ -1,7 +1,7 @@
 // Copyright (C) 2023-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 import cql3.column_identifier;
-#include "cql3/util.hh"
+import cql3.util;
 import types;
 import types.list;
 import types.map;

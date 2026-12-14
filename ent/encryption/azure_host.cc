@@ -12,7 +12,7 @@
 #include "db/config.hh"
 import utils.log;
 import utils.hashers;
-#include "utils/http.hh"
+import utils.http;
 import utils.rjson;
 import utils.base64;
 #include "utils/loading_cache.hh"

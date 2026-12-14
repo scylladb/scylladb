@@ -18,7 +18,7 @@ import cql3.column_identifier;
 #include "cql3/statements/create_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import schema.schema_builder;
 #include "service/storage_proxy.hh"
 #include "validation.hh"

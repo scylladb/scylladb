@@ -17,7 +17,7 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "compaction/compaction_strategy.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "repair/hash.hh"
 #include "repair/incremental.hh"
 #include "repair/reader.hh"

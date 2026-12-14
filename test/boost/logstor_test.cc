@@ -38,7 +38,7 @@ import serializer_impl;
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/tmpdir.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.error_injection;
 import utils.exceptions;
 import std.compat;

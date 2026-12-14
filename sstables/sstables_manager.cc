@@ -19,7 +19,7 @@ import data_dictionary;
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
 #include "utils/assert.hh"
-#include "utils/http.hh"
+import utils.http;
 import exceptions;
 import std.compat;
 

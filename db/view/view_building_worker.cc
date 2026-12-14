@@ -19,7 +19,7 @@ import dht.token;
 import schema.fwd;
 #include "idl/view.dist.hh"
 #include "sstables/sstables.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 #include "locator/tablets.hh"
 import std.compat;
 

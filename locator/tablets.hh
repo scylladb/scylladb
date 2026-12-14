@@ -14,7 +14,7 @@ import dht.token;
 import locator.token_metadata.fwd;
 #include "service/session.hh"
 import dht.fwd;
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 import dht.ring_position;
 #include "locator/topology.hh"
 import schema.fwd;

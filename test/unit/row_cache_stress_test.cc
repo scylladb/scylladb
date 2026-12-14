@@ -14,7 +14,7 @@ import seastarx;
 #include "partition_slice_builder.hh"
 #include "utils/assert.hh"
 #include "utils/int_range.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import utils.to_string;
 #include "test/lib/memtable_snapshot_source.hh"
 

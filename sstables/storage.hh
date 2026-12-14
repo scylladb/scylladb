@@ -21,7 +21,7 @@ import sstables.component_type;
 import sstables.generation_type;
 #include "sstables/types.hh"
 import locator.host_id;
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.containers;
 import std.compat;
 

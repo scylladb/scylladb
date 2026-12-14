@@ -12,7 +12,7 @@
 import exceptions;
 #include "test/lib/exception_utils.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 import types;

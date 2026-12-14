@@ -2,7 +2,7 @@
 import schema.fwd;
 #include "reader_permit.hh"
 #include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/upgrading_consumer.hh"
 import sstables.shared_sstable;

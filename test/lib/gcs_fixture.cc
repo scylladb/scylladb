@@ -15,7 +15,7 @@
 
 #include "utils/gcp/gcp_credentials.hh"
 import utils.uuid_gen;
-#include "utils/http.hh"
+import utils.http;
 import seastarx;
 #include "utils/assert.hh"
 import std.compat;

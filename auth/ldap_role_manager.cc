@@ -16,7 +16,7 @@ import exceptions;
 import seastarx;
 #include "service/raft/raft_group0_client.hh"
 #include "db/config.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import fmt;
 import boost;
 import std.compat;

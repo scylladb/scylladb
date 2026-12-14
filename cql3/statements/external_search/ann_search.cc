@@ -18,7 +18,7 @@ import types;
 import types.vector;
 #include "utils/assert.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
+import cql3.util;
 
 import std.compat;
 

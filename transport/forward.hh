@@ -8,7 +8,7 @@
 
 #pragma once
 import bytes_ostream;
-#include "cql3/dialect.hh"
+import cql3.dialect;
 import clocks;
 #include "service/client_state.hh"
 #include "tracing/tracing.hh"

@@ -14,7 +14,7 @@
 
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import index.secondary_index_manager;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"

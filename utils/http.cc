@@ -7,7 +7,8 @@
  */
 
 #include <strings.h> // strcasecmp()
-#include "http.hh"
+import utils.log;
+import utils.http;
 #include "rest/client.hh"
 
 import boost;

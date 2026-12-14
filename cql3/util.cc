@@ -8,7 +8,7 @@ import std.compat;
 #include "utils/assert.hh"
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"
-#include "util.hh"
+import cql3.util;
 #include "cql_config.hh"
 #include "cql3/expr/expr-utils.hh"
 import clocks;

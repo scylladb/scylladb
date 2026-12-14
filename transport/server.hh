@@ -23,7 +23,7 @@ import utils.observable;
 #include "service/query_state.hh"
 #include "cql3/query_options.hh"
 import clocks;
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "db/cluster_config_manager.hh"
 #include "transport/messages/result_message.hh"
 import utils.containers;

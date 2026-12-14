@@ -13,7 +13,7 @@ import types;
 import types.tuple;
 #include "cql3/functions/scalar_function.hh"
 #include "db/functions/aggregate_function.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import utils.big_decimal;
 #include "aggregate_fcts.hh"
 #include "user_aggregate.hh"

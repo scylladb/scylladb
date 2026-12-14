@@ -32,7 +32,7 @@ import utils.hashers;
 #include "utils/loading_cache.hh"
 import utils.uuid;
 import utils.uuid_gen;
-#include "utils/http.hh"
+import utils.http;
 import utils.errors;
 #include "db/config.hh"
 

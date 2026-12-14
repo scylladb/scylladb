@@ -16,7 +16,7 @@ import clocks;
 import utils.uuid_gen;
 import utils.managed_bytes;
 import cql3.column_identifier;
-#include "cql3/util.hh"
+import cql3.util;
 import schema;
 import schema.schema_builder;
 #include "speculative_retry_initializer.hh"
@@ -27,7 +27,7 @@ import db.extensions;
 #include "view_info.hh"
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"

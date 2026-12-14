@@ -6,11 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module dht.token_sharding;
+
 import dht.token;
 import std.compat;
 import seastarx;
 import boost;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace dht {
 
@@ -189,3 +194,5 @@ struct fmt::formatter<dht::shard_replica_set> : fmt::formatter<std::string_view>
         return fmt::format_to(ctx.out(), "{{{}}}", fmt::join(rs, ", "));
     }
 };
+
+} // export

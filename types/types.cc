@@ -13,7 +13,7 @@ import cql3.description;
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import types.concrete_types;
 import types;
 #include "utils/assert.hh"

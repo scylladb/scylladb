@@ -26,7 +26,7 @@
 #include "utils/assert.hh"
 import utils.uuid_gen;
 #include "utils/io-wrappers.hh"
-#include "utils/http.hh"
+import utils.http;
 import utils.error_injection;
 import utils.rjson;
 import utils.exceptions;

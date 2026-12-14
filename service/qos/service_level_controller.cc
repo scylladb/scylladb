@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/util.hh"
+import cql3.util;
 #include "utils/assert.hh"
 
 #include "cql3/untyped_result_set.hh"

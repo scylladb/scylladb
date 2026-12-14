@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/log.hh"
 import seastarx;
 #include "service/paxos/cas_request.hh"

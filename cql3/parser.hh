@@ -11,9 +11,7 @@
 #pragma once
 
 import std.compat;
-
-
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/uninitialized.hh"
 import utils.chunked_string;
 

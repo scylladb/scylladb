@@ -26,7 +26,7 @@ import utils.rjson;
 import utils.observable;
 
 #include "tracing/trace_state.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 
 
 namespace db {

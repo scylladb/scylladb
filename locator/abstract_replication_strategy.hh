@@ -11,7 +11,7 @@ import gms.inet_address;
 import utils.log;
 import utils.errors;
 #include "locator/token_range_splitter.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "token_metadata.hh"
 #include "utils/maybe_yield.hh"
 #include "utils/sequenced_set.hh"

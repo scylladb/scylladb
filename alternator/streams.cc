@@ -15,7 +15,7 @@ import seastarx;
 
 #include "cdc/log.hh"
 #include "cdc/generation.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/metadata.hh"
 #include "db/system_distributed_keyspace.hh"
 import utils.uuid_gen;

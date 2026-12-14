@@ -9,9 +9,9 @@
 #include "resource_manager.hh"
 #include "manager.hh"
 import utils.log;
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import seastarx;
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import utils.lister;
 import boost;
 

@@ -7,7 +7,7 @@
 #pragma once
 
 #include "locator/production_snitch_base.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 
 namespace locator {
 class ec2_snitch : public production_snitch_base {

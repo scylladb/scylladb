@@ -15,7 +15,7 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "validation.hh"
 #include "db/consistency_level_validations.hh"
 #include "transport/messages/result_message.hh"

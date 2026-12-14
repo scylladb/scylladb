@@ -12,7 +12,7 @@ import std.compat;
 import seastarx;
 
 #include "utils/http_client_error_processing.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 
 using namespace std::chrono_literals;
 

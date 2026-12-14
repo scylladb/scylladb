@@ -11,7 +11,7 @@ import keys;
 import utils.interval;
 #include "cql3/expr/restrictions.hh"
 #include "cql3/assignment_testable.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/statements/bound.hh"
 
 namespace cql3 {

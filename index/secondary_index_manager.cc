@@ -16,7 +16,7 @@ import cql3.description;
 #include "index/vector_index.hh"
 
 #include "cql3/expr/expression.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "index/target_parser.hh"
 import schema;
 #include "utils/histogram_metrics_helper.hh"

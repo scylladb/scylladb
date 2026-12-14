@@ -27,7 +27,7 @@ import utils.log;
 #include "commitlog_extensions.hh"
 
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.labels;
 import utils.error_injection;
 import utils.exceptions;

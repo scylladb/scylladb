@@ -9,7 +9,7 @@
 
 #include "batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "raw/batch_statement.hh"
 #include "cql3/cql_config.hh"
 #include "db/consistency_level_validations.hh"

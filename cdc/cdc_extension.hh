@@ -7,7 +7,8 @@
 
 #pragma once
 import bytes;
-#include "cdc/cdc_options.hh"
+import utils.big_decimal;
+import cdc.cdc_options;
 import clocks;
 import schema;
 import serializer_impl;

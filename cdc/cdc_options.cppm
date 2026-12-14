@@ -6,11 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module cdc.cdc_options;
 
 import seastarx;
 import fmt;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace cdc {
 
@@ -95,3 +99,5 @@ template <> struct fmt::formatter<cdc::image_mode> : fmt::formatter<string_view>
 template <> struct fmt::formatter<cdc::delta_mode> : fmt::formatter<string_view> {
     auto format(cdc::delta_mode, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

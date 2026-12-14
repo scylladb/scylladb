@@ -21,7 +21,7 @@ import utils.to_string;
 #include "utils.hh"
 import utils.error_injection;
 import utils.exceptions;
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import utils.hashers;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
@@ -29,7 +29,7 @@ import utils.uuid;
 import utils.uuid_gen;
 import utils.rjson;
 #include "utils/gcp/gcp_credentials.hh"
-#include "utils/http.hh"
+import utils.http;
 #include "utils/http_client_error_processing.hh"
 import utils.errors;
 #include "db/config.hh"

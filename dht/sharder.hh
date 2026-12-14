@@ -8,9 +8,11 @@
 
 #pragma once
 import dht.ring_position;
+import seastarx;
+import dht.token;
 import schema;
 import dht.fwd;
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 import utils.interval;
 import utils.containers;
 

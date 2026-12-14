@@ -11,7 +11,7 @@
 #include "utils.hh"
 #include "utils/chain_abort_source.hh"
 import utils.exceptions;
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import utils.rjson;
 import std.compat;
 #include <netinet/tcp.h>

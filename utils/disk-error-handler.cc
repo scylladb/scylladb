@@ -5,7 +5,8 @@
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import db.extensions;
-#include "utils/disk-error-handler.hh"
+import std.compat;
+import utils.disk_error_handler;
 import utils.exceptions;
 
 thread_local disk_error_signal_type commit_error;

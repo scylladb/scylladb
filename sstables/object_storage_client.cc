@@ -17,7 +17,7 @@ import sstables.generation_type;
 #include "utils/s3/creds.hh"
 #include "utils/memory_data_sink.hh"
 import utils.lister;
-#include "utils/http.hh"
+import utils.http;
 #include "utils/object_storage_metrics.hh"
 
 import seastarx;

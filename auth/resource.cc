@@ -15,7 +15,7 @@
 
 #include "cql3/functions/aggregate_function.hh"
 #include "cql3/functions/user_function.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "db/marshal/type_parser.hh"
 import utils.log;
 import fmt;

@@ -7,9 +7,10 @@
  */
 
 #include "utils/assert.hh"
+import cql3.dialect;
 import types.collection;
 import cql3.cql3_type;
-#include "cql3/util.hh"
+import cql3.util;
 import exceptions;
 #include "ut_name.hh"
 import data_dictionary;

@@ -19,7 +19,7 @@ import utils.uuid_gen;
 #include "replica/database.hh"
 import utils.stall_free;
 import utils.rjson;
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "gms/feature_service.hh"
 import utils.hashers;
 

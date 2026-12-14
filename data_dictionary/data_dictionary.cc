@@ -13,7 +13,7 @@ import cql3.description;
 #include "user_types_metadata.hh"
 #include "keyspace_metadata.hh"
 import schema;
-#include "cql3/util.hh"
+import cql3.util;
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
 import utils.errors;

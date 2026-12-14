@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_build_status.hh"
@@ -26,7 +25,7 @@ import utils.uuid;
 import utils.error_injection;
 import utils.stall_free;
 import utils.errors;
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
 import db.cluster_config_registry;

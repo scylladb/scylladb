@@ -6,7 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import cql3.column_identifier;
-#include "cql3/util.hh"
+import utils.big_decimal;
+import types;
+import std.compat;
+import seastarx;
+import schema;
+import bytes;
+import cql3.util;
 import utils.chunked_string;
 
 namespace cql3 {

@@ -23,7 +23,7 @@ import utils.exceptions;
 #include "keys/clustering_bounds_comparator.hh"
 #include "mutation/position_range_utils.hh"
 #include "cql3/cql_config.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/untyped_result_set.hh"
@@ -62,7 +62,7 @@ import utils.containers;
 import types.list;
 import types.map;
 import utils.error_injection;
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import utils.labels;
 #include "query/query-result-writer.hh"
 #include "readers/from_fragments.hh"

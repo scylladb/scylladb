@@ -10,7 +10,7 @@
 #include "sharder.hh"
 #include "auto_refreshing_sharder.hh"
 import dht.ring_position;
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "utils/assert.hh"
 #include "dht/murmur3_partitioner.hh"
 #include "dht/fixed_shard.hh"

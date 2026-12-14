@@ -8,7 +8,8 @@
  */
 
 #include "replica/database.hh"
-#include "cql3/util.hh"
+import cql3.dialect;
+import cql3.util;
 #include "cql_type_parser.hh"
 import types;
 #include "data_dictionary/user_types_metadata.hh"

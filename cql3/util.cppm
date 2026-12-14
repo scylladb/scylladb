@@ -8,17 +8,21 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module cql3.util;
 
 import std.compat;
 import seastarx;
 import schema;
 import cql3.column_identifier;
 import cql3.cql3_type;
-#include "cql3/dialect.hh"
+import cql3.dialect;
 import types;
 import utils.containers;
 import bytes;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace utils {
 template <mutable_view> class chunked_string_basic_view;
@@ -125,3 +129,5 @@ std::vector<T> to_vector(const std::vector<data_value>& values) {
 } // namespace util
 
 } // namespace cql3
+
+} // export

@@ -13,7 +13,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "streaming/stream_plan.hh"
 #include "streaming/stream_state.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "service/topology_guard.hh"
 import gms.inet_address;
 import std.compat;

@@ -10,7 +10,7 @@
 
 #include "cdc/cdc_partitioner.hh"
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/statements/create_keyspace_statement.hh"

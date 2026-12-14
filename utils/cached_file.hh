@@ -11,7 +11,7 @@
 #include <sys/uio.h>
 #include "reader_permit.hh"
 #include "utils/assert.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import utils.lsa_containers;
 import utils.logalloc;
 #include "utils/lru.hh"

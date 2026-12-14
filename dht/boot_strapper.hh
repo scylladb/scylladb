@@ -14,7 +14,7 @@ import gms.inet_address;
 import dht.token;
 import std.compat;
 import replica.fwd;
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "service/topology_guard.hh"
 
 namespace streaming { class stream_manager; }

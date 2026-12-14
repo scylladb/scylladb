@@ -16,7 +16,7 @@ import bytes;
 import replica.fwd;
 import locator.host_id;
 #include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "sstables/open_info.hh"
 import fmt;
 import std.compat;

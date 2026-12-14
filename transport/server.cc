@@ -19,7 +19,7 @@ import types.list;
 import types.set;
 import types.map;
 import types.vector;
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "service/migration_manager.hh"
 #include "service/storage_service.hh"
 #include "service/memory_limiter.hh"

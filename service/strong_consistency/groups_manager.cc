@@ -37,7 +37,7 @@ import utils.error_injection;
 import utils.exceptions;
 import utils.errors;
 #include "utils/chain_abort_source.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import seastarx;
 #include "cql3/query_processor.hh"
 

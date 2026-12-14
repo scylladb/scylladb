@@ -15,7 +15,7 @@ import utils.log;
 
 
 #include "cql3/selection/selection.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import index.secondary_index_manager;
 import types.concrete_types;
 import types.list;

@@ -15,7 +15,7 @@ import sstables.shared_sstable;
 import schema.fwd;
 #include "encoding_stats.hh"
 #include "filter.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 #include "sstables/progress_monitor.hh"
 import db.commitlog.replay_position;
 import sstables.component_type;

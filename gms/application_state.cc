@@ -6,8 +6,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "gms/application_state.hh"
+import gms.application_state;
 
 import std.compat;
 import fmt;

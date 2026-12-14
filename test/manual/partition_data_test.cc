@@ -15,7 +15,7 @@ import clocks;
 import std.compat;
 
 #include "test/lib/random_utils.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import mutation.atomic_cell;
 import types;
 

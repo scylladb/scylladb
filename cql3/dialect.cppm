@@ -1,10 +1,14 @@
 // Copyright (C) 2024-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-#pragma once
+export module cql3.dialect;
 
 import fmt;
+import std.compat;
 
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace cql3 {
 
@@ -46,3 +50,5 @@ struct fmt::formatter<cql3::dialect> {
                 d.duplicate_bind_variable_names_refer_to_same_variable, d.max_relations_in_where_clause, d.in_bind_variable_name_uses_uppercase_operator, d.max_type_nesting);
     }
 };
+
+} // export

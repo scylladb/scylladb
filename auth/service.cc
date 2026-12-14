@@ -33,7 +33,7 @@
 #include "cql3/query_processor.hh"
 import cql3.description;
 #include "cql3/untyped_result_set.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "db/config.hh"
 import db.enums;
 #include "db/functions/function_name.hh"

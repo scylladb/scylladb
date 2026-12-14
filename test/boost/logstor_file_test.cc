@@ -7,6 +7,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import boost;
 
 
 
@@ -17,7 +18,7 @@ import exceptions;
 #include "test/lib/eventually.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.error_injection;
 import utils.exceptions;
 import fmt;

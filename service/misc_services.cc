@@ -12,7 +12,7 @@ import gms.inet_address;
 #include "cache_hitrate_calculator.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "service/storage_proxy.hh"
 #include "service/view_update_backlog_broker.hh"
 #include "replica/database.hh"

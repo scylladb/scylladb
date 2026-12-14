@@ -9,12 +9,14 @@
 
 #pragma once
 import keys;
+import utils.big_decimal;
+import seastarx;
 import schema;
 import dht.fwd;
 import utils.containers;
 import std.compat;
 import dht.token;
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 import dht.decorated_key;
 #include "utils/maybe_yield.hh"
 

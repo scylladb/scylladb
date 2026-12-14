@@ -13,7 +13,7 @@ import cql3.column_identifier;
 import auth.permission;
 #include "auth/resource.hh"
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/cdc_extension.hh"
 #include "auth/service.hh"
 import cql3.cql3_type;

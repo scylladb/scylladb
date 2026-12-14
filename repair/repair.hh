@@ -9,7 +9,7 @@
 #pragma once
 import gms.inet_address;
 #include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "locator/abstract_replication_strategy.hh"
 import replica.fwd;
 import schema.fwd;

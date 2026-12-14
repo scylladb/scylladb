@@ -9,7 +9,7 @@
 #include "db/view/view_consumer.hh"
 #include "db/view/view_builder.hh"
 #include "readers/from_fragments.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 
 using namespace std::chrono_literals;
 

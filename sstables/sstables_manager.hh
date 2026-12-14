@@ -13,7 +13,7 @@ import std.compat;
 
 
 #include "utils/assert.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import clocks;
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"

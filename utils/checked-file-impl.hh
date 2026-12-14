@@ -10,7 +10,7 @@
 
 #include <sys/uio.h>
 import std.compat;
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 
 import seastarx;
 

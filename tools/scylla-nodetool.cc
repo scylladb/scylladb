@@ -13,7 +13,7 @@
 
 #include "api/stop_compaction.hh"
 #include "api/scrub_status.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
 import clocks;
@@ -23,7 +23,7 @@ import utils.log;
 #include "tools/utils.hh"
 #include "utils/assert.hh"
 import utils.histograms;
-#include "utils/http.hh"
+import utils.http;
 #include "utils/pretty_printers.hh"
 import utils.rjson;
 import utils.uuid;

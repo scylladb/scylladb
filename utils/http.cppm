@@ -6,11 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.http;
 
 import std.compat;
 import seastarx;
 import utils.log;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace utils::http {
 
@@ -68,3 +72,5 @@ struct content_range {
 std::optional<content_range> parse_content_range(std::string_view value);
 
 } // namespace utils::http
+
+} // export

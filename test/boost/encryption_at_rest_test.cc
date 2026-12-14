@@ -45,7 +45,7 @@ import tasks.types;
 import utils.error_injection;
 import utils.uuid_gen;
 import utils.rjson;
-#include "utils/http.hh"
+import utils.http;
 #include "utils/azure/identity/exceptions.hh"
 #include "utils/azure/identity/managed_identity_credentials.hh"
 #include "utils/azure/identity/service_principal_credentials.hh"

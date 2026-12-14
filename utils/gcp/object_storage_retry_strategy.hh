@@ -7,7 +7,8 @@
  */
 
 #pragma once
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
+import seastarx;
 
 namespace utils::gcp::storage {
 

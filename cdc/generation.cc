@@ -11,7 +11,7 @@ import keys;
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
 import schema.schema_builder;
@@ -23,7 +23,7 @@ import utils.stall_free;
 import utils.to_string;
 
 #include "cdc/generation.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "gms/feature_service.hh"

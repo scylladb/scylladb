@@ -31,7 +31,7 @@ import utils.to_string;
 import utils.log;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "mutation_query.hh"
 #include "system_keyspace.hh"
 #include "system_distributed_keyspace.hh"
@@ -42,7 +42,7 @@ import cql3.cql3_type;
 #include "cql3/functions/user_aggregate.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import types.list;
 import types.set;
 #include "replica/tablets.hh"

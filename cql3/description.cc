@@ -6,9 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import cql3.description;
+import std;
+import seastarx;
 import utils.managed_bytes;
-
-#include "cql3/util.hh"
+import cql3.util;
 import utils.log;
 import types;
 

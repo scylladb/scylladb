@@ -11,7 +11,7 @@
 
 #include "auth/service.hh"
 import utils.uuid_gen;
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"

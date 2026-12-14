@@ -11,7 +11,7 @@
 #include "directories.hh"
 import std.compat;
 #include "sstables/open_info.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.lister;
 
 import fmt;

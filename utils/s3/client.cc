@@ -28,9 +28,9 @@ import utils.exceptions;
 #include "utils/s3/credentials_providers/environment_aws_credentials_provider.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import utils.error_injection;
-#include "utils/http.hh"
+import utils.http;
 #include "utils/memory_data_sink.hh"
 import utils.containers;
 #include "utils/aws_sigv4.hh"

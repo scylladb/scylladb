@@ -6,10 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module streaming.stream_reason;
 
 import fmt;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace streaming {
 
@@ -58,3 +62,5 @@ struct fmt::formatter<streaming::stream_reason> : fmt::formatter<string_view> {
         std::abort();
     }
 };
+
+} // export

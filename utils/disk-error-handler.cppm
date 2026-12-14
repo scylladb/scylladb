@@ -5,12 +5,15 @@
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.disk_error_handler;
 
 import std.compat;
-
 import seastarx;
 import boost;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace bs2 = boost::signals2;
 
@@ -80,3 +83,5 @@ template<typename Func, typename... Args>
 auto io_check(Func&& func, Args&&... args) noexcept(is_future<std::invoke_result_t<Func, Args&&...>>::value) {
     return do_io_check(general_disk_error_handler, std::forward<Func>(func), std::forward<Args>(args)...);
 }
+
+} // export

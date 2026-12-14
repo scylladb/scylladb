@@ -13,7 +13,7 @@
 import seastarx;
 
 #include "cql3/expr/expression.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 import std.compat;
 
 class schema;

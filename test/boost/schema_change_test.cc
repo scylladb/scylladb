@@ -14,7 +14,7 @@ import bytes;
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/query_options.hh"
 #include "cql3/statements/prepared_statement.hh"
 import schema.schema_builder;

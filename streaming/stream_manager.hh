@@ -11,12 +11,12 @@
 #pragma once
 import streaming.fwd;
 #include "streaming/progress_info.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 import utils.observable;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 import gms.inet_address;
 #include "gms/endpoint_state.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "service/topology_guard.hh"
 #include "readers/mutation_reader.hh"
 

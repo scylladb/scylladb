@@ -31,7 +31,7 @@ import sstables.shared_sstable;
 import utils.logalloc;
 #include "utils/checked-file-impl.hh"
 import utils.managed_bytes;
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "view_info.hh"
 #include "db/data_listeners.hh"
 #include "memtable-sstable.hh"

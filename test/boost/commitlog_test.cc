@@ -32,7 +32,7 @@ import utils.log;
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 #include "idl/commitlog.dist.impl.hh"
 import seastarx;
 #include "locator/abstract_replication_strategy.hh"

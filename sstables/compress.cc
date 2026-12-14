@@ -22,7 +22,7 @@ import sstables.version;
 #include "utils/unqualified_name.hh"
 #include "reader_permit.hh"
 #include "data_source_types.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import vint_serialization;
 import std.compat;
 #include <cstdlib>

@@ -11,7 +11,7 @@
 #include <seastar/testing/thread_test_case.hh>
 
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/cdc_extension.hh"
 import clocks;
 #include "cdc/metadata.hh"

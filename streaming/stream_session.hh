@@ -17,7 +17,7 @@
 #include "streaming/stream_request.hh"
 #include "streaming/prepare_message.hh"
 #include "streaming/stream_manager.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "streaming/session_info.hh"
 #include "service/topology_guard.hh"
 import std.compat;

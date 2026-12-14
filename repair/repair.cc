@@ -15,7 +15,7 @@ import utils.exceptions;
 #include "repair/row_level.hh"
 
 #include "locator/network_topology_strategy.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 import gms.inet_address;
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"

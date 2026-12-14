@@ -8,7 +8,7 @@
 
 #pragma once
 import sstables.shared_sstable;
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import utils.observable;
 #include "compaction.hh"
 #include "compaction_backlog_manager.hh"

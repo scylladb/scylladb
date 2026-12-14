@@ -16,7 +16,7 @@
 
 // Scylla includes.
 #include "db/hints/internal/hint_logger.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/endpoint_state.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
@@ -27,7 +27,7 @@ import locator.host_id;
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
 #include "utils/directories.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.error_injection;
 import utils.lister;
 import seastarx;

@@ -18,7 +18,7 @@
 import clocks;
 #include "replica/database.hh"
 #include "utils/assert.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.error_injection;
 #include "utils/runtime.hh"
 import std.compat;

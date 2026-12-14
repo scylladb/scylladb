@@ -8,6 +8,7 @@
 #pragma once
 
 import std.compat;
+import seastar;
 import bytes;
 import schema;
 import serializer_impl;

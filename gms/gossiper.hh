@@ -14,7 +14,7 @@ import locator.host_id;
 import utils.uuid;
 #include "gms/generation-number.hh"
 #include "gms/versioned_value.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/endpoint_state.hh"
 #include "gms/gossip_digest_syn.hh"
 #include "gms/gossip_digest.hh"

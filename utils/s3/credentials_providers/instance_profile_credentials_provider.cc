@@ -7,8 +7,9 @@
  */
 
 #include "instance_profile_credentials_provider.hh"
+import utils.log;
 import std.compat;
-#include "utils/http.hh"
+import utils.http;
 #include "utils/s3/client.hh"
 #include "utils/s3/default_aws_retry_strategy.hh"
 import utils.rjson;

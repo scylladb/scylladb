@@ -71,7 +71,7 @@ import cql3.statements.index_target;
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/selection/selectable-expr.hh"
 #include "cql3/functions/scoring_fcts.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/keyspace_element_name.hh"
 #include "cql3/constants.hh"
 #include "cql3/operation_impl.hh"

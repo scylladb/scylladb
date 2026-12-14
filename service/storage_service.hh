@@ -27,10 +27,10 @@ import schema.fwd;
 #include "locator/tablet_metadata_guard.hh"
 #include "inet_address_vectors.hh"
 #include "dht/token_range_endpoints.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/gossip_address_map.hh"
 import replica.fwd;
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "service/migration_listener.hh"
 #include "cdc/generation_id.hh"
 #include "db/system_keyspace.hh"

@@ -12,7 +12,7 @@ import bytes;
 import utils.managed_bytes;
 import seastarx;
 import seastar;
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "utils/assert.hh"
 import boost;
 import std.compat;

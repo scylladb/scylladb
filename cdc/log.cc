@@ -11,7 +11,7 @@
 import schema.caching_options;
 #include "cdc/generation.hh"
 #include "cdc/split.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"

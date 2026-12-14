@@ -16,7 +16,7 @@ import gms.inet_address;
 #include "gms/versioned_value.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "message/messaging_service.hh"
 import utils.log;

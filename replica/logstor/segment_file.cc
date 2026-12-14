@@ -10,7 +10,7 @@
 import exceptions;
 #include "replica/logstor/ondisk.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.error_injection;
 import utils.lister;
 import std.compat;

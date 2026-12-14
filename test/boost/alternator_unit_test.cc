@@ -16,7 +16,7 @@ import utils.rjson;
 #include "cdc/generation.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
 import schema.schema_builder;

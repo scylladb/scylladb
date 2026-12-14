@@ -9,10 +9,8 @@
 #include "db/initial_cluster_config.hh"
 
 import std.compat;
-
-
-#include "cql3/dialect.hh"
-#include "cql3/util.hh"
+import cql3.dialect;
+import cql3.util;
 #include "cql3/query_processor.hh"
 #include "cql3/statements/alter_cluster_config_statement.hh"
 #include "cql3/statements/raw/parsed_statement.hh"

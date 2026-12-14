@@ -9,7 +9,7 @@
 #include "auth/common.hh"
 import mutation.canonical_mutation;
 import clocks;
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 #include "cql3/query_processor.hh"
 #include "service/raft/group0_state_machine.hh"
 #include "timeout_config.hh"

@@ -5,12 +5,10 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/log.hh"
 import cql3.statements.index_target;
-#include "cql3/util.hh"
+import cql3.util;
 import exceptions;
 import schema;
 #include "index/vector_index.hh"

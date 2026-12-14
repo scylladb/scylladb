@@ -14,7 +14,7 @@
 import utils.hashers;
 #include "cql3/statements/prepared_statement.hh"
 import cql3.column_specification;
-#include "cql3/dialect.hh"
+import cql3.dialect;
 
 namespace cql3 {
 

@@ -8,7 +8,9 @@
 
 #pragma once
 import dht.token;
-#include "dht/token-sharding.hh"
+import std.compat;
+import seastarx;
+import dht.token_sharding;
 
 // Shards tokens such that tokens are owned by shards in a round-robin manner.
 class dummy_sharder : public dht::static_sharder {

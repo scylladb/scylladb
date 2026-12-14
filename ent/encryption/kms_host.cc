@@ -18,11 +18,11 @@ import utils.to_string;
 #include "encryption_exceptions.hh"
 #include "symmetric_key.hh"
 #include "utils.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 import utils.hashers;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/http.hh"
+import utils.http;
 import utils.uuid;
 import utils.uuid_gen;
 import utils.rjson;

@@ -8,7 +8,7 @@
 
 
 #include "sstables/random_access_reader.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 import utils.log;
 import std.compat;
 

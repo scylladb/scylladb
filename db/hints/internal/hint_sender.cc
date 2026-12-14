@@ -24,7 +24,7 @@ import gms.inet_address;
 #include "replica/database.hh"
 import schema.fwd;
 #include "service/storage_proxy.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 import utils.error_injection;
 import utils.exceptions;
 #include "mutation/converting_mutation_partition_applier.hh"

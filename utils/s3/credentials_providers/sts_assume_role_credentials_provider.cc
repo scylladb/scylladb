@@ -7,9 +7,10 @@
  */
 
 #include "sts_assume_role_credentials_provider.hh"
+import utils.log;
 import std.compat;
 import utils.uuid;
-#include "utils/http.hh"
+import utils.http;
 #include "utils/s3/client.hh"
 #include "utils/s3/default_aws_retry_strategy.hh"
 

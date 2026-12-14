@@ -16,7 +16,7 @@
 #include "cql3/authorized_prepared_statements_cache.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/cql_statement.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/query_options.hh"
 #include "cql3/stats.hh"

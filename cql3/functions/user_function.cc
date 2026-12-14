@@ -9,7 +9,7 @@
 #include "user_function.hh"
 import exceptions;
 import cql3.description;
-#include "cql3/util.hh"
+import cql3.util;
 import utils.log;
 #include "lang/wasm.hh"
 import utils.managed_string;

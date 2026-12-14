@@ -27,7 +27,7 @@ import mutation.atomic_cell;
 #include "test/lib/topology_builder.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "db/schema_tables.hh"
 import schema.schema_builder;
 import tombstone_gc;

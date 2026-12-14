@@ -7,10 +7,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.exponential_backoff_retry;
 
 import std.compat;
 import seastarx;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 // Implements retry policy that exponentially increases sleep time between retries.
 class exponential_backoff_retry {
@@ -76,3 +80,5 @@ public:
         });
     }
 };
+
+} // export

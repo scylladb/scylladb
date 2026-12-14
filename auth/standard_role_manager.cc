@@ -17,7 +17,7 @@ import auth.config;
 #include "cql3/query_processor.hh"
 import cql3.description;
 #include "cql3/untyped_result_set.hh"
-#include "cql3/util.hh"
+import cql3.util;
 import db.enums;
 #include "db/system_keyspace.hh"
 import exceptions;

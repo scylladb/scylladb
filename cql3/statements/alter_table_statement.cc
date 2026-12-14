@@ -29,7 +29,7 @@ import index.secondary_index_manager;
 import clocks;
 #include "validation.hh"
 import db.extensions;
-#include "cql3/util.hh"
+import cql3.util;
 #include "view_info.hh"
 import data_dictionary;
 #include "db/view/view.hh"
