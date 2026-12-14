@@ -34,6 +34,7 @@
 #include "idl/strong_consistency/groups_manager.dist.hh"
 #include "service/strong_consistency/snapshot_state.hh"
 #include "service/topology_guard.hh"
+#include "sstables/sstable_directory.hh"
 #include "sstables/sstables.hh"
 #include "streaming/stream_blob.hh"
 #include "utils/error_injection.hh"
@@ -550,6 +551,32 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     }
 }
 
+// The scan runs on all shards, like at start: a shard handles only the sstables
+// whose generation maps to it.
+future<> groups_manager::delete_sstables_to_delete(raft::group_id id, table_id table) {
+    const auto to_delete = (co_await raft_groups_storage::load_descriptor(_qp, id, this_shard_id())).sstables_to_delete;
+    if (to_delete.empty() || !_db.column_family_exists(table)) {
+        co_return;
+    }
+    sharded<sstables::sstable_directory> dir;
+    // Fails if the table is being dropped and is gone from some shard already.
+    co_await dir.start(sharded_parameter([&db = _db.container(), table] { return std::ref(db.local().find_column_family(table)); }),
+            sstables::sstable_state::normal, default_io_error_handler_gen());
+    std::exception_ptr ex;
+    try {
+        co_await dir.invoke_on_all(&sstables::sstable_directory::scan_sstable_dir);
+        co_await dir.invoke_on_all([&to_delete] (sstables::sstable_directory& d) {
+            return d.process_sstable_dir({ .sstables_to_delete = &to_delete, .only_sstables_to_delete = true });
+        });
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await dir.stop();
+    if (ex) {
+        std::rethrow_exception(std::move(ex));
+    }
+}
+
 void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_state& state,
         group_deletion_reason reason) {
     if (state.gate->is_closed()) {
@@ -614,6 +641,12 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         // operation (see chain_control_op()): nothing repeats this erase, and a row left behind
         // would make the group read as bootstrapped.
         if (reason == group_deletion_reason::tablet_left) {
+            // The row holds the group's list of sstables to delete, so delete them before it goes.
+            try {
+                co_await delete_sstables_to_delete(id, state.tablet.table);
+            } catch (...) {
+                logger.warn("group id {}: failed to delete the sstables on its list: {}", id, std::current_exception());
+            }
             co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id());
         }
         // A start queued behind us, with a new gate, keeps the entry and bootstraps the group afresh.

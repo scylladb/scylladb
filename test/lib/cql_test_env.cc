@@ -1136,7 +1136,9 @@ private:
                 });
             }).get();
 
-            replica::distributed_loader::init_non_system_keyspaces(_db, _proxy, _sys_ks, group0_client, abort_sources.local(), {}).get();
+            replica::distributed_loader::init_non_system_keyspaces(_db, _proxy, _sys_ks, group0_client, abort_sources.local(),
+                    service::strong_consistency::load_sstables_to_delete(_qp).get()).get();
+            service::strong_consistency::forget_sstables_to_delete(_qp, _db).get();
 
             _db.invoke_on_all([] (replica::database& db) {
                 return db.recover_logstor();

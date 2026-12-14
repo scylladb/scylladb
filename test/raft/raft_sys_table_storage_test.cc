@@ -8,6 +8,7 @@
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
+#include <array>
 #include <unordered_set>
 #include <ranges>
 #include <seastar/core/coroutine.hh>
@@ -947,6 +948,40 @@ SEASTAR_TEST_CASE(test_groups_sstables_to_delete) {
 
         co_await store({}, {received[1], other[0]});
         BOOST_CHECK((co_await load()).empty());
+    });
+}
+
+// A starting node reads the lists of all its groups, and empties them once the sstables are
+// deleted. A group can record sstables again afterwards.
+SEASTAR_TEST_CASE(test_groups_load_and_forget_sstables_to_delete) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        using generations = std::vector<sstables::generation_type>;
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        const std::array gids{raft::group_id{utils::UUID_gen::get_time_UUID()}, raft::group_id{utils::UUID_gen::get_time_UUID()}};
+        auto first = make_groups_storage(env, gids[0]);
+        auto second = make_groups_storage(env, gids[1]);
+        co_await first.bootstrap(raft::configuration({srv}), false);
+        co_await second.bootstrap(raft::configuration({srv}), false);
+        auto store = [&] (raft_groups_storage& storage, raft::group_id gid, const generations& added) {
+            auto m = make_sstables_to_delete_mutation(gid, test_shard, added, {}, storage.next_row_timestamp());
+            return env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        };
+        auto new_generation = [] { return sstables::generation_type(utils::UUID_gen::get_time_UUID()); };
+        BOOST_CHECK((co_await load_sstables_to_delete(env.qp())).empty());
+
+        const generations of_first{new_generation(), new_generation()};
+        const generations of_second{new_generation()};
+        co_await store(first, gids[0], of_first);
+        co_await store(second, gids[1], of_second);
+        BOOST_CHECK(co_await load_sstables_to_delete(env.qp())
+                == std::unordered_set<sstables::generation_type>({of_first[0], of_first[1], of_second[0]}));
+
+        co_await forget_sstables_to_delete(env.qp(), env.db());
+        BOOST_CHECK((co_await load_sstables_to_delete(env.qp())).empty());
+
+        const generations later{new_generation()};
+        co_await store(first, gids[0], later);
+        BOOST_CHECK(co_await load_sstables_to_delete(env.qp()) == std::unordered_set<sstables::generation_type>({later[0]}));
     });
 }
 
