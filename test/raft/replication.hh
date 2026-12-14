@@ -754,7 +754,7 @@ public:
             throw std::runtime_error("trying to send a message to an unknown node");
         }
         if (!(*_connected)(id, _id)) {
-            throw std::runtime_error("cannot send snapshot since nodes are disconnected");
+            throw raft::transport_error("cannot send snapshot since nodes are disconnected");
         }
         auto s = snap; // snap is not always held alive by a caller
         (*_snapshots)[id][s.snp.id] = (*_snapshots)[_id][s.snp.id];
@@ -894,7 +894,7 @@ public:
             return make_exception_future<raft::read_barrier_reply>(std::runtime_error("trying to send a message to an unknown node"));
         }
         if (!(*_connected)(id, _id)) {
-            return make_exception_future<raft::read_barrier_reply>(std::runtime_error("cannot send append since nodes are disconnected"));
+            return make_exception_future<raft::read_barrier_reply>(raft::transport_error("cannot send append since nodes are disconnected"));
         }
         return _net[id]->_client->execute_read_barrier(_id, nullptr);
     }
@@ -903,7 +903,7 @@ public:
             throw std::runtime_error("trying to send a message to an unknown node");
         }
         if (!(*_connected)(id, _id)) {
-            throw std::runtime_error("cannot send since nodes are disconnected");
+            throw raft::transport_error("cannot send since nodes are disconnected");
         }
     }
     future<raft::add_entry_reply> send_add_entry(raft::server_id id, const raft::command& cmd) override {
