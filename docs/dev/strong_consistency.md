@@ -50,7 +50,9 @@ what a restart resumes from, even though the group had usually committed further
 its last release.
 
 The row also holds the resize markers (`start_resize`, `end_resize`) of a parent group
-being replaced by a tablet split or merge.
+being replaced by a tablet split or merge, and `sstables_to_delete`, the sstables which a
+snapshot transfer left in the tablet's directory and which are not its data (see Snapshot
+transfer below).
 
 The table is marked `wait_for_sync_to_commitlog`, because votes and the initial
 descriptor are written by CQL and must be durable before the write that depends
@@ -350,13 +352,13 @@ for happened, and a committed `truncate_command` above it is applied with
 Not implemented yet, planned as a follow-up:
 
 - A snapshot at the truncate index, which is what would let the commitlog reclaim the
-  segments holding the tablet's pre-truncate entries. Snapshots are not implemented for
-  these groups.
-- Snapshot transfer has to carry the truncate record, and a replica installing a snapshot
-  whose `truncate_index` is above its applied index has to drop all its local data for the
-  tablet first: the truncate entry is below the snapshot, so the replica never applies it,
-  and without the drop the data it holds from before the truncate would survive. The
-  snapshot-transfer tickets do not mention this; it is written down only here.
+  segments holding the tablet's pre-truncate entries.
+
+A snapshot transfer carries the truncate record. The receiving replica never applies a
+truncate entry which is below the snapshot, and doesn't need to: the snapshot replaces all
+the data of its tablet, and the record becomes its own in the same write of the row. A
+replica refuses to serve a snapshot whose index is below its `truncate_index`, see Snapshot
+transfer below.
 
 ### Seals
 
@@ -729,6 +731,64 @@ the times that resolution waited for a group 0 read barrier because the node did
 the schema yet. Every replica applies every entry, so `apply_latency` counts each write on
 every replica, except the committed entries a node applies from its commitlog when it
 starts.
+
+# Snapshot transfer
+
+Every replica drops the old part of its log once it is applied. Raft calls `take_snapshot()` for
+that when the log grows past its threshold; there is nothing to save, the applied entries
+are in the tablet's sstables and memtables, so it only returns an id. A follower which needs
+entries the leader no longer has, one which was down for long or a new one, can't be
+continued from the log. The leader sends it its snapshot descriptor instead, and the
+follower fetches the tablet's data.
+
+The follower, in `state_machine::transfer_snapshot()`:
+
+1. Asks the leader for the data at the descriptor's index (`stream_group_snapshot`). The
+   leader flushes the tablet and streams its sstables as files, as a tablet migration
+   does, together with the state which goes with them: the seals, the promoted seal, the
+   truncate record and the schema version. The data is the tablet's as it is at that
+   moment, so it may hold more than the index asked for. The entries above the index are
+   applied again on top of it, and the tablet ends up with the same data.
+2. Keeps the received sstables in the tablet's directory but out of the table, and records
+   them in `sstables_to_delete` before it seals them. The tablet keeps serving its old
+   data.
+3. Hands the descriptor to raft. If raft doesn't accept it, the received sstables are
+   deleted.
+
+Raft stores a snapshot before any entry above it, and that is when the data is replaced
+(`on_snapshot_stored()`), so the disk never holds such entries next to the old data:
+
+1. The group's apply lock is taken, so no batch is applied meanwhile.
+2. One durable write of the group's row makes the snapshot the group's: the descriptor,
+   the seals and the truncate record are the received ones, the received sstables go off
+   `sstables_to_delete` and the tablet's old ones go on it. A restart from here on starts
+   from the snapshot.
+3. The tablet's sstables are swapped in memory, and reads see the new data.
+4. The old sstables are deleted and taken off the list.
+
+A failure before the row is written is retried until it succeeds or the group is stopped;
+raft must not go on with the old data. After the row is written the replacement is not
+given up: the flush of the row and the swap are repeated until they are done, and a group
+can't be stopped in between. Deleting the old sstables may fail; they stay on the list.
+
+`sstables_to_delete` is what makes an interrupted transfer safe. A node which starts
+reads the lists of all its groups before it loads its tables, and the loader deletes the
+listed sstables instead of loading them. When a tablet leaves a node, the sstables on its
+group's list are deleted before the group's row is erased. A failure to delete them is only
+logged, and nothing is deleted for a dropped table.
+
+A replica refuses to serve a snapshot when it has not applied the index asked for, and when
+its `truncate_index` is above that index: the receiver would store a snapshot below its
+truncate record, and replay fails the boot if the log doesn't reach `truncate_index`. In
+the second case it asks raft for a newer snapshot, for the leader's next attempt.
+
+A shard fetches at most two snapshots at a time. Refresh and restore are refused for
+strongly consistent tables: the swap assumes that nothing else adds sstables to the tablet.
+
+Not implemented yet:
+
+- A transfer while the tablets of the table are split or merged. Both sides refuse it.
+- An incremental transfer. A snapshot always carries all the data of the tablet.
 
 # Tablet split
 
