@@ -493,8 +493,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     // Tests may shrink the in-memory raft log, so that a follower with a stalled state
     // machine reaches its bound after a few thousand small writes instead of ~21MB of
     // them. The trailing part is half of the log: a follower which stopped taking
-    // entries stays reachable until its leader writes that much more, and with no
-    // snapshot transfer it is lost after that. A snapshot keeps at most
+    // entries stays reachable until its leader writes that much more, and gets a
+    // snapshot after that. A snapshot keeps at most
     // snapshot_trailing entries as well, 200 by default, which small writes reach
     // long before the byte limit, so that one is lifted. The value has to be at least
     // twice max_command_size, or raft::server refuses the configuration.
