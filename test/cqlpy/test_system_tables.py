@@ -17,6 +17,8 @@ import pytest
 from . import nodetool
 from cassandra.protocol import Unauthorized
 from cassandra.query import SimpleStatement
+import requests
+from test.pylib.skip_types import skip_env
 
 #############################################################################
 # system.size_estimates.partitions_count
@@ -201,3 +203,26 @@ def test_alter_system_table_properties(cql, test_keyspace, scylla_only):
         cql.execute("ALTER TABLE system.compaction_history WITH memtable_flush_period_in_ms = 80000 AND comment = ''")
 
     cql.execute("ALTER TABLE system.compaction_history WITH memtable_flush_period_in_ms = 80000")
+
+# SCYLLADB-6314: a topology reload that doesn't change this node must not rewrite its tokens
+# in system.local; a manual reload does, so it can repair them.
+def test_topology_reload_keeps_unchanged_local_tokens(cql, scylla_only):
+    if not nodetool.has_rest_api(cql):
+        skip_env("REST API not available")
+    api = nodetool.rest_api_url(cql)
+    tokens = cql.execute("SELECT tokens FROM system.local WHERE key = 'local'").one()[0]
+    if not tokens:
+        skip_env("node has no tokens")
+    token = next(iter(tokens))
+    query = f"SELECT writetime(tokens['{token}']) FROM system.local WHERE key = 'local'"
+    before = cql.execute(query).one()[0]
+    def balancing(enabled):
+        requests.post(f"{api}/storage_service/tablets/balancing", params={"enabled": enabled}, timeout=30).raise_for_status()
+    # Each toggle is a topology command that changes no node.
+    try:
+        balancing("false")
+    finally:
+        balancing("true")
+    assert cql.execute(query).one()[0] == before
+    requests.post(f"{api}/storage_service/raft_topology/reload", timeout=30).raise_for_status()
+    assert cql.execute(query).one()[0] > before
