@@ -51,7 +51,7 @@ public:
         iterator_base(outer_iterator bkt, int idx) noexcept : _bucket(bkt), _idx(idx) {}
 
         using iterator_category = std::bidirectional_iterator_tag;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
         using value_type = std::conditional_t<Const, const T, T>;
         using pointer = value_type*;
         using reference = value_type&;

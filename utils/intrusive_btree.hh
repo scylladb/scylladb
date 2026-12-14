@@ -706,7 +706,7 @@ public:
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = std::conditional_t<Const, const Key, Key>;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
         using pointer = value_type*;
         using reference = value_type&;
 

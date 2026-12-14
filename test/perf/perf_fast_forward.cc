@@ -473,9 +473,9 @@ public:
                     | std::ranges::to<std::string>();
         std::string all_params_values = params
                     | std::views::enumerate
-                    | std::views::filter([&param_names](const std::tuple<ssize_t, sstring>& idx) {
+                    | std::views::filter([&param_names](const std::tuple<ptrdiff_t, sstring>& idx) {
                         return !param_names[std::get<0>(idx)].value.empty(); })
-                    | std::views::transform([](const std::tuple<ssize_t, sstring>& idx) { return std::get<1>(idx); })
+                    | std::views::transform([](const std::tuple<ptrdiff_t, sstring>& idx) { return std::get<1>(idx); })
                     | std::views::join_with(',')
                     | std::ranges::to<std::string>();
         if (_static_param) {
