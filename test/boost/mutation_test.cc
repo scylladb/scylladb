@@ -2923,32 +2923,64 @@ SEASTAR_THREAD_TEST_CASE(test_schema_changes) {
     });
 }
 
+// Memtable and cache rows are compacted in place, so a failed collection compaction must leave the cell intact.
+SEASTAR_THREAD_TEST_CASE(test_collection_compaction_failure_keeps_cell) {
+    auto map_type = map_type_impl::get_instance(bytes_type, bytes_type, true);
+    auto s = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family)
+                     .with_column("pk", int32_type, column_kind::partition_key)
+                     .with_column("ck", int32_type, column_kind::clustering_key)
+                     .with_column("m", map_type, column_kind::regular_column)
+                     .build();
+    auto& def = *s->get_column_definition("m");
+    auto value = data_value(to_bytes("value"));
+    row r;
+    r.apply(def, atomic_cell_or_collection::from_collection_mutation(make_collection_mutation(
+                         {}, to_bytes("a"), make_collection_member(bytes_type, value), to_bytes("b"), atomic_cell::make_dead(1, gc_clock::time_point()))));
+    const row before(*s, column_kind::regular_column, r);
+    // Asked about the purgeable dead cell, after the collection was moved out of the row.
+    can_gc_fn throwing_gc = [](tombstone, is_shadowable) -> bool {
+        throw std::runtime_error("can_gc");
+    };
+    BOOST_REQUIRE_THROW(r.compact_and_expire(*s, column_kind::regular_column, row_tombstone(), gc_clock::time_point(), throwing_gc,
+                                gc_clock::time_point() + std::chrono::seconds(1)),
+            std::runtime_error);
+    BOOST_REQUIRE(r.equal(column_kind::regular_column, *s, before, *s));
+}
+
 SEASTAR_THREAD_TEST_CASE(test_collection_compaction) {
     auto key = to_bytes("key");
     auto value = data_value(to_bytes("value"));
+    // An unchanged input is moved, not copied, into the result (these collections are too big to be stored inline).
+    auto data_ptr = [] (const collection_mutation& cm) { return collection_mutation_view(cm).data.current_fragment().data(); };
 
     // No collection tombstone, row tombstone covers all cells
     auto cmut = make_collection_mutation({}, key, make_collection_member(bytes_type, value));
     auto row_tomb = row_tombstone(tombstone { 1, gc_clock::time_point() });
-    auto [out1, res1] = compact_and_expire(cmut, 0, *bytes_type, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    auto [out1, res1] = compact_and_expire(std::move(cmut), 0, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
     BOOST_CHECK(!res1.is_live());
     BOOST_CHECK(collection_mutation_view(out1).empty());
 
     // No collection tombstone, row tombstone doesn't cover anything
     cmut = make_collection_mutation({}, key, make_collection_member(bytes_type, value));
     row_tomb = row_tombstone(tombstone { -1, gc_clock::time_point() });
-    auto [out2, res2] = compact_and_expire(cmut, 0, *bytes_type, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    auto in2 = data_ptr(cmut);
+    auto [out2, res2] = compact_and_expire(std::move(cmut), 0, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
     BOOST_CHECK(res2.is_live());
+    // Nothing to compact, so the input is kept as is; a rewrite yields the same bytes.
+    BOOST_CHECK(data_ptr(out2) == in2);
     {
-        collection_mutation_view v = out2;
-        BOOST_CHECK(!v.tomb());
-        BOOST_CHECK_EQUAL(v.size(), 1);
+        collection_mutation_writer w(tombstone{});
+        for (auto& e : collection_mutation_view(out2)) {
+            w.push_back(e);
+        }
+        auto rewritten = std::move(w).finish();
+        BOOST_CHECK(collection_mutation_view(rewritten).data == collection_mutation_view(out2).data);
     }
 
     // Collection tombstone covers everything
     cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() }, key, make_collection_member(bytes_type, value));
     row_tomb = row_tombstone(tombstone { 1, gc_clock::time_point() });
-    auto [out3, res3] = compact_and_expire(cmut, 0, *bytes_type, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    auto [out3, res3] = compact_and_expire(std::move(cmut), 0, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
     BOOST_CHECK(!res3.is_live());
     {
         collection_mutation_view v = out3;
@@ -2960,9 +2992,129 @@ SEASTAR_THREAD_TEST_CASE(test_collection_compaction) {
     // Collection tombstone covered by row tombstone
     cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() }, key, make_collection_member(bytes_type, value));
     row_tomb = row_tombstone(tombstone { 3, gc_clock::time_point() });
-    auto [out4, res4] = compact_and_expire(cmut, 0, *bytes_type, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    auto [out4, res4] = compact_and_expire(std::move(cmut), 0, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
     BOOST_CHECK(!res4.is_live());
     BOOST_CHECK(collection_mutation_view(out4).empty());
+
+    // Only the last cell is covered, so the collection is rebuilt.
+    cmut = make_collection_mutation({},
+            to_bytes("a"), atomic_cell::make_live(*bytes_type, 5, value.serialize_nonnull(), atomic_cell::collection_member::yes),
+            to_bytes("b"), make_collection_member(bytes_type, value));
+    row_tomb = row_tombstone(tombstone { 3, gc_clock::time_point() });
+    auto [out5, res5] = compact_and_expire(std::move(cmut), 0, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    BOOST_CHECK(res5.is_live());
+    {
+        collection_mutation_view v = out5;
+        BOOST_CHECK(!v.tomb());
+        BOOST_REQUIRE_EQUAL(v.size(), 1);
+        for (auto& [k, c] : v) {
+            BOOST_CHECK_EQUAL(to_bytes(k), to_bytes("a"));
+            BOOST_CHECK_EQUAL(c.timestamp(), 5);
+        }
+    }
+
+    // Collection tombstone covered by row tombstone, cells newer than both: dropping the tombstone needs a rewrite.
+    cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() },
+            key, atomic_cell::make_live(*bytes_type, 5, value.serialize_nonnull(), atomic_cell::collection_member::yes));
+    row_tomb = row_tombstone(tombstone { 3, gc_clock::time_point() });
+    auto [out6, res6] = compact_and_expire(std::move(cmut), 0, row_tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    BOOST_CHECK(res6.is_live());
+    {
+        collection_mutation_view v = out6;
+        BOOST_CHECK(!v.tomb());
+        BOOST_CHECK_EQUAL(v.size(), 1);
+    }
+
+    // A live and a non-purgeable dead cell, nothing covered: both kept, via the rewrite.
+    cmut = make_collection_mutation({},
+            to_bytes("a"), make_collection_member(bytes_type, value),
+            to_bytes("b"), atomic_cell::make_dead(1, gc_clock::time_point()));
+    auto [out7, res7] = compact_and_expire(std::move(cmut), 0, row_tombstone(), gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+    BOOST_CHECK_EQUAL(res7.live_cells, 1);
+    BOOST_CHECK_EQUAL(res7.dead_cells, 1);
+    BOOST_CHECK_EQUAL(collection_mutation_view(out7).size(), 2);
+
+    // A kept collection tombstone with newer live cells: nothing to compact.
+    cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() },
+            key, atomic_cell::make_live(*bytes_type, 5, value.serialize_nonnull(), atomic_cell::collection_member::yes));
+    auto in8 = data_ptr(cmut);
+    auto [out8, res8] = compact_and_expire(std::move(cmut), 0, row_tombstone(), gc_clock::time_point(), never_gc, gc_clock::time_point(), nullptr);
+    BOOST_CHECK(data_ptr(out8) == in8);
+    BOOST_CHECK_EQUAL(res8.live_cells, 1);
+
+    // An expired cell newer than every tombstone is not live, so the collection is rewritten with it dead.
+    {
+        const auto expiry = gc_clock::time_point() + std::chrono::seconds(10);
+        cmut = make_collection_mutation({}, key,
+                atomic_cell::make_live(*bytes_type, 5, value.serialize_nonnull(), expiry, std::chrono::seconds(1), atomic_cell::collection_member::yes));
+        auto [out, res] = compact_and_expire(
+                std::move(cmut), 0, row_tombstone(), expiry + std::chrono::seconds(1), never_gc, gc_clock::time_point(), nullptr);
+        BOOST_CHECK_EQUAL(res.live_cells, 0);
+        BOOST_CHECK_EQUAL(res.dead_cells, 1);
+        collection_mutation_view v = out;
+        BOOST_REQUIRE_EQUAL(v.size(), 1);
+        for (auto& [k, c] : v) {
+            BOOST_CHECK(!c.is_live());
+        }
+    }
+
+    // A shadowable row tombstone newer than every cell drops them all, though the regular one covers none.
+    {
+        cmut = make_collection_mutation({}, key, atomic_cell::make_live(*bytes_type, 3, value.serialize_nonnull(), atomic_cell::collection_member::yes));
+        auto tomb = row_tombstone(tombstone{1, gc_clock::time_point()}, shadowable_tombstone(5, gc_clock::time_point()));
+        auto [out, res] = compact_and_expire(std::move(cmut), 0, tomb, gc_clock::time_point(), always_gc, gc_clock::time_point(), nullptr);
+        BOOST_CHECK_EQUAL(res.dead_cells, 1);
+        BOOST_CHECK(collection_mutation_view(out).empty());
+    }
+
+    struct collecting_gc : compaction_garbage_collector {
+        std::vector<collection_mutation> collected;
+        void collect(column_id, atomic_cell) override { BOOST_FAIL("unexpected atomic cell"); }
+        void collect(column_id, collection_mutation cm) override { collected.push_back(std::move(cm)); }
+        void collect(row_marker) override { BOOST_FAIL("unexpected row marker"); }
+    };
+
+    // Purgeable collection tombstone covers every cell: covered cells are dropped, only the tombstone is collected.
+    {
+        collecting_gc gc;
+        cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() }, key, make_collection_member(bytes_type, value));
+        auto [out, res] = compact_and_expire(std::move(cmut), 0, row_tombstone(), gc_clock::time_point(), always_gc,
+                gc_clock::time_point() + std::chrono::seconds(1), &gc);
+        BOOST_CHECK_EQUAL(res.dead_cells, 1);
+        BOOST_CHECK(collection_mutation_view(out).empty());
+        BOOST_REQUIRE_EQUAL(gc.collected.size(), 1);
+        collection_mutation_view v = gc.collected.front();
+        BOOST_CHECK_EQUAL(v.tomb().timestamp, 2);
+        BOOST_CHECK_EQUAL(v.size(), 0);
+    }
+
+    // Purgeable dead cell, no collection tombstone: only that cell is collected.
+    {
+        collecting_gc gc;
+        cmut = make_collection_mutation({}, key, make_collection_member(bytes_type, value),
+                to_bytes("key2"), atomic_cell::make_dead(2, gc_clock::time_point()));
+        auto [out, res] = compact_and_expire(std::move(cmut), 0, row_tombstone(), gc_clock::time_point(), always_gc,
+                gc_clock::time_point() + std::chrono::seconds(1), &gc);
+        BOOST_CHECK_EQUAL(res.live_cells, 1);
+        BOOST_CHECK_EQUAL(res.dead_cells, 1);
+        BOOST_CHECK_EQUAL(collection_mutation_view(out).size(), 1);
+        BOOST_REQUIRE_EQUAL(gc.collected.size(), 1);
+        collection_mutation_view v = gc.collected.front();
+        BOOST_CHECK(!v.tomb());
+        BOOST_CHECK_EQUAL(v.size(), 1);
+    }
+
+    // Nothing to compact with a collector attached: input kept, collector not called.
+    {
+        collecting_gc gc;
+        cmut = make_collection_mutation({}, key, make_collection_member(bytes_type, value));
+        auto in = data_ptr(cmut);
+        auto [out, res] = compact_and_expire(std::move(cmut), 0, row_tombstone(), gc_clock::time_point(), always_gc,
+                gc_clock::time_point() + std::chrono::seconds(1), &gc);
+        BOOST_CHECK_EQUAL(res.live_cells, 1);
+        BOOST_CHECK(data_ptr(out) == in);
+        BOOST_CHECK(gc.collected.empty());
+    }
 }
 
 namespace {

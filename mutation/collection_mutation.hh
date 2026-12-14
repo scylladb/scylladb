@@ -172,11 +172,11 @@ struct collection_mutation_compact_and_expire_result {
 };
 
 // Expires cells based on query_time. Expires tombstones based on max_purgeable and gc_before.
-// Removes cells covered by base_tomb or cmv.tomb.
+// Removes cells covered by base_tomb or cm.tomb.
+// cm is moved into the result if it needs no change; it is left intact if this throws.
 collection_mutation_compact_and_expire_result compact_and_expire(
-        collection_mutation_view cmv,
+        collection_mutation&& cm,
         column_id id,
-        const abstract_type& type,
         row_tombstone base_tomb,
         gc_clock::time_point query_time,
         can_gc_fn& can_gc,
