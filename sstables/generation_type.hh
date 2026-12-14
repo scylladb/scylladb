@@ -11,7 +11,7 @@
 import std.compat;
 #include "types/types.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import utils.log;
 import fmt;
 

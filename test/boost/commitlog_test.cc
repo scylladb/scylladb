@@ -15,7 +15,7 @@
 #include <seastar/testing/test_case.hh>
 
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "test/lib/tmpdir.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"

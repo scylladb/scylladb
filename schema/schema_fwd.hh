@@ -8,7 +8,10 @@
 
 #pragma once
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import seastarx;
+import seastar;
+import utils.uuid_gen;
+import std.compat;
 
 using column_count_type = uint32_t;
 

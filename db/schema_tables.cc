@@ -23,7 +23,7 @@
 #include "schema/schema_builder.hh"
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/to_string.hh"
 import utils.log;
 #include "schema/frozen_schema.hh"

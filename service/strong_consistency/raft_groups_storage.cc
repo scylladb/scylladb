@@ -14,7 +14,7 @@
 #include "raft/raft.hh"
 #include "replica/database.hh"
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import utils.log;
 
 #include "serializer.hh"

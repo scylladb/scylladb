@@ -16,7 +16,7 @@
 #include "locator/types.hh"
 #include "locator/snitch_base.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/sequenced_set.hh"
 #include "utils/to_string.hh"
 #include "locator/network_topology_strategy.hh"

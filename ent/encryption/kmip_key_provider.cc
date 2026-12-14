@@ -9,7 +9,7 @@
 
 import std.compat;
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 #include "kmip_key_provider.hh"
 #include "kmip_host.hh"

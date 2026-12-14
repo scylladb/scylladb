@@ -18,7 +18,7 @@
 #include "db/hints/manager.hh"
 #include "init.hh"
 #include "test/lib/tmpdir.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import fmt;
 import boost;
 import std.compat;

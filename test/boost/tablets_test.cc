@@ -43,7 +43,7 @@ import utils.uuid;
 #include "locator/tablet_sharder.hh"
 #include "locator/load_sketch.hh"
 #include "locator/snitch_base.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import utils.error_injection;
 #include "utils/to_string.hh"
 #include "service/topology_coordinator.hh"

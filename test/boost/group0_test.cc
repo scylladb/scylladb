@@ -18,7 +18,7 @@ import clocks;
 #include "db/system_keyspace.hh"
 #include "schema/schema_builder.hh"
 #include "tasks/task_manager.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import utils.error_injection;
 #include "transport/messages/result_message.hh"
 #include "service/migration_manager.hh"

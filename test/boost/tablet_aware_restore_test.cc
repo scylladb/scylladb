@@ -31,7 +31,7 @@ import db.enums;
 #include "db/system_distributed_keyspace.hh"
 #include "service/storage_proxy.hh"
 #include "replica/schema_describe_helper.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 #include "test/lib/test_utils.hh"
 #include "test/lib/random_utils.hh"

@@ -16,7 +16,7 @@
 #include "schema/schema_builder.hh"
 #include "service/pager/paging_state.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "replica/database.hh"
 
 BOOST_AUTO_TEST_SUITE(index_with_paging_test)

@@ -43,7 +43,7 @@
 #include "tasks/types.hh"
 #include "cql3/untyped_result_set.hh"
 import utils.error_injection;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/rjson.hh"
 #include "utils/http.hh"
 #include "utils/azure/identity/exceptions.hh"

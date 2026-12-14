@@ -19,7 +19,7 @@ import std.compat;
 #include "db/initial_cluster_config.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/cql_test_env.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 BOOST_AUTO_TEST_SUITE(initial_cluster_config_test)
 

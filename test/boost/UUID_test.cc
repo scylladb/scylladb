@@ -9,8 +9,12 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+import utils.uuid;
+import seastar;
+import fmt;
+import bytes;
 import std.compat;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import clocks;
 import utils.errors;
 

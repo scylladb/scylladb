@@ -14,7 +14,7 @@
 #include "test_utils.hh"
 
 #include "utils/gcp/gcp_credentials.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/http.hh"
 import seastarx;
 #include "utils/assert.hh"

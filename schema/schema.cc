@@ -12,7 +12,7 @@
 #include "db/view/view.hh"
 import clocks;
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import utils.managed_bytes;
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"

@@ -33,7 +33,7 @@ import bytes;
 #include "log.hh"
 #include "utils/assert.hh"
 #include "utils/rjson.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import utils.managed_bytes;
 #include "types/types.hh"
 #include "types/concrete_types.hh"

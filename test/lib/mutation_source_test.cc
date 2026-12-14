@@ -31,7 +31,7 @@ import std.compat;
 #include "types/list.hh"
 #include "types/set.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 import fmt;
 // partitions must be sorted by decorated key

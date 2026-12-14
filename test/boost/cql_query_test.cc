@@ -45,7 +45,7 @@
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/qos_common.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "tombstone_gc_extension.hh"
 #include "db/tags/extension.hh"
 #include "cdc/cdc_extension.hh"

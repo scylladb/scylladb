@@ -20,7 +20,7 @@
 #include "message/messaging_service.hh"
 #include "gms/feature_service.hh"
 #include "db/view/view_building_state.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
 import utils.error_injection;

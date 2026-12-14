@@ -24,7 +24,7 @@ import clocks;
 #include "utils/assert.hh"
 #include "utils/build_id.hh"
 #include "utils/only_on_shard0.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "supervisor.hh"
 #include "timeout_config.hh"
 #include "replica/database.hh"

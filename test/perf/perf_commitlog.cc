@@ -21,7 +21,7 @@
 #include "db/extensions.hh"
 #include "db/commitlog/commitlog.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import fmt;
 import boost;
 import jsoncpp;

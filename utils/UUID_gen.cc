@@ -7,8 +7,8 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "UUID_gen.hh"
+import utils.uuid_gen;
+import utils.uuid;
 #ifdef __linux__
 #include <net/if.h>
 #include <sys/ioctl.h>

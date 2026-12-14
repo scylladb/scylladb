@@ -17,7 +17,7 @@
 
 
 #include "replica/database.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "keys/clustering_interval_set.hh"
 #include "schema/schema_builder.hh"
 #include "query/query-result-set.hh"

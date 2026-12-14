@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "gms/inet_address.hh"
 #include "query/query-request.hh"
 #include "streaming/stream_fwd.hh"

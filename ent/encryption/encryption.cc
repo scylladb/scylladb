@@ -44,7 +44,7 @@ import bytes;
 #include "db/commitlog/commitlog_extensions.hh"
 #include "encrypted_file_impl.hh"
 #include "encryption_config.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "init.hh"
 #include "key_cache.hh"
 import seastarx;

@@ -9,6 +9,7 @@
 
 
 #include <rapidxml.h>
+import clocks;
 
 #include "utils/to_string.hh"
 
@@ -24,7 +25,7 @@
 #include "utils/loading_cache.hh"
 #include "utils/http.hh"
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/rjson.hh"
 import utils.errors;
 #include "db/config.hh"

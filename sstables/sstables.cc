@@ -44,7 +44,7 @@ import utils.error_injection;
 #include "sstables/random_access_reader.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/partition_index_cache.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "sstables_manager.hh"
 #include "tracing/traced_file.hh"
 #include "kl/reader.hh"

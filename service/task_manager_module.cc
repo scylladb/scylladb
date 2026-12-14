@@ -16,7 +16,7 @@
 #include "service/topology_state_machine.hh"
 #include "tasks/task_handler.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import std.compat;
 
 namespace service {

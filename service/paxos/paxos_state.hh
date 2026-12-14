@@ -13,7 +13,7 @@ import utils.log;
 #include "utils/hash.hh"
 import clocks;
 import std.compat;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "service/paxos/prepare_response.hh"
 #include "service/migration_listener.hh"
 #include "cql3/statements/prepared_statement.hh"

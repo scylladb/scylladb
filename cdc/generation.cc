@@ -19,7 +19,7 @@ import std.compat;
 #include "types/set.hh"
 #include "utils/assert.hh"
 import utils.error_injection;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 

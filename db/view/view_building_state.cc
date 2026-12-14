@@ -8,7 +8,7 @@
  */
 
 #include "db/view/view_building_state.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 namespace db {
 

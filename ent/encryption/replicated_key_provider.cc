@@ -27,7 +27,7 @@ import std.compat;
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/hash.hh"
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"

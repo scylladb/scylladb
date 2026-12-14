@@ -9,7 +9,7 @@
 #include "mutation/canonical_mutation.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 import std.compat;
 import seastarx;
 #include "test/perf/perf.hh"

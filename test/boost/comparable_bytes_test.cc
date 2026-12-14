@@ -25,7 +25,7 @@ import std.compat;
 import utils.managed_bytes;
 #include "utils/multiprecision_int.hh"
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/rjson.hh"
 #include "utils/chunked_string.hh"
 

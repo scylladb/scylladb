@@ -1,4 +1,18 @@
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module utils.uuid_gen;
+
+import seastarx;
+import bytes;
+import std.compat;
+import utils.uuid;
+import utils.errors;
+import clocks;
+
+// UUID_gen's members are defined in utils/UUID_gen.cc, outside the module.
+export extern "C++" {
 /*
  *
  * Modified by ScyllaDB
@@ -8,15 +22,6 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "utils/assert.hh"
-import seastarx;
-import bytes;
-
-import std.compat;
-import utils.uuid;
-import utils.errors;
-import clocks;
 
 namespace utils {
 
@@ -444,3 +449,5 @@ public:
 //        long START_EPOCH = c.getTimeInMillis();
 
 } // namespace utils
+
+} // export

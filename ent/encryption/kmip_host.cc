@@ -31,7 +31,7 @@
 #include "utils/hash.hh"
 #include "utils/loading_cache.hh"
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/http.hh"
 import utils.errors;
 #include "db/config.hh"

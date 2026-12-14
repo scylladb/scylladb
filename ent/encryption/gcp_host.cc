@@ -28,7 +28,7 @@ import utils.error_injection;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
 import utils.uuid;
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/rjson.hh"
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/http.hh"

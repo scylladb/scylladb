@@ -9,6 +9,7 @@
 #pragma once
 
 import seastarx;
+import clocks;
 #include "schema/schema_fwd.hh"
 import std.compat;
 

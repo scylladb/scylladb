@@ -9,7 +9,7 @@
 #include "db/corrupt_data_handler.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "replica/database.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 static logging::logger corrupt_data_logger("corrupt_data");
 

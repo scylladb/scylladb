@@ -11,7 +11,7 @@
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "cql3/query_options.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "service/migration_manager.hh"
