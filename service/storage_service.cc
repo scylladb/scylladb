@@ -5939,6 +5939,7 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
     slogger.info("Starting tablet repair by API request table_id={} tokens={} all_tokens={} tablet_task_id={} hosts_filter={} dcs_filter={} incremental_mode={}",
             table, tokens, all_tokens, repair_task_info.tablet_task_id, hosts_filter, dcs_filter, incremental_mode);
 
+    try {
     while (true) {
         auto guard = co_await get_guard_for_tablet_update();
 
@@ -6025,6 +6026,11 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
         if (co_await exec_tablet_update(std::move(guard), std::move(updates), std::move(reason))) {
             break;
         }
+    }
+    } catch (...) {
+        slogger.info("Failed to issue tablet repair by API request table_id={} tablet_task_id={}: {}",
+                table, repair_task_info.tablet_task_id, std::current_exception());
+        throw;
     }
 
     if (!await_completion) {
