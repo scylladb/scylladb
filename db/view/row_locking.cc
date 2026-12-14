@@ -8,7 +8,7 @@
 
 #include "utils/assert.hh"
 #include "row_locking.hh"
-#include "utils/log.hh"
+import utils.log;
 
 static logging::logger mylog("row_locking");
 

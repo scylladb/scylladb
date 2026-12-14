@@ -8,7 +8,7 @@
 
 #include "resource_manager.hh"
 #include "manager.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/disk-error-handler.hh"
 import seastarx;
 #include "utils/div_ceil.hh"

@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "utils/log.hh"
+import utils.log;
 
 #include "db/object_storage_endpoint_param.hh"
 

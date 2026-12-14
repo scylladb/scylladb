@@ -23,7 +23,7 @@
 #include "locator/tablets.hh"
 import clocks;
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "schema/schema_builder.hh"
 #include "exceptions/exceptions.hh"
 #include "service/client_state.hh"

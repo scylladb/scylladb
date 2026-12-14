@@ -17,7 +17,7 @@
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
 import clocks;
-#include "utils/log.hh"
+import utils.log;
 #include "release.hh"
 #include "tools/format_printers.hh"
 #include "tools/utils.hh"

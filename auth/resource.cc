@@ -17,7 +17,7 @@
 #include "cql3/functions/user_function.hh"
 #include "cql3/util.hh"
 #include "db/marshal/type_parser.hh"
-#include "utils/log.hh"
+import utils.log;
 import fmt;
 import boost;
 import std.compat;

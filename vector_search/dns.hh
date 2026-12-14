@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/log.hh"
+import utils.log;
+import seastar;
 import std.compat;
 
 namespace vector_search {

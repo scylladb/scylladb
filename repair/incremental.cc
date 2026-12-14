@@ -7,7 +7,7 @@
  */
 
 #include "repair/incremental.hh"
-#include "utils/log.hh"
+import utils.log;
 import std.compat;
 
 extern logging::logger rlogger;

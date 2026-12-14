@@ -8,7 +8,7 @@
 
 #include "utils/base64.hh"
 #include "utils/rjson.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/chunked_string.hh"
 #include "serialization.hh"
 #include "error.hh"

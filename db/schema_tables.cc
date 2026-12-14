@@ -25,7 +25,7 @@
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/to_string.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "cdc/cdc_options.hh"

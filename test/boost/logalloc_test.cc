@@ -25,7 +25,7 @@ import utils.containers;
 #include "utils/lsa/weak_ptr.hh"
 #include "test/lib/make_random_string.hh"
 #endif
-#include "utils/log.hh"
+import utils.log;
 
 [[gnu::unused]]
 static auto x = [] {

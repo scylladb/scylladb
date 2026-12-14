@@ -9,6 +9,7 @@
 #pragma once
 
 #include "utils/refcounted.hh"
+import seastarx;
 import utils.observable;
 #include "utils/enum_option.hh"
 #include "shared_dict.hh"

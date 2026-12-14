@@ -13,7 +13,7 @@
 #include "streaming/stream_manager.hh"
 #include "streaming/stream_result_future.hh"
 #include "streaming/stream_blob.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "streaming/stream_session_state.hh"
 #include "db/config.hh"
 #include "utils/labels.hh"

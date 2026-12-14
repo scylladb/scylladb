@@ -9,7 +9,7 @@
 #pragma once
 
 // Scylla includes.
-#include "utils/log.hh"
+import utils.log;
 
 namespace db::hints {
 namespace internal {

@@ -29,7 +29,7 @@
  */
 #include "utils/assert.hh"
 import std.compat;
-#include "utils/log.hh"
+import utils.log;
 import fmt;
 
 extern logging::logger hr_logger;

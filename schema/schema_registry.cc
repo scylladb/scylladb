@@ -11,7 +11,7 @@
 
 #include "schema_registry.hh"
 #include "utils/error_injection.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/exceptions.hh"
 #include "db/schema_tables.hh"
 #include "view_info.hh"

@@ -22,7 +22,7 @@ import seastarx;
 #include "utils/crc.hh"
 #include "utils/runtime.hh"
 #include "utils/flush_queue.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "commitlog_entry.hh"
 #include "commitlog_extensions.hh"
 

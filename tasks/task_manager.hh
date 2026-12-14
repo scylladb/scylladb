@@ -8,7 +8,7 @@
 
 #pragma once
 import clocks;
-#include "utils/log.hh"
+import utils.log;
 #include "locator/host_id.hh"
 #include "locator/token_metadata_fwd.hh"
 #include "schema/schema_fwd.hh"

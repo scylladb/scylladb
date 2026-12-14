@@ -16,7 +16,7 @@ import utils.containers;
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/system_keyspace.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "commitlog_entry.hh"
 #include "validation.hh"

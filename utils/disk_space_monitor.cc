@@ -11,7 +11,7 @@ import std.compat;
 #include "utils/disk_space_monitor.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
-#include "utils/log.hh"
+import utils.log;
 
 using namespace std::chrono_literals;
 

@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "utils/log.hh"
+import utils.log;
 import seastarx;
 #include "version_generator.hh"
 

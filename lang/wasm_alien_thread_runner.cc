@@ -9,8 +9,7 @@
 import std.compat;
 #include <signal.h>
 #include <unistd.h>
-
-#include "utils/log.hh"
+import utils.log;
 #include "lang/wasm.hh"
 #include "lang/wasm_alien_thread_runner.hh"
 

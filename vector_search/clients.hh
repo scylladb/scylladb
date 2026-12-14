@@ -14,7 +14,7 @@
 #include "uri.hh"
 #include "utils/sequential_producer.hh"
 #include "vector_search/error.hh"
-#include "utils/log.hh"
+import utils.log;
 import utils.observable;
 import std.compat;
 

@@ -8,7 +8,7 @@
  */
 #pragma once
 #include "service/paxos/proposal.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/digest_algorithm.hh"
 #include "utils/hash.hh"
 import clocks;

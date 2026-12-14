@@ -15,7 +15,7 @@
 #include "sstables/sstables.hh"
 #include "incremental_compaction_strategy.hh"
 import utils.interval;
-#include "utils/log.hh"
+import utils.log;
 import std.compat;
 
 namespace compaction {

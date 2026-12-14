@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/log.hh"
+import utils.log;
 #include "metadata_collector.hh"
 #include "mutation/position_in_partition.hh"
 

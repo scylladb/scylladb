@@ -37,7 +37,7 @@ import utils.containers;
 #include "utils/hashers.hh"
 #include "utils/base64.hh"
 import clocks;
-#include "utils/log.hh"
+import utils.log;
 import fmt;
 import boost;
 import std.compat;

@@ -14,7 +14,7 @@
 #include "dht/token.hh"
 #include "sstables/sstables_manager.hh"
 #include "locator/tablets.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/rjson.hh"
 
 // Defined in db/snapshot-ctl.cc

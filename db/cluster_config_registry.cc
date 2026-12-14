@@ -14,7 +14,7 @@
 #include "gms/feature_service.hh"
 #include "types/types.hh"
 #include "utils/chunked_string.hh"
-#include "utils/log.hh"
+import utils.log;
 import utils.logalloc;
 import utils.errors;
 import seastarx;

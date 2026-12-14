@@ -8,8 +8,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/log.hh"
+import utils.log;
 #include "utils/s3/creds.hh"
 import seastarx;
 import yaml_cpp;

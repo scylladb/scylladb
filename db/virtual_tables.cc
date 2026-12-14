@@ -39,7 +39,7 @@
 #include "types/types.hh"
 #include "utils/build_id.hh"
 #include "utils/error_injection.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "replica/exceptions.hh"
 #include "service/paxos/paxos_state.hh"
 #include "idl/storage_proxy.dist.hh"

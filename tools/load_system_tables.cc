@@ -7,8 +7,7 @@
  */
 
 #include "tools/load_system_tables.hh"
-
-#include "utils/log.hh"
+import utils.log;
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "mutation/mutation.hh"

@@ -11,7 +11,7 @@
 #include "api/utils.hh"
 
 #include "service/raft/raft_group_registry.hh"
-#include "utils/log.hh"
+import utils.log;
 
 using namespace seastar::httpd;
 

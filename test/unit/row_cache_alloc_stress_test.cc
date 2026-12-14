@@ -9,7 +9,7 @@
 #include "utils/assert.hh"
 import utils.logalloc;
 #include "db/row_cache.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "schema/schema_builder.hh"
 #include "replica/memtable.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"

@@ -12,7 +12,7 @@ import std.compat;
 #include "sstables/shared_sstable.hh"
 import clocks;
 #include "schema/schema_fwd.hh"
-#include "utils/log.hh"
+import utils.log;
 import utils.histograms;
 
 namespace sstables {

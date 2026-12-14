@@ -10,7 +10,7 @@
 #pragma once
 import clocks;
 #include "gms/inet_address.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "tracing/tracing_fwd.hh"
 import std.compat;
 

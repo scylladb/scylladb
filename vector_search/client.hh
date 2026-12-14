@@ -9,7 +9,7 @@
 #pragma once
 
 #include "error.hh"
-#include "utils/log.hh"
+import utils.log;
 import utils.observable;
 import std.compat;
 

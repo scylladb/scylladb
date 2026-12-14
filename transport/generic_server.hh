@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/log.hh"
+import utils.log;
 
 import seastarx;
 import utils.observable;

@@ -14,7 +14,7 @@ import std.compat;
 #include "schema/schema_fwd.hh"
 import seastarx;
 #include "sstables/shared_sstable.hh"
-#include "utils/log.hh"
+import utils.log;
 import boost;
 
 namespace db {

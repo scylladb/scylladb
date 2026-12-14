@@ -7,6 +7,7 @@
  */
 
 #include "truststore.hh"
+import seastarx;
 import std.compat;
 
 namespace vector_search {

@@ -8,7 +8,8 @@
 
 #pragma once
 import utils.observable;
-#include "utils/log.hh"
+import seastar;
+import utils.log;
 import std.compat;
 
 namespace vector_search {

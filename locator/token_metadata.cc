@@ -11,7 +11,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
 import utils.containers;
-#include "utils/log.hh"
+import utils.log;
 #include "partition_range_compat.hh"
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"

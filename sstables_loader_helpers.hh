@@ -14,7 +14,7 @@
 #include "sstables/shared_sstable.hh"
 #include "sstables/types.hh"
 #include "sstables/version.hh"
-#include "utils/log.hh"
+import utils.log;
 import std.compat;
 
 

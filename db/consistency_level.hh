@@ -12,7 +12,7 @@
 
 #include "db/consistency_level_type.hh"
 #include "inet_address_vectors.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "replica/database_fwd.hh"
 
 namespace gms {

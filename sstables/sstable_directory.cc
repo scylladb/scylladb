@@ -11,7 +11,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/exceptions.hh"
 #include "compaction/compaction_manager.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "sstable_directory.hh"
 #include "utils/assert.hh"
 #include "utils/lister.hh"

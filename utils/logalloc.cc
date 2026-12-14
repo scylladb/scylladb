@@ -13,7 +13,7 @@ import utils.lsa_containers;
 
 #include "utils/assert.hh"
 import utils.logalloc;
-#include "utils/log.hh"
+import utils.log;
 #include "utils/dynamic_bitset.hh"
 #include "utils/log_heap.hh"
 #include "utils/preempt.hh"

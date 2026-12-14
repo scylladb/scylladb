@@ -11,7 +11,7 @@
 #include "sstables/index_entry.hh"
 #include "sstables/promoted_index_blocks_reader.hh"
 #include "schema/schema.hh"
-#include "utils/log.hh"
+import utils.log;
 
 namespace sstables {
 

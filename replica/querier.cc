@@ -11,7 +11,7 @@
 #include "dht/i_partitioner.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "schema/schema.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/error_injection.hh"
 
 namespace replica {

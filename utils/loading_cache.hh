@@ -15,7 +15,7 @@
 #include "utils/assert.hh"
 #include "utils/loading_shared_values.hh"
 import utils.containers;
-#include "utils/log.hh"
+import utils.log;
 import boost;
 import std.compat;
 

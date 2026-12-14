@@ -21,7 +21,7 @@ import utils.logalloc;
 import utils.lsa_containers;
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
-#include "utils/log.hh"
+import utils.log;
 
 [[gnu::unused]]
 static auto x = [] {

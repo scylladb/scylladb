@@ -15,7 +15,7 @@
 #include "enum_set.hh"
 import utils.containers;
 #include "utils/input_stream.hh"
-#include "utils/log.hh"
+import utils.log;
 import abseil;
 import std.compat;
 

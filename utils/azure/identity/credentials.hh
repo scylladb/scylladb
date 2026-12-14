@@ -10,8 +10,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/log.hh"
+import utils.log;
 
 import seastarx;
 import fmt;

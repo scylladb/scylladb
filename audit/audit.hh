@@ -8,7 +8,7 @@
 #pragma once
 
 import seastarx;
-#include "utils/log.hh"
+import utils.log;
 import utils.observable;
 #include "service/client_state.hh"
 #include "db/consistency_level_type.hh"

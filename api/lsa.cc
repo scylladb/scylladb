@@ -9,7 +9,7 @@
 #include "api/api-doc/lsa.json.hh"
 #include "api/lsa.hh"
 import utils.logalloc;
-#include "utils/log.hh"
+import utils.log;
 
 namespace api {
 using namespace seastar::httpd;

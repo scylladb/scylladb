@@ -10,7 +10,7 @@
 
 import std.compat;
 import seastarx;
-#include "utils/log.hh"
+import utils.log;
 import abseil;
 import boost;
 

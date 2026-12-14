@@ -16,7 +16,7 @@
 #include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"
 #include "utils/lister.hh"

@@ -9,7 +9,7 @@
 import std.compat;
 import utils.lsa_containers;
 import utils.logalloc;
-#include "utils/log.hh"
+import utils.log;
 #include "test/perf/perf.hh"
 
 import fmt;

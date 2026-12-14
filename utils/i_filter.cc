@@ -6,8 +6,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/log.hh"
+import utils.log;
 #include "bloom_filter.hh"
 #include "bloom_calculations.hh"
 #include "utils/assert.hh"

@@ -25,7 +25,7 @@
 #include "utils/assert.hh"
 #include "idl/view.dist.hh"
 #include "utils/error_injection.hh"
-#include "utils/log.hh"
+import utils.log;
 import std.compat;
 
 static logging::logger vbc_logger("view_building_coordinator");

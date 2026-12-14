@@ -55,7 +55,7 @@ import clocks;
 #include "db/view/view_builder.hh"
 #include "utils/error_injection.hh"
 #include "utils/runtime.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/directories.hh"
 #include "debug.hh"
 #include "auth/common.hh"

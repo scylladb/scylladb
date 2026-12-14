@@ -10,7 +10,7 @@
 
 
 #include "db/config.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/hash.hh"
 #include "utils/http.hh"
 #include "utils/rjson.hh"

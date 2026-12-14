@@ -15,7 +15,7 @@
 #include "gms/endpoint_state.hh"
 #include "locator/types.hh"
 #include "gms/inet_address.hh"
-#include "utils/log.hh"
+import utils.log;
 import boost;
 
 namespace gms {

@@ -14,7 +14,7 @@
 #include "locator/token_metadata.hh"
 #include "repair/repair.hh"
 #include "tasks/types.hh"
-#include "utils/log.hh"
+import utils.log;
 import utils.errors;
 import fmt;
 import std.compat;

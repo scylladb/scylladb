@@ -16,7 +16,7 @@
 #include "service/storage_proxy.hh"
 #include "system_keyspace.hh"
 #include "utils/rate_limiter.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/murmur_hash.hh"
 import clocks;
 #include "unimplemented.hh"

@@ -23,7 +23,7 @@
 #include "sstables/sstables_manager.hh"
 #include "utils/alien_worker.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/log.hh"
+import utils.log;
 
 #include "idl/sstable_dicts.dist.hh"
 import std.compat;

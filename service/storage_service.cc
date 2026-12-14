@@ -47,7 +47,7 @@ import clocks;
 import utils.uuid;
 #include "utils/to_string.hh"
 #include "gms/inet_address.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "service/migration_manager.hh"
 #include "schema/schema_builder.hh"
 #include "service/raft/raft_group0.hh"

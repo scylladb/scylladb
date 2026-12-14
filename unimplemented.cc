@@ -8,7 +8,7 @@
 
 import std.compat;
 #include "unimplemented.hh"
-#include "utils/log.hh"
+import utils.log;
 import seastarx;
 
 namespace unimplemented {

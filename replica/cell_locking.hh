@@ -15,7 +15,7 @@ import utils.containers;
 #include "mutation/mutation_partition.hh"
 #include "utils/xx_hasher.hh"
 import clocks;
-#include "utils/log.hh"
+import utils.log;
 
 import boost;
 

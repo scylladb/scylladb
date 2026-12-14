@@ -14,7 +14,7 @@
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablet_metadata_guard.hh"
-#include "utils/log.hh"
+import utils.log;
 import clocks;
 #include "replica/database.hh"
 #include "service/client_state.hh"

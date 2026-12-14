@@ -11,8 +11,7 @@
 #include "utils/assert.hh"
 #include "utils/from_chars_exactly.hh"
 import seastarx;
-
-#include "log.hh"
+import utils.log;
 
 import std.compat;
 import boost;

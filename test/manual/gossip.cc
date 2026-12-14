@@ -16,7 +16,7 @@
 #include "gms/application_state.hh"
 #include "service/qos/service_level_controller.hh"
 #include "service/topology_state_machine.hh"
-#include "utils/log.hh"
+import utils.log;
 import std.compat;
 #include "db/schema_tables.hh"
 

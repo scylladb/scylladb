@@ -7,9 +7,9 @@
  */
 
 #include "utils/assert.hh"
+import seastarx;
 import std.compat;
-
-#include "utils/log.hh"
+import utils.log;
 
 #include "service/direct_failure_detector/failure_detector.hh"
 

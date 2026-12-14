@@ -18,7 +18,7 @@ import std.compat;
 #include "locator/host_id.hh"
 #include "locator/topology.hh"
 #include "locator/load_sketch.hh"
-#include "utils/log.hh"
+import utils.log;
 
 import fmt;
 extern logging::logger testlog;
