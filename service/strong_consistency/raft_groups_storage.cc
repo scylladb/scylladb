@@ -16,8 +16,7 @@
 import utils.uuid;
 import utils.uuid_gen;
 import utils.log;
-
-#include "serializer.hh"
+import serializer;
 #include "idl/raft_storage.dist.hh"
 #include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"

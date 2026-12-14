@@ -7,10 +7,13 @@
  */
 
 #pragma once
+import boost;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import seastarx;
+import bytes;
 #include <sys/types.h>
-
-
-#include "serializer.hh"
+import serializer;
 import utils.chunked_string;
 import db.enums;
 import utils.containers;

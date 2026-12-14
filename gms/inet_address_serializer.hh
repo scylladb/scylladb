@@ -8,7 +8,9 @@
 
 #pragma once
 import gms.inet_address;
-#include "serializer.hh"
+import seastarx;
+import seastar;
+import serializer;
 
 namespace ser {
 

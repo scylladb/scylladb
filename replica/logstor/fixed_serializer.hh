@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "serializer.hh"
+import serializer;
 import std.compat;
 
 namespace replica::logstor::ondisk {

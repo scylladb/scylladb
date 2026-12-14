@@ -13,7 +13,7 @@
 #include <seastar/testing/test_case.hh>
 #include "raft/raft.hh"
 #include "raft/server.hh"
-#include "serializer.hh"
+import serializer;
 #include "serializer_impl.hh"
 #include "utils/assert.hh"
 import utils.error_injection;

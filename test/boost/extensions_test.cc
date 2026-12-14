@@ -14,7 +14,7 @@
 #include "test/lib/cql_assertions.hh"
 import db.extensions;
 #include "db/config.hh"
-#include "serializer.hh"
+import serializer;
 #include "serializer_impl.hh"
 #include "sstables/sstables.hh"
 #include "cdc/cdc_extension.hh"

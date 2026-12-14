@@ -41,7 +41,7 @@ import utils.interval;
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "replica/exceptions.hh"
-#include "serializer.hh"
+import serializer;
 import db.enums;
 #include "service/tablet_operation.hh"
 #include "service/topology_state_machine.hh"

@@ -8,7 +8,7 @@
 
 import std.compat;
 import exceptions;
-#include "serializer.hh"
+import serializer;
 #include "schema/schema.hh"
 import utils.log;
 

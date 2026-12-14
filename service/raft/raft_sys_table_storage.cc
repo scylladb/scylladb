@@ -13,8 +13,7 @@
 #include "db/system_keyspace.hh"
 #include "raft/raft.hh"
 import utils.uuid;
-
-#include "serializer.hh"
+import serializer;
 #include "idl/raft_storage.dist.hh"
 #include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"

@@ -6,8 +6,7 @@
  */
 
 #pragma once
-
-#include "serializer.hh"
+import serializer;
 #include "schema/schema.hh"
 import utils.log;
 import std.compat;

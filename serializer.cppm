@@ -5,18 +5,24 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#pragma once
+module;
 
 #include "utils/assert.hh"
+
+export module serializer;
+
 import seastarx;
 import seastar;
 import bytes;
 import utils.managed_bytes;
 import utils.chunked_string;
 import bytes_ostream;
-
 import boost;
 import std.compat;
+
+// Attached to the global module: serializer_impl.hh and the IDL-generated
+// headers define and specialize these templates outside the module.
+export extern "C++" {
 
 namespace ser {
 
@@ -408,3 +414,5 @@ deserialize_gc_clock_duration_value(Input& in) {
 /*
  * Import the auto generated forward declaration code
  */
+
+} // export

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "messaging_service.hh"
-#include "serializer.hh"
+import serializer;
 #include "serializer_impl.hh"
 import seastarx;
 #include "utils/exceptions.hh"

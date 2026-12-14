@@ -3,7 +3,7 @@
 
 #pragma once
 import utils.managed_bytes;
-#include "serializer.hh"
+import serializer;
 import bytes_ostream;
 
 namespace utils {

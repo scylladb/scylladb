@@ -35,7 +35,7 @@ import bytes;
 #include "db/config.hh"
 import db.extensions;
 #include "db/system_keyspace.hh"
-#include "serializer.hh"
+import serializer;
 #include "serializer_impl.hh"
 #include "schema/schema.hh"
 #include "sstables/sstables.hh"

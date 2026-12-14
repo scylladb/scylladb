@@ -17,7 +17,7 @@
 #include "test/lib/test_utils.hh"
 import bytes;
 import bytes_ostream;
-#include "serializer.hh"
+import serializer;
 
 // The deleted uint32_t overload must reject already-narrowed sizes.
 // Templated so the deleted call is a substitution failure, not a hard error.

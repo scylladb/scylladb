@@ -20,7 +20,7 @@
 #include "schema/schema_mutations.hh"
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
-#include "serializer.hh"
+import serializer;
 #include "serializer_impl.hh"
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"

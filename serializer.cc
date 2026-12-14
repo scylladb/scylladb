@@ -7,6 +7,7 @@
  */
 
 #include "serializer_impl.hh"
+import utils.managed_bytes.fwd;
 
 namespace ser {
 

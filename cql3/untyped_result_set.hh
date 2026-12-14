@@ -13,7 +13,7 @@ import bytes;
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"
-#include "serializer.hh"
+import serializer;
 import bytes_ostream;
 #include "transport/messages/result_message_base.hh"
 #include "column_specification.hh"

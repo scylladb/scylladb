@@ -7,7 +7,7 @@
  */
 #pragma once
 import bytes_ostream;
-#include "serializer.hh"
+import serializer;
 
 namespace ser {
 

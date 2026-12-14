@@ -9,7 +9,7 @@
 #pragma once
 import db.enums;
 #include "schema/schema.hh"
-#include "serializer.hh"
+import serializer;
 
 namespace db {
 

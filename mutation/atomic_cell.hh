@@ -11,8 +11,7 @@ import clocks;
 #include "utils/assert.hh"
 import utils.managed_bytes;
 #include "utils/fragmented_temporary_buffer.hh"
-
-#include "serializer.hh"
+import serializer;
 import std.compat;
 
 class abstract_type;

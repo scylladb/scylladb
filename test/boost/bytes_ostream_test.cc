@@ -9,6 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include "utils/assert.hh"
+import utils.managed_bytes.fwd;
 import bytes_ostream;
 #include <boost/test/unit_test.hpp>
 #include "serializer_impl.hh"
