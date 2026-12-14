@@ -13,8 +13,7 @@
 // forward declarations of tablet_map and tablet_metadata. Widely-included
 // headers should include this instead of the heavy locator/tablets.hh,
 // which every change to the tablet implementation touches.
-
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "schema/schema_fwd.hh"
 import utils.uuid;
 import utils.hashers;

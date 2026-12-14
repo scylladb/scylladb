@@ -11,7 +11,7 @@
 import std.compat;
 import gms.inet_address;
 #include "db/commitlog/replay_position.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 
 namespace db {
 namespace hints {

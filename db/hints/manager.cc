@@ -22,7 +22,7 @@
 #include "gms/gossiper.hh"
 import gms.inet_address;
 #include "locator/abstract_replication_strategy.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/token_metadata.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"

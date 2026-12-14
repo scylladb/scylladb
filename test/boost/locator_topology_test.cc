@@ -14,8 +14,7 @@ import std.compat;
 #include "locator/types.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/topology.hh"
 #include "locator/load_sketch.hh"
 import utils.log;

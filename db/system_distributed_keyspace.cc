@@ -29,7 +29,7 @@ import db.enums;
 #include "replica/schema_describe_helper.hh"
 
 #include "service/migration_manager.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "view_info.hh"
 
 

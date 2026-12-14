@@ -56,7 +56,7 @@
 #include "tools/scylla-sstable/scylla-sstable.hh"
 #include "tools/scylla-sstable/scylla-sstable-layout.hh"
 #include "tools/utils.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "dht/token-sharding.hh"
 import utils.errors;

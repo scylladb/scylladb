@@ -12,7 +12,7 @@
 
 #include "schema/schema_fwd.hh"
 #include "dht/token.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "sstables/types.hh"
 import utils.uuid;
 import fmt;

@@ -14,7 +14,7 @@ import bytes;
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"
 #include "mutation/position_in_partition.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "service/pager/query_plan.hh"
 import seastarx;
 import std.compat;

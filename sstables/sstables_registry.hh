@@ -6,7 +6,7 @@
 #include "open_info.hh"
 
 import std.compat;
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "schema/schema_fwd.hh"
 import seastarx;
 

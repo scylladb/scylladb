@@ -21,7 +21,7 @@ import gms.inet_address;
 #include "message/messaging_service.hh"
 import utils.log;
 #include "db/system_keyspace.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
 #include "utils/assert.hh"

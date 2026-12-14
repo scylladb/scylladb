@@ -9,7 +9,7 @@
  */
 import gms.inet_address;
 #include "inet_address_vectors.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "partition_range_compat.hh"
 #include "db/consistency_level.hh"
 #include "db/commitlog/commitlog.hh"

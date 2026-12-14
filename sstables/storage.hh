@@ -20,7 +20,7 @@ import seastarx;
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "utils/disk-error-handler.hh"
 import utils.containers;
 import std.compat;

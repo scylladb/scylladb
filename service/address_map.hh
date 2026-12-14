@@ -13,7 +13,7 @@ import gms.inet_address;
 #include "gms/generation-number.hh"
 
 import std.compat;
-#include "locator/host_id.hh"
+import locator.host_id;
 import boost;
 
 namespace bi = boost::intrusive;

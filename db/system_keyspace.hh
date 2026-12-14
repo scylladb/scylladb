@@ -20,7 +20,7 @@ import clocks;
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
 #include "cdc/generation_id.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "virtual_tables.hh"
 #include "auth_version.hh"
 #include "db/view/view_building_state.hh"

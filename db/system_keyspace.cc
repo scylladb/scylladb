@@ -12,7 +12,7 @@
 #include "gms/gossiper.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablets.hh"
 #include "partition_slice_builder.hh"
 #include "db/config.hh"

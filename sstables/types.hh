@@ -10,7 +10,7 @@
 import clocks;
 #include "disk_types.hh"
 import bytes;
-#include "locator/host_id.hh"
+import locator.host_id;
 import utils.histograms;
 #include "sstables/key.hh"
 #include "sstables/file_writer.hh"

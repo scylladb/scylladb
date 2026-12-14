@@ -12,7 +12,7 @@
 #include "schema/schema_fwd.hh"
 import utils.containers;
 import db.enums;
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "dht/token.hh"
 #include "sstables/types.hh"
 import std.compat;

@@ -15,7 +15,7 @@
 #include "streaming/stream_plan.hh"
 #include "utils/pretty_printers.hh"
 import utils.error_injection;
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "replica/database.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "sstables/sstables.hh"

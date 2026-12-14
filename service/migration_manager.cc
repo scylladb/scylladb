@@ -10,7 +10,7 @@
 
 #include "auth/resource.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "schema/schema_registry.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"

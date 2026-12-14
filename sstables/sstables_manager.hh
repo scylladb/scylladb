@@ -22,7 +22,7 @@ import clocks;
 #include "sstables/version.hh"
 #include "db/cache_tracker.hh"
 #include "db/object_storage_endpoint_param.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "reader_concurrency_semaphore.hh"
 #include "utils/s3/creds.hh"
 #include "sstable_compressor_factory.hh"

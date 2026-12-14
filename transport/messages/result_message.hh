@@ -20,7 +20,7 @@ import db.enums;
 #include "transport/messages/result_message_base.hh"
 #include "transport/event.hh"
 #include "exceptions/coordinator_result.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "types/types.hh"
 import std.compat;
 

@@ -14,7 +14,7 @@ import gms.inet_address;
 #include "streaming/stream_session_state.hh"
 #include "streaming/progress_info.hh"
 import std.compat;
-#include "locator/host_id.hh"
+import locator.host_id;
 
 namespace streaming {
 

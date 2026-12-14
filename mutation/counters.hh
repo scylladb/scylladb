@@ -12,7 +12,7 @@
 
 #include "atomic_cell.hh"
 #include "types/types.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 
 class mutation;
 class atomic_cell_or_collection;

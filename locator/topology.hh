@@ -10,6 +10,7 @@
 
 #pragma once
 import db.enums;
+import utils.uuid;
 
 #include "locator/types.hh"
 #include "inet_address_vectors.hh"

@@ -70,7 +70,7 @@ import utils.error_injection;
 #include "readers/multishard.hh"
 #include "readers/filtering.hh"
 #include "delete_ghost_rows_visitor.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "cartesian_product.hh"
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"

@@ -10,7 +10,9 @@
 
 #pragma once
 import db.enums;
-#include "locator/host_id.hh"
+import seastarx;
+import fmt;
+import locator.host_id;
 import utils.containers;
 import bytes;
 import std.compat;

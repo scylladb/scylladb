@@ -8,7 +8,7 @@
 import utils.uuid;
 #include "schema/schema_fwd.hh"
 #include "query/query_id.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "tasks/types.hh"
 #include "service/session.hh"
 

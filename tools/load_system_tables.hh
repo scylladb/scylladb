@@ -14,7 +14,7 @@ import std.compat;
 import clocks;
 #include "reader_permit.hh"
 #include "dht/token.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablets.hh"
 #include "schema/schema_fwd.hh"
 import seastarx;

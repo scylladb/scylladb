@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
+import locator.host_id;
 import std.compat;
 import boost;
 

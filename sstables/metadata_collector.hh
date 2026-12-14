@@ -18,7 +18,7 @@ import clocks;
 #include "hyperloglog.hh"
 #include "db/commitlog/replay_position.hh"
 #include "mutation/position_in_partition.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 
 
 namespace sstables {

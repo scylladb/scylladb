@@ -10,7 +10,7 @@
 #pragma once
 
 #include "db/view/view_build_status.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablet_types.hh"
 import clocks;
 import utils.uuid;

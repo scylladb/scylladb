@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "utils/atomic_vector.hh"
 import utils.uuid;
 #include "gms/generation-number.hh"

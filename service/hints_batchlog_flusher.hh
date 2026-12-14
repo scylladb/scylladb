@@ -8,7 +8,7 @@
 
 #pragma once
 import clocks;
-#include "locator/host_id.hh"
+import locator.host_id;
 import utils.observable;
 import seastarx;
 import std.compat;

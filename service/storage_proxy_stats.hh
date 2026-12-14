@@ -8,7 +8,7 @@
 
 #pragma once
 import utils.histograms;
-#include "locator/host_id.hh"
+import locator.host_id;
 
 namespace locator { class topology; }
 

@@ -12,7 +12,7 @@
 #include "db/consistency_level_validations.hh"
 
 #include "exceptions/exceptions.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"

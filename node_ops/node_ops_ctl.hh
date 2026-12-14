@@ -10,10 +10,9 @@
 
 #include "dht/token.hh"
 import gms.inet_address;
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "node_ops/id.hh"
 #include "schema/schema_fwd.hh"
-#include "locator/host_id.hh"
 
 import std.compat;
 

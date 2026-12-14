@@ -9,7 +9,7 @@
 #pragma once
 import clocks;
 import utils.log;
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/token_metadata_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "tasks/types.hh"

@@ -16,7 +16,7 @@ import utils.uuid;
 #include "service/session.hh"
 #include "mutation/canonical_mutation.hh"
 #include "replica/database_fwd.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "gms/feature_service.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "service/fencing_token.hh"
