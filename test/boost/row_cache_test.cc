@@ -4839,6 +4839,61 @@ SEASTAR_TEST_CASE(test_compact_range_tombstones_on_read) {
     });
 }
 
+// A cache read which compacts a row with a purgeable row marker keeps the
+// row's own tombstone when it is not purgeable yet. The tombstone then still
+// shadows an older write which reaches the cache through a memtable flush.
+SEASTAR_THREAD_TEST_CASE(test_cache_compaction_on_read_keeps_unexpired_row_tombstone) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+        .with_column("pk", int32_type, column_kind::partition_key)
+        .with_column("ck", int32_type, column_kind::clustering_key)
+        .with_column("v1", int32_type)
+        .with_column("v2", int32_type)
+        .build();
+
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto pk = tests::generate_partition_key(s);
+    auto pr = dht::partition_range::make_singular(pk);
+    auto ck = clustering_key::from_deeply_exploded(*s, {data_value(1)});
+    auto now = gc_clock::now();
+    auto gc_grace = s->gc_grace_seconds();
+    auto marker_ttl = gc_clock::duration(std::chrono::hours(1));
+
+    // The row marker expired before gc_before, so a read compacts the row.
+    // The row tombstone is recent, so the read must keep it.
+    // v1 is newer than the row tombstone, so the row survives compaction.
+    mutation m1(s, pk);
+    m1.partition().clustered_row(*s, ck).apply(row_marker(1, marker_ttl, now - gc_grace - marker_ttl));
+    m1.partition().apply_delete(*s, ck, tombstone(10, now));
+    m1.set_clustered_cell(ck, "v1", data_value(1), 20);
+
+    memtable_snapshot_source underlying(s);
+    underlying.apply(m1);
+    cache_tracker tracker;
+    row_cache cache(s, snapshot_source([&] { return underlying(); }), tracker);
+
+    auto gc_state = tombstone_gc_state::for_tests();
+    auto read = [&] {
+        auto rd = cache.make_reader(s, semaphore.make_permit(), pr, gc_state, can_always_purge);
+        auto close_rd = deferred_close(rd);
+        auto mopt = read_mutation_from_mutation_reader(rd).get();
+        BOOST_REQUIRE(mopt);
+        return std::move(*mopt);
+    };
+
+    read(); // populates the cache
+    read(); // hits the cache
+    BOOST_REQUIRE_GT(tracker.get_stats().rows_compacted, 0);
+
+    // The row tombstone shadows v2.
+    mutation m2(s, pk);
+    m2.set_clustered_cell(ck, "v2", data_value(2), 5);
+    auto mt = make_lw_shared<replica::memtable>(s);
+    mt->apply(m2);
+    cache.update(row_cache::external_updater([&] { underlying.apply(m2); }), *mt).get();
+
+    assert_that(read()).is_equal_to_compacted(m1 + m2);
+}
+
 // Reproduces #15278
 // Check that the semaphore's OOM kill doesn't send LSA allocating sections
 // into a tailspin, retrying the failing code, with increase reserves, which
