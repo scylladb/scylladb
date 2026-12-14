@@ -6,25 +6,25 @@ CQL Reference
    :hidden:
 
    cqlsh
-   appendices
-   compaction
-   consistency
-   consistency-calculator
    ddl
    dml
    types
-   definitions
+   mv
    secondary-indexes
    time-to-live
+   consistency
+   consistency-calculator
+   compaction
    functions
-   guardrails
    wasm
    json
-   mv
    describe-schema
    cluster-config
    service-levels
+   guardrails
    cql-extensions.md
+   definitions
+   appendices
 
 cqlsh - The CQL Shell
 -----------------------
@@ -39,21 +39,24 @@ CQL - Apache Cassandra Query Language
 The Apache Cassandra Query Language (CQL) is the primary language for communicating with the ScyllaDB database. 
 It allows you to create keyspaces and tables, insert and query tables, and more.
 
-  * :doc:`Reserved CQL Keywords and Types (Appendices) </cql/appendices>`
-  * :doc:`Compaction </cql/compaction>`
-  * :doc:`Consistency Levels </cql/consistency>`
-  * :doc:`Consistency Levels Calculator</cql/consistency-calculator>`
   * :doc:`Data Definition </cql/ddl>`
   * :doc:`Data Manipulation </cql/dml>`
   * :doc:`Data Types </cql/types>`
-  * :doc:`Definitions </cql/definitions>`
-  * :doc:`Global Secondary Indexes </cql/secondary-indexes>`
-  * :doc:`CQL Guardrails </cql/guardrails>`
-  * :doc:`Expiring Data with Time to Live (TTL) </cql/time-to-live>`
-  * :doc:`Functions </cql/functions>`
-  * :doc:`JSON Support </cql/json>`
   * :doc:`Materialized Views </cql/mv>`
+  * :doc:`Global Secondary Indexes </cql/secondary-indexes>`
+  * :doc:`Expiring Data with Time to Live (TTL) </cql/time-to-live>`
+  * :doc:`Consistency Levels </cql/consistency>`
+  * :doc:`Consistency Levels Calculator </cql/consistency-calculator>`
+  * :doc:`Compaction </cql/compaction>`
+  * :doc:`Functions </cql/functions>`
+  * :doc:`Wasm Support for User-Defined Functions </cql/wasm>`
+  * :doc:`JSON Support </cql/json>`
+  * :doc:`DESCRIBE SCHEMA </cql/describe-schema>`
   * :doc:`Configuring a Cluster with CQL </cql/cluster-config>`
+  * :doc:`Service Levels </cql/service-levels>`
+  * :doc:`CQL Guardrails </cql/guardrails>`
+  * :doc:`Definitions </cql/definitions>`
+  * :doc:`Reserved CQL Keywords and Types (Appendices) </cql/appendices>`
 
 ScyllaDB CQL Extensions - CQL Extensions Provided by ScyllaDB
 --------------------------------------------------------------
