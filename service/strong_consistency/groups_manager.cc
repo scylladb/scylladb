@@ -176,7 +176,7 @@ static api::timestamp_type leader_clock_now() {
             + utils::get_local_injector().inject_parameter<int64_t>("sc_leader_timestamp_offset_us").value_or(0);
 }
 
-auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
+auto raft_server::begin_mutate(abort_source& as, std::optional<api::timestamp_type> min_timestamp) -> begin_mutate_result {
     if (const auto stale_leader = injected_stale_leader()) {
         return raft::not_a_leader{*stale_leader};
     }
@@ -204,7 +204,8 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
         // so callers wait on leader_info_cond until their own deadline fires.
         return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
     }
-    const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
+    const auto new_ts = std::max({leader_clock_now(), _state.leader_info->last_timestamp + 1,
+            min_timestamp.value_or(api::min_timestamp) + 1});
     _state.leader_info->last_timestamp = new_ts;
     return timestamp_with_term{new_ts, term};
 }
