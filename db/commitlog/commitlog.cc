@@ -1798,6 +1798,13 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
     auto fut = get_units(_request_controller, max_request_controller_units(), timeout);
     if (_request_controller.waiters()) {
         totals.requests_blocked_memory++;
+        // The units still out are held by entries sitting in segment buffers, and
+        // they come back only once those buffers are written. In periodic mode
+        // that is the sync timer's job, up to commitlog_sync_period_in_ms away.
+        // A write that is synced anyway writes them out now instead of waiting.
+        if (writer.sync) {
+            sync();
+        }
     }
 
     scope_increment_counter allocating(totals.active_allocations);

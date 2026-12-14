@@ -3328,6 +3328,41 @@ SEASTAR_TEST_CASE(test_commitlog_release_large_mutation_segments) {
     });
 }
 
+// An oversized entry takes all of the commitlog's memory units, and an entry
+// waiting in a segment buffer holds some until the buffer is written. In periodic
+// mode only the sync timer writes it, so a synced oversized entry has to write
+// the buffers out itself rather than wait for the timer.
+SEASTAR_TEST_CASE(test_synced_oversized_entry_does_not_wait_for_sync_timer) {
+    commitlog::config cfg;
+
+    constexpr uint64_t max_size_mb = 1;
+
+    cfg.commitlog_segment_size_in_mb = max_size_mb;
+    cfg.commitlog_total_space_in_mb = 8 * max_size_mb * this_smp_shard_count();
+    cfg.commitlog_sync_period_in_ms = 3600 * 1000;
+    cfg.allow_fragmented_entries = true;
+    cfg.use_o_dsync = false;
+
+    return cl_test(cfg, [](commitlog& log) -> future<> {
+        auto uuid = make_table_id();
+
+        // Not synced, so it stays in the segment buffer until the timer fires.
+        auto small = co_await log.add_mutation(uuid, 1, db::commitlog::force_sync::no, [](db::commitlog::output& dst) {
+            dst.write("A", 1);
+        });
+
+        const auto size = log.max_record_size() * 2;
+        auto buf = fragmented_temporary_buffer::allocate_to_fit(size);
+        // Far below the sync period: without the write-out this times out.
+        auto large = co_await log.add_mutation(uuid, size, db::timeout_clock::now() + 60s, db::commitlog::force_sync::yes,
+                [&](db::commitlog::output& dst) {
+            for (auto& tmp : buf) {
+                dst.write(tmp.get(), tmp.size());
+            }
+        });
+    });
+}
+
 // Test SCYLLADB-4443
 SEASTAR_TEST_CASE(test_commitlog_large_mutation_timeout) {
     commitlog::config cfg;
