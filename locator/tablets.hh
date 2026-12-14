@@ -560,6 +560,10 @@ struct load_stats {
     lw_shared_ptr<load_stats> rebuild_tablet_size(locator::host_id pending, const std::unordered_set<tablet_replica>& read_from, locator::global_tablet_id gid, const dht::token_range trange, const table_group_set& tables) const;
 };
 
+// Moves the size of a tablet from the leaving to the pending host.
+// The caller checks that the size is on the leaving host and not on the pending host.
+void migrate_table_tablet_size(load_stats& stats, host_id leaving, host_id pending, const range_based_tablet_id& rb_tid);
+
 using load_stats_v2 = load_stats;
 
 using load_stats_ptr = lw_shared_ptr<const load_stats>;

@@ -2420,10 +2420,10 @@ async def test_load_stats_refresh_overlapping_resize_finalization(manager: Scyll
 class MissingTabletSize(AssertionError):
     pass
 
-@pytest.mark.xfail(reason="SCYLLADB-6292", raises=MissingTabletSize)
 @pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
 async def test_load_stats_refresh_overlapping_tablet_migration(manager: ScyllaClusterManager):
     """
+    Reproduces SCYLLADB-6292 for a refresh which spans a tablet migration.
     The end of a tablet migration moves the tablet size from the leaving to the pending
     replica in the installed load stats. A refresh collected before the end has no size for
     the pending replica, because a pending replica reports the tablet only from the
@@ -2457,10 +2457,13 @@ async def test_load_stats_refresh_overlapping_tablet_migration(manager: ScyllaCl
         await manager.api.disable_injection(coord_server.ip_addr, "trigger_tablet_load_stats_refresh")
         await manager.api.wait_for_injection_enter(coord_server.ip_addr, "refresh_tablet_load_stats_before_install")
 
-        # Finish the migration meanwhile. Its end moves the size in the installed stats.
+        # Finish the migration meanwhile: move_tablet returns after the transition ends. The
+        # tablet now has its replica on dst_host, so valid stats show that the end moved the
+        # size in the installed stats.
         src_host, src_shard = await get_tablet_replica(manager, servers[0], ks, 'test', 0)
         dst_host = next(h for h in host_ids if h != src_host)
         await manager.api.move_tablet(coord_server.ip_addr, ks, 'test', src_host, src_shard, dst_host, 0, 0)
+        assert (await get_tablet_replica(manager, servers[0], ks, 'test', 0))[0] == dst_host
         await wait_for_valid_load_stats(cql, table_id, timeout=30)
 
         # Release the install. Nothing triggers a later refresh, so the installed stats must

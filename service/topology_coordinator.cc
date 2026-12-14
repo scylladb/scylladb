@@ -3736,10 +3736,12 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     // Updates the load stats at the end of a tablet transition: moves the tablet size from the
     // leaving to the pending host after a migration, or estimates it on the pending host after a
     // rebuild. The tablet belongs to the co-location group given in tables, whose tables share
-    // the transition.
+    // the transition. It also records the transition for a running refresh, which collected its
+    // stats before this update. See keep_ended_transition_sizes().
     void update_load_stats_on_end_migration(locator::global_tablet_id gid, const locator::tablet_map& tmap,
             const locator::table_group_set& tables, const locator::tablet_transition_info& trinfo) {
-        if (auto old_load_stats = _tablet_allocator.get_load_stats()) {
+        auto old_load_stats = _tablet_allocator.get_load_stats();
+        {
             lw_shared_ptr<locator::load_stats> new_load_stats;
             auto& tinfo = tmap.get_tablet_info(gid.tablet);
             auto leaving = locator::get_leaving_replica(tinfo, trinfo);
@@ -3748,15 +3750,21 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             switch (trinfo.transition) {
             case locator::tablet_transition_kind::migration:
                 // Handle tablet migration
-                new_load_stats = old_load_stats->migrate_tablet_size(leaving->host, pending->host, gid, trange, tables);
+                record_ended_transition(gid, {pending->host, leaving->host, trange, tables});
+                if (old_load_stats) {
+                    new_load_stats = old_load_stats->migrate_tablet_size(leaving->host, pending->host, gid, trange, tables);
+                }
                 break;
             case locator::tablet_transition_kind::rebuild:
                 [[fallthrough]];
             case locator::tablet_transition_kind::rebuild_v2:
                 // Handle rebuild
                 if (pending) {
-                    auto tsi = get_migration_streaming_info(get_token_metadata().get_topology(), tinfo, trinfo);
-                    new_load_stats = old_load_stats->rebuild_tablet_size(pending->host, tsi.read_from, gid, trange, tables);
+                    record_ended_transition(gid, {pending->host, std::nullopt, trange, tables});
+                    if (old_load_stats) {
+                        auto tsi = get_migration_streaming_info(get_token_metadata().get_topology(), tinfo, trinfo);
+                        new_load_stats = old_load_stats->rebuild_tablet_size(pending->host, tsi.read_from, gid, trange, tables);
+                    }
                 }
                 break;
             case locator::tablet_transition_kind::repair:
@@ -6246,12 +6254,37 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     using require_live_nodes = bool_class<struct require_live_nodes_tag>;
 
     struct tablet_load_stats_collect_result {
-        locator::load_stats_ptr stats;
+        lw_shared_ptr<locator::load_stats> stats;
         bool complete;
         std::unordered_set<locator::host_id> reported;
     };
 
+    // A migration or a rebuild which ended while a load stats refresh ran.
+    struct ended_transition {
+        locator::host_id pending;
+        // Engaged for a migration.
+        std::optional<locator::host_id> leaving;
+        dht::token_range trange;
+        locator::table_group_set tables;
+    };
+    using ended_transitions = std::unordered_map<locator::global_tablet_id, ended_transition>;
+
+    // Engaged while a refresh runs. Refreshes run one at a time, see _tablet_load_stats_refresh.
+    std::optional<ended_transitions> _ended_transitions_during_refresh;
+
+    void record_ended_transition(locator::global_tablet_id gid, ended_transition transition) {
+        if (!_ended_transitions_during_refresh) {
+            return;
+        }
+        // For a tablet which migrates more than once, the collected stats know the first leaving replica.
+        auto [it, inserted] = _ended_transitions_during_refresh->try_emplace(gid, transition);
+        if (!inserted) {
+            it->second.pending = transition.pending;
+        }
+    }
+
     future<tablet_load_stats_collect_result> collect_tablet_load_stats(require_live_nodes require);
+    void keep_ended_transition_sizes(locator::load_stats& stats, const ended_transitions& ended) const;
     future<> refresh_tablet_load_stats();
     future<> start_tablet_load_stats_refresher();
 
@@ -6627,16 +6660,48 @@ future<topology_coordinator::tablet_load_stats_collect_result> topology_coordina
     }
 
     co_return tablet_load_stats_collect_result{
-        .stats = make_lw_shared<const locator::load_stats>(std::move(stats)),
+        .stats = make_lw_shared<locator::load_stats>(std::move(stats)),
         .complete = !table_load_stats_invalid,
         .reported = std::move(reported),
     };
 }
 
+// The end of a migration or a rebuild gives the pending replica the tablet size in the installed
+// stats only. A pending replica reports the tablet only from write_both_read_new, so stats
+// collected before the end can miss the size. Give it the size which the end gave it: move the
+// size of the leaving replica, as migrate_tablet_size() does, or else take the installed size.
+// Install the stats right after the call, with no yield, so that no transition ends in between.
+void topology_coordinator::keep_ended_transition_sizes(locator::load_stats& stats, const ended_transitions& ended) const {
+    auto installed = _tablet_allocator.get_load_stats();
+    for (const auto& [gid, t] : ended) {
+        auto pending_it = stats.tablet_stats.find(t.pending);
+        if (pending_it == stats.tablet_stats.end()) {
+            continue;
+        }
+        for (auto table : t.tables) {
+            const locator::range_based_tablet_id rb_tid{table, t.trange};
+            if (stats.get_tablet_size(t.pending, rb_tid)) {
+                continue;
+            }
+            if (t.leaving && *t.leaving != t.pending && stats.get_tablet_size(*t.leaving, rb_tid)) {
+                locator::migrate_table_tablet_size(stats, *t.leaving, t.pending, rb_tid);
+            } else if (installed) {
+                if (auto size = installed->get_tablet_size(t.pending, rb_tid)) {
+                    pending_it->second.tablet_sizes[table][t.trange] = *size;
+                }
+            }
+        }
+    }
+}
+
 future<> topology_coordinator::refresh_tablet_load_stats() {
+    _ended_transitions_during_refresh.emplace();
+    auto reset_ended_transitions = seastar::defer([this] noexcept { _ended_transitions_during_refresh.reset(); });
     auto collected = co_await collect_tablet_load_stats(require_live_nodes::no);
     // Lets a test finalize a resize between the collection and the install.
     co_await utils::get_local_injector().inject("refresh_tablet_load_stats_before_install", utils::wait_for_message(std::chrono::minutes(2)));
+    // No yield from here to the install, so no transition can end in between.
+    keep_ended_transition_sizes(*collected.stats, *_ended_transitions_during_refresh);
     _tablet_allocator.set_load_stats(std::move(collected.stats));
     _topo_sm.event.broadcast(); // wake up load balancer.
     rtlogger.debug("raft topology: Refreshed table load stats for all DC(s).");
