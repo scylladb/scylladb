@@ -72,11 +72,30 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         }
         return clear_snapshot(std::move(tag), {}, "");
     });
+    ser::snapshot_backup_rpc_verbs::register_clear_snapshot_table_directory(&_ms, [this] (sstring tag, sstring ks_name, sstring cf_name) {
+        // An empty name would match every snapshot, keyspace or table on the node.
+        if (!db::is_valid_user_snapshot_tag(tag) || ks_name.empty() || cf_name.empty()) {
+            return make_exception_future<>(std::invalid_argument(fmt::format("Invalid snapshot tag '{}' or table '{}.{}'", tag, ks_name, cf_name)));
+        }
+        return clear_snapshot_table_directories(std::move(tag), std::move(ks_name), std::move(cf_name));
+    });
+}
+
+future<> snapshot_ctl::clear_snapshot_table_directories(sstring tag, sstring ks_name, sstring cf_name) {
+    co_await container().invoke_on(0, [&] (auto& sc) {
+        return sc.cancel_expiration(tag, {ks_name}, cf_name);
+    });
+    // Not clear_snapshot(): it resolves the table, and the table can be dropped by now.
+    // database::clear_snapshot() matches the directories by name, so it finds those of a dropped table too.
+    co_await run_snapshot_modify_operation([this, tag = std::move(tag), ks_name = std::move(ks_name), cf_name = std::move(cf_name)] (this auto) -> future<> {
+        co_await _db.local().clear_snapshot(tag, {ks_name}, cf_name);
+    });
 }
 
 future<> snapshot_ctl::stop() {
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_table_directory(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }
