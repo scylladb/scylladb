@@ -170,11 +170,6 @@ used (i.e., `require_client_auth=optional`), additionally configure
 
 ## Alternator design and implementation
 
-This section provides only a very brief introduction to Alternator's
-design. A much more detailed document about the features of the DynamoDB
-API and how they are, or could be, implemented in ScyllaDB can be found in:
-<https://docs.google.com/document/d/1i4yjF5OSAazAY_-T8CBce9-2ykW4twx_E_Nt2zDoOVs>
-
 Almost all of Alternator's source code (except some initialization code)
 can be found in the alternator/ subdirectory of ScyllaDB's source code.
 Extensive functional tests can be found in the test/alternator
