@@ -2417,6 +2417,63 @@ async def test_load_stats_refresh_overlapping_resize_finalization(manager: Scyll
         await log.wait_for('Refreshed table load stats for all DC', from_mark=mark)
         await wait_for_valid_load_stats(cql, table_id, timeout=30)
 
+class MissingTabletSize(AssertionError):
+    pass
+
+@pytest.mark.xfail(reason="SCYLLADB-6292", raises=MissingTabletSize)
+@pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
+async def test_load_stats_refresh_overlapping_tablet_migration(manager: ScyllaClusterManager):
+    """
+    The end of a tablet migration moves the tablet size from the leaving to the pending
+    replica in the installed load stats. A refresh collected before the end has no size for
+    the pending replica, because a pending replica reports the tablet only from the
+    write_both_read_new stage. Its install must keep the size of the migrated tablet on the
+    new replica.
+    """
+    cmdline = [
+        '--logger-log-level', 'raft_topology=debug',
+        '--logger-log-level', 'load_balancer=debug',
+    ]
+    # No periodic refresh: only the refreshes the code asks for.
+    config = { 'tablet_load_stats_refresh_interval_in_seconds': 3600 }
+    servers = await manager.servers_add(2, cmdline=cmdline, config=config)
+    cql = manager.get_cql()
+
+    await manager.disable_tablet_balancing()
+    coord = await get_topology_coordinator(manager)
+    host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+    coord_server = servers[host_ids.index(coord)]
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int);")
+        table_id = await manager.get_table_or_view_id(ks, 'test')
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k})") for k in range(256)])
+        await asyncio.gather(*[manager.api.flush_keyspace(s.ip_addr, ks) for s in servers])
+        await wait_for_valid_load_stats(cql, table_id)
+
+        # Collect the stats while the tablet has its old replica, and hold the install.
+        await manager.api.enable_injection(coord_server.ip_addr, "refresh_tablet_load_stats_before_install", one_shot=True)
+        await manager.api.enable_injection(coord_server.ip_addr, "trigger_tablet_load_stats_refresh", one_shot=False)
+        await manager.api.disable_injection(coord_server.ip_addr, "trigger_tablet_load_stats_refresh")
+        await manager.api.wait_for_injection_enter(coord_server.ip_addr, "refresh_tablet_load_stats_before_install")
+
+        # Finish the migration meanwhile. Its end moves the size in the installed stats.
+        src_host, src_shard = await get_tablet_replica(manager, servers[0], ks, 'test', 0)
+        dst_host = next(h for h in host_ids if h != src_host)
+        await manager.api.move_tablet(coord_server.ip_addr, ks, 'test', src_host, src_shard, dst_host, 0, 0)
+        await wait_for_valid_load_stats(cql, table_id, timeout=30)
+
+        # Release the install. Nothing triggers a later refresh, so the installed stats must
+        # have the size of the tablet on its new replica.
+        log = await manager.server_open_log(coord_server.server_id)
+        mark = await log.mark()
+        await manager.api.message_injection(coord_server.ip_addr, "refresh_tablet_load_stats_before_install")
+        await log.wait_for('Refreshed table load stats for all DC', from_mark=mark)
+        rows = list(await cql.run_async(f"SELECT * FROM system.tablet_sizes WHERE table_id = {table_id};"))
+        missing = [r.missing_replicas for r in rows if r.missing_replicas]
+        if missing or not rows:
+            raise MissingTabletSize(f"the installed load stats have no size for replicas {missing} of the migrated tablet")
+
 @pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
 async def test_crash_on_missing_table_from_load_stats(manager: ScyllaClusterManager):
     logger.info('Bootstrapping cluster')
