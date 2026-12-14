@@ -14,8 +14,7 @@
 #include "cql3/statements/cf_properties.hh"
 #include "cql3/statements/raw/cf_statement.hh"
 #include "cql3/cql3_type.hh"
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.containers;
 import std.compat;
 

@@ -12,7 +12,7 @@
 import utils.uuid;
 #include "dht/i_partitioner.hh"
 import bytes;
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import locator.host_id;
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"

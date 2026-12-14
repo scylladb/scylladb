@@ -16,7 +16,7 @@ import clocks;
 #include "dht/token.hh"
 import locator.host_id;
 #include "locator/tablets.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import seastarx;
 #include "sstables/open_info.hh"
 #include "sstables/sstables_registry.hh"

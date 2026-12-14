@@ -9,7 +9,7 @@
 
 #include "db/cache_tracker.hh"
 #include "readers/mutation_reader.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "replica/logstor/compaction.hh"
 #include "readers/mutation_source.hh"
 #include "types.hh"

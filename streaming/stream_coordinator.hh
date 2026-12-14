@@ -10,7 +10,7 @@
 
 #pragma once
 import gms.inet_address;
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/stream_session.hh"
 #include "streaming/session_info.hh"
 import std.compat;

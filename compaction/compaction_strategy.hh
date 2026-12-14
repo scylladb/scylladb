@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "sstables/shared_sstable.hh"
 import exceptions;
 #include "compaction_strategy_type.hh"

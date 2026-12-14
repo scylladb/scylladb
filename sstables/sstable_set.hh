@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 import utils.histograms;
 #include "readers/mutation_reader.hh"
 #include "sstables/progress_monitor.hh"

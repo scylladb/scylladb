@@ -12,7 +12,7 @@
 import utils.uuid_gen;
 import gms.inet_address;
 #include "query/query-request.hh"
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/stream_coordinator.hh"
 #include "streaming/stream_detail.hh"
 #include "streaming/stream_reason.hh"

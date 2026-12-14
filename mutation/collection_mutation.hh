@@ -8,7 +8,7 @@
 
 #pragma once
 import utils.containers;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import clocks;
 #include "mutation/atomic_cell.hh"
 #include "mutation/compact_and_expire_result.hh"

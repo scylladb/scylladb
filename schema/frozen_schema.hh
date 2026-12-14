@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/frozen_mutation.hh"
 import bytes_ostream;
 #include "db/view/base_info.hh"

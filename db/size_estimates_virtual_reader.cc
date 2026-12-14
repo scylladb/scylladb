@@ -12,7 +12,7 @@
 #include "utils/assert.hh"
 
 #include "keys/clustering_bounds_comparator.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "db/system_keyspace.hh"
 #include "dht/i_partitioner.hh"
 #include "partition_range_compat.hh"

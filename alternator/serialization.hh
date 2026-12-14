@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "types/types.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "keys/keys.hh"
 #include "utils/rjson.hh"
 #include "utils/big_decimal.hh"

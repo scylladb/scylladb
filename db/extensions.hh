@@ -10,8 +10,9 @@
 #pragma once
 
 import std.compat;
+import seastarx;
 import bytes;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 namespace sstables {
 class file_io_extension;

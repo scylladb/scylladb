@@ -7,11 +7,7 @@
  */
 
 #pragma once
-
-
-
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/migration_listener.hh"
 import seastarx;
 import utils.uuid;

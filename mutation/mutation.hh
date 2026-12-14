@@ -10,7 +10,7 @@
 
 #include "mutation_partition.hh"
 #include "keys/keys.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "utils/assert.hh"
 import utils.hashing;
 #include "mutation_fragment_v2.hh"

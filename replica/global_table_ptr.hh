@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 namespace replica {
 class database;

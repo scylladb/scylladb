@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import utils.log;
+import utils.uuid_gen;
 #include "locator/topology.hh"
 #include "locator/production_snitch_base.hh"
 #include "utils/assert.hh"

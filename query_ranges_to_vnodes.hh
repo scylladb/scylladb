@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "locator/token_range_splitter.hh"
 
 class query_ranges_to_vnodes_generator {

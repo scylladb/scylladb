@@ -7,8 +7,9 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
+import seastarx;
+import seastar;
 import clocks;
 
 class atomic_cell_view;

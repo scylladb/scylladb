@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 import utils.chunked_string;
 
 import seastarx;

@@ -8,7 +8,7 @@
 
 #pragma once
 import clocks;
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "compaction/compaction_garbage_collector.hh"
 
 namespace dht {

@@ -9,8 +9,8 @@
 #pragma once
 
 #include "compaction/compaction.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 #include "tasks/task_manager.hh"
 import std.compat;
 

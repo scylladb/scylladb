@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "readers/mutation_reader_fwd.hh"
-#include "schema/schema_fwd.hh"
+import readers.fwd;
+import schema.fwd;
 
 class reader_permit;
 

@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import utils.uuid;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "query/query_id.hh"
 import locator.host_id;
 #include "tasks/types.hh"

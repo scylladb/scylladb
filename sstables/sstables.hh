@@ -13,7 +13,7 @@
 #include "shared_sstable.hh"
 #include "open_info.hh"
 #include "sstables_registry.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "encoding_stats.hh"
 #include "filter.hh"
 #include "utils/disk-error-handler.hh"
@@ -32,7 +32,7 @@ import utils.observable;
 #include "sstables/types.hh"
 #include "sstables/checksummed_data_source.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 #include "dht/decorated_key.hh"

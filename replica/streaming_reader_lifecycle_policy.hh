@@ -8,7 +8,7 @@
 
 #pragma once
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.observable;
 #include "readers/multishard.hh"
 import std.compat;

@@ -8,7 +8,7 @@
 
 #pragma once
 import bytes;
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "query/query-request.hh"
 
 import std.compat;

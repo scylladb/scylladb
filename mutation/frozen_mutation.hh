@@ -9,7 +9,7 @@
 #pragma once
 
 #include "dht/i_partitioner.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "mutation_fragment.hh"
 #include "mutation_fragment_v2.hh"
 #include "mutation_consumer_concepts.hh"

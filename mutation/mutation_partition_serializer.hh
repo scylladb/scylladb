@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import bytes_ostream;
 #include "mutation_fragment.hh"
 

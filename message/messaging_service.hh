@@ -12,8 +12,8 @@
 #include "msg_addr.hh"
 import gms.inet_address;
 import utils.interval;
-#include "schema/schema_fwd.hh"
-#include "streaming/stream_fwd.hh"
+import schema.fwd;
+import streaming.fwd;
 import locator.host_id;
 #include "service/session.hh"
 #include "service/maintenance_mode.hh"

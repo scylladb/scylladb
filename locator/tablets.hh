@@ -10,13 +10,13 @@
 
 #include "locator/tablet_types.hh"
 #include "dht/token.hh"
-#include "locator/token_metadata_fwd.hh"
+import locator.token_metadata.fwd;
 #include "service/session.hh"
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "dht/token-sharding.hh"
 #include "dht/ring_position.hh"
 #include "locator/topology.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.containers;
 import utils.hashers;
 import utils.uuid;

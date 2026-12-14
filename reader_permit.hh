@@ -11,7 +11,7 @@
 #include <sys/types.h> // ssize_t
 import seastarx;
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "tracing/tracing_fwd.hh"
 
 namespace query {

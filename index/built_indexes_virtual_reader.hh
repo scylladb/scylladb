@@ -13,7 +13,7 @@
 #include "readers/mutation_reader.hh"
 #include "mutation/mutation_fragment_v2.hh"
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "secondary_index_manager.hh"
 #include "view_info.hh"
 

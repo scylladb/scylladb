@@ -8,7 +8,7 @@
 #pragma once
 
 #include "types.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.containers;
 #include "write_buffer.hh"
 #include "utils/log_heap.hh"

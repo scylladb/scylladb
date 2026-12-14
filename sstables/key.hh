@@ -8,8 +8,8 @@
 
 #pragma once
 import bytes;
-#include "schema/schema_fwd.hh"
-#include "replica/database_fwd.hh"
+import schema.fwd;
+import replica.fwd;
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"
 #include "dht/token.hh"

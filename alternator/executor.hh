@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "audit/audit_info.hh"
 #include "schema/schema_builder.hh"
 import seastarx;

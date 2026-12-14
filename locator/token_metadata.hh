@@ -18,7 +18,7 @@ import utils.observable;
 
 #include "locator/types.hh"
 #include "locator/topology.hh"
-#include "locator/token_metadata_fwd.hh"
+import locator.token_metadata.fwd;
 import boost;
 import std.compat;
 

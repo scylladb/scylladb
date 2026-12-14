@@ -11,10 +11,10 @@
 #include "types/types.hh"
 import clocks;
 #include "locator/tablets.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/mutation.hh"
 #include "mutation/canonical_mutation.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import std.compat;
 
 

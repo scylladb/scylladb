@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/stream_task.hh"
 
 namespace streaming {

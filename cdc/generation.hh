@@ -20,8 +20,7 @@
 #pragma once
 
 import std.compat;
-
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import clocks;
 #include "dht/token.hh"
 #include "locator/token_metadata.hh"

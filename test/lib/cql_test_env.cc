@@ -9,7 +9,7 @@
 #include <boost/test/unit_test.hpp>
 #include "gms/generation-number.hh"
 #include "db/view/view_building_worker.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/test_utils.hh"
 #include "cdc/generation_service.hh"

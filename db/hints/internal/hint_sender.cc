@@ -22,7 +22,7 @@ import exceptions;
 #include "gms/gossiper.hh"
 import gms.inet_address;
 #include "replica/database.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/storage_proxy.hh"
 #include "utils/div_ceil.hh"
 import utils.error_injection;

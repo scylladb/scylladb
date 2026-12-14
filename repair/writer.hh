@@ -1,6 +1,5 @@
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "reader_permit.hh"
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"

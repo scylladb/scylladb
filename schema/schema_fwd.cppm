@@ -6,12 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module schema.fwd;
+
 import utils.uuid;
 import seastarx;
 import seastar;
 import utils.uuid_gen;
 import std.compat;
+
+// Attached to the global module: what this declares is defined in
+// ordinary headers and translation units.
+export extern "C++" {
 
 using column_count_type = uint32_t;
 
@@ -56,3 +61,5 @@ using table_schema_version = utils::tagged_uuid<struct table_schema_version_tag>
 inline table_schema_version reversed(table_schema_version v) noexcept {
     return table_schema_version(utils::UUID_gen::negate(v.uuid()));
 }
+
+} // export

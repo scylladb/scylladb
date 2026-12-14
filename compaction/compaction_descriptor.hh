@@ -17,7 +17,7 @@ import db.enums;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 import utils.containers;
 #include "tombstone_gc.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import std.compat;
 
 namespace compaction {

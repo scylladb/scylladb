@@ -11,7 +11,7 @@
 
 
 #include "api/api_init.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import seastarx;
 import std.compat;
 

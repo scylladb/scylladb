@@ -15,7 +15,7 @@
 #include "absl-flat_hash_map.hh"
 #include "service/storage_service.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "utils/assert.hh"
 #include "cdc/log.hh"
 #include "cdc/cdc_partitioner.hh"

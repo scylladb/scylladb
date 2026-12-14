@@ -13,8 +13,8 @@ import bytes;
 import utils.managed_bytes;
 import utils.hashing;
 #include "utils/utf8.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 import std.compat;
 
 //

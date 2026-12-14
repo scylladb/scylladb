@@ -7,7 +7,7 @@
 #pragma once
 
 #include "query/query-result-reader.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import clocks;
 
 namespace service {

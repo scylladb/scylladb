@@ -10,7 +10,7 @@
 import clocks;
 #include "db/commitlog/replay_position.hh"
 #include "dht/token.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.interval;
 import utils.containers;
 import std.compat;

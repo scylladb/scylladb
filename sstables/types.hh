@@ -18,7 +18,7 @@ import utils.histograms;
 #include "version.hh"
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import boost;
 import std.compat;
 

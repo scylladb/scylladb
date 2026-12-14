@@ -13,7 +13,7 @@ import db.enums;
 import seastarx;
 #include "inet_address_vectors.hh"
 import utils.log;
-#include "replica/database_fwd.hh"
+import replica.fwd;
 
 namespace gms {
 class gossiper;

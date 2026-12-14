@@ -15,7 +15,7 @@
 import gms.inet_address;
 #include "gms/feature.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.observable;
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"

@@ -11,7 +11,7 @@
 
 import std.compat;
 #include "keys.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.interval;
 
 /**

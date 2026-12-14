@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "db/system_keyspace.hh"
 #include "tracing/trace_state.hh"

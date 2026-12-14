@@ -9,7 +9,7 @@
 
 
 #include "dht/token.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 namespace replica::logstor {
 

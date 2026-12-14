@@ -11,7 +11,7 @@
 
 #include "cql3/functions/functions.hh"
 #include "mutation/mutation.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "schema_features.hh"
 import utils.hashing;
 import utils.containers;

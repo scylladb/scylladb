@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "dht/token.hh"
 import locator.host_id;
 #include "sstables/types.hh"

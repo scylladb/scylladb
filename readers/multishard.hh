@@ -9,7 +9,7 @@
 #pragma once
 
 #include "reader_concurrency_semaphore.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "readers/multishard_fwd.hh"
 #include "tracing/trace_state.hh"

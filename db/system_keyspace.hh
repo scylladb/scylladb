@@ -13,7 +13,7 @@
 import gms.inet_address;
 #include "gms/generation-number.hh"
 #include "gms/loaded_endpoint_state.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.uuid;
 #include "query/query-result-set.hh"
 import clocks;

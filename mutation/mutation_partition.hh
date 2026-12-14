@@ -7,11 +7,7 @@
  */
 
 #pragma once
-
-
-
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import clocks;
 #include "keys/keys.hh"
 #include "position_in_partition.hh"

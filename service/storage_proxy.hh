@@ -12,7 +12,7 @@
 
 #include "cdc/log.hh"
 #include "inet_address_vectors.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "message/messaging_service_fwd.hh"
 import db.enums;
 #include "db/commitlog/commitlog_types.hh"

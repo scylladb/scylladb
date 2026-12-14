@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "dht/token.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "sstables/shared_sstable.hh"
 #include "tasks/task_manager.hh"
 import db.enums;

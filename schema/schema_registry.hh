@@ -8,9 +8,9 @@
 
 #pragma once
 import clocks;
-#include "schema_fwd.hh"
+import schema.fwd;
 #include "frozen_schema.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import std.compat;
 
 namespace db {

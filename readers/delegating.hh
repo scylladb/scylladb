@@ -7,6 +7,6 @@
  */
 
 #pragma once
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 
 mutation_reader make_delegating_reader(mutation_reader&);

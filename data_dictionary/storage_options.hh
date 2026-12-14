@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "utils/s3/utils/manip_s3.hh"
 import seastarx;
 

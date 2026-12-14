@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "query/query-request.hh"
 
 namespace query {

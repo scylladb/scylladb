@@ -8,10 +8,11 @@
 
 #pragma once
 import clocks;
+import seastarx;
 import utils.log;
 import locator.host_id;
-#include "locator/token_metadata_fwd.hh"
-#include "schema/schema_fwd.hh"
+import locator.token_metadata.fwd;
+import schema.fwd;
 #include "tasks/types.hh"
 import utils.containers;
 import utils.observable;

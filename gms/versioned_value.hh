@@ -14,7 +14,7 @@ import utils.chunked_string;
 #include "version_generator.hh"
 import gms.inet_address;
 #include "dht/token.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/state_id.hh"
 #include "version.hh"
 import std.compat;

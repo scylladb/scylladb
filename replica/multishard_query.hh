@@ -7,12 +7,11 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 #include "replica/cache_temperature.hh"
 import clocks;
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 
 import seastarx;
 

@@ -15,7 +15,7 @@
 #include "cql3/prepare_context.hh"
 #include "cql3/restrictions/where_clause_analysis.hh"
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/pager/query_plan.hh"
 import std.compat;
 

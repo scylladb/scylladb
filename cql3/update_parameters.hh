@@ -10,7 +10,7 @@
 
 #pragma once
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/atomic_cell.hh"
 import exceptions;
 #include "cql3/query_options.hh"

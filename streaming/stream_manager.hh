@@ -9,7 +9,7 @@
  */
 
 #pragma once
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/progress_info.hh"
 #include "streaming/stream_reason.hh"
 import utils.observable;

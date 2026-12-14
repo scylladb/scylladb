@@ -10,7 +10,7 @@
 
 import seastarx;
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import std.compat;
 
 namespace replica {

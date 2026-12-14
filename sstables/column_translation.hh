@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "sstables/types.hh"
 #include "db/marshal/type_parser.hh"
 

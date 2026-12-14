@@ -10,7 +10,7 @@
 
 import std.compat;
 import bytes;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 namespace db {
 

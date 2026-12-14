@@ -7,9 +7,9 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
-#include "replica/database_fwd.hh"
+import schema.fwd;
+import fmt;
+import replica.fwd;
 import bytes_ostream;
 import std.compat;
 

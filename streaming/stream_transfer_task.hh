@@ -9,10 +9,9 @@
  */
 
 #pragma once
-
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/stream_task.hh"
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 
 namespace streaming {
 

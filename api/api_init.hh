@@ -12,7 +12,7 @@
 #include "data_dictionary/data_dictionary.hh"
 
 #include "gms/gossip_address_map.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "tasks/task_manager.hh"
 import seastarx;
 import std.compat;

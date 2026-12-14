@@ -12,7 +12,7 @@ import std.compat;
 import seastarx;
 #include "reader_permit.hh"
 import utils.observable;
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 import boost;
 
 namespace bi = boost::intrusive;

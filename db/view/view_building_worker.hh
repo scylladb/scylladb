@@ -11,7 +11,7 @@
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "locator/tablet_types.hh"
 #include "raft/raft_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "db/view/view_building_state.hh"
 #include "sstables/shared_sstable.hh"
 import utils.uuid;

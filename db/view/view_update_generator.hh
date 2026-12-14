@@ -11,7 +11,7 @@
 #include "sstables/shared_sstable.hh"
 import clocks;
 import utils.containers;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 import seastarx;
 #include <sys/types.h> // ssize_t

@@ -11,8 +11,8 @@ import gms.inet_address;
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 #include "mutation/frozen_mutation.hh"
 import utils.hashers;
 #include "repair/hash.hh"

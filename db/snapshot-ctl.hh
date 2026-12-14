@@ -11,9 +11,7 @@
  */
 
 #pragma once
-
-
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
 import seastarx;

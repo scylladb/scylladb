@@ -21,7 +21,7 @@
 #include "schema/schema_builder.hh"
 #include "readers/forwardable.hh"
 #include "readers/mutation_reader.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "replica/database.hh"
 
 class enormous_table_reader final : public mutation_reader::impl {

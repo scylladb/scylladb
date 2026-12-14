@@ -14,7 +14,7 @@
 import exceptions;
 #include "timeout_config.hh"
 import clocks;
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "auth/authenticated_user.hh"
 #include "auth/authenticator.hh"
 #include "auth/permission.hh"

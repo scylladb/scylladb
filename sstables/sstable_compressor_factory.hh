@@ -9,7 +9,7 @@
 #pragma once
 
 #include "compress.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.observable;
 import std.compat;
 

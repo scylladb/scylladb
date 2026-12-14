@@ -8,10 +8,7 @@
  */
 
 #pragma once
-
-
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "sstables/open_info.hh"
 #include "compaction_descriptor.hh"
 import std.compat;

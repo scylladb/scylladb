@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "dht/token.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/shared_sstable.hh"

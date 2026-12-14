@@ -8,7 +8,7 @@
 
 #pragma once
 import utils.hashers;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "readers/mutation_reader.hh"
 #include "utils/top_k.hh"
 #include "schema/schema_registry.hh"

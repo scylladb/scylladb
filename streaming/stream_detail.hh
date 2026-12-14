@@ -9,8 +9,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 
 namespace streaming {
 

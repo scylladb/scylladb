@@ -7,9 +7,9 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import std.compat;
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 
 class mutation_reader;
 class reader_permit;

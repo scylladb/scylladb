@@ -10,9 +10,9 @@
 #pragma once
 
 #include "keys/keys.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "dht/token.hh"
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 
 namespace dht {
 

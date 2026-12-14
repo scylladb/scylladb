@@ -21,8 +21,8 @@
 
 import std.compat;
 import clocks;
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
+import schema.fwd;
+import dht.fwd;
 #include "dht/decorated_key.hh"
 import utils.histograms;
 #include "keys/keys.hh"

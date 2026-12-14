@@ -11,7 +11,7 @@
 import seastarx;
 import bytes;
 import utils.managed_bytes;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "sstables/shared_sstable.hh"
 #include "sstables/types.hh"
 #include "utils/assert.hh"

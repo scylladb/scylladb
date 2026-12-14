@@ -11,7 +11,7 @@ import std.compat;
 #include "dht/decorated_key.hh"
 #include "mutation/mutation_partition.hh"
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 class mutation;
 

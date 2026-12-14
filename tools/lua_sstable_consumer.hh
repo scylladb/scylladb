@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "tools/sstable_consumer.hh"
 
 class reader_permit;

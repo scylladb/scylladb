@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation_fragment_v2.hh"
 

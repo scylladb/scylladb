@@ -14,7 +14,7 @@
 // headers should include this instead of the heavy locator/tablets.hh,
 // which every change to the tablet implementation touches.
 import locator.host_id;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.uuid;
 import utils.hashers;
 import utils.containers;

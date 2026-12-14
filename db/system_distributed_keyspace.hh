@@ -9,7 +9,7 @@
 #pragma once
 
 #include "snapshot_types.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.containers;
 import db.enums;
 import locator.host_id;

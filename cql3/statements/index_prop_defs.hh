@@ -12,7 +12,7 @@
 
 #include "cql3/statements/view_prop_defs.hh"
 #include "property_definitions.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 import std.compat;
 

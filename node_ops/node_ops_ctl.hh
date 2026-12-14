@@ -12,7 +12,7 @@
 import gms.inet_address;
 import locator.host_id;
 #include "node_ops/id.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 import std.compat;
 

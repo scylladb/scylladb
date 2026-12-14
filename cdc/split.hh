@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cdc/log.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 import clocks;
 import boost;
 

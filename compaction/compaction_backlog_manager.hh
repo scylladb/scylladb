@@ -11,7 +11,7 @@
 import std.compat;
 #include "sstables/shared_sstable.hh"
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import utils.log;
 import utils.histograms;
 

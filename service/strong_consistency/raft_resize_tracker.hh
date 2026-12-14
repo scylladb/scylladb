@@ -9,7 +9,7 @@
 #pragma once
 
 #include "raft/raft.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/strong_consistency/state_machine.hh"
 import std.compat;
 

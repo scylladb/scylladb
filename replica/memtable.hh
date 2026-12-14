@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "dht/decorated_key.hh"
 #include "dht/ring_position.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "encoding_stats.hh"
 #include "dirty_memory_manager.hh"
 #include "db/commitlog/replay_position.hh"

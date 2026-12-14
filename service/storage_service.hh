@@ -14,7 +14,7 @@
 #include "absl-flat_hash_map.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/client_routes.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
@@ -29,7 +29,7 @@
 #include "dht/token_range_endpoints.hh"
 #include "gms/application_state.hh"
 #include "gms/gossip_address_map.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "streaming/stream_reason.hh"
 #include "service/migration_listener.hh"
 #include "cdc/generation_id.hh"

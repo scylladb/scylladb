@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/mutation_fragment.hh"
 #include "sstables/shared_sstable.hh"
 #include "reader_permit.hh"

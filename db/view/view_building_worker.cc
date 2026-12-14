@@ -16,7 +16,7 @@
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/raft/raft_group0.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "idl/view.dist.hh"
 #include "sstables/sstables.hh"
 #include "utils/exponential_backoff_retry.hh"

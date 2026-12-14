@@ -7,10 +7,15 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module dht.fwd;
+
 import std.compat;
 import utils.interval;
 import utils.containers;
+
+// Attached to the global module: what this declares is defined in
+// ordinary headers and translation units.
+export extern "C++" {
 
 namespace sstables {
 
@@ -36,3 +41,5 @@ class decorated_key;
 
 using decorated_key_opt = std::optional<decorated_key>;
 }
+
+} // export

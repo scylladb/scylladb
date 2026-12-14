@@ -15,10 +15,9 @@
  */
 
 import seastarx;
-
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 import clocks;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "query/query-result.hh"
 
 class reconcilable_result;

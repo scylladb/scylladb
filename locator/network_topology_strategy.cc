@@ -12,6 +12,7 @@
 
 
 #include "locator/network_topology_strategy.hh"
+import utils.uuid_gen;
 #include <sys/types.h>
 #include "locator/load_sketch.hh"
 import exceptions;

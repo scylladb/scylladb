@@ -7,10 +7,10 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
+import schema.fwd;
+import dht.fwd;
 import std.compat;
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 

@@ -16,7 +16,7 @@ import exceptions;
 #include "index/external_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
-#include "locator/token_metadata_fwd.hh"
+import locator.token_metadata.fwd;
 #include "prepared_statement.hh"
 #include "replica/database.hh"
 #include "types/types.hh"

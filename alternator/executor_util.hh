@@ -18,7 +18,7 @@
 
 
 #include "utils/rjson.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "types/types.hh"
 #include "auth/permission.hh"
 #include "alternator/stats.hh"

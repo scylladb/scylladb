@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
-#include "readers/mutation_reader_fwd.hh"
+import dht.fwd;
+import readers.fwd;
 #include "readers/mutation_reader.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import seastarx;
 
 class reader_permit;

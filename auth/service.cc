@@ -38,7 +38,7 @@
 import db.enums;
 #include "db/functions/function_name.hh"
 import utils.log;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 import clocks;

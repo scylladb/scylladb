@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 using table_dropped = bool_class<class table_dropped_tag>;
 

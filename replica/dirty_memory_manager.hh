@@ -12,7 +12,7 @@
 import std.compat;
 import seastarx;
 import clocks;
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "utils/assert.hh"
 import utils.logalloc;
 import boost;

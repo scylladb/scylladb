@@ -7,6 +7,7 @@
  */
 
 #include "utils/assert.hh"
+import utils.uuid_gen;
 #include "db/system_keyspace.hh"
 #include "topology_mutation.hh"
 #include "types/tuple.hh"

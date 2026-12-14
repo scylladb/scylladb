@@ -9,7 +9,7 @@
 #pragma once
 
 import seastarx;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service_permit.hh"
 #include "utils/rjson.hh"
 import std.compat;

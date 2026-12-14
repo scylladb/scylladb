@@ -14,7 +14,7 @@ import locator.host_id;
 #include "locator/tablet_types.hh"
 import clocks;
 import utils.uuid;
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import fmt;
 import std.compat;
 

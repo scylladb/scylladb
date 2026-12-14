@@ -9,8 +9,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
+import std.compat;
 
 import seastarx;
 

@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 import seastarx;
 import utils.containers;
 import std.compat;

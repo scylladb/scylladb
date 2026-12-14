@@ -23,7 +23,7 @@ import clocks;
 #include "tombstone_gc_options.hh"
 import db.enums;
 #include "db/tablet_options.hh"
-#include "schema_fwd.hh"
+import schema.fwd;
 #include "db/view/base_info.hh"
 import boost;
 import std.compat;

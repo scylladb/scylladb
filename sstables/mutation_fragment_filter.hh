@@ -12,7 +12,7 @@
 #include "mutation/mutation_fragment.hh"
 #include "keys/clustering_ranges_walker.hh"
 #include "keys/clustering_key_filter.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 
 namespace sstables {
 

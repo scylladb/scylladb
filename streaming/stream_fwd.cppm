@@ -6,8 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module streaming.fwd;
+
 import utils.uuid;
+
+// Attached to the global module: what this declares is defined in
+// ordinary headers and translation units.
+export extern "C++" {
 
 namespace streaming {
 
@@ -26,3 +31,5 @@ namespace service {
 using session_id = utils::tagged_uuid<struct session_id_tag>;
 
 }
+
+} // export

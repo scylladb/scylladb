@@ -10,7 +10,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/gossiper.hh"
 

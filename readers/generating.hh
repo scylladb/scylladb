@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/mutation_fragment_fwd.hh"
 
 import seastarx;

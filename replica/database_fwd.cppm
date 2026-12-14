@@ -6,9 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module replica.fwd;
 
 import std.compat;
+
+// Attached to the global module: what this declares is defined in
+// ordinary headers and translation units.
+export extern "C++" {
 
 namespace replica {
 
@@ -20,7 +24,6 @@ using column_family = table;
 class memtable_list;
 class keyspace_change;
 }
-
 
 // mutation.hh
 class mutation;
@@ -47,3 +50,5 @@ using clustering_key_view = clustering_key_prefix_view;
 namespace replica {
 class memtable;
 }
+
+} // export
