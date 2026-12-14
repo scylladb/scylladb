@@ -100,9 +100,15 @@ rjson::value lhs_to_json(const expr::tuple_constructor& lhs_tuple) {
     return arr;
 }
 
+// A bind marker, or a function whose result changes between calls
+// like the current time, gives its value only when the query runs.
+bool is_known_only_at_execution(const expr::expression& e) {
+    return expr::contains_bind_marker(e) || expr::contains_nonpure_function(e);
+}
+
 prepared_restriction make_prepared_restriction(const sstring& op_str, rjson::value lhs_json, const expr::expression& rhs_expr) {
     auto rhs_type = expr::type_of(rhs_expr);
-    if (expr::contains_bind_marker(rhs_expr)) {
+    if (is_known_only_at_execution(rhs_expr)) {
         return prepared_restriction{
                 .type_json = rjson::from_string(op_str), .lhs_json = std::move(lhs_json), .rhs = prepared_rhs{std::move(rhs_type), rhs_expr}};
     } else {
@@ -217,11 +223,11 @@ prepared_filter prepare_filter(const restrictions::statement_restrictions& restr
     expression_to_prepared(clustering_columns_restrictions, prepared_restrictions);
     expression_to_prepared(nonprimary_key_restrictions, prepared_restrictions);
 
-    bool has_bind_markers = expr::contains_bind_marker(partition_key_restrictions)
-            || expr::contains_bind_marker(clustering_columns_restrictions)
-            || expr::contains_bind_marker(nonprimary_key_restrictions);
+    bool known_only_at_execution = is_known_only_at_execution(partition_key_restrictions)
+            || is_known_only_at_execution(clustering_columns_restrictions)
+            || is_known_only_at_execution(nonprimary_key_restrictions);
 
-    if (!has_bind_markers) {
+    if (!known_only_at_execution) {
         auto cached_json = restrictions_to_json(prepared_restrictions, allow_filtering, cql3::query_options({}));
         return prepared_filter(std::move(prepared_restrictions), allow_filtering, std::move(cached_json));
     }
