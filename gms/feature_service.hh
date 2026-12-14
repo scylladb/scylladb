@@ -220,6 +220,9 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // Gates putting the bson type into the schema (CREATE and ALTER of tables and types): a node without the
+    // feature cannot parse the type's name when it reads the schema tables.
+    gms::feature bson_type { *this, "BSON_TYPE"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

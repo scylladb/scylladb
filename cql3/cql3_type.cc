@@ -26,6 +26,7 @@
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
+#include "gms/feature_service.hh"
 
 namespace cql3 {
 
@@ -105,11 +106,21 @@ unsigned cql3_type::max_nesting(const db::cluster_config_manager& ccm) {
     return std::clamp<int64_t>(ccm.resolve_integer_config(opt, {}), 0, std::numeric_limits<unsigned>::max());
 }
 
+// Every statement that puts a type into the schema prepares it with
+// cql3_type::raw::prepare(), which checks this.
+static void check_bson_type_is_enabled(const abstract_type& type, data_dictionary::database db) {
+    if (type.references_bson() && !db.features().bson_type) {
+        throw exceptions::invalid_request_exception(
+                "The bson type cannot be used until all the nodes in the cluster are upgraded to a version that supports it");
+    }
+}
+
 cql3_type cql3_type::raw::prepare(data_dictionary::database db, const sstring& keyspace) {
     try {
         auto&& ks = db.find_keyspace(keyspace);
         auto type = prepare_internal(keyspace, ks.metadata()->user_types());
         check_nesting(*type.get_type(), _max_nesting);
+        check_bson_type_is_enabled(*type.get_type(), db);
         return type;
     } catch (data_dictionary::no_such_keyspace& nsk) {
         throw exceptions::invalid_request_exception("Unknown keyspace " + keyspace);
@@ -137,6 +148,7 @@ public:
     { }
 public:
     virtual cql3_type prepare(data_dictionary::database db, const sstring& keyspace) override {
+        check_bson_type_is_enabled(*_type.get_type(), db);
         return _type;
     }
     cql3_type prepare_internal(const sstring&, const data_dictionary::user_types_metadata&) override {

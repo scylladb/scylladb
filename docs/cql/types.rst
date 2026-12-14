@@ -337,6 +337,9 @@ strongly consistent table.
 ``bson`` values are compared by their encoded bytes. So, for example, ``5`` stored as a 32-bit integer and ``5.0``
 stored as a double are different values.
 
+The ``bson`` type can be used in a table or a user-defined type only after all the nodes of the cluster were upgraded
+to a version that supports it.
+
 
 .. _collections:
 
