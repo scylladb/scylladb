@@ -581,3 +581,46 @@ SEASTAR_THREAD_TEST_CASE(test_vnode_replicas_reused_for_the_same_strategy) {
     BOOST_REQUIRE(!reuses(simple, everywhere));
     BOOST_REQUIRE(!reuses(simple, make_rs(std::type_identity<local_strategy>(), {})));
 }
+
+SEASTAR_THREAD_TEST_CASE(test_update_normal_tokens_of_many_nodes) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    const auto e4_id = gen_id(4);
+    const auto t1 = dht::token::from_int64(10);
+    const auto t2 = dht::token::from_int64(20);
+    const auto t3 = dht::token::from_int64(30);
+    const auto t4 = dht::token::from_int64(40);
+    const auto t5 = dht::token::from_int64(50);
+    const auto t6 = dht::token::from_int64(60);
+    const endpoint_dc_rack dc_rack{"dc1", "rack1"};
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto tmptr = stm.make_token_metadata_ptr();
+    auto& tm = *tmptr;
+    for (auto id : {e1_id, e2_id, e3_id, e4_id}) {
+        tm.update_topology(id, dc_rack, node::state::normal);
+    }
+
+    using tokens_map = std::unordered_map<host_id, std::unordered_set<token>>;
+    tm.update_normal_tokens(tokens_map{{e1_id, {t1, t3}}, {e2_id, {t2}}, {e3_id, {t4, t5}}}).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t3, t4, t5}));
+    BOOST_REQUIRE_EQUAL(tm.count_normal_token_owners(), 3);
+
+    // e1 loses t3, e2 takes t4 over from e3, which is not updated, and e4 is new.
+    tm.update_normal_tokens(tokens_map{{e1_id, {t1}}, {e2_id, {t2, t4}}, {e4_id, {t6}}}).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t4, t5, t6}));
+    BOOST_REQUIRE(tm.get_tokens(e1_id) == std::vector{t1});
+    BOOST_REQUIRE(tm.get_tokens(e2_id) == (std::vector{t2, t4}));
+    BOOST_REQUIRE(tm.get_tokens(e3_id) == std::vector{t5});
+    BOOST_REQUIRE(tm.get_tokens(e4_id) == std::vector{t6});
+    BOOST_REQUIRE_EQUAL(tm.count_normal_token_owners(), 4);
+
+    // e3 loses its last token, so it no longer owns any.
+    tm.update_normal_tokens(tokens_map{{e1_id, {t1, t5}}}).get();
+    BOOST_REQUIRE(!tm.is_normal_token_owner(e3_id));
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t4, t5, t6}));
+}

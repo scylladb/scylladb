@@ -205,6 +205,8 @@ public:
     // Note: the function is not exception safe!
     // It must be called only on a temporary copy of the token_metadata
     future<> update_normal_tokens(std::unordered_set<token> tokens, host_id endpoint);
+    // Like update_normal_tokens() for each endpoint in tokens, but changes the token ring once.
+    future<> update_normal_tokens(std::unordered_map<host_id, std::unordered_set<token>> tokens);
     const token& first_token(const token& start) const;
     size_t first_token_index(const token& start) const;
     std::optional<host_id> get_endpoint(const token& token) const;
