@@ -45,6 +45,7 @@ The `column_mapping_registry` keeps in memory the column mapping of each schema 
 
 - A write adds the mapping of the schema version of its record.
 - A segment scan adds the mappings that the schema table of each chunk lists.
+- A record stream sink adds the mappings that the schema table of each stream chunk lists, before it writes the records of the chunk (see [Tablet Streaming](#tablet-streaming)).
 - A read under another schema version takes the mapping of the record version from the registry.
 - Compaction and the separator rewrite records from their bytes, without a schema. They take the mapping of each record version from the registry, and list it in the schema table of the new chunk.
 
@@ -209,6 +210,47 @@ the old record, so that deletes can bring the shard back under the level.
 The default leaves room for compaction: a compaction of `n` segments frees a segment only when less
 than `1 - 1/n` of them is live, and a full segment can lose up to one frame or one 4 KiB block to
 packing.
+
+## Tablet Streaming
+
+A tablet migration sends the live records of the tablet, not its segments, so the size of the
+stream follows the live record bytes of the tablet and not the dead records in its segments. The
+code is in `replica/logstor/record_stream.{hh,cc}`.
+
+On the sending node, a record stream source reads the segments of one compaction group of the
+tablet and sends their live records, packed into stream chunks. Before the sources list their
+segments, the node flushes the separator, so that the segments of the groups hold every write that
+completed.
+
+Compaction of a group is disabled only while its source lists the segments. The source holds each
+listed segment until it reads the segment, so compaction, split compaction and a tablet merge can
+run during the stream, and the source still reads each segment as it was listed. Compaction does not
+select a segment that a source holds, and the source reads the least utilized segments first,
+because compaction selects these segments first.
+
+A write during the stream goes to a segment that the source does not read, and the write-both stage
+of the migration sends the write to the new replica. The source still sends the older record of the
+key, because the write can fail on the new replica. So the stream can carry two records of a key,
+and the receiving node keeps the newer one.
+
+Each stream chunk has the format of a chunk of a full segment, as in [Chunks](#chunks), without the
+padding to a block. A stream chunk is at most `max_stream_chunk_size` (128 KiB), which does not
+depend on the segment size of the two nodes, and it can hold the live records of several segments.
+The schema table of a stream chunk lists the column mapping of each schema version of its records,
+so the receiving node gets the mappings that it needs with the records.
+
+On the receiving node, a record stream sink on the shard of the tablet checks each chunk, adds the
+column mappings of the chunk to the registry of its shard, and packs the records into full segments,
+as compaction does. When the sink writes a segment, it adds the
+records to the index and the segment to the compaction group of the records. When the tablet is in
+split mode, the sink packs the records of each of the two groups into segments of their own.
+
+When a stream fails, the sink drops the records in its buffers, and the segments that it wrote stay
+in their groups. A roll-back of the migration erases these segments with the rest of the tablet.
+
+Each sink holds two write buffers, so a shard receives at most
+`tablet_streaming_write_concurrency_per_shard` streams at once. The `stream_records_sent`,
+`stream_records_received` and `stream_records_superseded` metrics count the records of the streams.
 
 ## Measuring Performance
 
