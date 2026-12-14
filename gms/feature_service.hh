@@ -217,6 +217,9 @@ public:
     gms::feature tablet_restore_repair { *this, "TABLET_RESTORE_REPAIR"sv };
     // Gates the clear_snapshot_directory RPC verb of the cluster clearsnapshot.
     gms::feature cluster_clear_snapshot { *this, "CLUSTER_CLEAR_SNAPSHOT"sv };
+    // Nodes report the unrepaired size of each tablet replica in their load stats, and the
+    // load balancer may trigger auto repair on it.
+    gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a
