@@ -2942,7 +2942,12 @@ compaction_group::update_sstable_sets_on_compaction_completion(compaction::compa
     // table. By the time this runs the outputs are unreachable through every other channel
     // (finish() already moved them out of the compaction, and they are sealed so ~sstable()
     // won't unlink them either), so a failure here would otherwise leak them on disk forever.
-    auto new_sstables = desc.all_new_sstables();
+    // An output that is also an input, like an sstable moved from the maintenance set to the
+    // main set, is still part of the table, so it must not be unlinked.
+    std::unordered_set<sstables::shared_sstable> inputs(desc.old_sstables.begin(), desc.old_sstables.end());
+    auto new_sstables = desc.all_new_sstables()
+            | std::views::filter([&inputs] (const sstables::shared_sstable& sst) { return !inputs.contains(sst); })
+            | std::ranges::to<std::vector>();
     bool attached = false;
     std::exception_ptr ex;
     try {

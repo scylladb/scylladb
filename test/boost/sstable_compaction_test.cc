@@ -7546,4 +7546,49 @@ SEASTAR_TEST_CASE(test_compaction_output_is_not_leaked_when_attach_fails) {
     });
 }
 
+// Reproducer for SCYLLADB-7227
+//
+// A completion descriptor can list the same sstable as both input and output:
+// off-strategy uses one to move sstables from the maintenance set to the main
+// set, and so does the split bypass to move an sstable into its new group. If
+// attaching then fails, the sstable must not be unlinked like a compaction
+// output, as it is still part of the table.
+SEASTAR_TEST_CASE(test_failed_attach_does_not_unlink_sstable_moved_across_sets) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto mut = mutation(s, ss.make_pkey());
+        mut.partition().apply_insert(*s, ss.make_ckey(0), ss.new_timestamp());
+
+        auto table = env.make_table_for_tests(s);
+        auto stop_table = deferred_stop(table);
+        auto sst = make_sstable_containing(env.make_sstable(s), {mut}).get();
+        table->add_sstable_and_update_cache(sst, sstables::offstrategy::yes).get();
+
+        const auto dir = tests::table_dir(*table);
+        const auto before = list_sealed_sstables(dir);
+        BOOST_REQUIRE_EQUAL(before.size(), 1u);
+
+        compaction::compaction_completion_desc desc {
+            .old_sstables = {sst},
+            .new_sstables = {sst},
+        };
+        {
+            scoped_error_injection attach_error{"update_sstable_sets_on_compaction_completion_fail"};
+            BOOST_REQUIRE_THROW(
+                table.as_compaction_group_view().on_compaction_completion(std::move(desc), sstables::offstrategy::yes).get(),
+                std::runtime_error);
+        }
+
+        // The sstable is still in the maintenance set, so its files must be intact.
+        BOOST_REQUIRE(table->get_sstable_set().all()->contains(sst));
+        BOOST_REQUIRE_EQUAL(list_sealed_sstables(dir), before);
+        BOOST_REQUIRE(!sst->unlinked_at());
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()
