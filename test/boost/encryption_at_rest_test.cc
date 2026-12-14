@@ -44,7 +44,7 @@ import tasks.types;
 #include "cql3/untyped_result_set.hh"
 import utils.error_injection;
 import utils.uuid_gen;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/http.hh"
 #include "utils/azure/identity/exceptions.hh"
 #include "utils/azure/identity/managed_identity_credentials.hh"

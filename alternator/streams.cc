@@ -7,6 +7,7 @@
  */
 
 #include <time.h>
+import rapidjson;
 
 import seastarx;
 
@@ -31,7 +32,7 @@ import utils.uuid_gen;
 #include "streams.hh"
 #include "alternator/executor_util.hh"
 import data_dictionary;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
 import boost;

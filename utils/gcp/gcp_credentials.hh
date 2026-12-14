@@ -9,8 +9,8 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import seastarx;
+import utils.rjson;
 
 namespace rest {
     class http_log_filter;

@@ -9,7 +9,7 @@
 #pragma once
 
 import seastarx;
-#include "utils/rjson.hh"
+import utils.rjson;
 
 namespace alternator {
 

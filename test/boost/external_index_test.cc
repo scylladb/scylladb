@@ -11,7 +11,7 @@
 #include "cql3/statements/index_target.hh"
 import exceptions;
 #include "index/external_index.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
 using namespace secondary_index;
 using namespace cql3;

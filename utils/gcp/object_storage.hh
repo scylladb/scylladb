@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/object_storage_metrics.hh"
 import utils.containers;
 #include "utils/seekable_source.hh"

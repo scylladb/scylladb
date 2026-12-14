@@ -7,9 +7,9 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
+import rapidjson;
+import utils.base64;
+import utils.rjson;
 #include "alternator/serialization.hh"
 #include "alternator/error.hh"
 

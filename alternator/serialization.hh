@@ -12,7 +12,7 @@ import std.compat;
 import types;
 import schema.fwd;
 #include "keys/keys.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.big_decimal;
 
 class position_in_partition;

@@ -11,7 +11,7 @@
 #include "api/api_init.hh"
 #include "api/utils.hh"
 import utils.error_injection;
-#include "utils/rjson.hh"
+import utils.rjson;
 
 namespace api {
 using namespace seastar::httpd;

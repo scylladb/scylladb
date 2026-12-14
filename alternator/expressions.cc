@@ -8,7 +8,7 @@
 
 #include "expressions.hh"
 #include "serialization.hh"
-#include "utils/base64.hh"
+import utils.base64;
 #include "conditions.hh"
 #include "alternator/expressionsLexer.hpp"
 #include "alternator/expressionsParser.hpp"

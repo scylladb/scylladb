@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "base64.hh"
+module utils.base64;
 import seastarx;
 import std.compat;
 

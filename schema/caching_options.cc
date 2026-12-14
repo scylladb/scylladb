@@ -9,7 +9,7 @@
 #include "caching_options.hh"
 import std.compat;
 import exceptions;
-#include "utils/rjson.hh"
+import utils.rjson;
 import boost;
 
 caching_options::caching_options(sstring k, sstring r, bool enabled)

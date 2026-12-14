@@ -28,7 +28,7 @@ import utils.exceptions;
 #include "replica/database.hh"
 #include "utils/assert.hh"
 import utils.lister;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "partition_slice_builder.hh"
 #include "mutation/frozen_mutation.hh"
 #include "test/lib/mutation_source_test.hh"

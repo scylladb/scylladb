@@ -12,7 +12,7 @@
 import clocks;
 #include "dht/token.hh"
 #include "schema/schema.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
 /*
  * Utilities for converting mutations, mutation-fragments and their parts into json.

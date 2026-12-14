@@ -22,8 +22,7 @@ import clocks;
 #include "alternator/attribute_path.hh"
 #include "alternator/stats.hh"
 #include "alternator/executor_util.hh"
-
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.observable;
 
 #include "tracing/trace_state.hh"

@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "alternator/export.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/s3/client.hh"
 #include "utils/s3/creds.hh"
 #include "test/lib/test_utils.hh"

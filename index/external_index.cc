@@ -7,6 +7,7 @@
  */
 
 #include "cdc/cdc_options.hh"
+import rapidjson;
 #include "cql3/statements/index_target.hh"
 #include "cql3/util.hh"
 import exceptions;
@@ -16,7 +17,7 @@ import exceptions;
 #include "index/vector_index.hh"
 import types;
 import utils.uuid_gen;
-#include "utils/rjson.hh"
+import utils.rjson;
 
 import std.compat;
 import boost;

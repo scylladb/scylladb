@@ -5,9 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
+import utils.base64;
+import utils.rjson;
 import utils.log;
 import utils.chunked_string;
 #include "serialization.hh"

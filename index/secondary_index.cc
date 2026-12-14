@@ -12,7 +12,7 @@
 #include "index/target_parser.hh"
 #include "cql3/statements/index_target.hh"
 import exceptions;
-#include "utils/rjson.hh"
+import utils.rjson;
 import boost;
 
 const sstring db::index::secondary_index::custom_class_option_name = "class_name";

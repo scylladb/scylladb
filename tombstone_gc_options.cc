@@ -10,7 +10,7 @@
 #include "tombstone_gc_options.hh"
 import exceptions;
 import std.compat;
-#include "utils/rjson.hh"
+import utils.rjson;
 import boost;
 
 tombstone_gc_options::tombstone_gc_options(const std::map<seastar::sstring, seastar::sstring>& map) {

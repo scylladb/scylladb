@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "serialization.hh"
 #include "schema/column_computation.hh"
 #include "db/view/regular_column_transformation.hh"

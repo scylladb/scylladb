@@ -29,7 +29,7 @@ import db.extensions;
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "tombstone_gc_options.hh"
 #include "db/per_partition_rate_limit_extension.hh"
 #include "db/tags/utils.hh"

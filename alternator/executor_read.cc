@@ -41,7 +41,7 @@ import auth.permission;
 #include "utils/assert.hh"
 import utils.errors;
 import utils.error_injection;
-#include "utils/base64.hh"
+import utils.base64;
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"
 import seastarx;

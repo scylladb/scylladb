@@ -9,7 +9,7 @@
 #pragma once
 
 #include "alternator/executor.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import std.compat;
 
 namespace alternator {

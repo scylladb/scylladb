@@ -14,10 +14,7 @@
 // checking permissions, constructing auxiliary table names, and more.
 
 #pragma once
-
-
-
-#include "utils/rjson.hh"
+import utils.rjson;
 import schema.fwd;
 import types;
 import auth.permission;

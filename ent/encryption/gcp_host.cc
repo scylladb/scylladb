@@ -29,7 +29,7 @@ import utils.hashers;
 #include "utils/loading_cache.hh"
 import utils.uuid;
 import utils.uuid_gen;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"

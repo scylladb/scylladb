@@ -18,7 +18,7 @@ import clocks;
 #include "service_permit.hh"
 #include "tracing/trace_state.hh"
 import utils.uuid;
-#include "utils/rjson.hh"
+import utils.rjson;
 import std.compat;
 
 namespace alternator {

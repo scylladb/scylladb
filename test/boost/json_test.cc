@@ -10,8 +10,8 @@
 #define BOOST_TEST_MODULE json
 
 #include <boost/test/unit_test.hpp>
-
-#include "utils/rjson.hh"
+import seastarx;
+import utils.rjson;
 
 BOOST_AUTO_TEST_CASE(test_value_to_quoted_string) {
     std::vector<sstring> input = {

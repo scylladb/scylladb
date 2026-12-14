@@ -9,8 +9,8 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import seastarx;
+import utils.rjson;
 
 /*
  * Parsed representation of expressions and their components.

@@ -30,11 +30,11 @@ import exceptions;
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
 #include "utils/assert.hh"
-#include "utils/base64.hh"
+import utils.base64;
 import utils.error_injection;
 import utils.hashers;
 import utils.errors;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/s3/client.hh"
 
 #include <zlib.h>

@@ -13,8 +13,8 @@
 import utils.log;
 import utils.hashers;
 #include "utils/http.hh"
-#include "utils/rjson.hh"
-#include "utils/base64.hh"
+import utils.rjson;
+import utils.base64;
 #include "utils/loading_cache.hh"
 #include "utils/rest/client.hh"
 #include "utils/azure/identity/exceptions.hh"

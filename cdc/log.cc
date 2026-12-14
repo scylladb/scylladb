@@ -32,7 +32,7 @@ import types.tuple;
 #include "cql3/untyped_result_set.hh"
 #include "log.hh"
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.uuid_gen;
 import utils.managed_bytes;
 import types;

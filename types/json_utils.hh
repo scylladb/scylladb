@@ -8,8 +8,10 @@
 
 #pragma once
 import types;
+import seastarx;
+import bytes;
 import utils.managed_bytes.fwd;
-#include "utils/rjson.hh"
+import utils.rjson;
 
 bytes from_json_object(const abstract_type &t, const rjson::value& value);
 sstring to_json_string(const abstract_type &t, bytes_view bv);

@@ -15,7 +15,7 @@
 #include "sstables/sstables_manager.hh"
 #include "locator/tablets.hh"
 import utils.log;
-#include "utils/rjson.hh"
+import utils.rjson;
 
 // Defined in db/snapshot-ctl.cc
 extern logging::logger snap_log;

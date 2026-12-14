@@ -17,7 +17,7 @@
 #include "locator/topology.hh"
 #include "replica/database.hh"
 import utils.stall_free;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/div_ceil.hh"
 #include "gms/feature_service.hh"
 import utils.hashers;

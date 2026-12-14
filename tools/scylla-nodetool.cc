@@ -25,7 +25,7 @@ import utils.log;
 import utils.histograms;
 #include "utils/http.hh"
 #include "utils/pretty_printers.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.uuid;
 #include "locator/token_metadata.hh"
 #include <string.h> // strerror_r()

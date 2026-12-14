@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "expressions_types.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.observable;
 #include "stats.hh"
 

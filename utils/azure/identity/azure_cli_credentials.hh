@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "credentials.hh"
 
 namespace azure {

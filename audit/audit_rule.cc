@@ -8,7 +8,7 @@
 
 #include "audit/audit_rule.hh"
 #include "audit/audit.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
 #include <fnmatch.h>
 import fmt;

@@ -5,8 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "rjson.hh"
+import utils.rjson;
+import utils.containers;
+import seastarx;
+import rapidjson;
+import fmt;
 import std.compat;
 #ifdef SANITIZE
 #endif

@@ -52,7 +52,7 @@ import mutation.collection_mutation;
 #include "gms/gossiper.hh"
 import utils.error_injection;
 #include "db/schema_tables.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "alternator/extract_from_attrs.hh"
 import types;
 #include "db/system_keyspace.hh"

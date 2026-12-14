@@ -12,7 +12,7 @@
 #include "keys/keys.hh"
 import seastarx;
 #include "error.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import std.compat;
 
 class schema;

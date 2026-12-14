@@ -16,7 +16,7 @@
 import exceptions;
 #include "dht/i_partitioner.hh"
 #include "keys/keys.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "types/json_utils.hh"
 #include "schema/schema.hh"
 import std.compat;

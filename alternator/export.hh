@@ -11,7 +11,7 @@
 import seastarx;
 import schema.fwd;
 #include "service_permit.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import std.compat;
 
 namespace s3 { class client; }

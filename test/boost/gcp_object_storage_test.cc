@@ -28,7 +28,7 @@ import utils.uuid_gen;
 #include "utils/io-wrappers.hh"
 #include "utils/http.hh"
 import utils.error_injection;
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.exceptions;
 
 import seastarx;

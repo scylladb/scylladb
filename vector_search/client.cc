@@ -12,7 +12,7 @@
 #include "utils/chain_abort_source.hh"
 import utils.exceptions;
 #include "utils/exponential_backoff_retry.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import std.compat;
 #include <netinet/tcp.h>
 

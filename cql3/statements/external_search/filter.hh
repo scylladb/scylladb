@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "cql3/expr/expression.hh"
 
 namespace cql3 {

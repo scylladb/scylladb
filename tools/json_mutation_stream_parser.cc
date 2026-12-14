@@ -7,8 +7,9 @@
  */
 
 #include "tools/json_mutation_stream_parser.hh"
+import rapidjson;
 #include "dht/i_partitioner.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.chunked_string;
 
 import fmt;

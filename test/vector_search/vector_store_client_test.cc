@@ -8,7 +8,7 @@
 
 #include "cql3/expr/expression.hh"
 import types;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "vector_search/vector_store_client.hh"
 #include "utils.hh"
 #include "vs_mock_server.hh"

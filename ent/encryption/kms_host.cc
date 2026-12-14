@@ -26,7 +26,7 @@ import utils.hashers;
 #include "utils/http.hh"
 import utils.uuid;
 import utils.uuid_gen;
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.errors;
 #include "db/config.hh"
 #include "utils/assert.hh"

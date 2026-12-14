@@ -11,7 +11,7 @@ import utils.errors;
 import types.concrete_types;
 #include "mutation/counters.hh"
 import types.vector;
-#include "utils/rjson.hh"
+import utils.rjson;
 import types.list;
 import types.map;
 import types.set;

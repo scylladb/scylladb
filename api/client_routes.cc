@@ -8,10 +8,11 @@
  */
 
 #include "client_routes.hh"
+import rapidjson;
 #include "api/api.hh"
 #include "service/storage_service.hh"
 #include "service/client_routes.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
 
 #include "api/api-doc/client_routes.json.hh"

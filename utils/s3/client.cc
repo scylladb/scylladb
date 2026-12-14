@@ -35,7 +35,7 @@ import utils.error_injection;
 import utils.containers;
 #include "utils/aws_sigv4.hh"
 import utils.hashers;
-#include "utils/base64.hh"
+import utils.base64;
 import clocks;
 import utils.log;
 import fmt;

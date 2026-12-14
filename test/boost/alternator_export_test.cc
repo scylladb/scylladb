@@ -23,16 +23,14 @@ import exceptions;
 #include "service_permit.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/test_utils.hh"
-#include "utils/base64.hh"
+import utils.base64;
 import utils.error_injection;
 import utils.hashers;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 
 #include <seastar/testing/test_fixture.hh>
-
-#include "utils/base64.hh"
 import bytes;
 
 #include "replica/database.hh"

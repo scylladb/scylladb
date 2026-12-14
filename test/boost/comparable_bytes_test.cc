@@ -26,7 +26,7 @@ import utils.managed_bytes;
 import utils.multiprecision_int;
 import utils.uuid;
 import utils.uuid_gen;
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.chunked_string;
 
 BOOST_AUTO_TEST_CASE(test_comparable_bytes_opt) {

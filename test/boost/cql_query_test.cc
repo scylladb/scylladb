@@ -41,7 +41,7 @@ import auth.authenticated_user;
 #include "cql3/cql_config.hh"
 #include "test/lib/exception_utils.hh"
 #include "service/qos/qos_common.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/qos_common.hh"

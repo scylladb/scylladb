@@ -27,7 +27,7 @@ import clocks;
 import types;
 import types.map;
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.big_decimal;
 #include "cql3/selection/selection.hh"
 #include "cql3/values.hh"

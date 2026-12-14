@@ -9,7 +9,7 @@
 
 #include <string.h> // strsignal()
 #include <cstdlib>
-#include "utils/rjson.hh"
+import utils.rjson;
 import std.compat;
 import utils.exceptions;
 #include "exceptions.hh"

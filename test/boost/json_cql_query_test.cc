@@ -22,7 +22,7 @@ import utils.big_decimal;
 import types.tuple;
 import types.user;
 import types.list;
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "replica/database.hh"
 import boost;
 

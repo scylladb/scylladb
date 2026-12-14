@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import utils.rjson;
 import utils.errors;
 #include "alternator/error.hh"
 #include "alternator/expressions_types.hh"

@@ -22,7 +22,7 @@ import db.enums;
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "sstables_loader.hh"
 import replica.fwd;
 #include "replica/tablets.hh"
