@@ -12,7 +12,7 @@ import std.compat;
 import bytes;
 import utils.managed_bytes;
 #include "schema/schema_fwd.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 import utils.observable;
 import utils.containers;
 

@@ -16,7 +16,7 @@
 import seastarx;
 import utils.uuid;
 #include "utils/config_file.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 import abseil;
 import std.compat;
 

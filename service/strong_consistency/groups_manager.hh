@@ -17,7 +17,7 @@
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
 
 import seastarx;

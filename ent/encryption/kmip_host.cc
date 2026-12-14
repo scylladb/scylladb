@@ -28,7 +28,7 @@
 #include "encryption_exceptions.hh"
 #include "symmetric_key.hh"
 #include "key_cache.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 #include "utils/loading_cache.hh"
 import utils.uuid;
 import utils.uuid_gen;

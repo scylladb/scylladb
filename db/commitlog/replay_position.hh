@@ -10,7 +10,7 @@
 #pragma once
 
 #include "schema/schema_fwd.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 #include "sstables/version.hh"
 import seastarx;
 import std.compat;

@@ -9,8 +9,7 @@ import clocks;
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include "utils/hashers.hh"
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 import utils.hashing;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"

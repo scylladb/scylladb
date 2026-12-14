@@ -15,7 +15,7 @@
 #include "auth/permission.hh"
 #include "cql3/functions/function.hh"
 import seastarx;
-#include "utils/hash.hh"
+import utils.hashers;
 import utils.containers;
 #include "cql3/cql3_type.hh"
 import fmt;

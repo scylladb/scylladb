@@ -20,7 +20,7 @@ import clocks;
 #include "symmetric_key.hh"
 #include "utils.hh"
 #include "utils/exponential_backoff_retry.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
 #include "utils/http.hh"

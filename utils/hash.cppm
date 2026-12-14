@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#ifndef UTILS_HASH_HH_
-#define UTILS_HASH_HH_
+export module utils.hashers:hash;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -70,4 +71,4 @@ inline size_t tuple_hash::operator()(const std::tuple<>& v) const {
 
 }
 
-#endif /* UTILS_HASH_HH_ */
+} // export

@@ -10,7 +10,7 @@
 
 #include "utils/digest_algorithm.hh"
 import utils.hashing;
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 
 import std.compat;
 

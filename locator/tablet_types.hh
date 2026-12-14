@@ -17,7 +17,7 @@
 #include "locator/host_id.hh"
 #include "schema/schema_fwd.hh"
 import utils.uuid;
-#include "utils/hash.hh"
+import utils.hashers;
 import utils.containers;
 #include "utils/tagged_integer.hh"
 import seastarx;

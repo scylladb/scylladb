@@ -13,7 +13,7 @@ import std.compat;
 #include "utils/assert.hh"
 import utils.containers;
 #include "mutation/mutation_partition.hh"
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 import clocks;
 import utils.log;
 

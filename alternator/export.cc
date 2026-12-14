@@ -32,7 +32,7 @@ import clocks;
 #include "utils/assert.hh"
 #include "utils/base64.hh"
 import utils.error_injection;
-#include "utils/hashers.hh"
+import utils.hashers;
 import utils.errors;
 #include "utils/rjson.hh"
 #include "utils/s3/client.hh"

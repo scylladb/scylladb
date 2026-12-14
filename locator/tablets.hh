@@ -18,7 +18,7 @@
 #include "locator/topology.hh"
 #include "schema/schema_fwd.hh"
 import utils.containers;
-#include "utils/hash.hh"
+import utils.hashers;
 import utils.uuid;
 #include "raft/raft_fwd.hh"
 import std.compat;

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "mutation_partition.hh"
+import utils.hashers;
 #include "position_in_partition.hh"
 
 import std.compat;
@@ -556,7 +557,6 @@ concept StreamedMutationTranformer =
         { f(s) } -> std::same_as<schema_ptr>;
     };
 
-class xx_hasher;
 
 template<>
 struct appending_hash<mutation_fragment> {

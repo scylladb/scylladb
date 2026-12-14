@@ -18,8 +18,7 @@ import utils.hashing;
 #include "range_tombstone_change_generator.hh"
 #include "mutation/mutation_consumer_concepts.hh"
 #include "utils/preempt.hh"
-
-#include "utils/hash.hh"
+import utils.hashers;
 
 struct mutation_consume_cookie {
     using crs_iterator_type = mutation_partition::rows_type::iterator;

@@ -22,7 +22,7 @@ import std.compat;
 #endif
 
 #include "symmetric_key.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
 namespace {
 struct openssl_env {

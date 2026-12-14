@@ -17,7 +17,7 @@ import clocks;
 #include "cql3/selection/selection.hh"
 #include "query/query-request.hh"
 #include "query/query-result.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
 namespace cql3 {
 

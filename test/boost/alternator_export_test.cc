@@ -25,7 +25,7 @@
 #include "test/lib/test_utils.hh"
 #include "utils/base64.hh"
 import utils.error_injection;
-#include "utils/hashers.hh"
+import utils.hashers;
 #include "utils/rjson.hh"
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
@@ -34,7 +34,6 @@ import utils.error_injection;
 
 #include "utils/base64.hh"
 import bytes;
-#include "utils/hashers.hh"
 
 #include "replica/database.hh"
 import std.compat;

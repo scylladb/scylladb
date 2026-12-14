@@ -10,9 +10,8 @@
 #include "compaction/compaction_garbage_collector.hh"
 #include "mutation_query.hh"
 #include "utils/assert.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 #include "utils/preempt.hh"
-#include "utils/xx_hasher.hh"
 
 
 

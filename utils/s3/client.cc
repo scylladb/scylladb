@@ -34,7 +34,7 @@ import utils.error_injection;
 #include "utils/memory_data_sink.hh"
 import utils.containers;
 #include "utils/aws_sigv4.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 #include "utils/base64.hh"
 import clocks;
 import utils.log;

@@ -16,7 +16,7 @@
 #include "replica/logstor/segment_types.hh"
 #include "types/user.hh"
 #include "utils/assert.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 #include "cell_locking.hh"
 import clocks;
 #include "types/types.hh"

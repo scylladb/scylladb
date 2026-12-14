@@ -10,7 +10,7 @@
 #include "service/paxos/proposal.hh"
 import utils.log;
 #include "utils/digest_algorithm.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 import clocks;
 import std.compat;
 import utils.uuid_gen;

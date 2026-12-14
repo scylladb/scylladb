@@ -23,7 +23,7 @@
 import clocks;
 #include "utils/assert.hh"
 import utils.error_injection;
-#include "utils/hashers.hh"
+import utils.hashers;
 import utils.log;
 #include "gms/inet_address.hh"
 #include "message/messaging_service.hh"

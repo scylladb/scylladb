@@ -19,7 +19,7 @@
 #include "schema/schema_builder.hh"
 #include "schema/schema_registry.hh"
 #include "sstables/sstables.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 
 namespace replica::mutation_dump {
 

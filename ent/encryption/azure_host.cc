@@ -11,7 +11,7 @@
 
 #include "db/config.hh"
 import utils.log;
-#include "utils/hash.hh"
+import utils.hashers;
 #include "utils/http.hh"
 #include "utils/rjson.hh"
 #include "utils/base64.hh"

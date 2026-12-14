@@ -28,7 +28,7 @@
 #include "transport/messages/result_message.hh"
 #include "db/config.hh"
 #include "data_dictionary/data_dictionary.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 import utils.error_injection;
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"

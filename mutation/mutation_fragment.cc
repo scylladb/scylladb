@@ -12,7 +12,7 @@
 #include "keys/clustering_interval_set.hh"
 #include "utils/assert.hh"
 import utils.hashing;
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 import boost;
 
 partition_region parse_partition_region(std::string_view s) {

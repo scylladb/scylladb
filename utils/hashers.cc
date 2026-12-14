@@ -5,13 +5,15 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module;
 
-#include "utils/hashers.hh"
-#include "utils/xx_hasher.hh"
+#include "utils/assert.hh"
+
+module utils.hashers;
+
 import utils.hashing;
 import utils.managed_bytes;
 
-#include "utils/assert.hh"
 import cryptopp;
 import std.compat;
 

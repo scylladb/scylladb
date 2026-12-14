@@ -36,7 +36,7 @@ import utils.managed_bytes;
 #include "db/tags/extension.hh"
 #include "index/target_parser.hh"
 import utils.hashing;
-#include "utils/hashers.hh"
+import utils.hashers;
 #include "alternator/extract_from_attrs.hh"
 #include "utils/managed_string.hh"
 #include "alternator/ttl_tag.hh"

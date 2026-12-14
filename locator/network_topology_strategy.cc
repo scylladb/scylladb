@@ -17,7 +17,7 @@
 
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 import fmt;
 import boost;
 import std.compat;

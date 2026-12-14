@@ -17,7 +17,7 @@
 #include "serializer_impl.hh"
 #include "utils/assert.hh"
 import utils.error_injection;
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 #include "utils/to_string.hh"
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"

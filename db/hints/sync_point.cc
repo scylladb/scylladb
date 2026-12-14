@@ -13,7 +13,7 @@ import std.compat;
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
 #include "utils/base64.hh"
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 
 namespace db {
 namespace hints {
