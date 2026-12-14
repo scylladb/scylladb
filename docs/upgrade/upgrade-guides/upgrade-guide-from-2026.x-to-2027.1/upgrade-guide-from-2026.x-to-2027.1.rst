@@ -36,6 +36,47 @@ version supports the ScyllaDB version to which you want to upgrade. See
   
 We recommend upgrading the Monitoring Stack to the latest version.
 
+**Check TLS Priority Strings**
+
+|NEW_VERSION| defaults ``priority_string`` to TLS 1.3 only. Before upgrading:
+
+* If a node sets ``priority_string`` in ``server_encryption_options`` to a value
+  without TLS 1.3, it cannot connect to upgraded nodes. Change the value to allow
+  both TLS 1.2 and TLS 1.3, for example
+  ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``, and restart
+  the nodes one at a time, so that every node uses it before any node is upgraded.
+  This value disables the static RSA and DHE-RSA key exchanges of TLS 1.2. If a
+  node's current value, or a client or server you set this value for, supports
+  neither ECDHE nor TLS 1.3, remove ``:-DHE-RSA`` (and ``:-GROUP-FFDHE2048`` for
+  2048-bit DHE) if it supports DHE, or ``:-RSA`` if it supports only static RSA,
+  until it supports ECDHE or TLS 1.3.
+* To find CQL clients that connect with a TLS version older than 1.3, run the
+  following on each node; ``system.clients`` lists only the connections to the
+  node you query, and only current connections, so also check clients that
+  connect only from time to time. The ``ssl_protocol`` column is populated in
+  ScyllaDB 2025.4 and later:
+
+  .. code-block:: cql
+
+     SELECT address, port, driver_name, driver_version, ssl_protocol
+     FROM system.clients
+     WHERE ssl_protocol IN ('SSL3.0', 'TLS1.0', 'TLS1.1', 'TLS1.2') ALLOW FILTERING;
+
+* If a CQL or Alternator client does not support TLS 1.3, set ``priority_string``
+  in ``client_encryption_options`` (CQL) or ``alternator_encryption_options``
+  (Alternator) to the same value. See :doc:`Client-to-Node Encryption </operating-scylla/security/client-node-encryption>`.
+  If Alternator still takes its certificate from ``server_encryption_options``,
+  also copy ``certificate`` and ``keyfile`` into ``alternator_encryption_options``.
+  Clients that support only TLS 1.1 or older must be upgraded.
+* If an HTTPS vector store does not support TLS 1.3, set ``priority_string`` in
+  ``vector_store_encryption_options`` to the same value.
+* If Encryption at Rest uses a key server (KMIP, KMS, GCP or Azure) that does not
+  support TLS 1.3, set that key provider's ``priority_string`` to the same value.
+  See :ref:`Encryption at Rest key providers <ear-key-providers>`.
+* Object storage endpoints (S3, GCS or S3-compatible), AWS STS, and the GCS
+  OAuth token server (the ``token_uri`` in the service-account credentials) must
+  support TLS 1.3. Their TLS settings cannot be overridden.
+
 **Check Feature Updates**
 
 See the ScyllaDB Release Notes for the latest updates. The Release Notes are published 

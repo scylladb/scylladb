@@ -412,7 +412,10 @@ async def test_system_clients_tls_info(manager: ScyllaClusterManager, tmp_path):
     """system.clients reports each connection's negotiated TLS version and cipher (#9216)."""
     _gen_certs(tmp_path)
     auth = PlainTextAuthProvider(username='cassandra', password='cassandra')
-    server = (await manager.servers_add(1, config=_server_config(tmp_path),
+    config = _server_config(tmp_path)
+    # The default allows only TLS 1.3; re-enable TLS 1.2 to check both are reported.
+    config['client_encryption_options']['priority_string'] = 'SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3'
+    server = (await manager.servers_add(1, config=config,
                                         driver_connect_opts={'auth_provider': auth}))[0]
     host = server.ip_addr
     expected_ciphers = {normalize_cipher(c['name']) for c in ssl.create_default_context().get_ciphers()}

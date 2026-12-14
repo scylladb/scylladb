@@ -29,7 +29,7 @@ def add_cql_connection_options(parser: Parser) -> None:
     cql_options.addoption("--port", default="9042",
                           help="CQL port to connect to")
     cql_options.addoption("--ssl", action="store_true",
-                          help="Connect to CQL via an encrypted TLSv1.2 connection", default=False)
+                          help="Connect to CQL via an encrypted TLS connection", default=False)
     cql_options.addoption("--auth_username",
                           help="username for authentication", default=None)
     cql_options.addoption("--auth_password",

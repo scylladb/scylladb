@@ -502,7 +502,7 @@ large_collection_elements_fail_threshold: 20000
 #    truststore: <not set, use system trust>
 #    certficate_revocation_list: <not set>
 #    require_client_auth: False
-#    priority_string: <not set, use default>
+#    priority_string: <not set, use default: TLS 1.3 only>
 
 # enable or disable client/server encryption.
 # client_encryption_options:
@@ -512,7 +512,7 @@ large_collection_elements_fail_threshold: 20000
 #    truststore: <not set, use system trust>
 #    certficate_revocation_list: <not set>
 #    require_client_auth: False
-#    priority_string: <not set, use default>
+#    priority_string: <not set, use default: TLS 1.3 only>
 #    enable_session_tickets: <default true>
 
 # internode_compression controls whether traffic between nodes is

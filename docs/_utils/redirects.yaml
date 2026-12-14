@@ -9,6 +9,10 @@
 
 /stable/kb/dpdk-hardware.html: /stable/kb/index.html
 
+# Remove the outdated Invalid SSL Protocol error page
+
+/stable/troubleshooting/error-messages/invalid-ssl-prot-error.html: /stable/operating-scylla/security/client-node-encryption.html
+
 # Remove the outdated KB about Spark integration
 
 /stable/kb/scylla-and-spark-integration.html: https://docs.scylladb.com/stable/get-started/integrations/integration-spark.html

@@ -2,13 +2,13 @@ Encryption: Data in Transit Client to Node
 ==========================================
 
 Follow the procedures below to enable a client to node encryption.
-Once enabled, all communication between the client and the node is transmitted over TLS/SSL.
+Once enabled, all communication between the client and the node is transmitted over TLS.
 The libraries used by ScyllaDB for OpenSSL are FIPS 140-2 enabled.
 
 Workflow
 ^^^^^^^^
 
-Each ScyllaDB node needs to be enabled for TLS/SSL encryption separately. Repeat this procedure for each node.
+Each ScyllaDB node needs to be enabled for TLS encryption separately. Repeat this procedure for each node.
 
 #. `Configure the Node`_
 #. `Validate the Clients`_
@@ -51,7 +51,6 @@ This procedure is to be done on **every** ScyllaDB node, one node at a time (one
           truststore: <path to a PEM-encoded trust store> (optional)
           certficate_revocation_list: <path to a PEM-encoded CRL file> (optional)
           require_client_auth: ...
-          priority_string: SECURE128:-VERS-TLS1.0:-VERS-TLS1.1
 
 #. Start ScyllaDB: 
 
@@ -65,8 +64,9 @@ Priority String and TLSv1.2/1.3 support
 You can use the **Priority String** to control the require TLS version, Strength and more
 For Priority string syntax and options see `gnutls manual <https://gnutls.org/manual/html_node/Priority-Strings.html>`_
 
-For example, to disable TLS1.1 or lower, with minimum 128 bit security, use a prio string of `SECURE128:-VERS-TLS1.0:-VERS-TLS1.1` 
-To enable 128-bit and 192-bit secure ciphers, while disabling all TLS versions except TLS 1.2 & TLS 1.3,  use a prio string of `SECURE128:+SECURE192:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3`
+* The default is ``SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048``: TLS 1.3 only, with minimum 128 bit security.
+* To also allow TLS 1.2 for clients that lack TLS 1.3, use ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``.
+* For a CNSA-style profile (AES-256-GCM, P-384 or stronger key exchange, SHA-384 or stronger signatures; certificates must use P-384 or RSA-3072 or larger keys), use ``SECURE128:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-256-GCM:-GROUP-ALL:+GROUP-SECP384R1:+GROUP-SECP521R1:-SIGN-ALL:+SIGN-RSA-PSS-RSAE-SHA384:+SIGN-RSA-PSS-RSAE-SHA512:+SIGN-ECDSA-SECP384R1-SHA384:+SIGN-ECDSA-SECP521R1-SHA512``.
 
 
 Validate the Clients

@@ -63,10 +63,10 @@ if TEST_RUNNER != "runpy":
             pytest.exit(f"Cannot connect to Scylla over TLS at {host}:{_TLS_PORT}", returncode=pytest.ExitCode.INTERNAL_ERROR)
 
 
-# Test that TLS 1.2 is supported (because this is what "cqlsh --ssl" uses
-# by default), and that other TLS version are either supported - or if
-# disallowed must result in the expected error message and not in some
-# mysterious disconnection. Reproduces #8827.
+# Test that TLS 1.3 is supported (Scylla's default allows only TLS 1.3),
+# and that other TLS version are either supported - or if disallowed must
+# result in the expected error message and not in some mysterious
+# disconnection. Reproduces #8827.
 def test_tls_versions(cql):
     # To reduce code duplication, we let conftest.py set up 'cql', and then
     # learn from cql.cluster whether SSL is used, and if so which contact
@@ -74,26 +74,27 @@ def test_tls_versions(cql):
     if not cql.cluster.ssl_context:
         skip_env("SSL-specific tests are skipped without the '--ssl' option")
 
-    # TLS v1.2 must be supported, because this is the default version that
-    # "cqlsh --ssl" uses. If this fact changes in the future, we may need
-    # to reconsider this test.
-    try_connect(cql.cluster, ssl.TLSVersion.TLSv1_2)
-    print(f"{ssl.TLSVersion.TLSv1_2} supported")
+    with try_connect(cql.cluster, ssl.TLSVersion.TLSv1_3):
+        pass
+    print(f"{ssl.TLSVersion.TLSv1_3} supported")
 
     # All other protocol versions should either work (if Scylla is configured
     # to allow them) or fail with the expected error message.
-    for ssl_version in [ssl.TLSVersion.TLSv1_3,
+    for ssl_version in [ssl.TLSVersion.TLSv1_2,
                         ssl.TLSVersion.TLSv1_1,
                         ssl.TLSVersion.TLSv1,
                         ssl.TLSVersion.SSLv3]:
         try:
-            try_connect(cql.cluster, ssl_version)
+            with try_connect(cql.cluster, ssl_version):
+                pass
             print(f"{ssl_version} supported")
         except cassandra.cluster.NoHostAvailable as e:
             # For the various TLS versions, we get the new TLS alert
             # "protocol version". But for SSL, we get the older
-            # "no protocols available" error.
-            assert 'protocol version' in str(e) or 'no protocols available' in str(e)
+            # "no protocols available" error. A TLS 1.3-only GnuTLS server
+            # answers a TLS 1.2 hello with "handshake failure".
+            assert 'protocol version' in str(e) or 'no protocols available' in str(e) \
+                or 'handshake failure' in str(e)
             print(f"{ssl_version} not supported")
 
 # Scylla's system.clients names TLS versions like "TLS1.2", but Cassandra's
@@ -110,19 +111,11 @@ def test_system_clients_stores_tls_info(cql):
             assert row.ssl_protocol is None
             assert row.ssl_cipher_suite is None
     else:
-        # TLS v1.2 must be supported, because this is the default version that
-        # "cqlsh --ssl" uses. If this fact changes in the future, we may need
-        # to reconsider this test.
-        with try_connect(cql.cluster, ssl.TLSVersion.TLSv1_2) as session:
+        with try_connect(cql.cluster, ssl.TLSVersion.TLSv1_3) as session:
             # As of time of writing, python driver spawns 5 to 6 connections for this single session,
             # and some connections may already be past the TLS init phase, while others not, when we query system.clients,
             # so we need to retry until all connections are initialized and have their TLS info recorded in system.clients,
             # otherwise we'd end up with some connections e.g. having their ssl_enabled=True but other fields still None.
-            # system.clients also lists the connections of the test's main
-            # "cql" session, which doesn't pin the TLS version and may
-            # negotiate TLS 1.3. So every connection should have its TLS info
-            # recorded with TLS 1.2 or 1.3, and at least one of them (our
-            # session's) should be TLS 1.2.
             expected_ciphers = [normalize_cipher(cipher['name']) for cipher in ssl.create_default_context().get_ciphers()]
             deadline = time.time() + 10  # 10 seconds timeout
             ports, rows, all_rows = set(), [], []
@@ -135,10 +128,10 @@ def test_system_clients_stores_tls_info(cql):
                 rows = [row for row in all_rows if row.port in ports]
                 if rows and all(
                     row.ssl_enabled
-                    and normalize_protocol(row.ssl_protocol) in ('TLS1.2', 'TLS1.3')
+                    and normalize_protocol(row.ssl_protocol) == 'TLS1.3'
                     and normalize_cipher(row.ssl_cipher_suite) in expected_ciphers
                     for row in rows
-                ) and any(normalize_protocol(row.ssl_protocol) == 'TLS1.2' for row in rows):
+                ):
                     return
                 time.sleep(0.01)
             # Show the last poll, unfiltered too: the failing condition is otherwise invisible (SCYLLADB-6126).

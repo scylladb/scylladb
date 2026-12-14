@@ -527,7 +527,7 @@ to encrypt tables or system information, add the KMIP server information to the
    * ``certificate`` - The name of the certificate and path used to identify yourself to the KMIP server.
    * ``keyfile`` - The name of the key used to identify yourself to the KMIP server. It is generated together with the certificate.
    * ``truststore`` - The location and key for the truststore to present to the KMIP server.
-   * ``priority_string`` - The KMIP TLS priority string.
+   * ``priority_string`` - The KMIP TLS priority string. Defaults to TLS 1.3 only; for a server without TLS 1.3, use ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``. That string allows only ECDHE key exchange on TLS 1.2; for a server without ECDHE, remove ``:-DHE-RSA`` if it supports DHE (with a group of at least 3072 bits), or ``:-RSA`` if it supports only static RSA.
    * ``username`` - The KMIP server user name.
    * ``password`` - The KMIP server password.
    * ``max_command_retries`` - The number of attempts to connect to the KMIP server before trying the next host in the list.
@@ -620,7 +620,7 @@ Before configuring AWS KMS integration, ensure you have:
    * ``certificate`` - The name of the certificate and the path used to identify yourself to the KMS server.
    * ``keyfile`` - The name of the key for the certificate. It is generated together with the certificate.
    * ``truststore`` - The location and key for the truststore to present to the KMS server.
-   * ``priority_string`` - The KMS TLS priority string.
+   * ``priority_string`` - The KMS TLS priority string. Defaults to TLS 1.3 only; for a server without TLS 1.3, use ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``. That string allows only ECDHE key exchange on TLS 1.2; for a server without ECDHE, remove ``:-DHE-RSA`` if it supports DHE (with a group of at least 3072 bits), or ``:-RSA`` if it supports only static RSA.
    * ``key_cache_expiry`` - Key cache expiry period - a cached key is removed if it has not been read, or has not been successfully reloaded, within this period. It is then re-requested from the key provider on next use. Default is 1200s.
    * ``key_cache_refresh`` - Key cache refresh period - a cached key is reloaded in the background between one and two refresh periods after it was loaded; should be less than half of ``key_cache_expiry``. Default is 300s.
 
@@ -763,7 +763,7 @@ Before configuring GCP KMS integration, ensure you have:
    * ``certificate`` - The name of the certificate and the path used to identify yourself to the KMS server.
    * ``keyfile`` - The name of the key for the certificate. It is generated together with the certificate.
    * ``truststore`` - The location and key for the truststore to present to the KMS server.
-   * ``priority_string`` - The KMS TLS priority string.
+   * ``priority_string`` - The KMS TLS priority string. Defaults to TLS 1.3 only; for a server without TLS 1.3, use ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``. That string allows only ECDHE key exchange on TLS 1.2; for a server without ECDHE, remove ``:-DHE-RSA`` if it supports DHE (with a group of at least 3072 bits), or ``:-RSA`` if it supports only static RSA.
    * ``key_cache_expiry`` - Key cache expiry period - a cached key is removed if it has not been read, or has not been successfully reloaded, within this period. It is then re-requested from the key provider on next use. Default is 1200s.
    * ``key_cache_refresh`` - Key cache refresh period - a cached key is reloaded in the background between one and two refresh periods after it was loaded; should be less than half of ``key_cache_expiry``. Default is 300s.
 
@@ -894,7 +894,7 @@ Before configuring Azure Key Vault integration, ensure you have:
    * ``azure_client_certificate_path`` - The path to the PEM-encoded certificate and private key file of your service principal. Can be used instead of a secret.
    * ``master_key`` - The <vaultname>/<keyname> of your key. This parameter is required.
    * ``truststore`` - Path to a PEM file with CA certificates to validate the server's TLS certificate.
-   * ``priority_string`` - The TLS priority string for TLS handshakes.
+   * ``priority_string`` - The TLS priority string for TLS handshakes. Defaults to TLS 1.3 only; for a server without TLS 1.3, use ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``. That string allows only ECDHE key exchange on TLS 1.2; for a server without ECDHE, remove ``:-DHE-RSA`` if it supports DHE (with a group of at least 3072 bits), or ``:-RSA`` if it supports only static RSA.
    * ``key_cache_expiry`` - Key cache expiry period - a cached key is removed if it has not been read, or has not been successfully reloaded, within this period. It is then re-requested from the key provider on next use. Default is 1200s.
    * ``key_cache_refresh`` - Key cache refresh period - a cached key is reloaded in the background between one and two refresh periods after it was loaded; should be less than half of ``key_cache_expiry``. Default is 300s.
 
