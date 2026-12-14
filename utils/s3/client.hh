@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/lister.hh"
+import utils.lister;
 #include "utils/object_storage_metrics.hh"
 #include "utils/s3/creds.hh"
 #include "credentials_providers/aws_credentials_provider_chain.hh"

@@ -14,7 +14,7 @@
 import utils.log;
 #include "sstable_directory.hh"
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import utils.lister;
 import utils.error_injection;
 import utils.errors;
 #include "utils/directories.hh"

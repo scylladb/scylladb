@@ -12,7 +12,7 @@ import utils.log;
 #include "utils/disk-error-handler.hh"
 import seastarx;
 #include "utils/div_ceil.hh"
-#include "utils/lister.hh"
+import utils.lister;
 import boost;
 
 namespace db {

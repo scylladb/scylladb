@@ -9,8 +9,7 @@
 import std.compat;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-
-#include "utils/lister.hh"
+import utils.lister;
 #include "test/lib/tmpdir.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"

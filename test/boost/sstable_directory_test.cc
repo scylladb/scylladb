@@ -27,7 +27,7 @@ import sstables.shared_sstable;
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "test/lib/cql_assertions.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "db/config.hh"
 #include "sstables/exceptions.hh"
 

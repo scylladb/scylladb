@@ -19,7 +19,7 @@ import locator.token_metadata.fwd;
 import utils.log;
 import replica.fwd;
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
 #include "db/system_keyspace.hh"

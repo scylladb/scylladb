@@ -23,7 +23,7 @@ import db.extensions;
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
 import utils.error_injection;
-#include "utils/lister.hh"
+import utils.lister;
 import utils.errors;
 #include "utils/memory_data_sink.hh"
 #include "utils/s3/client.hh"

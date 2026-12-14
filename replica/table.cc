@@ -53,7 +53,7 @@ import utils.error_injection;
 #include "cdc/log.hh"
 #include "db/config.hh"
 #include "db/commitlog/commitlog.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "dht/token.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/global_table_ptr.hh"

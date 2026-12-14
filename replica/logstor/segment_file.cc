@@ -12,7 +12,7 @@ import exceptions;
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 import utils.error_injection;
-#include "utils/lister.hh"
+import utils.lister;
 import std.compat;
 
 namespace replica::logstor {

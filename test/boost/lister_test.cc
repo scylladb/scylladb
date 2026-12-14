@@ -16,7 +16,7 @@ import std.compat;
 #include "test/lib/test_utils.hh"
 
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import utils.lister;
 import utils.error_injection;
 
 import fmt;

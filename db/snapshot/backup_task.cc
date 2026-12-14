@@ -6,8 +6,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/lister.hh"
+import utils.lister;
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "db/snapshot-ctl.hh"

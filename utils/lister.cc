@@ -1,5 +1,5 @@
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "utils/checked-file-impl.hh"
 import utils.error_injection;
 

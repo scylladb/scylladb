@@ -12,7 +12,7 @@
 import std.compat;
 #include "sstables/open_info.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/lister.hh"
+import utils.lister;
 
 import fmt;
 namespace utils {

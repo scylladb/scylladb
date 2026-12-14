@@ -6,11 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.lister;
 
 import std.compat;
 import db.enums;
 import seastarx;
+
+// Attached to the global module: utils/lister.cc, an ordinary translation
+// unit, defines the members.
+export extern "C++" {
 
 namespace fs = std::filesystem;
 
@@ -226,3 +230,5 @@ inline fs::path operator/(const fs::path& lhs, std::string_view rhs) {
 inline fs::path operator/(const fs::path& lhs, const std::string& rhs) {
     return lhs / fs::path(rhs);
 }
+
+} // export

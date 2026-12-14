@@ -16,7 +16,7 @@ import utils.log;
 #include "utils/s3/client.hh"
 #include "utils/s3/creds.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "utils/http.hh"
 #include "utils/object_storage_metrics.hh"
 

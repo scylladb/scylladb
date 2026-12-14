@@ -12,7 +12,7 @@ import seastarx;
 
 #include "cluster_backup.hh"
 #include "manifest.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"
 #include "data_dictionary/storage_options.hh"

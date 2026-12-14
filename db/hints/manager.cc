@@ -29,7 +29,7 @@ import locator.host_id;
 #include "utils/directories.hh"
 #include "utils/disk-error-handler.hh"
 import utils.error_injection;
-#include "utils/lister.hh"
+import utils.lister;
 import seastarx;
 
 // STD.

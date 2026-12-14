@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "utils/lister.hh"
+import utils.lister;
 #include "utils/s3/creds.hh"
 #include "sstables/storage.hh"
 #include "sstables/types.hh"

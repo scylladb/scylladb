@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "utils/file_lock.hh"
-#include "utils/lister.hh"
+import utils.lister;
 
 import seastarx;
 
