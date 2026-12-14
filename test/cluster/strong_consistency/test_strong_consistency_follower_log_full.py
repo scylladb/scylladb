@@ -46,12 +46,12 @@ follower has to take the snapshot because its log is full (SCYLLADB-5634):
 The logs are shrunk with sc_raft_max_log_size, so that a few thousand writes
 fill a follower instead of ~21MB of them.
 
-Strongly consistent tables have no snapshot transfer yet.  A follower which
-stopped taking entries is lost for good once its leader truncates its log past
-the follower's tail, i.e. after the leader writes about snapshot_trailing_size
-more.  The tests release a follower as soon as the leader has seen its full
-log, so that this does not happen; if it does, they fail saying so rather than
-timing out.
+A follower which stopped taking entries can't be continued from the log once
+its leader truncates its log past the follower's tail, i.e. after the leader
+writes about snapshot_trailing_size more: it gets a snapshot instead, which is
+not what these tests are about.  They release a follower as soon as the leader
+has seen its full log, so that this does not happen; if it does, they fail
+saying so.
 """
 
 from __future__ import annotations
@@ -277,16 +277,13 @@ class RaftGroup:
         )
 
     def check_not_lost(self, leader: RaftState, label: str) -> None:
-        # A follower the leader has to send a snapshot to never comes back while
-        # strongly consistent tables have no snapshot transfer.
-        # TODO: once they have it, wait for the transfer to finish here instead
-        # of failing, and add a variant which stalls a follower past the
-        # trailing window on purpose, to test that it catches up from a snapshot.
+        # A follower the leader has to send a snapshot to doesn't recover by
+        # draining its full log, which is what these tests check.
         if leader.blocked_snapshot:
             raise FollowerLostError(
                 f"the leader {self.leader.ip_addr} needs to send a snapshot to a follower "
-                f"({label}): the follower fell behind the leader's log, and strongly "
-                f"consistent tables have no snapshot transfer, so it is lost for good. "
+                f"({label}): the follower fell behind the leader's log, and catches up "
+                f"from a snapshot instead of from the log. "
                 f"The follower took no entries while the leader wrote over "
                 f"{self.leader_limits.snapshot_trailing_size} bytes past its tail: {leader}")
 
