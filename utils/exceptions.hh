@@ -8,9 +8,6 @@
 
 #pragma once
 
-// for checking __GLIBCXX__
-#include <version>
-
 import seastar;
 
 import std.compat;
@@ -19,7 +16,7 @@ namespace utils::internal {
 
 // Whether try_catch() and make_nested_exception_ptr() can inspect and build
 // exception_ptrs without throwing; they then do so unless asked not to.
-#if defined(__GLIBCXX__) && (defined(__x86_64__) || defined(__aarch64__))
+#if defined(SCYLLA_LIBSTDCXX) && (defined(__x86_64__) || defined(__aarch64__))
 inline constexpr bool optimized_exception_handling_available = true;
 #else
 #warning "Fast implementation of some of the exception handling routines is not available for this platform. Expect poor exception handling performance."

@@ -68,7 +68,7 @@ bool is_timeout_exception(std::exception_ptr e) {
 
 // The condition under which utils/exceptions.hh sets
 // optimized_exception_handling_available.
-#if defined(__GLIBCXX__) && (defined(__x86_64__) || defined(__aarch64__))
+#if defined(SCYLLA_LIBSTDCXX) && (defined(__x86_64__) || defined(__aarch64__))
 
 static_assert(utils::internal::optimized_exception_handling_available);
 
