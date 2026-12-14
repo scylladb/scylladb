@@ -689,6 +689,19 @@ async def writer_task(workload: RegisterWorkload, cql, writer_id: int) -> None:
     logger.info("Writer %d finished: %s", writer_id, workload.stats(writer_id))
 
 
+def register_value(rows) -> int:
+    """The register value a read returned.
+
+    An empty result means the register holds its default value 0 -- correct
+    both for a never-written key and after a reset, which emits the synthetic
+    write(0).  A row can also exist with c = NULL: a disruptor that writes some
+    other column of the table -- an ADD COLUMN followed by a write to the new
+    column, say -- creates the row without touching c.  Nothing was written to
+    the register in that case either, so it means the same thing.
+    """
+    return 0 if not rows or rows[0].c is None else rows[0].c
+
+
 async def reader_task(workload: RegisterWorkload, cql, reader_id: int) -> None:
     rng = workload.rng_for(f"reader/{reader_id}")
     client_id = workload.num_writers + reader_id
@@ -702,18 +715,8 @@ async def reader_task(workload: RegisterWorkload, cql, reader_id: int) -> None:
         try:
             bound = workload.read_stmt.bind([pk])
             rows = await cql.run_async(bound)
-
-            # An empty result means the register holds its default value 0 —
-            # correct both for a never-written key and after a reset, which
-            # emits the synthetic write(0).  A row can also exist with
-            # c = NULL: a disruptor that writes some other column of the table
-            # — an ADD COLUMN followed by a write to the new column, say —
-            # creates the row without touching c.  Nothing was written to the
-            # register in that case either, so it means the same thing.
-            value = 0 if not rows or rows[0].c is None else rows[0].c
-
             workload.history.record_return(
-                op_id, client_id, "read", pk, value, Outcome.OK)
+                op_id, client_id, "read", pk, register_value(rows), Outcome.OK)
         except Exception as exc:
             workload.record_failure(
                 exc, op_id=op_id, client_id=client_id, op="read", key=pk,
