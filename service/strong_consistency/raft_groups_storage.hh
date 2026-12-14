@@ -25,6 +25,7 @@
 namespace cql3 {
 
 class query_processor;
+class untyped_result_set;
 
 namespace statements {
 
@@ -214,6 +215,12 @@ public:
             truncate_record& record);
 
 private:
+    // The raft servers run in sl:default, whose reads use the user reader semaphore and are shed under
+    // overload. A failed read stops the raft server or the node. So run `select_cql`, which binds shard
+    // and group_id, in `main`, whose reads use the system semaphore.
+    static future<::shared_ptr<cql3::untyped_result_set>> read_row_in_main_scheduling_group(cql3::query_processor& qp,
+            const sstring& select_cql, raft::group_id gid, shard_id shard);
+
     // Write the released record's descriptor and the group's truncation history into
     // the raft_groups memtable, pruning truncations whose segment is already gone.
     void write_descriptor_and_purge_stale_truncations(segment_record& record);
