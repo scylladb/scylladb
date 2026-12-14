@@ -5943,92 +5943,98 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
     slogger.info("Starting tablet repair by API request table_id={} tokens={} all_tokens={} tablet_task_id={} hosts_filter={} dcs_filter={} incremental_mode={}",
             table, tokens, all_tokens, repair_task_info.tablet_task_id, hosts_filter, dcs_filter, incremental_mode);
 
-    while (true) {
-        auto guard = co_await get_guard_for_tablet_update();
+    try {
+        while (true) {
+            auto guard = co_await get_guard_for_tablet_update();
 
-        // we don't allow requesting repair on tablets of colocated tables, because the repair task info
-        // is stored on the base table's tablet map which is shared by all the tables that are colocated with it.
-        // we don't have a way currently to store the repair task info for a specific colocated table.
-        // repair can only be requested for the base table, and this will repair the base table's tablets
-        // and all its colocated tablets as well.
-        if (!get_token_metadata().tablets().is_base_table(table)) {
-            auto table_schema = _db.local().find_schema(table);
-            auto base_schema = _db.local().find_schema(get_token_metadata().tablets().get_base_table(table));
+            // we don't allow requesting repair on tablets of colocated tables, because the repair task info
+            // is stored on the base table's tablet map which is shared by all the tables that are colocated with it.
+            // we don't have a way currently to store the repair task info for a specific colocated table.
+            // repair can only be requested for the base table, and this will repair the base table's tablets
+            // and all its colocated tablets as well.
+            if (!get_token_metadata().tablets().is_base_table(table)) {
+                auto table_schema = _db.local().find_schema(table);
+                auto base_schema = _db.local().find_schema(get_token_metadata().tablets().get_base_table(table));
 
-            throw std::invalid_argument(::format(
-                "Cannot set repair request on table '{}'.'{}' because it is colocated with the base table '{}'.'{}'. "
-                "Repair requests can be made only on the base table. "
-                "Repairing the base table will also repair all tables colocated with it.",
-                table_schema->ks_name(), table_schema->cf_name(), base_schema->ks_name(), base_schema->cf_name()));
-        }
+                throw std::invalid_argument(::format(
+                    "Cannot set repair request on table '{}'.'{}' because it is colocated with the base table '{}'.'{}'. "
+                    "Repair requests can be made only on the base table. "
+                    "Repairing the base table will also repair all tables colocated with it.",
+                    table_schema->ks_name(), table_schema->cf_name(), base_schema->ks_name(), base_schema->cf_name()));
+            }
 
-        auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
+            auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
 
-        // Repair is not supported for strongly consistent tables: raft replicates their writes.
-        if (tmap.has_raft_info()) {
-            auto table_schema = _db.local().find_schema(table);
-            throw std::invalid_argument(::format(
-                "Cannot repair table '{}'.'{}' because keyspace '{}' is strongly consistent. "
-                "Repair is not supported for strongly consistent keyspaces.",
-                table_schema->ks_name(), table_schema->cf_name(), table_schema->ks_name()));
-        }
+            // Repair is not supported for strongly consistent tables: raft replicates their writes.
+            if (tmap.has_raft_info()) {
+                auto table_schema = _db.local().find_schema(table);
+                throw std::invalid_argument(::format(
+                    "Cannot repair table '{}'.'{}' because keyspace '{}' is strongly consistent. "
+                    "Repair is not supported for strongly consistent keyspaces.",
+                    table_schema->ks_name(), table_schema->cf_name(), table_schema->ks_name()));
+            }
 
-        group0_update_collector updates;
+            group0_update_collector updates;
 
-        if (all_tokens) {
-            tokens.clear();
-            co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& info) -> future<> {
+            if (all_tokens) {
+                tokens.clear();
+                co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& info) -> future<> {
+                    auto last_token = tmap.get_last_token(tid);
+                    tokens.push_back(last_token);
+                    co_return;
+                });
+            }
+
+            auto ts = db_clock::now();
+            auto builder = tablet_mutation_builder_for_base_table(guard.write_timestamp(), table);
+            // With the feature, the request is queued in pending_repair_request
+            // and the topology coordinator moves it to repair_task_info when it
+            // starts the repair, so a tablet under auto repair is accepted and
+            // the request waits for that repair to end. Without the feature the
+            // request goes to repair_task_info directly, which must be free.
+            const bool queue = _feature_service.tablet_pending_repair_request;
+            for (const auto& token : tokens) {
+                auto tid = tmap.get_tablet_id(token);
+                auto& tinfo = tmap.get_tablet_info(tid);
+                if (tinfo.pending_repair_request) {
+                    throw std::runtime_error(fmt::format("Tablet {} already has a pending repair request tablet_task_id={}",
+                            locator::global_tablet_id{table, tid}, tinfo.pending_repair_request->tablet_task_id));
+                }
+                const auto* other = tinfo.repair_task_info.get();
+                if (other && other->tablet_task_id && (!queue || other->is_user_repair_request())) {
+                    throw std::runtime_error(fmt::format("Tablet {} is already in repair by tablet_task_id={}",
+                            locator::global_tablet_id{table, tid}, other->tablet_task_id));
+                }
                 auto last_token = tmap.get_last_token(tid);
-                tokens.push_back(last_token);
-                co_return;
-            });
-        }
+                if (queue) {
+                    builder.set_pending_repair_request(last_token, repair_task_info, _feature_service);
+                } else {
+                    builder.set_repair_task_info(last_token, repair_task_info, _feature_service);
+                }
+                db::system_keyspace::repair_task_entry entry{
+                    .task_uuid   = tasks::task_id(repair_task_info.tablet_task_id.uuid()),
+                    .operation   = db::system_keyspace::repair_task_operation::requested,
+                    .first_token = dht::token::to_int64(tmap.get_first_token(tid)),
+                    .last_token  = dht::token::to_int64(tmap.get_last_token(tid)),
+                    .timestamp   = ts,
+                    .table_uuid  = table,
+                };
+                if (_feature_service.tablet_repair_tasks_table) {
+                    auto m = co_await _sys_ks.local().get_update_repair_task_mutation(entry, guard.write_timestamp());
+                    updates.add_small(std::move(m));
+                }
+            }
+            updates.add_large(builder.build());
 
-        auto ts = db_clock::now();
-        auto builder = tablet_mutation_builder_for_base_table(guard.write_timestamp(), table);
-        // With the feature, the request is queued in pending_repair_request
-        // and the topology coordinator moves it to repair_task_info when it
-        // starts the repair, so a tablet under auto repair is accepted and
-        // the request waits for that repair to end. Without the feature the
-        // request goes to repair_task_info directly, which must be free.
-        const bool queue = _feature_service.tablet_pending_repair_request;
-        for (const auto& token : tokens) {
-            auto tid = tmap.get_tablet_id(token);
-            auto& tinfo = tmap.get_tablet_info(tid);
-            if (tinfo.pending_repair_request) {
-                throw std::runtime_error(fmt::format("Tablet {} already has a pending repair request tablet_task_id={}",
-                        locator::global_tablet_id{table, tid}, tinfo.pending_repair_request->tablet_task_id));
-            }
-            const auto* other = tinfo.repair_task_info.get();
-            if (other && other->tablet_task_id && (!queue || other->is_user_repair_request())) {
-                throw std::runtime_error(fmt::format("Tablet {} is already in repair by tablet_task_id={}",
-                        locator::global_tablet_id{table, tid}, other->tablet_task_id));
-            }
-            auto last_token = tmap.get_last_token(tid);
-            if (queue) {
-                builder.set_pending_repair_request(last_token, repair_task_info, _feature_service);
-            } else {
-                builder.set_repair_task_info(last_token, repair_task_info, _feature_service);
-            }
-            db::system_keyspace::repair_task_entry entry{
-                .task_uuid   = tasks::task_id(repair_task_info.tablet_task_id.uuid()),
-                .operation   = db::system_keyspace::repair_task_operation::requested,
-                .first_token = dht::token::to_int64(tmap.get_first_token(tid)),
-                .last_token  = dht::token::to_int64(tmap.get_last_token(tid)),
-                .timestamp   = ts,
-                .table_uuid  = table,
-            };
-            if (_feature_service.tablet_repair_tasks_table) {
-                auto m = co_await _sys_ks.local().get_update_repair_task_mutation(entry, guard.write_timestamp());
-                updates.add_small(std::move(m));
+            sstring reason = format("Repair tablet by API request tokens={} tablet_task_id={}", tokens, repair_task_info.tablet_task_id);
+            if (co_await exec_tablet_update(std::move(guard), std::move(updates), std::move(reason))) {
+                break;
             }
         }
-        updates.add_large(builder.build());
-
-        sstring reason = format("Repair tablet by API request tokens={} tablet_task_id={}", tokens, repair_task_info.tablet_task_id);
-        if (co_await exec_tablet_update(std::move(guard), std::move(updates), std::move(reason))) {
-            break;
-        }
+    } catch (...) {
+        slogger.info("Failed to issue tablet repair by API request table_id={} tablet_task_id={}: {}",
+                table, repair_task_info.tablet_task_id, std::current_exception());
+        throw;
     }
 
     if (!await_completion) {
