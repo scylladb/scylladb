@@ -3741,42 +3741,40 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     void update_load_stats_on_end_migration(locator::global_tablet_id gid, const locator::tablet_map& tmap,
             const locator::table_group_set& tables, const locator::tablet_transition_info& trinfo) {
         auto old_load_stats = _tablet_allocator.get_load_stats();
-        {
-            lw_shared_ptr<locator::load_stats> new_load_stats;
-            auto& tinfo = tmap.get_tablet_info(gid.tablet);
-            auto leaving = locator::get_leaving_replica(tinfo, trinfo);
-            auto pending = trinfo.pending_replica;
-            const dht::token_range trange {tmap.get_token_range(gid.tablet)};
-            switch (trinfo.transition) {
-            case locator::tablet_transition_kind::migration:
-                // Handle tablet migration
-                record_ended_transition(gid, {pending->host, leaving->host, trange, tables});
+        lw_shared_ptr<locator::load_stats> new_load_stats;
+        auto& tinfo = tmap.get_tablet_info(gid.tablet);
+        auto leaving = locator::get_leaving_replica(tinfo, trinfo);
+        auto pending = trinfo.pending_replica;
+        const dht::token_range trange {tmap.get_token_range(gid.tablet)};
+        switch (trinfo.transition) {
+        case locator::tablet_transition_kind::migration:
+            // Handle tablet migration
+            record_ended_transition(gid, {pending->host, leaving->host, trange, tables});
+            if (old_load_stats) {
+                new_load_stats = old_load_stats->migrate_tablet_size(leaving->host, pending->host, gid, trange, tables);
+            }
+            break;
+        case locator::tablet_transition_kind::rebuild:
+            [[fallthrough]];
+        case locator::tablet_transition_kind::rebuild_v2:
+            // Handle rebuild
+            if (pending) {
+                record_ended_transition(gid, {pending->host, std::nullopt, trange, tables});
                 if (old_load_stats) {
-                    new_load_stats = old_load_stats->migrate_tablet_size(leaving->host, pending->host, gid, trange, tables);
+                    auto tsi = get_migration_streaming_info(get_token_metadata().get_topology(), tinfo, trinfo);
+                    new_load_stats = old_load_stats->rebuild_tablet_size(pending->host, tsi.read_from, gid, trange, tables);
                 }
-                break;
-            case locator::tablet_transition_kind::rebuild:
-                [[fallthrough]];
-            case locator::tablet_transition_kind::rebuild_v2:
-                // Handle rebuild
-                if (pending) {
-                    record_ended_transition(gid, {pending->host, std::nullopt, trange, tables});
-                    if (old_load_stats) {
-                        auto tsi = get_migration_streaming_info(get_token_metadata().get_topology(), tinfo, trinfo);
-                        new_load_stats = old_load_stats->rebuild_tablet_size(pending->host, tsi.read_from, gid, trange, tables);
-                    }
-                }
-                break;
-            case locator::tablet_transition_kind::repair:
-                [[fallthrough]];
-            case locator::tablet_transition_kind::restore:
-                [[fallthrough]];
-            case locator::tablet_transition_kind::intranode_migration:
-                break;
             }
-            if (new_load_stats) {
-                _tablet_allocator.set_load_stats(std::move(new_load_stats));
-            }
+            break;
+        case locator::tablet_transition_kind::repair:
+            [[fallthrough]];
+        case locator::tablet_transition_kind::restore:
+            [[fallthrough]];
+        case locator::tablet_transition_kind::intranode_migration:
+            break;
+        }
+        if (new_load_stats) {
+            _tablet_allocator.set_load_stats(std::move(new_load_stats));
         }
     }
 
