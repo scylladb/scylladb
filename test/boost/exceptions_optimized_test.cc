@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/exceptions.hh"
+import utils.exceptions;
 
 // Where the optimized implementation is not available, this tests the
 // fallback implementation again.

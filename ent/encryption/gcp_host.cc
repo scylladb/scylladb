@@ -22,7 +22,7 @@
 #include "key_cache.hh"
 #include "utils.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/exponential_backoff_retry.hh"
 import utils.hashers;
 #include "utils/http_client_error_processing.hh"

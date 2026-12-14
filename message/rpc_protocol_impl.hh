@@ -7,7 +7,7 @@
 import serializer;
 #include "serializer_impl.hh"
 import seastarx;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 
 namespace netw {
 

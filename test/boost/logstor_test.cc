@@ -40,7 +40,7 @@ import mutation.canonical_mutation;
 #include "test/lib/tmpdir.hh"
 #include "utils/disk-error-handler.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import std.compat;
 
 using namespace replica::logstor;

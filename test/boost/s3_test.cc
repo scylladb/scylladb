@@ -22,7 +22,7 @@ import utils.error_injection;
 #include "utils/s3/default_aws_retry_strategy.hh"
 #include "utils/s3/noop_throttling_controller.hh"
 #include "utils/s3/utils/manip_s3.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import utils.hashers;
 #include "utils/s3/credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"

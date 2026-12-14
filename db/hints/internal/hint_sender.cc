@@ -26,7 +26,7 @@ import schema.fwd;
 #include "service/storage_proxy.hh"
 #include "utils/div_ceil.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_view.hh"
 import clocks;

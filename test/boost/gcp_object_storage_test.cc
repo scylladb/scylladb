@@ -29,7 +29,7 @@ import utils.uuid_gen;
 #include "utils/http.hh"
 import utils.error_injection;
 #include "utils/rjson.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 
 import seastarx;
 #include <seastar/testing/test_fixture.hh>

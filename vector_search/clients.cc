@@ -8,7 +8,7 @@
 
 #include "clients.hh"
 #include "load_balancer.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import std.compat;
 
 namespace vector_search {

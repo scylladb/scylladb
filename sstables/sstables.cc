@@ -8,7 +8,7 @@
 import utils.log;
 #include <cerrno>
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/to_string.hh"
 import exceptions;
 #include "data_dictionary/storage_options.hh"

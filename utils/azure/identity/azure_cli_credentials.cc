@@ -11,7 +11,7 @@
 #include <cstdlib>
 #include "utils/rjson.hh"
 import std.compat;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "exceptions.hh"
 import seastarx;
 #include "azure_cli_credentials.hh"

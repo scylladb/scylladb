@@ -11,7 +11,7 @@
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/s3/client.hh"
 #include <cstdlib>
 

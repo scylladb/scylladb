@@ -20,7 +20,7 @@ import exceptions;
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/write_buffer.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import utils.observable;
 #include "replica/logstor/recovery_catalog.hh"
 import abseil;

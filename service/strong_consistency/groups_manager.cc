@@ -34,7 +34,7 @@ import std.compat;
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import utils.errors;
 #include "utils/chain_abort_source.hh"
 #include "utils/exponential_backoff_retry.hh"

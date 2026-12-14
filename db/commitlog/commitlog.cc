@@ -30,7 +30,7 @@ import utils.log;
 #include "utils/disk-error-handler.hh"
 #include "utils/labels.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import fmt;
 import boost;
 import std.compat;

@@ -13,7 +13,7 @@
 #endif
 
 #include "aws_error.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import utils.log;
 import std.compat;
 

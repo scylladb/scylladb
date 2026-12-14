@@ -9,14 +9,12 @@
 
 #include "utils/assert.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 
 #include "fsm.hh"
 #include "log_indexed_container.hh"
 #include "log.hh"
 #include "raft.hh"
-
-#include "utils/exceptions.hh"
 import abseil;
 import boost;
 import std.compat;

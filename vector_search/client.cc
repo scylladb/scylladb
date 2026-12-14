@@ -10,7 +10,7 @@
 #include <netinet/in.h>
 #include "utils.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/rjson.hh"
 import std.compat;

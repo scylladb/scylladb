@@ -25,7 +25,7 @@ import locator.host_id;
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import utils.error_injection;
 #include "idl/gossip.dist.hh"
 #include <csignal>

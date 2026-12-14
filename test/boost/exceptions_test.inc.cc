@@ -24,7 +24,7 @@ import seastarx;
 #include <seastar/testing/test_case.hh>
 
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 
 class base_exception : public std::exception {};
 class derived_exception : public base_exception {};

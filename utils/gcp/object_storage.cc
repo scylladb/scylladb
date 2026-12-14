@@ -21,7 +21,7 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "utils/rest/client.hh"
 #include "utils/exponential_backoff_retry.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/object_storage_metrics.hh"

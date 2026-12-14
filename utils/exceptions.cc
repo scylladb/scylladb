@@ -6,8 +6,9 @@
  */
 
 import std.compat;
+import seastar;
 #include <cerrno>
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import exceptions;
 #include "utils/abi/eh_ia64.hh"
 

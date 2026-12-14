@@ -19,7 +19,7 @@ import exceptions;
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 import fmt;
 import std.compat;
 

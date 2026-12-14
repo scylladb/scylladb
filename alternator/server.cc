@@ -26,7 +26,7 @@ import utils.errors;
 #include "utils/aws_sigv4.hh"
 #include "client_data.hh"
 import utils.observable;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include <zlib.h>
 #include "alternator/http_compression.hh"
 import fmt;

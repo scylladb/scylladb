@@ -12,7 +12,7 @@
 #include "schema_registry.hh"
 import utils.error_injection;
 import utils.log;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "db/schema_tables.hh"
 #include "view_info.hh"
 #include "replica/database.hh"

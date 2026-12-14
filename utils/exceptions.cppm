@@ -6,11 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.exceptions;
 
 import seastar;
-
 import std.compat;
+
+// Attached to the global module: utils/exceptions.cc, an ordinary
+// translation unit, defines the functions.
+export extern "C++" {
 
 namespace utils::internal {
 
@@ -24,8 +27,6 @@ inline constexpr bool optimized_exception_handling_available = false;
 #endif
 
 } // namespace utils::internal
-
-namespace seastar { class logger; }
 
 typedef std::function<bool (const std::system_error &)> system_error_lambda_t;
 
@@ -262,7 +263,6 @@ R dispatch_exception(std::exception_ptr eptr, DefaultHandler&& default_handler, 
                 }(),
                 ...);
 
-
             if (result) {
                 return *result;
             }
@@ -283,3 +283,5 @@ R dispatch_exception(std::exception_ptr eptr, DefaultHandler&& default_handler, 
 
     return default_handler(eptr, std::move(original_message));
 }
+
+} // export

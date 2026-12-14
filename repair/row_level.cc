@@ -40,7 +40,7 @@ import utils.stall_free;
 #include "db/batchlog_manager.hh"
 #include "db/cluster_config_manager.hh"
 import db.cluster_config_registry;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "idl/repair.dist.hh"
 #include "readers/empty.hh"
 #include "readers/evictable.hh"

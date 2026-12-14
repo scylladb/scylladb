@@ -19,7 +19,7 @@
 import mutation.canonical_mutation;
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "keys/clustering_bounds_comparator.hh"
 #include "mutation/position_range_utils.hh"
 #include "cql3/cql_config.hh"

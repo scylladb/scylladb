@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/exceptions.hh"
+import utils.exceptions;
 
 static constexpr bool test_optimized_exception_handling = false;
 

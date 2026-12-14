@@ -69,7 +69,7 @@ import mutation.canonical_mutation;
 #include "utils/result_loop.hh"
 #include "utils/result_try.hh"
 import utils.error_injection;
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/tuple_utils.hh"
 #include "utils/rpc_utils.hh"
 #include "utils/to_string.hh"
