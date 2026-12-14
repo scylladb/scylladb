@@ -336,6 +336,10 @@ async def test_sc_linearizability_with_schema_changes(
             f"{task_errors}"
         )
 
+        # The schema changer has stopped with the table in place: every reset
+        # ends with the table recreated.
+        await workload.read_every_key(cql)
+
         workload.assert_progress(min_writes=100, min_reads=100)
         assert state.schema_ops >= 3, (
             f"Too few schema operations ({state.schema_ops}), expected >= 3"
