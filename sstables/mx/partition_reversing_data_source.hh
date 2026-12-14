@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/index_reader.hh"
 #include "sstables/sstable_position.hh"
 import sstables.shared_sstable;

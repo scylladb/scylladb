@@ -279,7 +279,7 @@ import keys;
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition_serializer.hh"
 #include "partition_slice_builder.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/record_value.hh"

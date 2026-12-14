@@ -22,7 +22,7 @@ import db.enums;
 import keys;
 import dht.ring_position;
 import utils.interval;
-#include "tracing/tracing_fwd.hh"
+import tracing.tracing_fwd;
 import utils.containers;
 #include "query_id.hh"
 import bytes;

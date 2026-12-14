@@ -27,7 +27,7 @@ import db.extensions;
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"
 import keys;
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "readers/combined.hh"
 #include "readers/filtering.hh"
 #include "readers/generating.hh"

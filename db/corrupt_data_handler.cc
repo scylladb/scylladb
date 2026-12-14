@@ -7,7 +7,7 @@
  */
 
 #include "db/corrupt_data_handler.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "replica/database.hh"
 import utils.uuid_gen;
 

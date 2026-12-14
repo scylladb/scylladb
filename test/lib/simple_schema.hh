@@ -15,7 +15,7 @@ import keys;
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation.hh"
 import schema.schema_builder;
-#include "reader_permit.hh"
+import reader_permit;
 import types.map;
 #include "test/lib/key_utils.hh"
 #include "mutation/atomic_cell_or_collection.hh"

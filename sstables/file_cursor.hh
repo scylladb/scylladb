@@ -12,7 +12,7 @@
 
 import seastarx;
 #include "utils/assert.hh"
-#include "reader_permit.hh"
+import reader_permit;
 import sstables.exceptions;
 import std.compat;
 

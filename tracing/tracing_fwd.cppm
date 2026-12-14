@@ -7,17 +7,22 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#pragma once
+export module tracing.tracing_fwd;
 
-// Lightweight header with the small POD types from tracing/tracing.hh
-// that are needed by reader_permit.hh, query/query-request.hh, and
-// other widely-included headers.  Does NOT pull in the heavy tracing
-// machinery (sharded<tracing>, reactor, metrics, ...).
 import utils.uuid;
 import db.enums;
 import seastarx;
 import fmt;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
+
+// Lightweight header with the small POD types from tracing/tracing.hh
+// that are needed by reader_permit.hh, query/query-request.hh, and
+// other widely-included headers.  Does NOT pull in the heavy tracing
+// machinery (sharded<tracing>, reactor, metrics, ...).
 
 namespace tracing {
 
@@ -132,3 +137,5 @@ template <> struct fmt::formatter<tracing::span_id> {
         return fmt::format_to(ctx.out(), "{}", id.get_id());
     }
 };
+
+} // export

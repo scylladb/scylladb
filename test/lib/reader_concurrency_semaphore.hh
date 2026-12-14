@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "../../reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 import schema;
 #include "tracing/trace_state.hh"
 

@@ -1,6 +1,6 @@
 #pragma once
 import schema.fwd;
-#include "reader_permit.hh"
+import reader_permit;
 #include "service/topology_guard.hh"
 import streaming.stream_reason;
 #include "repair/decorated_key_with_hash.hh"

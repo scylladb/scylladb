@@ -9,9 +9,11 @@
  */
 #pragma once
 import clocks;
+import utils.uuid;
+import seastarx;
 import gms.inet_address;
 import utils.log;
-#include "tracing/tracing_fwd.hh"
+import tracing.tracing_fwd;
 import std.compat;
 
 namespace service {

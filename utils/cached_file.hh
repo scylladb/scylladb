@@ -9,7 +9,7 @@
 #pragma once
 
 #include <sys/uio.h>
-#include "reader_permit.hh"
+import reader_permit;
 #include "utils/assert.hh"
 import utils.div_ceil;
 import utils.lsa_containers;

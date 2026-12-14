@@ -12,7 +12,7 @@ import seastarx;
 #include "utils/extremum_tracking.hh"
 import utils.histograms;
 #include <seastar/testing/linux_perf_event.hh>
-#include "reader_permit.hh"
+import reader_permit;
 
 import jsoncpp;
 import std.compat;

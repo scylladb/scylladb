@@ -9,7 +9,7 @@
 #pragma once
 
 #include "mutation/mutation_compactor.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "readers/mutation_source.hh"
 #include "keys/full_position.hh"
 

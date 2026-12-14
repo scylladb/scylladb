@@ -52,7 +52,7 @@ import utils.uuid_gen;
 import utils.managed_bytes;
 #include "utils/cached_file.hh"
 import tombstone_gc;
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "readers/mutation_source.hh"
 #include "readers/reversing.hh"
 #include "readers/forwardable.hh"

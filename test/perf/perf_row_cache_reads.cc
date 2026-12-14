@@ -19,7 +19,7 @@ import schema.schema_builder;
 #include "test/lib/simple_schema.hh"
 #include "replica/querier.hh"
 import types;
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 
 /// Tests read scenarios from cache.
 ///

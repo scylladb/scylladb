@@ -20,7 +20,7 @@ import sstables.version;
 #include "segmented_compress_params.hh"
 #include "utils/assert.hh"
 #include "utils/unqualified_name.hh"
-#include "reader_permit.hh"
+import reader_permit;
 #include "data_source_types.hh"
 import utils.div_ceil;
 import vint_serialization;

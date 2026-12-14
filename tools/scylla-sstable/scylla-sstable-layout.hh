@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "db/config.hh"
-#include "reader_permit.hh"
+import reader_permit;
 import schema.fwd;
 import seastarx;
 import sstables.shared_sstable;

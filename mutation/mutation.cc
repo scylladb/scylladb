@@ -14,7 +14,7 @@
 import types.collection;
 import types.tuple;
 #include "dht/i_partitioner.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "readers/from_mutations.hh"
 #include "tracing/trace_state.hh"
 import tombstone_gc;

@@ -8,7 +8,7 @@
 
 #include "perf.hh"
 import seastarx;
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 import schema;
 import utils.logalloc;
 #include <signal.h>

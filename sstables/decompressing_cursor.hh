@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/consumer.hh"
 #include "sstables/framed_chunk.hh"
 #include "sstables/sstable_position.hh"

@@ -7,8 +7,8 @@
  */
 
 #include <sys/uio.h>
-
-#include "reader_concurrency_semaphore.hh"
+import utils.observable;
+import reader_concurrency_semaphore;
 #include "query/query-result.hh"
 #include "readers/mutation_reader.hh"
 #include "utils/assert.hh"

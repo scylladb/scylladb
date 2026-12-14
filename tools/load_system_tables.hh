@@ -12,7 +12,7 @@ import std.compat;
 
 #include "data_dictionary/storage_options.hh"
 import clocks;
-#include "reader_permit.hh"
+import reader_permit;
 import dht.token;
 import locator.host_id;
 #include "locator/tablets.hh"

@@ -21,7 +21,7 @@ import schema.fwd;
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
 import types;
-#include "reader_permit.hh"
+import reader_permit;
 
 future<std::filesystem::path> get_table_directory(std::filesystem::path scylla_data_path,
                                                   std::string_view keyspace_name,

@@ -11,7 +11,7 @@ import std.compat;
 #include "mutation/position_in_partition.hh"
 import utils.errors;
 #include "utils/lsa/chunked_managed_vector.hh"
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/types.hh"
 import sstables.shared_sstable;
 #include "sstables/mx/parsers.hh"

@@ -7,7 +7,7 @@
  */
 
 #include "partition_reversing_data_source.hh"
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/compress.hh"
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/consumer.hh"

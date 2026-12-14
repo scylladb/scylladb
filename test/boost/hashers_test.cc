@@ -16,7 +16,7 @@ import utils.hashing;
 import schema.schema_builder;
 import types.map;
 import mutation.collection_mutation;
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "tracing/trace_state.hh"
 
 bytes text_part1("sanity");

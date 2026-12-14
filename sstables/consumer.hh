@@ -8,9 +8,10 @@
 
 #pragma once
 import vint_serialization;
+import seastarx;
 #include "sstables/progress_monitor.hh"
 import bytes;
-#include "reader_permit.hh"
+import reader_permit;
 import utils.fragmented_temporary_buffer;
 import utils.containers;
 import sstables.exceptions;

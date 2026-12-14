@@ -10,7 +10,7 @@
 import schema.fwd;
 #include "mutation/mutation_fragment.hh"
 import sstables.shared_sstable;
-#include "reader_permit.hh"
+import reader_permit;
 #include "db/view/row_locking.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_rebuilder.hh"

@@ -23,7 +23,7 @@ import sstables.version;
 #include "db/cache_tracker.hh"
 #include "db/object_storage_endpoint_param.hh"
 import locator.host_id;
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "utils/s3/creds.hh"
 #include "sstable_compressor_factory.hh"
 #include "sstables/sstables_manager_subscription.hh"
