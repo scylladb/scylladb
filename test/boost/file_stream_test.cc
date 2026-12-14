@@ -18,7 +18,7 @@ import sstables.exceptions;
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
 import utils.errors;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/test_utils.hh"

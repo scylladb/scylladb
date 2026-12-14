@@ -13,7 +13,7 @@ import utils.hashers;
 import utils.hashing;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types.map;
 import mutation.collection_mutation;
 #include "reader_concurrency_semaphore.hh"

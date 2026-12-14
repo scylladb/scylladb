@@ -22,7 +22,7 @@
 
 #pragma once
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "db/row_cache.hh"
 #include "replica/database.hh"
 #include "replica/cell_locking.hh"

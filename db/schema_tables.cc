@@ -8,6 +8,8 @@
  */
 
 #include "db/schema_tables.hh"
+import schema.column_computation;
+import schema.caching_options;
 import db.tablet_options;
 #include "cql3/statements/property_definitions.hh"
 #include "unimplemented.hh"
@@ -21,7 +23,7 @@ import db.tablet_options;
 #include "system_keyspace.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
 import utils.uuid_gen;
@@ -72,7 +74,7 @@ import clocks;
 #include "cql3/functions/user_aggregate.hh"
 
 #include "cql3/expr/expression.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 import cql3.column_specification;
 import types;
 #include "mutation/async_utils.hh"

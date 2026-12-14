@@ -35,7 +35,7 @@ import locator.host_id;
 #include "locator/abstract_replication_strategy.hh"
 #include "db/schema_tables.hh"
 #include "db/view/view_builder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import tombstone_gc;
 #include "tombstone_gc_extension.hh"
 #include "service/qos/service_level_controller.hh"

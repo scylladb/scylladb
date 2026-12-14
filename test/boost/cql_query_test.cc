@@ -42,7 +42,7 @@ import auth.authenticated_user;
 #include "test/lib/exception_utils.hh"
 #include "service/qos/qos_common.hh"
 import utils.rjson;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "service/qos/qos_common.hh"
 import utils.uuid_gen;

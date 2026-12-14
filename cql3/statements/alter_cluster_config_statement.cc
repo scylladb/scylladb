@@ -19,7 +19,7 @@ import data_dictionary;
 #include "data_dictionary/keyspace_metadata.hh"
 import exceptions;
 #include "locator/topology.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"

@@ -14,7 +14,7 @@ import schema;
 import keys;
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "reader_permit.hh"
 import types.map;
 #include "test/lib/key_utils.hh"

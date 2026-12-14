@@ -14,7 +14,7 @@
 #include "cql3/statements/schema_altering_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 import cql3.cql3_type;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 import data_dictionary;
 import clocks;
 

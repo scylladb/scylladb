@@ -10,7 +10,7 @@
 
 #include "replica/cell_locking.hh"
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 
 using namespace std::literals::chrono_literals;
 

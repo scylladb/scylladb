@@ -9,7 +9,7 @@
 #pragma once
 import dht.fwd;
 #include "audit/audit_info.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import seastarx;
 
 #include "service/migration_manager.hh"

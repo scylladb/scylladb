@@ -9,6 +9,7 @@
 #pragma once
 
 #include "cql3/cql_statement.hh"
+import schema;
 #include "raw/batch_statement.hh"
 import clocks;
 import utils.log;

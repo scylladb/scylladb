@@ -10,7 +10,7 @@ import utils.logalloc;
 import utils.uuid_gen;
 #include "db/row_cache.hh"
 import utils.log;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "readers/combined.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "replica/memtable.hh"

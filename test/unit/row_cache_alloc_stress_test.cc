@@ -10,7 +10,7 @@
 import utils.logalloc;
 #include "db/row_cache.hh"
 import utils.log;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/memtable.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "dht/i_partitioner.hh"

@@ -9,6 +9,7 @@
  */
 
 #include "create_index_statement.hh"
+import schema.column_computation;
 #include "cql3/statements/external_search/external_index_select_statement.hh"
 #include "db/config.hh"
 #include "db/view/view.hh"
@@ -24,7 +25,7 @@ import types;
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "request_validations.hh"
 import data_dictionary;
 #include "index/target_parser.hh"
@@ -32,10 +33,9 @@ import data_dictionary;
 #include "cql3/query_processor.hh"
 #include "cql3/index_name.hh"
 #include "cql3/statements/index_prop_defs.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "mutation/mutation.hh"
 #include "db/schema_tables.hh"
-#include "index/secondary_index_manager.hh"
 import types.concrete_types;
 import types.vector;
 #include "db/tags/extension.hh"

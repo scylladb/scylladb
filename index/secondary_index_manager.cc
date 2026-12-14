@@ -7,9 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 import utils.managed_string;
 import cql3.description;
 #include "index/secondary_index.hh"

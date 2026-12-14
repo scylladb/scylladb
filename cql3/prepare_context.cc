@@ -13,7 +13,7 @@ import utils.log;
 import seastarx;
 
 #include "cql3/prepare_context.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 import cql3.column_specification;
 import exceptions;
 

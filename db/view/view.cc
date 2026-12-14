@@ -12,7 +12,7 @@
 
 
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import db.view.base_info;
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
@@ -74,7 +74,6 @@ import locator.host_id;
 #include "cartesian_product.hh"
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"
-#include "schema/schema_builder.hh"
 #include "cql3/selection/selection.hh"
 #include "db/commitlog/commitlog.hh"
 import fmt;

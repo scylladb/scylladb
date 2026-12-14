@@ -9,14 +9,14 @@
 
 #include "cdc/cdc_options.hh"
 #include "cdc/log.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "cql3/util.hh"
 import exceptions;
 import schema;
 #include "index/vector_index.hh"
 #include "index/index_option_utils.hh"
 #include "index/secondary_index.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "index/target_parser.hh"
 import types.concrete_types;
 import types;

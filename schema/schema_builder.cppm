@@ -6,8 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module schema.schema_builder;
+
 import schema;
+import std.compat;
 import types;
 import sstables.compressor;
 import seastarx;
@@ -21,6 +23,10 @@ import replica.fwd;
 import clocks;
 import tombstone_gc_options;
 import db.view.base_info;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace db {
 class per_partition_rate_limit_options;
@@ -368,3 +374,5 @@ private:
 
     schema_builder& with_column(bytes name, data_type type, column_kind kind, column_id component_index, column_view_virtual view_virtual = column_view_virtual::no, column_computation_ptr computation = nullptr);
 };
+
+} // export

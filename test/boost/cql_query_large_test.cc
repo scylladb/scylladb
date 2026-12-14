@@ -23,7 +23,7 @@ import types.list;
 import types.set;
 #include "db/config.hh"
 #include "compaction/compaction_manager.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/database.hh"
 import fmt;
 import boost;

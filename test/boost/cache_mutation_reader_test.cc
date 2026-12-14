@@ -12,7 +12,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import keys;
 #include "mutation/mutation_partition.hh"
 #include "mutation/partition_version.hh"

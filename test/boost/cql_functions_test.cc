@@ -24,7 +24,7 @@ import utils.big_decimal;
 import types.map;
 import types.list;
 import types.set;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "cql3/functions/vector_similarity_fcts.hh"
 import types.tuple;
 import boost;

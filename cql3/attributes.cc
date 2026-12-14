@@ -10,7 +10,7 @@
 
 #include "cql3/attributes.hh"
 import types.duration;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 import exceptions;

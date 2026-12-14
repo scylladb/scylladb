@@ -16,7 +16,7 @@
 #include "mutation/frozen_mutation_consumer.hh"
 #include "mutation/async_utils.hh"
 import mutation.collection_mutation;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/random_utils.hh"

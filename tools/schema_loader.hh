@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import data_dictionary;
 
 import seastarx;
 import schema;

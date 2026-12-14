@@ -15,7 +15,7 @@ import utils.uuid_gen;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 
 #include "replica/memtable.hh"

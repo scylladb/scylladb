@@ -17,7 +17,7 @@ import sstables.compressor;
 #include "sstables/metadata_collector.hh"
 #include <seastar/testing/thread_test_case.hh>
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/database.hh"
 #include "sstables/sstable_writer.hh"
 #include "test/boost/sstable_test.hh"

@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import bytes_ostream;
+import cql3.column_specification;
 import keys.compound;
 import cql3.description;
 import db.tablet_options;
@@ -14,10 +15,10 @@ import clocks;
 #include "utils/assert.hh"
 import utils.uuid_gen;
 import utils.managed_bytes;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/util.hh"
 import schema;
-#include "schema_builder.hh"
+import schema.schema_builder;
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"
 import db.extensions;
@@ -44,8 +45,7 @@ import utils.managed_string;
 
 import boost;
 import std.compat;
-
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 
 extern logging::logger dblog;
 

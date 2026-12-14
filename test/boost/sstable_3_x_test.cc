@@ -18,7 +18,7 @@ import fmt;
 #include "compaction/compaction_manager.hh"
 import sstables.compressor;
 #include "mutation/counters.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/boost/sstable_test.hh"
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/sstable_utils.hh"

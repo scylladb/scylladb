@@ -36,7 +36,7 @@ import types.user;
 import utils.managed_string;
 #include "view_info.hh"
 #include "validation.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
 import utils.errors;

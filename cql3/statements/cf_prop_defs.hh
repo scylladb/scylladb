@@ -11,8 +11,8 @@
 #pragma once
 
 #include "cql3/statements/property_definitions.hh"
- 
-#include "schema/schema_builder.hh"
+import schema.caching_options;
+import schema.schema_builder;
 #include "compaction/compaction_strategy.hh"
 import utils.uuid;
 

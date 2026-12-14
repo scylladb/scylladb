@@ -12,7 +12,7 @@ import types.map;
 #include "auth/service.hh"
 #include "auth/role_manager.hh"
 import cql3.column_specification;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "db/system_keyspace.hh"
 #include "cql3/statements/alter_role_statement.hh"
 #include "cql3/statements/create_role_statement.hh"

@@ -7,13 +7,16 @@
  */
 
 import fmt;
+import types;
+import schema;
+import keys;
+import bytes;
 import boost;
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 
 #include "locator/token_metadata.hh"
 

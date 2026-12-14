@@ -9,8 +9,11 @@
  */
 
 #include "utils/assert.hh"
+import types;
+import std;
+import seastarx;
 import cql3.column_specification;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 
 namespace cql3 {
 

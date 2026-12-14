@@ -25,7 +25,7 @@ import utils.to_string;
 #include <seastar/testing/thread_test_case.hh>
 import utils.log;
 #include "gms/gossiper.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "db/view/view.hh"
 #include "test/lib/log.hh"
 #include "test/lib/cql_test_env.hh"

@@ -26,7 +26,7 @@ import utils.uuid_gen;
 import utils.error_injection;
 #include "gms/gossiper.hh"
 #include "view_info.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"

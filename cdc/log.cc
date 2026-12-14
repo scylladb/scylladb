@@ -8,6 +8,7 @@
 
 
 #include "cdc/log.hh"
+import schema.caching_options;
 #include "cdc/generation.hh"
 #include "cdc/split.hh"
 #include "cdc/cdc_options.hh"
@@ -23,7 +24,7 @@ import bytes;
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_listener.hh"
 #include "service/storage_proxy.hh"
 #include "tombstone_gc_extension.hh"

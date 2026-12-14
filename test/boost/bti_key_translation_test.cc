@@ -11,7 +11,7 @@
 #include <boost/test/unit_test.hpp>
 import dht.token;
 import types.collection;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "sstables/trie/bti_key_translation.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/log.hh"

@@ -38,7 +38,7 @@ import schema;
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
 #include "index/secondary_index.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "utils/assert.hh"
 import utils.errors;
 import utils.error_injection;

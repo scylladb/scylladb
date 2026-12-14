@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "replica/database.hh"
 
 import seastarx;

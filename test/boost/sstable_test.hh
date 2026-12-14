@@ -14,7 +14,7 @@ import types.map;
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types.set;
 import types.list;
 #include "test/lib/test_services.hh"

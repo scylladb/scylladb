@@ -10,7 +10,7 @@ import utils.logalloc;
 import utils.uuid_gen;
 #include "db/row_cache.hh"
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/memtable.hh"
 #include "test/lib/memtable_snapshot_source.hh"
 #include "test/perf/perf.hh"

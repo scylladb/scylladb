@@ -13,7 +13,7 @@
 import utils.hashers;
 import utils.rjson;
 #include "cql3/result_set.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 import std.compat;
 
 namespace cql3 {

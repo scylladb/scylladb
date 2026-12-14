@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
+import schema;
 import cql3.cql3_type;
 #include "cql3/functions/function_name.hh"
 import seastarx;

@@ -15,7 +15,7 @@
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_io.hh"
 #include "replica/logstor/write_buffer.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/logstor_record_utils.hh"
 #include "test/lib/mutation_assertions.hh"
 import fmt;

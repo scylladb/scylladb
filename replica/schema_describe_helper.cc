@@ -8,7 +8,7 @@
 
 #include "replica/schema_describe_helper.hh"
 import data_dictionary;
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 import schema;
 #include "view_info.hh"
 #include "replica/database.hh"

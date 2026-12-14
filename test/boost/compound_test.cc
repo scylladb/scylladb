@@ -7,6 +7,7 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import types;
 import utils.managed_bytes.fwd;
 import utils.managed_bytes;
 import utils.errors;
@@ -16,7 +17,7 @@ import utils.errors;
 import keys.compound;
 import keys.compound_compat;
 #include "test/boost/range_assert.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "dht/murmur3_partitioner.hh"
 
 import fmt;

@@ -15,7 +15,7 @@
 #include "cql3/cql_statement.hh"
 #include "cql3/stats.hh"
 #include "transport/messages/result_message.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "exceptions/coordinator_result.hh"
 import locator.host_id;
 #include "service/cas_shard.hh"

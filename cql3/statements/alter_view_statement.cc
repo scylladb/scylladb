@@ -9,6 +9,7 @@
  */
 
 #include "cql3/statements/alter_view_statement.hh"
+import tombstone_gc_options;
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"

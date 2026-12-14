@@ -10,7 +10,7 @@
 
 #pragma once
 import exceptions;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 
 namespace exceptions {
 

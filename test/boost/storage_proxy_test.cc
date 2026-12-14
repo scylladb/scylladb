@@ -18,7 +18,7 @@
 import types;
 #include "service/storage_proxy.hh"
 #include "query_ranges_to_vnodes.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import utils.error_injection;
 import fmt;
 

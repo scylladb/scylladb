@@ -17,7 +17,7 @@ import bytes;
 #include "cql3/dialect.hh"
 #include "cql3/query_options.hh"
 #include "cql3/statements/prepared_statement.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/schema_registry.hh"
 #include "db/schema_tables.hh"
 #include "db/paxos_grace_seconds_extension.hh"

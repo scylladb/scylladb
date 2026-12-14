@@ -9,7 +9,7 @@
 import std.compat;
 import keys.compound;
 #include "db/marshal/type_parser.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "tools/utils.hh"
 #include "dht/i_partitioner.hh"
 import utils.managed_bytes;

@@ -11,8 +11,7 @@ import types.user;
 
 #include "utils/assert.hh"
 #include "test/lib/data_model.hh"
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types.concrete_types;
 import mutation.collection_mutation;
 

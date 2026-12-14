@@ -7,6 +7,7 @@
  */
 
 #include "test/lib/cql_test_env.hh"
+import schema.column_computation;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
@@ -22,7 +23,7 @@ import types.set;
 import utils.error_injection;
 #include "db/config.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "index/secondary_index.hh"

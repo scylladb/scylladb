@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cql3/statements/cf_prop_defs.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 import data_dictionary;
 
 namespace cql3 {

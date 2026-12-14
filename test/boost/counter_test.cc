@@ -13,7 +13,7 @@
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import keys;
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"

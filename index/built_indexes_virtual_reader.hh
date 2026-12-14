@@ -14,7 +14,7 @@
 #include "mutation/mutation_fragment_v2.hh"
 #include "query/query-request.hh"
 import schema.fwd;
-#include "secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "view_info.hh"
 
 import std.compat;

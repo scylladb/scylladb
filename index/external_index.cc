@@ -8,7 +8,7 @@
 
 #include "cdc/cdc_options.hh"
 import rapidjson;
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "cql3/util.hh"
 import exceptions;
 #include "index/external_index.hh"

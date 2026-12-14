@@ -23,7 +23,7 @@
 
 #include "replica/querier.hh"
 #include "mutation_query.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "partition_slice_builder.hh"
 #include "readers/from_mutations.hh"
 #include "mutation/mutation_rebuilder.hh"

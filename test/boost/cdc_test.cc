@@ -16,7 +16,7 @@
 import clocks;
 #include "cdc/metadata.hh"
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
@@ -29,8 +29,7 @@ import types.list;
 import types.set;
 import types.user;
 import types.vector;
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 
 #include "utils/assert.hh"
 import utils.uuid_gen;

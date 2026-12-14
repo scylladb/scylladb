@@ -17,7 +17,7 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "sstables/sstables_manager.hh"
 #include <time.h>
 #include "service/raft/raft_group0_client.hh"

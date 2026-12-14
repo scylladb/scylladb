@@ -15,7 +15,7 @@
 #include "test/lib/random_utils.hh"
 
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "release.hh"
 #include "db/config.hh"
 import db.extensions;

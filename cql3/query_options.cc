@@ -11,7 +11,7 @@
 #include "cql3/cql_config.hh"
 #include "query_options.hh"
 import db.enums;
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "service/query_state.hh"
 
 namespace cql3 {

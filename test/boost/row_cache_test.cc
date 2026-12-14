@@ -16,8 +16,7 @@
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/key_utils.hh"
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/simple_schema.hh"
 #include "db/row_cache.hh"
 #include "replica/memtable.hh"

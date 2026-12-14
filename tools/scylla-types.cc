@@ -11,7 +11,7 @@ import types.tuple;
 #include "types/json_utils.hh"
 import cql3.cql3_type;
 #include "db/marshal/type_parser.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "tools/utils.hh"
 #include "tools/schema_loader.hh"
 #include "db/config.hh"

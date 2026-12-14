@@ -12,7 +12,7 @@ import auth.authenticated_user;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "db/virtual_table.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "partition_slice_builder.hh"
 #include "db/virtual_tables.hh"
 #include "db/size_estimates_virtual_reader.hh"
@@ -25,7 +25,7 @@ import keys;
 #include "transport/protocol_server.hh"
 #include "release.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/raft/raft_group_registry.hh"
 #include "service/storage_service.hh"
 #include "service/tablet_allocator.hh"

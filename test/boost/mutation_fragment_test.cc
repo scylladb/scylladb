@@ -14,7 +14,7 @@
 #include "test/lib/mutation_source_test.hh"
 #include "mutation/mutation_fragment.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/boost/total_order_check.hh"
 #include "schema_upgrader.hh"
 #include "readers/combined.hh"

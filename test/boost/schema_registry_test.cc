@@ -15,7 +15,7 @@
 #include "init.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "schema/schema_registry.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/mutation_source_test.hh"
 #include "db/config.hh"
 import db.cluster_config_registry;

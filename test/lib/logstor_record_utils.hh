@@ -16,7 +16,7 @@
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/segment_io.hh"
 #include "replica/logstor/single_row_partition.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import std.compat;
 
 // This header gives the records for the logstor unit tests: a key-value schema, its mutations and

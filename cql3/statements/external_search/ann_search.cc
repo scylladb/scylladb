@@ -11,7 +11,7 @@
 #include "cql3/functions/functions.hh"
 #include "db/config.hh"
 import exceptions;
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "index/vector_index.hh"
 import schema;
 import types;

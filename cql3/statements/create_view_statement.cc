@@ -9,18 +9,17 @@
  */
 
 #include "cql3/statements/cf_prop_defs.hh"
+import tombstone_gc_options;
 #include "cql3/statements/view_prop_defs.hh"
 import exceptions;
 #include "utils/assert.hh"
-
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/statements/create_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/util.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/storage_proxy.hh"
 #include "validation.hh"
 import data_dictionary;

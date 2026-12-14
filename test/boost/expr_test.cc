@@ -1,7 +1,6 @@
 // Copyright (C) 2023-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/util.hh"
 import types;
 import types.list;
@@ -32,7 +31,7 @@ import utils.multiprecision_int;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
 import exceptions;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import seastarx;
 
 import fmt;

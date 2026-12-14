@@ -19,7 +19,7 @@ import sstables.compressor;
 #include "sstables/storage.hh"
 #include "replica/database.hh"
 import clocks;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "partition_slice_builder.hh"
 #include "readers/combined.hh"
 #include "replica/memtable-sstable.hh"

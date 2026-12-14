@@ -7,7 +7,7 @@
  */
 import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import utils.uuid_gen;
 import std.compat;
 import seastarx;

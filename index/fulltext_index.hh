@@ -10,7 +10,7 @@
 import schema;
 import cql3.description;
 import data_dictionary;
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "index/external_index.hh"
 
 import std.compat;

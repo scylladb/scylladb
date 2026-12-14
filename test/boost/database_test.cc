@@ -8,6 +8,7 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
+import tombstone_gc_options;
 import utils.exceptions;
 
 #undef SEASTAR_TESTING_MAIN
@@ -32,7 +33,7 @@ import utils.rjson;
 #include "partition_slice_builder.hh"
 #include "mutation/frozen_mutation.hh"
 #include "test/lib/mutation_source_test.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/consumer.hh"

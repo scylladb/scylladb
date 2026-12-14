@@ -14,7 +14,7 @@ import keys;
 #include "dht/token-sharding.hh"
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types.set;
 #include "utils/assert.hh"
 import utils.error_injection;

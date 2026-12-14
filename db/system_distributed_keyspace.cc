@@ -13,7 +13,7 @@
 #include "replica/database.hh"
 import db.enums;
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "timeout_config.hh"
 import types;
 import types.tuple;

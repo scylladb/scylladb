@@ -15,7 +15,7 @@
 #include "test/lib/mutation_reader_assertions.hh"
 
 #include "db/config.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "sstables/sstable_writer.hh"
 #include "readers/from_mutations.hh"
 #include "tools/schema_loader.hh"

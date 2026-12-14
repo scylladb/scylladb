@@ -49,7 +49,7 @@ import utils.to_string;
 import gms.inet_address;
 import utils.log;
 #include "service/migration_manager.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/raft/raft_group0.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"

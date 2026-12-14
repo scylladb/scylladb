@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import cql3.cql3_type;
+import tombstone_gc_options;
 import types.duration;
 import cql3.description;
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_schema.hh"

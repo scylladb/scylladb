@@ -66,7 +66,7 @@ options {
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/drop_role_statement.hh"
 #include "cql3/statements/create_role_statement.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/selection/selectable-expr.hh"

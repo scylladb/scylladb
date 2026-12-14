@@ -9,11 +9,13 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+import utils.big_decimal;
+import replica.fwd;
 import bytes;
 import utils.managed_bytes;
 import keys;
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types;
 
 #include "idl/keys.dist.hh"

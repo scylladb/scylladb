@@ -8,7 +8,7 @@
 
 #include "lists.hh"
 #include "update_parameters.hh"
-#include "column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 import types.list;

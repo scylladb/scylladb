@@ -18,7 +18,7 @@
 #include "mutation/mutation.hh"
 import mutation.atomic_cell;
 import mutation.collection_mutation;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import exceptions;
 import types.set;
 #include "test/lib/cql_test_env.hh"

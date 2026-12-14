@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/util.hh"
 import utils.chunked_string;
 

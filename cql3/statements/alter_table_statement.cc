@@ -9,6 +9,7 @@
  */
 
 #include "cdc/log.hh"
+import tombstone_gc_options;
 #include "index/external_index.hh"
 import types;
 import types.user;
@@ -21,7 +22,7 @@ import types.user;
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 import exceptions;
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"

@@ -15,7 +15,7 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/eventually.hh"
 import schema;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"

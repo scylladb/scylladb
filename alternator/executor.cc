@@ -7,6 +7,7 @@
  */
 
 #include "alternator/executor.hh"
+import cql3.column_identifier;
 #include "alternator/executor_util.hh"
 #include "alternator/consumed_capacity.hh"
 import auth.permission;
@@ -24,7 +25,7 @@ import db.enums;
 import clocks;
 #include "locator/abstract_replication_strategy.hh"
 import utils.log;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import exceptions;
 #include "service/client_state.hh"
 import types.map;
@@ -56,7 +57,7 @@ import utils.rjson;
 import types;
 #include "db/system_keyspace.hh"
 #include "cql3/statements/ks_prop_defs.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "index/secondary_index.hh"
 #include "alternator/ttl_tag.hh"
 #include "vector_search/vector_store_client.hh"

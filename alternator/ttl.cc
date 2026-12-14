@@ -32,7 +32,7 @@ import utils.big_decimal;
 #include "cql3/selection/selection.hh"
 #include "cql3/values.hh"
 #include "cql3/query_options.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/controller.hh"

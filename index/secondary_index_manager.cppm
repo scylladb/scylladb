@@ -8,15 +8,21 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module index.secondary_index_manager;
+
 import schema;
+import utils.big_decimal;
+import seastarx;
 import cql3.description;
 import utils.uuid;
 import data_dictionary;
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 import utils.histograms;
 import std.compat;
 
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace cql3::statements {
 class index_specific_prop_defs;
@@ -173,3 +179,5 @@ private:
 };
 
 }
+
+} // export

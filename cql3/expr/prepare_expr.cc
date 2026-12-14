@@ -15,7 +15,7 @@ import utils.log;
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/functions/castas_fcts.hh"
 #include "cql3/functions/scalar_function.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"

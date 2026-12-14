@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import utils.uuid;
+import tombstone_gc_options;
 #include <boost/test/tools/old/interface.hpp>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -28,7 +29,7 @@ import mutation.atomic_cell;
 #include "db/cluster_config_manager.hh"
 #include "cql3/util.hh"
 #include "db/schema_tables.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import tombstone_gc;
 
 #include "replica/compaction_group.hh"

@@ -18,7 +18,7 @@
 
 #include "dht/i_partitioner.hh"
 #include "mutation/mutation_fragment.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "readers/forwardable.hh"
 #include "readers/mutation_reader.hh"
 import readers.fwd;

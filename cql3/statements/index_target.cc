@@ -9,7 +9,9 @@
  */
 
 import std.compat;
-#include "index_target.hh"
+import schema;
+import cql3.column_identifier;
+import cql3.statements.index_target;
 #include "index/secondary_index.hh"
 import boost;
 

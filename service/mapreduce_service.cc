@@ -28,8 +28,7 @@ import schema;
 #include "tracing/tracing.hh"
 import types;
 #include "service/storage_proxy.hh"
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/cql_config.hh"
 #include "cql3/query_options.hh"
 #include "cql3/result_set.hh"

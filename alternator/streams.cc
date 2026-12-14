@@ -21,9 +21,9 @@ import seastarx;
 import utils.uuid_gen;
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/storage_proxy.hh"
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"

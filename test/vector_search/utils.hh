@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types;
 #include "test/lib/cql_test_env.hh"
 #include "db/config.hh"

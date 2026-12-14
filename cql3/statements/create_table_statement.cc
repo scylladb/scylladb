@@ -22,7 +22,7 @@
 
 #include "auth/resource.hh"
 #include "auth/service.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import data_dictionary;
 #include "service/raft/raft_group0_client.hh"
 import types.user;

@@ -44,7 +44,7 @@ import cql3.cql3_type;
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 #include "db/view/view_building_state.hh"

@@ -14,8 +14,7 @@
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
-
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "db/size_estimates_virtual_reader.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_builder.hh"

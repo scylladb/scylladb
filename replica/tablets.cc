@@ -6,12 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import types;
+import schema.caching_options;
 import types.tuple;
 import types.list;
 import types.map;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/stats.hh"

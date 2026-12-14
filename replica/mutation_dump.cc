@@ -17,7 +17,7 @@ import utils.uuid_gen;
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/mutation_dump.hh"
 #include "replica/query_state.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/schema_registry.hh"
 #include "sstables/sstables.hh"
 import utils.hashers;

@@ -9,7 +9,7 @@
 #include "db/tags/utils.hh"
 
 #include "db/tags/extension.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/schema_registry.hh"
 #include "service/storage_proxy.hh"
 import data_dictionary;

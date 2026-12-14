@@ -32,7 +32,7 @@ import utils.hashers;
 #include "service/migration_manager.hh"
 #include "compaction/compaction_manager.hh"
 #include "replica/distributed_loader.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "db/system_keyspace.hh"
 import db.extensions;
 #include "locator/everywhere_replication_strategy.hh"

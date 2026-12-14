@@ -9,6 +9,7 @@
 
 
 #include "system_keyspace.hh"
+import schema.caching_options;
 #include "gms/gossiper.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
@@ -19,7 +20,7 @@ import locator.host_id;
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "system_keyspace_view_types.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import clocks;
 #include "utils/assert.hh"
 import utils.error_injection;

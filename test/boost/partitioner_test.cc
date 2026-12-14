@@ -15,7 +15,7 @@ import dht.token;
 #include "dht/murmur3_partitioner.hh"
 import schema;
 import types;
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "utils/assert.hh"
 import utils.to_string;
 

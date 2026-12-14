@@ -17,7 +17,7 @@
 #include "replica/database.hh"
 #include "replica/memtable.hh"
 #include "sstables/sstables.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/schema_registry.hh"
 import utils.histograms;
 #include "backlog_controller.hh"

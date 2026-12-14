@@ -7,9 +7,11 @@
  */
 
 import std.compat;
+import sstables.compressor;
+import compaction.compaction_strategy_type;
 #include <boost/test/unit_test.hpp>
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/mutation_source_test.hh"
 #include "readers/mutation_source.hh"
 #include "mutation/counters.hh"

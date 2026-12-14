@@ -7,6 +7,8 @@
  */
 #pragma once
 import bytes_ostream;
+import seastar;
+import fmt;
 import serializer;
 
 namespace ser {

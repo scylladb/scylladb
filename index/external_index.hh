@@ -9,12 +9,13 @@
 #pragma once
 
 import std.compat;
+import utils.uuid;
+import cql3.column_identifier;
 import schema;
-
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 import data_dictionary;
 #include "index/secondary_index.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 
 namespace secondary_index {
 

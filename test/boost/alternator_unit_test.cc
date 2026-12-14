@@ -19,7 +19,7 @@ import utils.rjson;
 #include "dht/token-sharding.hh"
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 import types;
 
 namespace alternator {

@@ -9,7 +9,7 @@
 #include "utils/assert.hh"
 
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/memtable.hh"
 #include "db/row_cache.hh"
 #include "mutation/frozen_mutation.hh"

@@ -5,6 +5,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import tombstone_gc_options;
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>

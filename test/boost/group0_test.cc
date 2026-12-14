@@ -16,7 +16,7 @@ import clocks;
 
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "tasks/task_manager.hh"
 import utils.uuid_gen;
 import utils.error_injection;

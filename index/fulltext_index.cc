@@ -7,13 +7,13 @@
  */
 
 #include "cql3/statements/index_prop_defs.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 import exceptions;
 #include "gms/feature_service.hh"
 import schema;
 #include "index/fulltext_index.hh"
 #include "index/index_option_utils.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "cql3/statements/index_prop_defs.hh"
 import boost;
 

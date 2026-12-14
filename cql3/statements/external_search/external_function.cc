@@ -7,8 +7,7 @@
  */
 
 #include "cql3/statements/external_search/external_function.hh"
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"

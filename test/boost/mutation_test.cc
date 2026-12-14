@@ -16,7 +16,7 @@ import utils.hashers;
 #include "replica/database.hh"
 import utils.uuid_gen;
 #include "keys/clustering_interval_set.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "query/query-result-set.hh"
 #include "query/query-result-reader.hh"
 #include "partition_slice_builder.hh"

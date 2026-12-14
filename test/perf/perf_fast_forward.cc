@@ -13,7 +13,7 @@ import jsoncpp;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/perf/perf.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/database.hh"
 #include "release.hh"
 #include "db/config.hh"

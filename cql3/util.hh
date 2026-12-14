@@ -11,8 +11,9 @@
 #pragma once
 
 import std.compat;
-
-#include "cql3/column_identifier.hh"
+import seastarx;
+import schema;
+import cql3.column_identifier;
 import cql3.cql3_type;
 #include "cql3/dialect.hh"
 import types;

@@ -8,11 +8,18 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module cql3.statements.index_target;
 
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
+import utils.big_decimal;
+import seastarx;
+import schema;
 import std.compat;
 import boost;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace cql3 {
 
@@ -83,3 +90,5 @@ sstring to_sstring(index_target::target_type type);
 
 }
 }
+
+} // export
