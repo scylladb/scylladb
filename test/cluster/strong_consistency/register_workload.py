@@ -264,6 +264,7 @@ class HistoryRecorder:
         return self._next_id
 
     def stats(self, *, reset_client_id: int,
+              final_read_client_id: Optional[int] = None,
               client_id: Optional[int] = None,
               within_ns: Optional[tuple[int, int]] = None) -> "Stats":
         """Count what the clients did, from the events recorded so far.
@@ -279,6 +280,11 @@ class HistoryRecorder:
         let a single reset of a 100-key table satisfy
         ``assert_progress(min_writes=100)`` while no write ever succeeded.
 
+        ``final_read_client_id`` is excluded for the same reason: the reads of
+        :meth:`RegisterWorkload.read_every_key` check what the run left behind,
+        they are not part of the run, and one read per key would satisfy
+        ``assert_progress(min_reads=100)`` on its own.
+
         ``client_id`` narrows the count to one client, for its own log line.
 
         ``within_ns=(start, end)`` narrows it to the operations that happened
@@ -292,7 +298,7 @@ class HistoryRecorder:
         counts = {f.name: 0 for f in fields(Stats)}
 
         def is_counted(call: dict, ret: Optional[dict]) -> bool:
-            if call["client_id"] == reset_client_id:
+            if call["client_id"] in (reset_client_id, final_read_client_id):
                 return False
             if client_id is not None and call["client_id"] != client_id:
                 return False
@@ -455,6 +461,11 @@ class RegisterWorkload:
         """
         return self.num_writers + self.num_readers + 1
 
+    @property
+    def final_read_client_id(self) -> int:
+        """Client id used by :meth:`read_every_key`, distinct from all the others."""
+        return self.reset_client_id + 1
+
     def rng_for(self, stream: str) -> random.Random:
         """A generator for one task, derived from the run's master seed."""
         return random.Random(f"{self.seed}/{self.name or self.table_name}/{stream}")
@@ -559,6 +570,39 @@ class RegisterWorkload:
         window.first_op_id, window.last_op_id = self.history.record_reset(
             self.reset_client_id, range(self.num_keys), *span.span_ns)
 
+    async def read_every_key(self, cql) -> None:
+        """Read every key once, after the run, into the history.
+
+        Porcupine sees a lost write only through a later read that misses it.
+        The readers pick keys at random and stop together with the writers, so
+        the last write of a key often has no read after it, and the writes of
+        the last moments of a run almost never do: such a write can vanish --
+        a raft log tail lost in a crash, a replica rolled back -- and the
+        history stays linearizable.  One read per key after the run gives
+        every last write a read the checker must explain.
+
+        Call it once the workload stopped and every disruption ended, before
+        :func:`check_linearizable`.  No error is excused here: the cluster is
+        whole, and a key left without a read is the hole this closes.  A read
+        that raises stays in the history without a return, like any other
+        failed operation.
+        """
+        open_windows = [name for name, windows in self._windows.items()
+                        if any(w.end_ns is None for w in windows)]
+        assert not open_windows, f"read_every_key() called with open windows: {open_windows}"
+
+        client_id = self.final_read_client_id
+        for pk in range(self.num_keys):
+            op_id, _ = self.history.record_call(client_id, "read", pk)
+            try:
+                rows = await cql.run_async(self.read_stmt.bind([pk]))
+            except Exception as exc:
+                raise AssertionError(
+                    f"final read of pk={pk} failed (seed={self.seed}): {exc!r}") from exc
+            self.history.record_return(
+                op_id, client_id, "read", pk, register_value(rows), Outcome.OK)
+        logger.info("Read every key once after the run: %d reads", self.num_keys)
+
     def _classify(self, exc: BaseException, ctx: FailureContext) -> Outcome:
         """Ask the policy how to record a failed operation.
 
@@ -632,10 +676,11 @@ class RegisterWorkload:
 
     def stats(self, client_id: Optional[int] = None,
               within_ns: Optional[tuple[int, int]] = None) -> Stats:
-        """Like :meth:`HistoryRecorder.stats`, supplying the reset client id."""
+        """Like :meth:`HistoryRecorder.stats`, supplying the client ids it leaves out."""
         return self.history.stats(
-            reset_client_id=self.reset_client_id, client_id=client_id,
-            within_ns=within_ns)
+            reset_client_id=self.reset_client_id,
+            final_read_client_id=self.final_read_client_id,
+            client_id=client_id, within_ns=within_ns)
 
     def _totals(self) -> Stats:
         assert self.totals is not None, "run_workload() has not finished yet"
