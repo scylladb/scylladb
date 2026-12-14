@@ -107,6 +107,12 @@ private:
         abort_source& as,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
+    // Hands the request off to the child of its group which covers `token`, during a split of the
+    // group. `replicas` and `server` become those of the child, and `parent` gets the server of the
+    // group. `request` names the kind of the request in the logs.
+    future<> hand_off(std::optional<replica_selector>& replicas, std::optional<raft_server>& server,
+        std::optional<raft_server>& parent, const schema& schema, dht::token token, std::string_view request,
+        const tracing::trace_state_ptr& trace_state, abort_source& as);
 public:
     coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
         scheduling_group_key stats_key);

@@ -462,7 +462,8 @@ public:
         future<> future;
     };
     using begin_mutate_result = std::variant<timestamp_with_term, raft::not_a_leader, need_wait_for_leader>;
-    begin_mutate_result begin_mutate(abort_source&);
+    // The timestamp is higher than `min_timestamp`, if one is given.
+    begin_mutate_result begin_mutate(abort_source&, std::optional<api::timestamp_type> min_timestamp = std::nullopt);
 
     // Possible results:
     //   ok - this node is the leader, proceed with read_barrier() locally
