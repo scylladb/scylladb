@@ -177,6 +177,11 @@ with the cluster row first:
     ks            | keyspace_config | ks      | ALTER KEYSPACE ks WITH auto_repair_enabled = false;
     ks            | table_config    | t       | ALTER TABLE ks.t WITH auto_repair_enabled = true;
 
+An option that a schema statement needs is not in these rows. ``object_storage_endpoints`` is the
+only one: ``CREATE KEYSPACE`` with object storage fails for an endpoint that is not in the list. Its
+``ALTER CLUSTER`` statement is in a row of type ``schema_prerequisite``, which leads the output, so
+that a restore that applies the configuration rows late, or skips them, still executes it first.
+
 ``DESCRIBE KEYSPACE ... WITH INTERNALS`` and ``DESCRIBE TABLE ... WITH INTERNALS`` also emit only
 stored values, without comments, but as properties of the ``CREATE`` statements.
 
@@ -396,3 +401,14 @@ node's own value on every node it applies to:
      - The goal for the maximum number of tablet replicas per shard that the tablet load balancer
        tries to keep; see :doc:`Tablets </architecture/tablets>`. Range: 1 to 4294967295. Without
        a stored value, each node uses its ``scylla.yaml`` value (default ``100``).
+   * - ``object_storage_endpoints``
+     - text
+     - ``CLUSTER``
+     - The object storage endpoints the nodes can use, as a JSON list of the entries that
+       ``scylla.yaml`` takes, on one line and at most 4096 bytes long. The value must be valid
+       JSON; it is stored in a compact form, so the stored value can differ from the one given in
+       spacing. An entry with an unknown key, or with a key that does not apply to it, rejects
+       the statement. The list replaces the
+       ``scylla.yaml`` list of every node as a whole; entries are not merged. See
+       :ref:`Configuring Object Storage <admin-object-storage-cql>`. Without a stored value, each
+       node uses its ``scylla.yaml`` list.

@@ -494,6 +494,7 @@ future<description> keyspace_description(config_snapshot& snapshot, const lw_sha
 constexpr std::string_view cluster_config_type = "cluster_config";
 constexpr std::string_view keyspace_config_type = "keyspace_config";
 constexpr std::string_view table_config_type = "table_config";
+constexpr std::string_view schema_prerequisite_type = "schema_prerequisite";
 
 bool is_config_description(const description& desc) {
     return desc.type == cluster_config_type || desc.type == keyspace_config_type || desc.type == table_config_type;
@@ -1165,9 +1166,24 @@ future<std::vector<std::vector<managed_bytes_opt>>> schema_describe_statement::d
             // Cluster-scope config is emitted in all tiers: it is portable operator state that
             // lower scopes inherit from, and emitting it only under INTERNALS would make the
             // default dump silently lossy. The plain tier leads with it; under INTERNALS it
-            // leads the block of config rows, which follows all keyspaces.
+            // leads the block of config rows, which follows all keyspaces. An option that the
+            // schema statements need is not config a restore can apply late, so under INTERNALS
+            // it goes into a schema_prerequisite row that leads the dump.
             if (db::cluster_config_registry::enabled(db.features())) {
-                const auto& cluster_configs = (co_await snapshot.cluster()).get();
+                const auto& stored_configs = (co_await snapshot.cluster()).get();
+                std::map<sstring, sstring> prerequisites;
+                std::map<sstring, sstring> deferrable_configs;
+                if (_with_internals) {
+                    for (const auto& [option_name, value] : stored_configs) {
+                        const auto* opt = db::cluster_config_registry::find(option_name);
+                        (opt && opt->schema_prerequisite ? prerequisites : deferrable_configs).emplace(option_name, value);
+                    }
+                }
+                if (!prerequisites.empty()) {
+                    schema_result.push_back(make_config_description(schema_prerequisite_type, std::nullopt, "cluster", "ALTER CLUSTER",
+                            db::cluster_config_registry::scope::cluster, config_origin::cluster, prerequisites));
+                }
+                const auto& cluster_configs = _with_internals ? deferrable_configs : stored_configs;
                 if (!cluster_configs.empty()) {
                     std::vector<scope_chain_entry> chain{{config_origin::cluster, cluster_configs}};
                     schema_result.push_back(description{

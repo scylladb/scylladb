@@ -134,7 +134,8 @@ Cloud Storage.
 
 ```{important}
 `endpoint` must be **character-for-character identical** to the `name` of an
-endpoint configured in `scylla.yaml`. The lookup is an exact string match, so
+endpoint configured in `scylla.yaml` or in the `object_storage_endpoints`
+cluster configuration option. The lookup is an exact string match, so
 `https://s3.us-east-1.amazonaws.com` and `https://s3.us-east-1.amazonaws.com:443`
 are different endpoints even though they describe the same server. If the value
 does not match a configured endpoint, `CREATE KEYSPACE` fails with a
