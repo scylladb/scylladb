@@ -12,7 +12,7 @@
 #include "utils/utf8.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 import utils.result;
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 namespace cql_transport {
 

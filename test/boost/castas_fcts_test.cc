@@ -18,7 +18,7 @@
 #include "test/lib/exception_utils.hh"
 
 #include "transport/messages/result_message.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 BOOST_AUTO_TEST_SUITE(castas_fcts_test)
 

@@ -11,7 +11,7 @@
 
 import std.compat;
 #include "tracing/tracing.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import gms.inet_address;
 #include "auth/authenticated_user.hh"
 import db.enums;

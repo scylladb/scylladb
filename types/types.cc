@@ -26,7 +26,7 @@ import utils.uuid;
 #include "utils/ascii.hh"
 import utils.managed_bytes;
 #include "utils/managed_string.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 #include "types/user.hh"
 #include "types/tuple.hh"

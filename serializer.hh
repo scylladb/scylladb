@@ -8,8 +8,11 @@
 #pragma once
 
 #include "utils/assert.hh"
+import seastarx;
+import seastar;
+import bytes;
 import utils.managed_bytes;
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import bytes_ostream;
 
 import boost;

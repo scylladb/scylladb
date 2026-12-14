@@ -10,7 +10,7 @@
 
 #include "replica/database_fwd.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 import seastarx;
 

@@ -49,7 +49,7 @@ import gms.inet_address;
 #include "db/compaction_history_entry.hh"
 #include "db/commitlog/commitlog.hh"
 #include "mutation/async_utils.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 import fmt;
 import boost;

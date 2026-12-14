@@ -6,12 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-#include <cstddef>
-import std;
+export module utils.chunked_string;
+
+import std.compat;
 import seastarx;
 import bytes;
 import utils.managed_bytes;
+
+// Attached to the global module: utils/chunked_string.cc defines its
+// functions, and headers that need only the names forward-declare them
+// textually.
+extern "C++" {
+export {
 
 namespace utils {
 
@@ -261,6 +267,12 @@ public:
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 using chunked_string_mutable_view = chunked_string_basic_view<mutable_view::yes>;
 
+} // namespace utils
+} // export
+
+// Out-of-line member definitions cannot be in an export block.
+namespace utils {
+
 inline chunked_string::chunked_string(chunked_string_view o) : _data(o.data())
 { }
 
@@ -268,6 +280,11 @@ inline chunked_string& chunked_string::operator=(chunked_string_view o) {
     _data = managed_bytes(o.data());
     return *this;
 }
+
+} // namespace utils
+
+export {
+namespace utils {
 
 /// Decode a hex-encoded fragmented string into a managed_bytes.
 ///
@@ -302,3 +319,6 @@ template <> struct fmt::formatter<utils::chunked_string_view> : fmt::formatter<s
         return out;
     }
 };
+
+} // export
+} // extern "C++"

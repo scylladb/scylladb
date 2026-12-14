@@ -20,7 +20,7 @@
 #include "dht/i_partitioner.hh"
 #include "sstables/key.hh"
 import utils.managed_bytes;
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import fmt;
 import std.compat;
 

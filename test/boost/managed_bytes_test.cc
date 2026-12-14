@@ -10,7 +10,7 @@
 import utils.managed_bytes;
 import utils.hashing;
 import utils.lsa_containers;
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import utils.uuid;
 #include "test/lib/random_utils.hh"
 #include <boost/test/unit_test.hpp>

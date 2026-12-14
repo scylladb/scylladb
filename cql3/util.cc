@@ -12,7 +12,7 @@ import std.compat;
 #include "cql_config.hh"
 #include "cql3/expr/expr-utils.hh"
 import clocks;
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 #include "utils/reusable_buffer.hh"
 
 #ifdef DEBUG

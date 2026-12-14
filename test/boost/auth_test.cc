@@ -25,7 +25,7 @@
 #include "auth/authenticated_user.hh"
 
 #include "db/config.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import utils.error_injection;
 #include "replica/database.hh"
 import fmt;

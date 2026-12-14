@@ -15,7 +15,7 @@ import std.compat;
 
 #include "cql3/dialect.hh"
 #include "cql3/uninitialized.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 namespace cql3_parser {
 class CqlParser;

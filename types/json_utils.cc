@@ -18,7 +18,7 @@
 #include "types/user.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
 import utils.managed_bytes;
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 #include "exceptions/exceptions.hh"
 import boost;
 import std.compat;

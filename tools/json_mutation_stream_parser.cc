@@ -9,7 +9,7 @@
 #include "tools/json_mutation_stream_parser.hh"
 #include "dht/i_partitioner.hh"
 #include "utils/rjson.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 import fmt;
 namespace tools {

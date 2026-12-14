@@ -15,7 +15,7 @@ import std.compat;
 #include "cql3/expr/expression.hh"
 import utils.errors;
 #include "utils/to_string.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 #include <cassert>
 #include "cql3/query_options.hh"
 #include "cql3/functions/aggregate_fcts.hh"

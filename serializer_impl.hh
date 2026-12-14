@@ -11,7 +11,7 @@
 
 
 #include "serializer.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import db.enums;
 import utils.containers;
 #include "utils/input_stream.hh"

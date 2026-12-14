@@ -26,7 +26,7 @@ import utils.managed_bytes;
 import utils.uuid;
 import utils.uuid_gen;
 #include "utils/rjson.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 BOOST_AUTO_TEST_CASE(test_comparable_bytes_opt) {
     BOOST_REQUIRE(comparable_bytes::from_data_value(data_value::make_null(int32_type)) == comparable_bytes_opt());

@@ -5,8 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import seastarx;
+import bytes;
+import std.compat;
 
 namespace utils {
 

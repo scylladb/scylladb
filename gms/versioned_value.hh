@@ -11,7 +11,7 @@
 #pragma once
 
 #include "locator/host_id.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 #include "version_generator.hh"
 import gms.inet_address;
 #include "dht/token.hh"

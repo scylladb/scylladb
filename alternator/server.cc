@@ -9,7 +9,7 @@
 #include "alternator/server.hh"
 #include "audit/audit.hh"
 #include "alternator/executor_util.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 #include "gms/application_state.hh"
 import utils.log;
 import seastarx;

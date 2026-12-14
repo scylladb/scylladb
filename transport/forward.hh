@@ -13,7 +13,7 @@ import clocks;
 #include "service/client_state.hh"
 #include "tracing/tracing.hh"
 #include "cql3/query_options.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 namespace cql_transport {
 

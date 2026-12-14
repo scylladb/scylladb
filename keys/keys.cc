@@ -11,7 +11,7 @@ import std.compat;
 #include "keys.hh"
 #include "dht/i_partitioner.hh"
 #include "clustering_bounds_comparator.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import boost;
 
 logging::logger klog("keys");

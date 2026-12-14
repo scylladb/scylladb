@@ -15,7 +15,7 @@ import utils.uuid_gen;
 #include "db/marshal/type_parser.hh"
 #include "cql3/cql3_type.hh"
 #include "utils/big_decimal.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 import utils.managed_bytes;
 #include "types/json_utils.hh"
 #include "types/map.hh"
