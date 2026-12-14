@@ -398,8 +398,9 @@ Available options
      - integer
      - ``CLUSTER``
      - The size, in MiB, of each node's object storage page cache. Each shard's cache
-       is limited to its share of this size. The cache takes more disk space than this, about 1.5
-       times as much. ``0`` means no limit. Default: ``10240`` (10 GiB). See
+       is limited to its share of this size. The cache takes more disk space than this, about
+       ``object_storage_page_cache_space_amplification_limit`` times as much. ``0`` means no
+       limit. Default: ``10240`` (10 GiB). See
        :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
    * - ``object_storage_page_cache_max_remembered_hits``
      - integer
@@ -409,6 +410,14 @@ Available options
        records each page's read only once in a round of eviction. ``0`` records every read.
        Default: ``10000000``. See
        :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_space_amplification_limit``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most disk space which the object storage page cache's SSTables take, as a multiple of
+       the space which its pages need, before the cache compacts them. A higher limit takes more
+       disk space but fewer writes. It applies to the pages of all the tables cached on a node
+       together. Range: greater than 1. Default: ``1.2``. See
+       :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
    * - ``object_storage_page_cache_populate_on_flush``
      - boolean
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``

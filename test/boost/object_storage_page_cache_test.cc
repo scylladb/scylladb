@@ -27,6 +27,8 @@
 #include <seastar/util/memory-data-source.hh>
 
 #include "compaction/compaction_descriptor.hh"
+#include "compaction/compaction_group_view.hh"
+#include "compaction/compaction_manager.hh"
 #include "compaction/compaction_strategy.hh"
 #include "compaction/strategy_control.hh"
 #include "cql3/query_processor.hh"
@@ -3251,6 +3253,136 @@ SEASTAR_TEST_CASE(test_page_cache_hit_filter_resized) {
         for (const auto& [key, last_hit] : hits(env, sst)) {
             BOOST_REQUIRE(!last_hit || *last_hit < again);
         }
+    });
+}
+
+// The cache compacts all of its pagecache sstables when they take more than
+// object_storage_page_cache_space_amplification_limit times the disk space
+// which its pages need, and follows that option when it changes.
+SEASTAR_TEST_CASE(test_page_cache_space_amplification_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the cluster config options
+        // while the cluster config manager is plugged in.
+        auto* cache = &database_cache(env);
+        env.db().invoke_on_all([&env] (replica::database& db) {
+            db.plug_cluster_config(env.cluster_config_manager().local());
+        }).get();
+        auto unplug = defer([&env] () noexcept {
+            env.db().invoke_on_all(&replica::database::unplug_cluster_config).get();
+        });
+        auto set_option = [&] (std::string_view name, auto value) {
+            env.execute_cql(fmt::format("ALTER CLUSTER WITH {} = {}", name, value)).get();
+            env.cluster_config_manager().local().refresh().get();
+        };
+        // A small cache, so that it compacts for little garbage (1% of its
+        // limit), and a limit which the test's garbage doesn't reach.
+        set_option("object_storage_page_cache_size_in_mb", small_size_in_mb());
+        set_option("object_storage_page_cache_space_amplification_limit", 1000);
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        auto& table = env.local_db().find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE,
+                db::object_storage_page_cache_table::PAGECACHE);
+        auto disk = [&] {
+            uint64_t bytes = 0;
+            for (const auto& sst : *table.get_sstables()) {
+                bytes += sst->bytes_on_disk();
+            }
+            return bytes;
+        };
+        // Whether no compaction of pagecache runs - as the flushes, for
+        // example, start some.
+        auto not_compacting = [&] {
+            auto id = table.schema()->id();
+            return table.get_compaction_manager().get_compactions([id] (const compaction::compaction_group_view* v) {
+                return v->schema()->id() == id;
+            }).empty();
+        };
+
+        // 96 pages in one sstable of the cache, which are then evicted - so
+        // their tombstone is in another sstable, with 64 pages which stay -
+        // enough that the fixed sizes of the sstables' components are small
+        // next to the pages. The cache's limit holds them all.
+        auto evicted = new_sstable_id();
+        auto kept = new_sstable_id();
+        for (size_t i = 0; i < 96; i++) {
+            cache->put_page(evicted, Data, i * 4096, make_page('a')).get();
+        }
+        table.flush().get();
+        cache->evict_sstable(evicted).get();
+        for (size_t i = 0; i < 64; i++) {
+            cache->put_page(kept, Data, i * 4096, make_page('b')).get();
+        }
+        table.flush().get();
+
+        // Check that while the sstables may take 1000 times the space of the
+        // pages, the cache doesn't compact them, though they take more than
+        // 1.2 times that space - with the space of the evicted pages - and no
+        // other compaction of pagecache runs, which the cache would wait for.
+        BOOST_REQUIRE(eventually_true(not_compacting));
+        BOOST_REQUIRE_GT(disk(), 1.2 * cache->cached_bytes());
+        BOOST_REQUIRE(!cache->maybe_compact_pages());
+
+        // Check that once they may take only 1.2 times that space, the cache
+        // compacts them - when no other compaction of pagecache runs, unless
+        // its background fiber already did - and that then they take less
+        // than that, and still hold the pages which stay.
+        set_option("object_storage_page_cache_space_amplification_limit", 1.2);
+        BOOST_REQUIRE(eventually_true([&] {
+            return cache->maybe_compact_pages() || disk() < 1.2 * cache->cached_bytes();
+        }));
+        BOOST_REQUIRE(eventually_true([&] { return disk() < 1.2 * cache->cached_bytes(); }));
+        BOOST_REQUIRE_EQUAL(cache->get_pages(kept, Data, 0, 64 * 4096, 100, no_hits).get().size(), 64);
+    });
+}
+
+// When all the cached pages are evicted - for example, when ALTER KEYSPACE
+// removes the 'disk_cache' option from the last keyspace which had it - the
+// cache must still compact its sstables, to free the disk space of the
+// evicted pages.
+SEASTAR_TEST_CASE(test_page_cache_compacts_when_all_pages_evicted) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the cluster config options
+        // while the cluster config manager is plugged in.
+        auto* cache = &database_cache(env);
+        env.db().invoke_on_all([&env] (replica::database& db) {
+            db.plug_cluster_config(env.cluster_config_manager().local());
+        }).get();
+        auto unplug = defer([&env] () noexcept {
+            env.db().invoke_on_all(&replica::database::unplug_cluster_config).get();
+        });
+        // A small cache, so that it compacts for little garbage (1% of its
+        // limit).
+        env.execute_cql(fmt::format("ALTER CLUSTER WITH object_storage_page_cache_size_in_mb = {}", small_size_in_mb())).get();
+        env.cluster_config_manager().local().refresh().get();
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        auto& table = env.local_db().find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE,
+                db::object_storage_page_cache_table::PAGECACHE);
+        auto disk = [&] {
+            uint64_t bytes = 0;
+            for (const auto& sst : *table.get_sstables()) {
+                bytes += sst->bytes_on_disk();
+            }
+            return bytes;
+        };
+
+        // 96 pages in one sstable of the cache, which are then evicted - so
+        // their tombstone is in another sstable.
+        auto evicted = new_sstable_id();
+        for (size_t i = 0; i < 96; i++) {
+            cache->put_page(evicted, Data, i * 4096, make_page('a')).get();
+        }
+        table.flush().get();
+        cache->evict_sstable(evicted).get();
+        table.flush().get();
+        BOOST_REQUIRE_EQUAL(cache->cached_bytes(), 0);
+        BOOST_REQUIRE_GT(disk(), 96 * 4096);
+
+        // Check that the cache then compacts its sstables - unless its
+        // background fiber already did - and that they then take little
+        // space.
+        BOOST_REQUIRE(eventually_true([&] {
+            return cache->maybe_compact_pages() || disk() < 96 * 4096 / 4;
+        }));
+        BOOST_REQUIRE(eventually_true([&] { return disk() < 96 * 4096 / 4; }));
     });
 }
 

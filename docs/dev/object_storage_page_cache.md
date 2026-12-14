@@ -142,10 +142,35 @@ tokens. Each shard reads and writes only its own cache. Their row cache is
 disabled (the pages are cached in memory by the user tables' own caches), and
 their tombstones are dropped immediately.
 
-Both tables use incremental compaction - `pagecache` with a space
-amplification goal of 1.5, and `pagecache_hits` without one. The
-[administration guide](../operating-scylla/admin.rst) explains these choices,
-and the disk space which the cache takes.
+Both tables use incremental compaction, without a space amplification goal.
+Its estimate of the space amplification - the sizes of the smaller tiers,
+relative to the largest - doesn't fit `pagecache`, whose pages are never
+overwritten: a page is deleted by a tombstone, which is tiny, and may stay in
+a small tier while the pages it deletes are compacted into the largest one.
+(The pages which compactions and flushes copy are written to sstables of
+their own, so their tombstones, applied to the memtable, meet them only in
+compaction.) So each shard's cache compacts all of its `pagecache` sstables
+itself, in a major compaction (`maybe_compact_pages()`), when no other
+compaction of the table runs, and either:
+
+* the sstables take more than `object_storage_page_cache_space_amplification_limit`
+  (by default 1.2) times the disk space which the counted
+  pages need - their bytes, times the disk space per byte which the output of
+  the last such compaction took, over the bytes counted when it started (the
+  overhead of the rows, which depends on the pages' sizes) - and at least 1%
+  of the cache's limit more; or
+* less than 1% of the cache's bytes were added in 10 minutes, and at least
+  10% of the sstables' disk space is outside their largest run - so the
+  lookups of a cache which was filled and is now read read one sstable.
+
+Unlike a user's major compaction, these compactions don't postpone the
+regular compactions of the shard's other tables which merge fewer sstables
+(`compaction::postpone_smaller_compactions`): they may run often - back to
+back while the cache fills - and the user's tables shouldn't wait for them.
+
+While the local disk is almost full, the first compaction doesn't wait for the
+other compactions. The [administration guide](../operating-scylla/admin.rst)
+explains these choices, and the disk space which the cache takes.
 
 The cache is reached through `sstables::object_storage_page_cache` (an
 interface, so the sstables code doesn't depend on the code which reads and

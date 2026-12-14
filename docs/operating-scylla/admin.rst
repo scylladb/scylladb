@@ -633,6 +633,13 @@ which apply to every node, and take effect without a restart. For example:
   page, for as many pages as its cache can hold - but for at most this many
   pages (about 12 MB per shard), allocated only when a page is first read
   from the cache. ``0`` records every read.
+* ``object_storage_page_cache_space_amplification_limit`` (default 1.2): the
+  most disk space which the cache's SSTables take, as a multiple of the space
+  which its pages need, before the cache compacts them: see
+  :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`. Unlike the
+  other options, it can also be set for a datacenter, a rack or a node, for
+  example ``ALTER NODE <host id> WITH
+  object_storage_page_cache_space_amplification_limit = 1.5``.
 
 Whether memtable flushes cache the pages of the SSTables which they write is
 set per table, with the ``object_storage_page_cache_populate_on_flush``
@@ -704,16 +711,32 @@ room for it there.
 
 When the cache is full, each page which it caches is matched by a page which it
 evicts, so its tables are rewritten all the time, while their live data stays
-about the same size. The ``pagecache`` table uses incremental compaction (ICS)
-with a space amplification goal of 1.5: when the two largest tiers of its
-SSTables are together more than 1.5 times the size of the largest one, they are
-compacted together. This keeps the cache's disk usage near 1.5 times its
-configured size - and more for short periods, when many pages are cached
-quickly. The ``pagecache_hits`` table is small, so its space amplification
+about the same size. The ``pagecache`` table uses incremental compaction (ICS),
+and the cache also compacts all of its SSTables, on each shard, when they take
+more than ``object_storage_page_cache_space_amplification_limit`` (by default
+1.2) times the disk space which its pages need, or when the cache changed
+little for 10 minutes and its pages are spread over several SSTables. This
+keeps the cache's disk usage near that limit times its size - but much more while
+many pages are cached and evicted quickly, as during a bulk load with caching
+on flush, because the cache's compaction waits until the other compactions of
+the table are done. The ``pagecache_hits`` table is small, so its space amplification
 costs little disk space, and it is only read by full scans, which the cache
 does to choose which pages to evict; reducing its space amplification would
 cost more compaction than it would save scanning. So it uses ICS without a
 space amplification goal, which compacts the least.
+
+The limit trades disk space for writes to the local disk. When the cache is
+full, each compaction of all of its SSTables rewrites all of its pages, and it
+compacts them each time the pages which it cached since the last one take the
+limit minus 1 times its size - so these compactions write about
+1 / (limit - 1) bytes for each byte of pages which the cache caches: 5 for the
+default of 1.2, 2 for 1.5, and 1 for 2. Between these compactions, the pages are spread
+over more SSTables, so a higher limit also makes lookups read more of them.
+Raise the limit when the local disk's write bandwidth is the bottleneck - for
+example, with caching on flush of a write-heavy workload - and the disk has
+room for it. The limit applies to the pages of all the tables cached on the
+node together, which are stored in the same SSTables: a node which caches a
+write-heavy table and a read-heavy one can't use a different limit for each.
 
 For the ``pagecache`` table, leveled compaction (LCS) would keep the disk usage
 lower, near 1.1 times the configured size, but it would rewrite each cached
@@ -737,8 +760,9 @@ it finds without their rows. The node logs when it does so, and how many such
 pages it found.
 
 So choose the cache's size with care. The size counts the pages in the cache,
-but the cache takes about 1.5 times as much disk space, and more for short
-periods. For example, if the data directory has 1 TB of free space, a cache of
+but the cache takes about ``object_storage_page_cache_space_amplification_limit``
+(by default 1.2) times as much disk space, and more for short
+periods - more than 3 times in a test of a bulk load with caching on flush. For example, if the data directory has 1 TB of free space, a cache of
 1 TB - or even of 900 GB - would fill the disk; a cache of about 500 GB leaves
 room for the cache's space amplification, and for some growth of the other
 data on the disk.

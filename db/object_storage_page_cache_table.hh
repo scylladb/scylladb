@@ -128,8 +128,25 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // because caching a page which was already cached counts it again.
     uint64_t _bytes = 0;
     // The number of bytes ever added to this shard's cache, for recounting
-    // its bytes while pages are added (see recount_cache()).
+    // its bytes while pages are added (see recount_cache()), and for finding
+    // out whether the cache changes (see maybe_compact_pages()).
     uint64_t _bytes_added = 0;
+    // The disk space which this shard's pagecache sstables took per byte of
+    // their pages, after the cache last compacted them all: the overhead of
+    // the pages' rows, which depends on the sizes of the pages (see
+    // maybe_compact_pages()). 1 until the first such compaction.
+    double _disk_overhead = 1;
+    // The most disk space which this shard's pagecache sstables may take per
+    // byte which their pages need, before the cache compacts them (see
+    // maybe_compact_pages()).
+    double _space_amplification_limit;
+    // Whether the cache is compacting all of this shard's pagecache sstables
+    // (see compact_pages()).
+    bool _compacting_pages = false;
+    // Since when, and from which _bytes_added, the cache changed little (see
+    // maybe_compact_pages()).
+    lowres_clock::time_point _quiet_since = lowres_clock::now();
+    uint64_t _quiet_since_bytes_added = 0;
     // Held by recount_cache(), exclusively, and by the evictions which
     // subtract the pages they evict from _bytes - the hand's and
     // evict_sstable()'s - shared: a page which the count found, and which
@@ -312,6 +329,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // Follows the cluster config option which is _max_remembered_hits, like
     // _size_in_mb_registration.
     std::optional<cluster_config_manager::config_callback_registration> _max_remembered_hits_registration;
+    // Follows the cluster config option which is _space_amplification_limit,
+    // like _size_in_mb_registration.
+    std::optional<cluster_config_manager::config_callback_registration> _space_amplification_limit_registration;
     // The cluster config manager, from which caches_flushes() reads the
     // object_storage_page_cache_populate_on_flush option of each table, while
     // it is plugged in (see plug_cluster_config()).
@@ -617,11 +637,20 @@ public:
     // deletions are flushed (see evict_page()). Called by the hand when it
     // starts a pass, and by tests.
     future<> flush_evictions();
+    // Starts a compaction of all of this shard's pagecache sstables, in the
+    // background, if they take much more disk space than their pages need,
+    // or if the cache changed little for a while and its pages are spread
+    // over several sstable runs (see the comment in the .cc file). Returns
+    // whether the cache is then compacting them. Called by the background
+    // fiber, and by tests.
+    bool maybe_compact_pages();
 private:
+    future<> compact_pages();
     // Set the settings of every shard's cache, from shard 0 (see
     // plug_cluster_config()).
     future<> set_size_in_mb(uint64_t size_in_mb);
     future<> set_max_remembered_hits(uint64_t max_remembered_hits);
+    future<> set_space_amplification_limit(double space_amplification_limit);
     // This shard's share of the configured size, in bytes, or 0 if the
     // cache is unlimited.
     uint64_t configured_limit() const noexcept;

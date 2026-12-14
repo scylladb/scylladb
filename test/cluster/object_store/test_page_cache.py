@@ -2468,6 +2468,95 @@ async def test_flush_caches_pages(manager: ScyllaClusterManager, object_storage)
         assert cached_pages(cql) == pages
 
 
+async def cache_table_disk_space(manager: ScyllaClusterManager, server):
+    '''The disk space which the server's sstables of system_cache.pagecache take.'''
+    return await manager.api.client.get_json('/column_family/metrics/live_disk_space_used/system_cache:pagecache',
+                                             host=server.ip_addr)
+
+
+async def cache_table_sstables(manager: ScyllaClusterManager, server):
+    '''The number of the server's sstables of system_cache.pagecache.'''
+    return await manager.api.client.get_json('/column_family/metrics/live_ss_table_count/system_cache:pagecache',
+                                             host=server.ip_addr)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cache_compacts_evicted_pages(manager: ScyllaClusterManager, object_storage):
+    '''When the cache's sstables take much more disk space than its pages
+    need, because the pages which it evicted are still in them, the cache
+    compacts them all, which frees that space. Here, caching on flush writes
+    the pages of each flushed sstable to sstables of the cache of their own,
+    and compaction soon deletes the flushed sstables, which evicts their pages
+    - but the tombstones which delete them are in other sstables of the cache,
+    which incremental compaction doesn't compact with them.'''
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+    # A cache of 100 MB, so that it compacts for 1 MB of evicted pages (1% of
+    # its size), which the test leaves - and checks whether to compact every
+    # 100 ms, rather than every 10 seconds.
+    await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 100)
+    await manager.api.enable_injection(server.ip_addr, 'object_storage_page_cache_compaction_timing', one_shot=False,
+                                       parameters={'check_ms': 100})
+    mark = await log.mark()
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        await cql.run_async(f'CREATE TABLE {ks}.test (p int PRIMARY KEY, v text) '
+                            'WITH object_storage_page_cache_populate_on_flush = true')
+        insert = cql.prepare(f'INSERT INTO {ks}.test (p, v) VALUES (?, ?)')
+        rand = random.Random(1)
+        for _ in range(20):
+            await write_in_batches(cql, insert, [[rand.randrange(2000), rand.randbytes(500).hex()] for _ in range(200)])
+            await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
+        await manager.api.keyspace_compaction(server.ip_addr, ks)
+        await wait_for_deletions(cql)
+        pages = cached_pages(cql)
+
+        # Check that the cache compacted its sstables because they took too
+        # much disk space, and that then they take about the space of its
+        # pages, and still hold all of them.
+        await log.wait_for('sstables take [0-9]+ bytes on disk, for [0-9]+ bytes of pages: compacting them',
+                           from_mark=mark, timeout=60)
+        async def compacted():
+            cached_bytes = await page_cache_metric(manager, server, 'bytes')
+            return True if await cache_table_disk_space(manager, server) < 1.2 * cached_bytes else None
+        await wait_for(compacted, time.time() + 60)
+        assert cached_pages(cql) == pages
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cache_compacts_when_unchanged(manager: ScyllaClusterManager, object_storage):
+    '''When the cache changed little for a while, and its pages are spread
+    over several sstable runs, it compacts them all into one, so that a
+    lookup reads one sstable of the cache.'''
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        # Two sstables of the cache, of 4 times different sizes - so
+        # incremental compaction doesn't compact them together.
+        data = await create_table(manager, server, ks)
+        small = await create_table(manager, server, ks, rows=100, table='small')
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        await manager.api.keyspace_flush(server.ip_addr, 'system_cache', 'pagecache')
+        assert scan(cql, ks, 'small') == small
+        await manager.api.keyspace_flush(server.ip_addr, 'system_cache', 'pagecache')
+        assert await cache_table_sstables(manager, server) == 2
+        pages = cached_pages(cql)
+
+        # Check that once the cache changed little for a second, it compacted
+        # its sstables into one, which holds all of its pages.
+        mark = await log.mark()
+        await manager.api.enable_injection(server.ip_addr, 'object_storage_page_cache_compaction_timing', one_shot=False,
+                                           parameters={'check_ms': 100, 'quiet_ms': 1000})
+        await log.wait_for('changed little, and [0-9]+ of the [0-9]+ bytes of its sstables are outside their largest run',
+                           from_mark=mark, timeout=60)
+        async def compacted():
+            return True if await cache_table_sstables(manager, server) == 1 else None
+        await wait_for(compacted, time.time() + 60)
+        assert cached_pages(cql) == pages
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cache_errors(manager: ScyllaClusterManager, object_storage):
     '''A failure to write or read the page cache - for example, because the
