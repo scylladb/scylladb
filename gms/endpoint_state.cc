@@ -11,7 +11,7 @@
 #include "gms/endpoint_state.hh"
 #include "utils/assert.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.log;
 import boost;
 

@@ -12,7 +12,7 @@
 #include "auth/config.hh"
 
 #include "utils/to_string.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "data_dictionary/data_dictionary.hh"
 #include "cql3/query_processor.hh"
 import boost;

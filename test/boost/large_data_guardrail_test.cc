@@ -28,7 +28,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "compaction/compaction_group_view.hh"
 #include "tasks/types.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import std.compat;
 
 using sstables::large_data_record;

@@ -45,7 +45,7 @@ import utils.logalloc;
 #include "query/query-result-writer.hh"
 #include "db/view/view.hh"
 #include "db/view/view_update_generator.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/histogram_metrics_helper.hh"
 #include "mutation/mutation_source_metadata.hh"
 #include "gms/gossiper.hh"
@@ -59,8 +59,6 @@ import utils.logalloc;
 #include "replica/global_table_ptr.hh"
 #include "locator/tablets.hh"
 #include "locator/tablet_replication_strategy.hh"
-
-#include "utils/error_injection.hh"
 #include "readers/reversing.hh"
 #include "readers/empty.hh"
 #include "readers/multi_range.hh"

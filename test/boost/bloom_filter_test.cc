@@ -18,7 +18,7 @@
 #include "db/config.hh"
 #include "readers/from_mutations.hh"
 #include "utils/bloom_filter.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/i_filter.hh"
 
 SEASTAR_TEST_CASE(test_sstable_reclaim_memory_from_components_and_reload_reclaimed_components) {

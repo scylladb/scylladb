@@ -5,8 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module utils.error_injection;
 
-#include "utils/error_injection.hh"
 
 namespace utils {
 

@@ -29,7 +29,7 @@ import utils.log;
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 #include "utils/labels.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/exceptions.hh"
 import fmt;
 import boost;

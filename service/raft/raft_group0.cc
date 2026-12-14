@@ -31,7 +31,7 @@
 #include "replica/database.hh"
 #include "service/topology_mutation.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 #include <csignal>
 

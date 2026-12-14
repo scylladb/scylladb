@@ -22,7 +22,7 @@
 #include "sstables/integrity_checked_file_impl.hh"
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/lister.hh"
 import utils.errors;
 #include "utils/memory_data_sink.hh"

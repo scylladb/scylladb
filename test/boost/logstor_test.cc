@@ -40,7 +40,7 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/exceptions.hh"
 import std.compat;
 

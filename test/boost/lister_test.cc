@@ -17,7 +17,7 @@ import std.compat;
 
 #include "utils/assert.hh"
 #include "utils/lister.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 import fmt;
 class expected_exception : public std::exception {

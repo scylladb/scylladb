@@ -23,7 +23,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/sstable_utils.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "readers/from_mutations.hh"
 #include "service/storage_service.hh"
 import fmt;

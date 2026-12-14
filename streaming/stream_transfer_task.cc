@@ -29,7 +29,7 @@ import utils.interval;
 #include "locator/abstract_replication_strategy.hh"
 #include "streaming/table_check.hh"
 #include "gms/feature_service.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "idl/streaming.dist.hh"
 import fmt;
 import boost;

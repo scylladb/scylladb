@@ -12,7 +12,7 @@
 #include "reader_concurrency_semaphore.hh"
 #include "schema/schema.hh"
 import utils.log;
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 namespace replica {
 

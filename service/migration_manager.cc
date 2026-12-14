@@ -23,7 +23,7 @@
 #include "utils/UUID_gen.hh"
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "gms/gossiper.hh"
 #include "view_info.hh"
 #include "schema/schema_builder.hh"

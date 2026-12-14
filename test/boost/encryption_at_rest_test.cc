@@ -42,7 +42,7 @@
 #include "compaction/compaction_manager.hh"
 #include "tasks/types.hh"
 #include "cql3/untyped_result_set.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/http.hh"

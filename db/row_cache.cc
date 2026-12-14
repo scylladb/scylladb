@@ -20,7 +20,7 @@
 #include "utils/assert.hh"
 import utils.observable;
 #include "utils/labels.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.containers;
 import fmt;
 import boost;

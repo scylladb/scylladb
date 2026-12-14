@@ -20,7 +20,7 @@
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
 #include "types/types.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/commitlog/commitlog.hh"
 
 // A schema change is committed shard by shard, shard 0 first (see schema_applier::commit()).

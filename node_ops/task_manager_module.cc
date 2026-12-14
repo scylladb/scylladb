@@ -14,7 +14,7 @@
 #include "service/topology_state_machine.hh"
 #include "tasks/task_handler.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.errors;
 import std.compat;
 

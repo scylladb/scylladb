@@ -51,7 +51,7 @@
 #include "topology_mutation.hh"
 import utils.uuid;
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.errors;
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"

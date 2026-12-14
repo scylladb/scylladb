@@ -31,7 +31,7 @@ import clocks;
 #include "service/storage_proxy.hh"
 #include "utils/assert.hh"
 #include "utils/base64.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/hashers.hh"
 import utils.errors;
 #include "utils/rjson.hh"

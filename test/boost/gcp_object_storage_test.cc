@@ -27,7 +27,7 @@
 #include "utils/UUID_gen.hh"
 #include "utils/io-wrappers.hh"
 #include "utils/http.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/rjson.hh"
 #include "utils/exceptions.hh"
 

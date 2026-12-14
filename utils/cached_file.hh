@@ -15,7 +15,7 @@
 import utils.lsa_containers;
 import utils.logalloc;
 #include "utils/lru.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"
 

@@ -131,7 +131,7 @@ import utils.interval;
 #include "idl/forward_cql.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.impl.hh"
 #include "gms/feature_service.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "idl/sstables_loader.dist.impl.hh"
 import std.compat;
 

@@ -30,7 +30,7 @@ import utils.log;
 #include "readers/generating.hh"
 #include "service/topology_guard.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/config.hh"
 #include "idl/streaming.dist.hh"
 

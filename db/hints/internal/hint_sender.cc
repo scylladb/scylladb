@@ -25,7 +25,7 @@
 #include "schema/schema_fwd.hh"
 #include "service/storage_proxy.hh"
 #include "utils/div_ceil.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/exceptions.hh"
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_view.hh"

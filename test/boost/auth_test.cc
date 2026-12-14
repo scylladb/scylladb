@@ -26,7 +26,7 @@
 
 #include "db/config.hh"
 #include "utils/chunked_string.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "replica/database.hh"
 import fmt;
 import std.compat;

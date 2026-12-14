@@ -23,7 +23,7 @@
 #include "service/topology_state_machine.hh"
 import utils.uuid;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/stall_free.hh"
 import utils.errors;
 #include "utils/div_ceil.hh"

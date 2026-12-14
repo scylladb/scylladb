@@ -40,7 +40,7 @@
 #include "cql3/statements/index_target.hh"
 #include "utils/assert.hh"
 import utils.errors;
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/base64.hh"
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"

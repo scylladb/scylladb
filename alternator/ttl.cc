@@ -42,7 +42,7 @@ import clocks;
 #include "db/config.hh"
 #include "db/tags/utils.hh"
 #include "utils/labels.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 #include "ttl.hh"
 import std.compat;

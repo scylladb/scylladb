@@ -61,7 +61,7 @@ import utils.containers;
 #include "view_update_checks.hh"
 #include "types/list.hh"
 #include "types/map.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/labels.hh"
 #include "query/query-result-writer.hh"

@@ -13,7 +13,7 @@ import std.compat;
 #include "gms/inet_address.hh"
 import seastarx;
 import utils.uuid;
-#include "utils/from_chars_exactly.hh"
+import utils.error_injection;
 import fmt;
 
 namespace api {

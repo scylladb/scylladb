@@ -28,7 +28,7 @@
 #include "service/storage_proxy.hh"
 #include "utils/directories.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/lister.hh"
 import seastarx;
 

@@ -37,7 +37,7 @@
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
 #include "utils/map_difference.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.log;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"

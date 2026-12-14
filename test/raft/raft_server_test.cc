@@ -1,6 +1,6 @@
 #include "raft/raft.hh"
 #include "replication.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "test/lib/error_injection.hh"
 import seastarx;
 import std.compat;

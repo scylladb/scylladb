@@ -22,7 +22,7 @@
 #include "schema/schema_builder.hh"
 import clocks;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/hashers.hh"
 import utils.log;
 #include "gms/inet_address.hh"

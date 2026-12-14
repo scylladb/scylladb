@@ -33,7 +33,7 @@ import std.compat;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/exceptions.hh"
 import utils.errors;
 #include "utils/chain_abort_source.hh"

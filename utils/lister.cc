@@ -1,7 +1,7 @@
 #include "utils/assert.hh"
 #include "utils/lister.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 static seastar::logger llogger("lister");
 

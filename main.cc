@@ -53,7 +53,7 @@ import clocks;
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/view/view_builder.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/runtime.hh"
 import utils.log;
 #include "utils/directories.hh"

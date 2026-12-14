@@ -9,7 +9,7 @@
 #pragma once
 
 #include "db/view/view_update_backlog.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.observable;
 
 import seastarx;

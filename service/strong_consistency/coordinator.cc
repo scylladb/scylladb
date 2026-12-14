@@ -17,7 +17,7 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/serving_set.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "gms/gossiper.hh"

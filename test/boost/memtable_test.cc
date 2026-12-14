@@ -34,7 +34,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/sstable_utils.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/commitlog/commitlog.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/make_random_string.hh"

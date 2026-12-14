@@ -17,7 +17,7 @@
 #include "idl/raft.dist.hh"
 #include "idl/raft_util.dist.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import std.compat;
 
 

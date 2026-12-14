@@ -19,7 +19,7 @@
 #include "types/set.hh"
 #include "cql3/statements/select_statement.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "schema/schema_builder.hh"

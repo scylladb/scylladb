@@ -17,7 +17,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/component_type.hh"
 #include "sstables/object_storage_client.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 extern logging::logger snap_log;
 

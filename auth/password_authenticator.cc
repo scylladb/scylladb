@@ -17,14 +17,13 @@
 #include "auth/common.hh"
 #include "auth/config.hh"
 #include "auth/passwords.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "auth/roles-metadata.hh"
 #include "cql3/untyped_result_set.hh"
 import utils.log;
 #include "service/migration_manager.hh"
 #include "cql3/query_processor.hh"
 #include "db/system_keyspace.hh"
-#include "utils/error_injection.hh"
 #include "service/raft/raft_group_registry.hh"
 import std.compat;
 

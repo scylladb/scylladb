@@ -20,7 +20,7 @@
 #include "service/raft/group0_state_machine_merger.hh"
 #include "idl/group0_state_machine.dist.hh"
 #include "idl/group0_state_machine.dist.impl.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_assertions.hh"

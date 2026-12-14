@@ -23,7 +23,7 @@
 #include "dht/token.hh"
 #include "db/view/view_builder.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "test/lib/error_injection.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"

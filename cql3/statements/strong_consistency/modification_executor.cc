@@ -17,7 +17,7 @@ import clocks;
 #include "exceptions/exceptions.hh"
 #include "service/strong_consistency/coordinator.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 namespace cql3::statements::strong_consistency {
 

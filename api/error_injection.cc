@@ -10,7 +10,7 @@
 #include "api/api-doc/error_injection.json.hh"
 #include "api/api_init.hh"
 #include "api/utils.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/rjson.hh"
 
 namespace api {

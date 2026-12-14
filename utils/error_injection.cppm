@@ -6,16 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
-#include "utils/from_chars_exactly.hh"
+
+export module utils.error_injection:error_injection;
+
+import :from_chars_exactly;
 import seastarx;
 import utils.log;
-
 import std.compat;
 import boost;
 import fmt;
+
+export {
 
 namespace utils {
 
@@ -656,7 +660,6 @@ public:
     }
 };
 
-
 // no-op, should be optimized away
 template <>
 class error_injection<false> {
@@ -813,3 +816,5 @@ inline error_injection_type& get_local_injector() {
 }
 
 } // namespace utils
+
+} // export

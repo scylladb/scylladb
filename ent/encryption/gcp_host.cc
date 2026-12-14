@@ -21,7 +21,7 @@
 #include "symmetric_key.hh"
 #include "key_cache.hh"
 #include "utils.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/exceptions.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/hash.hh"

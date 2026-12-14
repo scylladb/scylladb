@@ -39,7 +39,7 @@ import clocks;
 #include "utils/assert.hh"
 import utils.errors;
 #include "utils/to_string.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"

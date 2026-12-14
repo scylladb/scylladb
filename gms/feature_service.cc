@@ -13,7 +13,7 @@ import utils.log;
 #include "gms/gossiper.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "service/storage_service.hh"
 import boost;
 

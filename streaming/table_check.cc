@@ -9,7 +9,7 @@
 #include "replica/database.hh"
 #include "streaming/table_check.hh"
 #include "service/migration_manager.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 namespace streaming {
 

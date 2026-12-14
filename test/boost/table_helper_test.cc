@@ -22,7 +22,7 @@
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
 #include "types/types.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "test/lib/error_injection.hh"
 import std.compat;
 

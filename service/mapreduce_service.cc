@@ -15,7 +15,7 @@
 #include "gms/gossiper.hh"
 #include "idl/mapreduce_request.dist.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 import utils.log;
 #include "message/messaging_service.hh"
 #include "query/query-request.hh"

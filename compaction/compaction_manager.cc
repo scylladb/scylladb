@@ -16,7 +16,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/UUID_gen.hh"
 #include "db/compaction_history_entry.hh"
 #include "db/system_keyspace.hh"
