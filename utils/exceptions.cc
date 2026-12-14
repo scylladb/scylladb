@@ -66,7 +66,11 @@ bool is_timeout_exception(std::exception_ptr e) {
     return false;
 }
 
-#if defined(OPTIMIZED_EXCEPTION_HANDLING_AVAILABLE)
+// The condition under which utils/exceptions.hh sets
+// optimized_exception_handling_available.
+#if defined(__GLIBCXX__) && (defined(__x86_64__) || defined(__aarch64__))
+
+static_assert(utils::internal::optimized_exception_handling_available);
 
 #include "utils/abi/eh_ia64.hh"
 
@@ -85,4 +89,8 @@ void* utils::internal::try_catch_dynamic(std::exception_ptr& eptr, const std::ty
     return nullptr;
 }
 
-#endif // __GLIBCXX__
+#else
+
+static_assert(!utils::internal::optimized_exception_handling_available);
+
+#endif
