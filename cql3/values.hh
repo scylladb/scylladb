@@ -8,6 +8,7 @@
 
 #pragma once
 import types;
+import utils.managed_bytes;
 #include "types/collection.hh"
 import bytes;
 

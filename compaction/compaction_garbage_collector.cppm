@@ -6,13 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module compaction.garbage_collector;
 
 import std.compat;
 import seastarx;
 import clocks;
 import schema.fwd;
 import dht.fwd;
+
+// Attached to the global module: it forward-declares classes defined in
+// headers, and headers forward-declare it.
+export extern "C++" {
 
 using is_shadowable = bool_class<struct is_shadowable_tag>;
 
@@ -122,3 +126,5 @@ public:
     virtual void collect(column_id id, collection_mutation) = 0;
     virtual void collect(row_marker) = 0;
 };
+
+} // export

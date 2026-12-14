@@ -6,10 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module mutation.compact_and_expire_result;
 
 import fmt;
 import std.compat;
+
+export {
 
 struct compact_and_expire_result {
     uint64_t live_cells = 0;
@@ -37,3 +39,5 @@ template <> struct fmt::formatter<compact_and_expire_result> {
                 r.collection_tombstones);
     }
 };
+
+} // export

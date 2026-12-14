@@ -8,12 +8,15 @@
 
 #define BOOST_TEST_MODULE partition_data
 #include <boost/test/unit_test.hpp>
+import utils.managed_bytes;
+import utils.managed_bytes.fwd;
+import clocks;
 
 import std.compat;
 
 #include "test/lib/random_utils.hh"
 #include "utils/disk-error-handler.hh"
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 import types;
 
 BOOST_AUTO_TEST_CASE(test_atomic_cell) {

@@ -18,7 +18,7 @@ import utils.lsa_containers;
 #include "utils/preempt.hh"
 #include "utils/lru.hh"
 #include "utils/immutable-collection.hh"
-#include "mutation/compact_and_expire_result.hh"
+import mutation.compact_and_expire_result;
 
 #ifdef SEASTAR_DEBUG
 #include "utils/assert.hh"

@@ -8,11 +8,7 @@
 
 /*
  */
-
-
-
-
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 import utils.exceptions;
 #include "compaction/exceptions.hh"
 #include "dht/i_partitioner.hh"

@@ -11,7 +11,7 @@
 #pragma once
 import clocks;
 import schema.fwd;
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 import exceptions;
 #include "cql3/query_options.hh"
 #include "cql3/selection/selection.hh"

@@ -8,6 +8,9 @@
 
 #pragma once
 import types;
+import utils.managed_bytes;
+import utils.fragmented_temporary_buffer;
+import seastarx;
 #include "mutation/collection_mutation.hh"
 import utils.log;
 

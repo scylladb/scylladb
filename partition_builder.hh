@@ -15,7 +15,7 @@ import std.compat;
 #include "mutation/mutation_partition.hh"
 #include "mutation/mutation_partition_visitor.hh"
 import clocks;
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 #include "mutation/range_tombstone.hh"
 #include "mutation/collection_mutation.hh"
 

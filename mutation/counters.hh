@@ -7,12 +7,17 @@
  */
 
 #pragma once
+import clocks;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import std.compat;
+import fmt;
+import bytes;
 
 #include "utils/assert.hh"
 import utils.uuid;
 import utils.hashing;
-
-#include "atomic_cell.hh"
+import mutation.atomic_cell;
 import types;
 import locator.host_id;
 

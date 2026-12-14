@@ -16,7 +16,7 @@
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 #include "utils/assert.hh"
 import utils.exceptions;
 import utils.errors;

@@ -19,7 +19,7 @@ import utils.containers;
 #include "db/cache_tracker.hh"
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 #include "tombstone_gc.hh"
 import boost;
 

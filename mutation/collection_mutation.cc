@@ -12,7 +12,7 @@ import utils.errors;
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "mutation/mutation_partition.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 #include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
 

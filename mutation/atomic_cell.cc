@@ -5,8 +5,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "atomic_cell.hh"
+import mutation.atomic_cell;
+import utils.fragmented_temporary_buffer;
+import serializer;
 #include "atomic_cell_or_collection.hh"
 #include "counters.hh"
 import types;

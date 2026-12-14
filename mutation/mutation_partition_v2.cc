@@ -15,7 +15,7 @@
 #include "query/query-result-writer.hh"
 #include "counters.hh"
 #include "db/row_cache.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 #include "mutation_partition_view.hh"
 #include "utils/assert.hh"
 #include "utils/unconst.hh"

@@ -9,7 +9,7 @@
 #pragma once
 import clocks;
 import readers.fwd;
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 
 namespace dht {
 class decorated_key;

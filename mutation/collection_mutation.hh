@@ -8,11 +8,15 @@
 
 #pragma once
 import utils.containers;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import fmt;
+import bytes;
 import schema.fwd;
 import clocks;
-#include "mutation/atomic_cell.hh"
-#include "mutation/compact_and_expire_result.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import mutation.atomic_cell;
+import mutation.compact_and_expire_result;
+import compaction.garbage_collector;
 import std.compat;
 
 class abstract_type;

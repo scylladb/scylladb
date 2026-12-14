@@ -8,9 +8,10 @@
 
 #pragma once
 import bytes;
+import seastarx;
 import utils.containers;
 import std.compat;
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 
 namespace sstables {
 

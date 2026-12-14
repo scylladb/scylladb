@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 #include "mutation_fragment.hh"
 #include "mutation_fragment_stream_validator.hh"
 #include "mutation_tombstone_stats.hh"

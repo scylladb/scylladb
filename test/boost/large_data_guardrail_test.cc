@@ -16,7 +16,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"
 #include "mutation/mutation.hh"
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 #include "mutation/collection_mutation.hh"
 #include "schema/schema_builder.hh"
 import exceptions;

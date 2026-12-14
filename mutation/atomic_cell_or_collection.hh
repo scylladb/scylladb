@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "atomic_cell.hh"
+import mutation.atomic_cell;
 #include "collection_mutation.hh"
 #include "schema/schema.hh"
 

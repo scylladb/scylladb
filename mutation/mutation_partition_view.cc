@@ -10,7 +10,7 @@
 
 #include "mutation_partition_view.hh"
 #include "schema/schema.hh"
-#include "atomic_cell.hh"
+import mutation.atomic_cell;
 #include "mutation_partition.hh"
 #include "counters.hh"
 #include "frozen_mutation.hh"

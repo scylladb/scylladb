@@ -6,15 +6,23 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module mutation.atomic_cell;
+
 import clocks;
 import seastarx;
 import bytes;
-#include "utils/assert.hh"
 import utils.managed_bytes;
 import utils.fragmented_temporary_buffer;
 import serializer;
 import std.compat;
+
+// Attached to the global module: mutation/atomic_cell.cc, an ordinary
+// translation unit, defines the members.
+export extern "C++" {
 
 class abstract_type;
 class collection_type_impl;
@@ -428,3 +436,5 @@ struct fmt::formatter<atomic_cell> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", atomic_cell_view(ac));
     }
 };
+
+} // export
