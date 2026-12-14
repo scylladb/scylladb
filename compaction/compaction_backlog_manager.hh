@@ -13,7 +13,7 @@ import std.compat;
 import clocks;
 #include "schema/schema_fwd.hh"
 #include "utils/log.hh"
-#include "utils/rate.hh"
+import utils.histograms;
 
 namespace sstables {
 class sstable_set;

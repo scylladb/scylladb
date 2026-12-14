@@ -8,12 +8,17 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
+
+export module utils.histograms:estimated_histogram;
+
 import std.compat;
 import seastarx;
 import fmt;
+
+export {
 
 namespace utils {
 
@@ -509,7 +514,6 @@ struct estimated_histogram {
         return get_histogram(std::chrono::duration_cast<std::chrono::microseconds>(minmal_latency).count(), max_buckets);
     }
 
-
 private:
     void new_offsets(int size) {
         bucket_offsets.resize(size);
@@ -772,3 +776,5 @@ inline estimated_histogram estimated_histogram_merge(estimated_histogram a, cons
 using bytes_histogram = approx_exponential_histogram<512, 1024*1024*1024, 1>;
 
 }
+
+} // export

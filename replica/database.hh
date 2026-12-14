@@ -30,7 +30,7 @@ import clocks;
 #include "query/query-result.hh"
 #include "compaction/compaction_strategy.hh"
 #include "compaction/compaction_descriptor.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include "db/view/view_stats.hh"
 #include "db/view/view_update_backlog.hh"
 #include "db/view/row_locking.hh"

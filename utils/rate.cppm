@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.histograms:rate;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -70,3 +72,5 @@ public:
 };
 
 } // namespace utils
+
+} // export

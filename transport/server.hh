@@ -32,7 +32,7 @@ import utils.containers;
 #include "db/operation_type.hh"
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include "transport/forward.hh"
 #include "service/qos/service_level_controller.hh"
 import boost;

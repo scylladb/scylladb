@@ -9,9 +9,7 @@
 #pragma once
 
 import std.compat;
-
-
-#include "utils/rate.hh"
+import utils.histograms;
 import seastarx;
 
 namespace utils {

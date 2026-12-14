@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-
-#include "utils/histogram.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
+import seastarx;
 #include "cql3/stats.hh"
 import std.compat;
 

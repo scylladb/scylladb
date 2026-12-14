@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.histograms:latency;
 
 import std.compat;
+
+export {
 /**
  * A helper class to keep track of latencies
  */
@@ -58,3 +60,5 @@ public:
 };
 
 }
+
+} // export

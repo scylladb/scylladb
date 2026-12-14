@@ -10,7 +10,7 @@
 
 import seastarx;
 #include "utils/extremum_tracking.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include <seastar/testing/linux_perf_event.hh>
 #include "reader_permit.hh"
 

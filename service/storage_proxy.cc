@@ -34,7 +34,7 @@
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
 import utils.containers;
-#include "utils/latency.hh"
+import utils.histograms;
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"

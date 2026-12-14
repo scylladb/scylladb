@@ -21,7 +21,7 @@ using namespace std::chrono_literals;
 #include "sstables/sstables_manager.hh"
 #include "sstables/metadata_collector.hh"
 #include "utils/assert.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include "db/data_listeners.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"

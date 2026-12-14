@@ -22,7 +22,7 @@ import clocks;
 #include "tools/format_printers.hh"
 #include "tools/utils.hh"
 #include "utils/assert.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include "utils/http.hh"
 #include "utils/pretty_printers.hh"
 #include "utils/rjson.hh"

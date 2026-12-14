@@ -12,7 +12,7 @@
 
 #include "mutation/mutation_partition.hh"
 import utils.observable;
-#include "utils/histogram.hh"
+import utils.histograms;
 #include "mutation/partition_version.hh"
 #include "utils/double-decker.hh"
 import utils.containers;

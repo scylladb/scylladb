@@ -9,7 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "utils/streaming_histogram.hh"
+import utils.histograms;
 import std.compat;
 
 BOOST_AUTO_TEST_CASE(basic_streaming_histogram_test) {

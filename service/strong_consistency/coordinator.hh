@@ -12,7 +12,7 @@
 #include "locator/tablets.hh"
 #include "mutation/mutation.hh"
 #include "query/query-result.hh"
-#include "utils/histogram.hh"
+import utils.histograms;
 
 namespace gms {
 

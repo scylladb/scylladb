@@ -12,7 +12,7 @@
 #include "api/api-doc/storage_proxy.json.hh"
 #include "api/api-doc/utils.json.hh"
 #include "db/config.hh"
-#include "utils/histogram.hh"
+import utils.histograms;
 
 namespace api {
 

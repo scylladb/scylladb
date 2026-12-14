@@ -11,8 +11,7 @@
 #pragma once
 
 import seastarx;
-#include "estimated_histogram.hh"
-#include "histogram.hh"
+import utils.histograms;
 import std.compat;
 
 template<uint64_t Min, uint64_t Max, size_t Precision>

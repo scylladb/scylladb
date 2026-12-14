@@ -14,7 +14,7 @@ import clocks;
 #include "locator/tablets.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "utils/loading_cache.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 import utils.uuid;
 import std.compat;
 
