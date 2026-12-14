@@ -911,8 +911,8 @@ size_t result_set_builder::result_set_size() const {
     return _result_set->size();
 }
 
-bytes_opt result_set_builder::get_value(data_type t, query::result_atomic_cell_view c) {
-    return {c.value().linearize()};
+managed_bytes_opt result_set_builder::get_value(data_type t, query::result_atomic_cell_view c) {
+    return managed_bytes(c.value());
 }
 
 }
