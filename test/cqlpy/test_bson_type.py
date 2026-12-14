@@ -799,3 +799,29 @@ def test_bson_type_hint_of_whole_value(cql, test_keyspace, scylla_only):
         with pytest.raises(InvalidRequest, match='Cannot cast'):
             cql.execute(f"SELECT (int)doc FROM {table} WHERE p = {p}")
 
+
+
+# Values are compared as MongoDB compares them: numbers by their value,
+# whatever their type, and values of different kinds by the kind.
+def test_bson_compared_by_value(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p1 = unique_key_int()
+        p2 = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p1}, {{'n': 1, 'sub': {{'x': 2}}}}, 0)")
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p2}, {{'n': 'one', 'sub': {{'x': 3}}}}, 0)")
+        in_both = f"p IN ({p1},{p2})"
+        # An int32 equals the double of the same value, at any depth.
+        rows = list(cql.execute(f"SELECT p FROM {table} WHERE {in_both} AND doc = {{'n': 1.0, 'sub': {{'x': 2.0}}}} ALLOW FILTERING"))
+        assert rows == [(p1,)]
+        rows = list(cql.execute(f"SELECT p FROM {table} WHERE {in_both} AND (bson)doc.sub = {{'x': 3.0}} ALLOW FILTERING"))
+        assert rows == [(p2,)]
+        # A number sorts before a string, and 2 before 2.5 before 3.
+        rows = list(cql.execute(f"SELECT p FROM {table} WHERE {in_both} AND doc < {{'n': ''}} ALLOW FILTERING"))
+        assert rows == [(p1,)]
+        rows = list(cql.execute(f"SELECT p FROM {table} WHERE {in_both} AND (bson)doc.sub > {{'x': 2.5}} ALLOW FILTERING"))
+        assert rows == [(p2,)]
+        # The same holds for an IF condition.
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p1} IF doc = {{'n': 1.0, 'sub': {{'x': 2.0}}}}")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p = {p1}")) == [(1,)]
+        # The stored value keeps its types.
+        assert list(cql.execute(f"SELECT toJson(doc) FROM {table} WHERE p = {p1}")) == [('{"n": 1, "sub": {"x": 2}}',)]

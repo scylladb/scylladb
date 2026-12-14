@@ -598,47 +598,24 @@ static sstring to_json_string_aux(const user_type_impl& t, bytes_view bv) {
     return std::move(out).str();
 }
 
-// The largest significand of a decimal128: 34 decimal digits.
-static constexpr unsigned __int128 decimal128_max_significand = [] {
-    unsigned __int128 v = 1;
-    for (int i = 0; i < 34; ++i) {
-        v *= 10;
-    }
-    return v - 1;
-}();
-static constexpr int decimal128_exponent_bias = 6176;
-static constexpr int decimal128_max_exponent = 6111;
-static constexpr int decimal128_min_exponent = -6176;
+using bson::decimal128_exponent_bias;
+using bson::decimal128_max_exponent;
+using bson::decimal128_max_significand;
+using bson::decimal128_min_exponent;
 
-// Formats a decimal128 (IEEE 754-2008 in the BID encoding, little-endian, as
-// BSON stores it) the way MongoDB Extended JSON does: the "to-scientific-string"
+// Formats a decimal128 the way MongoDB Extended JSON does: the "to-scientific-string"
 // form of the General Decimal Arithmetic Specification.
 static sstring decimal128_to_string(const std::array<uint8_t, 16>& encoded) {
-    const uint64_t low = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(encoded.data()));
-    const uint64_t high = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(encoded.data() + 8));
-    const bool negative = high >> 63;
-    const unsigned combination = (high >> 58) & 0x1f;
-    if (combination == 0x1f) {
+    const bson::decimal128_value decoded = bson::decode_decimal128(encoded);
+    const bool negative = decoded.negative;
+    if (decoded.kind == bson::decimal128_value::kind::nan) {
         return "NaN";
     }
-    if (combination == 0x1e) {
+    if (decoded.kind == bson::decimal128_value::kind::infinity) {
         return negative ? "-Infinity" : "Infinity";
     }
-    int exponent;
-    unsigned __int128 significand;
-    if (((high >> 61) & 3) == 3) {
-        // This form has implicit leading significand bits that put it above
-        // 34 digits. Such a value is not canonical, and reads as zero.
-        exponent = (high >> 47) & 0x3fff;
-        significand = 0;
-    } else {
-        exponent = (high >> 49) & 0x3fff;
-        significand = (static_cast<unsigned __int128>(high & 0x1ffffffffffffULL) << 64) | low;
-        if (significand > decimal128_max_significand) {
-            significand = 0;
-        }
-    }
-    exponent -= decimal128_exponent_bias;
+    const int exponent = decoded.exponent;
+    unsigned __int128 significand = decoded.significand;
 
     std::string digits;
     do {

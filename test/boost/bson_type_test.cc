@@ -411,6 +411,110 @@ bson::type json_bson_type(std::string_view json_text) {
 
 } // anonymous namespace
 
+// Comparison follows MongoDB: values of different kinds are ordered by the
+// class of their type, and each group below is in ascending order.
+SEASTAR_THREAD_TEST_CASE(bson_compare_in_mongodb_order) {
+    const std::vector<std::string_view> ascending = {
+        R"({"$minKey": 1})",
+        "null",
+        // Numbers, by value whatever their type. The double nearest to 0.1 is
+        // a little above it, and 2^53 + 1 is not a double.
+        R"({"$numberDouble": "NaN"})",
+        R"({"$numberDouble": "-Infinity"})",
+        R"({"$numberDecimal": "-1E+400"})",
+        R"({"$numberLong": "-9223372036854775808"})",
+        R"({"$numberDouble": "-1.5"})",
+        R"({"$numberDouble": "-0.1"})",
+        R"({"$numberDecimal": "-0.1"})",
+        "0",
+        R"({"$numberDecimal": "1E-400"})",
+        R"({"$numberDouble": "5E-324"})",
+        R"({"$numberDecimal": "0.1"})",
+        R"({"$numberDouble": "0.1"})",
+        "1",
+        R"({"$numberDouble": "9007199254740992"})",
+        R"({"$numberLong": "9007199254740993"})",
+        R"({"$numberDecimal": "1E+400"})",
+        R"({"$numberDouble": "Infinity"})",
+        // Strings, by their bytes.
+        R"("")",
+        R"("a")",
+        R"("a\u0000")",
+        R"("ab")",
+        R"("b")",
+        // Documents: member by member, each by type class, then name, then value.
+        "{}",
+        R"({"a": 1})",
+        R"({"a": 1, "b": 1})",
+        R"({"a": 2})",
+        R"({"b": 1})",
+        R"({"a": "x"})",
+        // Arrays.
+        "[]",
+        "[1]",
+        "[1, 2]",
+        "[2]",
+        R"(["a"])",
+        // Binary data: by length, then subtype, then bytes.
+        R"({"$binary": {"base64": "/w==", "subType": "00"}})",
+        R"({"$binary": {"base64": "AA==", "subType": "01"}})",
+        R"({"$binary": {"base64": "AAA=", "subType": "00"}})",
+        R"({"$oid": "000000000000000000000001"})",
+        R"({"$oid": "ffffffffffffffffffffffff"})",
+        "false",
+        "true",
+        R"({"$date": {"$numberLong": "-1"}})",
+        R"({"$date": {"$numberLong": "0"}})",
+        R"({"$timestamp": {"t": 1, "i": 2}})",
+        R"({"$timestamp": {"t": 2, "i": 1}})",
+        R"({"$regularExpression": {"pattern": "a", "options": ""}})",
+        R"({"$regularExpression": {"pattern": "a", "options": "i"}})",
+        R"({"$regularExpression": {"pattern": "b", "options": ""}})",
+        R"({"$code": "x"})",
+        R"({"$maxKey": 1})",
+    };
+    std::vector<bytes> values;
+    for (std::string_view json_text : ascending) {
+        values.push_back(member_from_json(json_text));
+    }
+    for (size_t i = 0; i < values.size(); ++i) {
+        for (size_t j = 0; j < values.size(); ++j) {
+            BOOST_REQUIRE_MESSAGE(bson_type->compare(values[i], values[j]) == (i <=> j),
+                    fmt::format("comparing {} with {}", ascending[i], ascending[j]));
+            BOOST_REQUIRE_EQUAL(bson_type->equal(values[i], values[j]), i == j);
+        }
+    }
+}
+
+// Numbers are equal when their values are, whatever their types, and equal
+// values hash alike.
+SEASTAR_THREAD_TEST_CASE(bson_equal_numbers_of_different_types) {
+    const std::vector<std::vector<std::string_view>> groups_of_equal_values = {
+        {"1", R"({"$numberLong": "1"})", R"({"$numberDouble": "1.0"})", R"({"$numberDecimal": "1"})",
+                R"({"$numberDecimal": "1.0"})", R"({"$numberDecimal": "10E-1"})"},
+        {"0", R"({"$numberDouble": "-0.0"})", R"({"$numberDecimal": "-0"})", R"({"$numberDecimal": "0E+10"})"},
+        {"100", R"({"$numberDecimal": "1E+2"})", R"({"$numberDouble": "100.0"})"},
+        {R"({"$numberDouble": "0.5"})", R"({"$numberDecimal": "0.50"})"},
+        {R"({"$numberDouble": "NaN"})", R"({"$numberDecimal": "NaN"})"},
+        {R"({"$numberDouble": "Infinity"})", R"({"$numberDecimal": "Infinity"})"},
+        // Inside a document and an array as well.
+        {R"({"a": [1, {"b": 2}]})", R"({"a": [{"$numberDouble": "1.0"}, {"b": {"$numberLong": "2"}}]})"},
+    };
+    for (const auto& group : groups_of_equal_values) {
+        for (std::string_view first : group) {
+            for (std::string_view second : group) {
+                const bytes first_value = member_from_json(first);
+                const bytes second_value = member_from_json(second);
+                BOOST_REQUIRE_MESSAGE(bson_type->equal(first_value, second_value), fmt::format("{} equals {}", first, second));
+                BOOST_REQUIRE(bson_type->compare(first_value, second_value) == std::strong_ordering::equal);
+                BOOST_REQUIRE_EQUAL(bson_type->hash(first_value), bson_type->hash(second_value));
+            }
+        }
+    }
+    // The types are kept: equal values are still different bytes.
+    BOOST_REQUIRE(member_from_json("1") != member_from_json(R"({"$numberDouble": "1.0"})"));
+}
+
 // JSON: from_json_object converts a JSON object to a document.
 SEASTAR_THREAD_TEST_CASE(bson_from_json) {
     auto parsed = from_json_object(*bson_type, rjson::parse(R"({"hello": "world"})"));

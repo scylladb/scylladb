@@ -19,6 +19,7 @@
 #include <iterator>
 #include <seastar/core/format.hh>
 #include <seastar/core/shared_ptr.hh>
+#include "types/comparable_bytes.hh"
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/serialization.hh"
@@ -980,7 +981,7 @@ struct is_byte_order_equal_visitor {
     bool operator()(const reversed_type_impl& t) { return t.underlying_type()->is_byte_order_equal(); }
     bool operator()(const string_type_impl&) { return true; }
     bool operator()(const bytes_type_impl&) { return true; }
-    bool operator()(const bson_type_impl&) { return true; }
+    // Not bson: 5 and 5.0 are equal.
     bool operator()(const timestamp_date_base_class&) { return true; }
     bool operator()(const inet_addr_type_impl&) { return true; }
     bool operator()(const duration_type_impl&) { return true; }
@@ -2727,7 +2728,15 @@ struct compare_visitor {
     }
     std::strong_ordering operator()(const string_type_impl&) { return compare_unsigned(v1, v2); }
     std::strong_ordering operator()(const bytes_type_impl&) { return compare_unsigned(v1, v2); }
-    std::strong_ordering operator()(const bson_type_impl&) { return compare_unsigned(v1, v2); }
+    // MongoDB's order, which the byte-comparable encoding implements.
+    std::strong_ordering operator()(const bson_type_impl& t) {
+        return with_empty_checks([&] {
+            if (compare_unsigned(v1, v2) == 0) {
+                return std::strong_ordering::equal;
+            }
+            return comparable_bytes(t, v1) <=> comparable_bytes(t, v2);
+        });
+    }
     std::strong_ordering operator()(const duration_type_impl&) { return compare_unsigned(v1, v2); }
     std::strong_ordering operator()(const inet_addr_type_impl&) { return compare_unsigned(v1, v2); }
     std::strong_ordering operator()(const date_type_impl&) {
@@ -2965,6 +2974,13 @@ size_t abstract_type::hash(managed_bytes_view v) const {
         size_t operator()(const reversed_type_impl& t) { return t.underlying_type()->hash(v); }
         size_t operator()(const counter_type_impl&) { return long_type->hash(v); }
         size_t operator()(const abstract_type& t) { return std::hash<managed_bytes_view>()(v); }
+        // Equal values (5 and 5.0) must hash alike.
+        size_t operator()(const bson_type_impl& t) {
+            if (v.empty()) {
+                return 0;
+            }
+            return std::hash<managed_bytes_view>()(comparable_bytes(t, v).as_managed_bytes_view());
+        }
         size_t operator()(const tuple_type_impl& t) {
             auto apply_hash = [] (auto&& type_value) {
                 auto&& type = std::get<0>(type_value);

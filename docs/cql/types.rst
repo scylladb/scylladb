@@ -334,8 +334,16 @@ they change different members of the document: the write with the later timestam
 document that other clients may be modifying, use a :ref:`lightweight transaction <update-statement>` (``IF``) or a
 strongly consistent table.
 
-``bson`` values are compared by their encoded bytes. So, for example, ``5`` stored as a 32-bit integer and ``5.0``
-stored as a double are different values.
+``bson`` values are compared as MongoDB compares them:
+
+* Values of different kinds are ordered by kind: null, numbers, strings, documents, arrays, binary data, ObjectIds,
+  booleans, dates, timestamps, regular expressions.
+* Numbers are compared by their value, whatever their BSON type. So ``5`` stored as a 32-bit integer and ``5.0``
+  stored as a double are equal, and so are ``{'a': 5}`` and ``{'a': 5.0}``.
+* Strings are compared by their bytes.
+* Documents are compared member by member, in order: ``{'a': 1, 'b': 2}`` and ``{'b': 2, 'a': 1}`` are different.
+
+Equal values are not necessarily identical: a value is returned with the types it was written with.
 
 The ``bson`` type can be used in a table or a user-defined type only after all the nodes of the cluster were upgraded
 to a version that supports it.

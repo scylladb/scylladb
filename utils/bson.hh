@@ -286,6 +286,58 @@ struct element {
     View as_decimal128() const { return value; }
 };
 
+// The largest significand of a decimal128: 34 decimal digits.
+inline constexpr unsigned __int128 decimal128_max_significand = [] {
+    unsigned __int128 v = 1;
+    for (int i = 0; i < 34; ++i) {
+        v *= 10;
+    }
+    return v - 1;
+}();
+inline constexpr int decimal128_exponent_bias = 6176;
+inline constexpr int decimal128_max_exponent = 6111;
+inline constexpr int decimal128_min_exponent = -6176;
+
+// The value of a decimal128: significand * 10^exponent, negated if negative,
+// when it is finite.
+struct decimal128_value {
+    enum class kind { finite, infinity, nan };
+    kind kind;
+    bool negative;
+    unsigned __int128 significand;
+    int exponent;
+};
+
+// Decodes a decimal128 (IEEE 754-2008 in the BID encoding, little-endian, as
+// BSON stores it).
+inline decimal128_value decode_decimal128(const std::array<uint8_t, 16>& encoded) {
+    const uint64_t low = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(encoded.data()));
+    const uint64_t high = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(encoded.data() + 8));
+    const bool negative = high >> 63;
+    const unsigned combination = (high >> 58) & 0x1f;
+    if (combination == 0x1f) {
+        return {decimal128_value::kind::nan, negative, 0, 0};
+    }
+    if (combination == 0x1e) {
+        return {decimal128_value::kind::infinity, negative, 0, 0};
+    }
+    int exponent;
+    unsigned __int128 significand;
+    if (((high >> 61) & 3) == 3) {
+        // This form has implicit leading significand bits that put it above
+        // 34 digits. Such a value is not canonical, and reads as zero.
+        exponent = (high >> 47) & 0x3fff;
+        significand = 0;
+    } else {
+        exponent = (high >> 49) & 0x3fff;
+        significand = (static_cast<unsigned __int128>(high & 0x1ffffffffffffULL) << 64) | low;
+        if (significand > decimal128_max_significand) {
+            significand = 0;
+        }
+    }
+    return {decimal128_value::kind::finite, negative, significand, exponent - decimal128_exponent_bias};
+}
+
 // Iterates the elements of a validated BSON document.
 // Operates on a FragmentedView cursor without linearizing.
 //

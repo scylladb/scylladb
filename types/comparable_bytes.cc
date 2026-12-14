@@ -17,6 +17,8 @@
 #include "types/listlike_partial_deserializing_iterator.hh"
 #include "types/types.hh"
 #include "types/vector.hh"
+#include "utils/big_decimal.hh"
+#include "utils/bson.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/multiprecision_int.hh"
 #include "vint-serialization.hh"
@@ -922,7 +924,242 @@ static void unescape_zeros(managed_bytes_view& comparable_bytes_view, bytes_ostr
 
 // Functions are defined later in the file as they depend on to_comparable_bytes_visitor and from_comparable_bytes_visitor.
 void to_comparable_bytes(const abstract_type& type, managed_bytes_view& serialized_bytes_view, bytes_ostream& out, canonical_nans_and_varints canonical);
+
+// Byte-comparable encoding of bson values, in MongoDB's comparison order.
+//
+// MongoDB orders values of different kinds by the class of their type, and
+// numbers of every type (int32, int64, double, decimal128) by their value.
+// A document compares member by member, each member by the class of its type,
+// then by its name, then by its value; a document that is a prefix of another
+// comes first. An array compares in the same way, without the names.
+//
+// A value is encoded as its class byte, followed by:
+//     - number:    0x01 for NaN, 0x02 for -Infinity, 0x04 for +Infinity, or
+//                  0x03 and the value in the encoding of the decimal type,
+//                  which is the same for the same value whatever its type
+//     - string, javascript: the bytes, with zeros escaped (see escape_zeros())
+//     - document:  for every member its class byte, its name, 0x00 and the
+//                  rest of its encoding, then 0x00
+//     - array:     the encodings of the elements, then 0x00
+//     - binary:    the length (4 bytes, big-endian), the subtype, the bytes;
+//                  MongoDB compares in that order
+//     - object id: its 12 bytes
+//     - boolean:   0x00 or 0x01
+//     - datetime:  8 bytes, big-endian, sign bit flipped
+//     - timestamp: 8 bytes, big-endian
+//     - regex:     the pattern, 0x00, the options, 0x00
+//     - null, min key, max key: nothing
+// The 0x00 that ends a document or an array is smaller than every class byte,
+// which makes the shorter of two sequences the smaller one.
+//
+// The encoding is not invertible: 5, 5L and 5.0 are equal, and encode alike.
+enum class bson_value_class : uint8_t {
+    min_key = 0x10,
+    null = 0x20,
+    number = 0x30,
+    string = 0x40,
+    document = 0x50,
+    array = 0x60,
+    binary = 0x70,
+    object_id = 0x80,
+    boolean = 0x90,
+    datetime = 0xa0,
+    timestamp = 0xb0,
+    regex = 0xc0,
+    javascript = 0xd0,
+    max_key = 0xf0,
+};
+
+static bson_value_class bson_value_class_of(bson::type type) {
+    switch (type) {
+    case bson::type::min_key: return bson_value_class::min_key;
+    case bson::type::null: return bson_value_class::null;
+    case bson::type::int32:
+    case bson::type::int64:
+    case bson::type::double_value:
+    case bson::type::decimal128: return bson_value_class::number;
+    case bson::type::string: return bson_value_class::string;
+    case bson::type::document: return bson_value_class::document;
+    case bson::type::array: return bson_value_class::array;
+    case bson::type::binary: return bson_value_class::binary;
+    case bson::type::object_id: return bson_value_class::object_id;
+    case bson::type::boolean: return bson_value_class::boolean;
+    case bson::type::datetime: return bson_value_class::datetime;
+    case bson::type::timestamp: return bson_value_class::timestamp;
+    case bson::type::regex: return bson_value_class::regex;
+    case bson::type::javascript: return bson_value_class::javascript;
+    case bson::type::max_key: return bson_value_class::max_key;
+    }
+    throw_with_backtrace<marshal_exception>(fmt::format("unknown bson type {:#x}", static_cast<unsigned>(type)));
+}
+
+enum class bson_number_kind : uint8_t {
+    nan = 0x01,
+    negative_infinity = 0x02,
+    finite = 0x03,
+    positive_infinity = 0x04,
+};
+
+static void encode_bson_finite_number(const big_decimal& value, bytes_ostream& out);
+
+static void encode_bson_number(const bson::element<managed_bytes_view>& element, bytes_ostream& out) {
+    auto write_kind = [&] (bson_number_kind kind) {
+        write_native_int(out, static_cast<uint8_t>(kind));
+    };
+    switch (element.type) {
+    case bson::type::int32:
+        encode_bson_finite_number(big_decimal(element.as_int32()), out);
+        return;
+    case bson::type::int64:
+        encode_bson_finite_number(big_decimal(element.as_int64()), out);
+        return;
+    case bson::type::double_value: {
+        const double value = element.as_double();
+        if (std::isnan(value)) {
+            write_kind(bson_number_kind::nan);
+            return;
+        }
+        if (std::isinf(value)) {
+            write_kind(value < 0 ? bson_number_kind::negative_infinity : bson_number_kind::positive_infinity);
+            return;
+        }
+        // A double is mantissa * 2^exponent, which is exactly a decimal:
+        // mantissa * 5^-exponent * 10^exponent when the exponent is negative.
+        int exponent;
+        const double fraction = std::frexp(std::abs(value), &exponent);
+        uint64_t mantissa = static_cast<uint64_t>(std::ldexp(fraction, 53));
+        exponent -= 53;
+        if (mantissa == 0) {
+            encode_bson_finite_number(big_decimal(), out);
+            return;
+        }
+        const int trailing_zero_bits = std::countr_zero(mantissa);
+        mantissa >>= trailing_zero_bits;
+        exponent += trailing_zero_bits;
+        boost::multiprecision::cpp_int unscaled = mantissa;
+        int32_t scale = 0;
+        if (exponent >= 0) {
+            unscaled <<= exponent;
+        } else {
+            unscaled *= boost::multiprecision::pow(boost::multiprecision::cpp_int(5), -exponent);
+            scale = -exponent;
+        }
+        encode_bson_finite_number(big_decimal(scale, value < 0 ? boost::multiprecision::cpp_int(-unscaled) : unscaled), out);
+        return;
+    }
+    case bson::type::decimal128: {
+        std::array<uint8_t, 16> encoded;
+        auto value_view = element.as_decimal128();
+        read_fragmented_checked(value_view, encoded.size(), reinterpret_cast<bytes::value_type*>(encoded.data()));
+        const bson::decimal128_value decoded = bson::decode_decimal128(encoded);
+        switch (decoded.kind) {
+        case bson::decimal128_value::kind::nan:
+            write_kind(bson_number_kind::nan);
+            return;
+        case bson::decimal128_value::kind::infinity:
+            write_kind(decoded.negative ? bson_number_kind::negative_infinity : bson_number_kind::positive_infinity);
+            return;
+        case bson::decimal128_value::kind::finite:
+            break;
+        }
+        boost::multiprecision::cpp_int unscaled = static_cast<uint64_t>(decoded.significand >> 64);
+        unscaled <<= 64;
+        unscaled += static_cast<uint64_t>(decoded.significand);
+        encode_bson_finite_number(big_decimal(-decoded.exponent, decoded.negative ? boost::multiprecision::cpp_int(-unscaled) : unscaled), out);
+        return;
+    }
+    default:
+        on_internal_error(cblogger, "encode_bson_number - not a number");
+    }
+}
+
+template <std::integral T>
+static void write_big_endian(bytes_ostream& out, T value) {
+    write_native_int(out, seastar::cpu_to_be(value));
+}
+
+static void copy_all_bytes(managed_bytes_view view, bytes_ostream& out) {
+    copy_bytes_checked(view, view.size_bytes(), out);
+}
+
+enum class bson_document_kind { document, array };
+
+static void encode_bson_document(managed_bytes_view document, bytes_ostream& out, bson_document_kind kind);
+
+static void encode_bson_value(const bson::element<managed_bytes_view>& element, bytes_ostream& out) {
+    switch (element.type) {
+    case bson::type::min_key:
+    case bson::type::max_key:
+    case bson::type::null:
+        return;
+    case bson::type::int32:
+    case bson::type::int64:
+    case bson::type::double_value:
+    case bson::type::decimal128:
+        encode_bson_number(element, out);
+        return;
+    case bson::type::string:
+    case bson::type::javascript: {
+        auto text = element.as_string_view();
+        escape_zeros(text, out);
+        return;
+    }
+    case bson::type::document:
+        encode_bson_document(element.as_document(), out, bson_document_kind::document);
+        return;
+    case bson::type::array:
+        encode_bson_document(element.as_document(), out, bson_document_kind::array);
+        return;
+    case bson::type::binary: {
+        auto data = element.as_binary();
+        write_big_endian<uint32_t>(out, data.size_bytes());
+        write_native_int(out, element.binary_subtype());
+        copy_all_bytes(data, out);
+        return;
+    }
+    case bson::type::object_id:
+        copy_all_bytes(element.as_object_id(), out);
+        return;
+    case bson::type::boolean:
+        write_native_int(out, uint8_t(element.as_bool()));
+        return;
+    case bson::type::datetime:
+        write_big_endian<uint64_t>(out, static_cast<uint64_t>(element.as_datetime()) ^ (uint64_t(1) << 63));
+        return;
+    case bson::type::timestamp:
+        write_big_endian<uint64_t>(out, element.as_timestamp());
+        return;
+    case bson::type::regex:
+        // The pattern and the options are C strings, each with the zero that ends it.
+        copy_all_bytes(element.value, out);
+        return;
+    }
+    throw_with_backtrace<marshal_exception>(fmt::format("unknown bson type {:#x}", static_cast<unsigned>(element.type)));
+}
+
+static void encode_bson_document(managed_bytes_view document, bytes_ostream& out, bson_document_kind kind) {
+    bson::reader<managed_bytes_view> reader(document);
+    while (reader.has_next()) {
+        const auto element = reader.next();
+        write_native_int(out, static_cast<uint8_t>(bson_value_class_of(element.type)));
+        if (kind == bson_document_kind::document) {
+            out.write(to_bytes_view(element.key));
+            write_native_int(out, uint8_t(0));
+        }
+        encode_bson_value(element, out);
+    }
+    write_native_int(out, uint8_t(0));
+}
+
 static void from_comparable_bytes(const abstract_type& type, managed_bytes_view& comparable_bytes_view, bytes_ostream& out);
+
+static void encode_bson_finite_number(const big_decimal& value, bytes_ostream& out) {
+    write_native_int(out, static_cast<uint8_t>(bson_number_kind::finite));
+    const bytes serialized = decimal_type->decompose(value);
+    managed_bytes_view serialized_view{bytes_view(serialized)};
+    encode_decimal_type(serialized_view, out);
+}
+
 static bool has_encoding_for_zero_sized_value(const abstract_type& type);
 static void encode_null_component(bytes_ostream& out);
 static void encode_empty_component(bytes_ostream& out);
@@ -1293,7 +1530,7 @@ struct to_comparable_bytes_visitor {
     }
 
     void operator()(const bson_type_impl&) {
-        escape_zeros(serialized_bytes_view, out);
+        encode_bson_document(serialized_bytes_view, out, bson_document_kind::document);
     }
 
     // Encode text and ascii types
@@ -1422,7 +1659,9 @@ struct from_comparable_bytes_visitor {
     }
 
     void operator()(const bson_type_impl&) {
-        unescape_zeros(comparable_bytes_view, out);
+        // Values that compare equal (5 and 5.0) have the same encoding, so the encoding
+        // does not say which of them it came from.
+        throw_with_backtrace<marshal_exception>("a bson value cannot be recovered from its byte-comparable form");
     }
 
     // Decode text and ascii types
@@ -1535,6 +1774,7 @@ struct has_encoding_for_zero_sized_value_visitor {
     // Variable-length, but a zero-sized value isn't a valid value of the type.
     bool operator()(const varint_type_impl&) { return false; }
     bool operator()(const decimal_type_impl&) { return false; }
+    bool operator()(const bson_type_impl&) { return false; }
 
     // Collections: a zero-sized value is an empty collection, which Cassandra
     // and we alike treat as an "empty" value rather than an ordinary one.
@@ -1553,7 +1793,6 @@ struct has_encoding_for_zero_sized_value_visitor {
     // Variable-length types where the encoding handles a zero-length value
     // uniformly with other values.
     bool operator()(const bytes_type_impl&) { return true; }
-    bool operator()(const bson_type_impl&) { return true; }
     bool operator()(const ascii_type_impl&) { return true; }
     bool operator()(const utf8_type_impl&) { return true; }
     bool operator()(const duration_type_impl&) { return true; }
