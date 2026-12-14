@@ -594,10 +594,10 @@ auto coordinator::mutate(schema_ptr schema,
     ++get_stats().foreground_writes;
     auto end_foreground_write = defer([this] noexcept { --get_stats().foreground_writes; });
 
-    // State of the request as it advances through its stages. Each pointer
-    // is null until the corresponding stage has been reached, so log messages
+    // State of the request as it advances through its stages. Each is
+    // unset until the corresponding stage has been reached, so log messages
     // never print stale or uninitialized values.
-    operation_ctx* op = nullptr;
+    std::optional<operation_ctx> op;
     const raft_server::timestamp_with_term* ts_with_term = nullptr;
     bool entry_may_commit = false;
 
@@ -701,7 +701,7 @@ auto coordinator::mutate(schema_ptr schema,
         mark_write_latency.cancel();
         co_return std::move(*redirect);
     }
-    op = &get<operation_ctx>(op_result);
+    op.emplace(std::move(get<operation_ctx>(op_result)));
     table_stats = op->raft_server.table_stats();
 
     while (true) {
@@ -946,8 +946,8 @@ auto coordinator::query(schema_ptr schema,
         mark_read_latency.cancel();
         co_return std::move(*redirect);
     }
-    auto& op = get<operation_ctx>(op_result);
-    table_stats = op.raft_server.table_stats();
+    std::optional<operation_ctx> op(std::move(get<operation_ctx>(op_result)));
+    table_stats = op->raft_server.table_stats();
 
     if (rtype == read_type::linearizable) {
         // For linearizable reads we may need to forward to the raft leader.
@@ -957,41 +957,41 @@ auto coordinator::query(schema_ptr schema,
                 co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
             }
 
-            auto disposition = op.raft_server.begin_read(aoe.abort_source());
+            auto disposition = op->raft_server.begin_read(aoe.abort_source());
             if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
                 const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
-                const auto* target = op.replicas.find_replica(leader_host_id);
+                const auto* target = op->replicas.find_replica(leader_host_id);
                 if (!target) {
                     // A leader outside the serving set: a replica a migration demoted,
                     // leading for one commit. Forget it and wait for the next one; see
                     // mutate().
                     logger.debug("query(): table {}.{}, tablet {}, reported leader {} cannot be the leader{}, "
                         "waiting for a new leader",
-                        schema->ks_name(), schema->cf_name(), op.replicas.tablet_id(), leader_host_id,
-                        op.replicas.stage_suffix());
+                        schema->ks_name(), schema->cf_name(), op->replicas.tablet_id(), leader_host_id,
+                        op->replicas.stage_suffix());
                     tracing::trace(trace_state, "The reported leader {} can't lead{}, waiting for a new leader",
-                        leader_host_id, op.replicas.stage_suffix());
+                        leader_host_id, op->replicas.stage_suffix());
 
                     ++get_stats().read_retries_stale_leader;
                     future<> f = co_await coroutine::as_future(
-                            op.raft_server.server().wait_for_leader(&aoe.abort_source(), true));
+                            op->raft_server.server().wait_for_leader(&aoe.abort_source(), true));
                     if (f.failed()) {
                         co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
                     }
                     continue;
                 }
                 tracing::trace(trace_state, "This replica doesn't lead raft group {}, redirecting to the leader {}",
-                        op.replicas.group_id(), *target);
+                        op->replicas.group_id(), *target);
                 // A redirected request is timed where it is executed.
                 mark_read_latency.cancel();
-                co_return redirect_to_leader(*target, _groups_manager, op.replicas.group_id());
+                co_return redirect_to_leader(*target, _groups_manager, op->replicas.group_id());
             }
             if (auto* wait_for_leader = get_if<raft_server::need_wait_for_leader>(&disposition)) {
                 ++get_stats().read_retries_wait_for_leader;
                 if (trace_state) {
                     tracing::trace(trace_state, "Waiting for a leader of raft group {}: no leader is known, this replica is {} of its configuration",
-                            op.replicas.group_id(),
-                            op.raft_server.server().get_configuration().contains(op.raft_server.server().id()) ? "a member" : "not a member");
+                            op->replicas.group_id(),
+                            op->raft_server.server().get_configuration().contains(op->raft_server.server().id()) ? "a member" : "not a member");
                 }
                 future<> f = co_await coroutine::as_future(std::move(wait_for_leader->future));
                 if (f.failed()) {
@@ -1005,12 +1005,12 @@ auto coordinator::query(schema_ptr schema,
         co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
             utils::wait_for_message(5min));
 
-        tracing::trace(trace_state, "Running a read barrier on raft group {}", op.replicas.group_id());
-        future<> f = co_await coroutine::as_future(op.raft_server.server().read_barrier(&aoe.abort_source()));
+        tracing::trace(trace_state, "Running a read barrier on raft group {}", op->replicas.group_id());
+        future<> f = co_await coroutine::as_future(op->raft_server.server().read_barrier(&aoe.abort_source()));
         if (f.failed()) {
             co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
         }
-        tracing::trace(trace_state, "The read barrier on raft group {} completed", op.replicas.group_id());
+        tracing::trace(trace_state, "The read barrier on raft group {} completed", op->replicas.group_id());
     }
 
     // The local query can succeed even if its deadline has already passed.
@@ -1035,15 +1035,15 @@ auto coordinator::query(schema_ptr schema,
     // routing info.
     std::optional<locator::host_id> leader;
     if (rtype == read_type::linearizable) {
-        leader = locator::host_id{op.raft_server.server().id().uuid()};
-    } else if (const auto named = op.raft_server.server().current_leader();
-            named && op.replicas.find_replica(locator::host_id{named.uuid()})) {
+        leader = locator::host_id{op->raft_server.server().id().uuid()};
+    } else if (const auto named = op->raft_server.server().current_leader();
+            named && op->replicas.find_replica(locator::host_id{named.uuid()})) {
         leader = locator::host_id{named.uuid()};
     }
     co_return query_result{
         .result = std::move(result),
         .routing_info = tablet_version_block && leader
-                ? op.replicas.routing_info(*leader, *tablet_version_block)
+                ? op->replicas.routing_info(*leader, *tablet_version_block)
                 : std::nullopt,
     };
 }
