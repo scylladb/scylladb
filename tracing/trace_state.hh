@@ -13,7 +13,7 @@ import std.compat;
 #include "tracing/tracing.hh"
 import utils.chunked_string;
 import gms.inet_address;
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 import db.enums;
 #include "types/types.hh"
 import clocks;

@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "cql3/role_name.hh"
+import cql3.role_name;
 #include "cql3/statements/authentication_statement.hh"
 import seastarx;
 

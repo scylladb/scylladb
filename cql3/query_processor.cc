@@ -11,9 +11,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/statements/alter_keyspace_statement.hh"
 #include "cql3/statements/schema_altering_statement.hh"
-
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"
 #include "service/mapreduce_service.hh"

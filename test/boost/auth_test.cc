@@ -18,7 +18,7 @@ import exceptions;
 #include "auth/authenticator.hh"
 #include "auth/password_authenticator.hh"
 #include "auth/service.hh"
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 
 #include "db/config.hh"
 import utils.chunked_string;

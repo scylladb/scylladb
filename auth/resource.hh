@@ -9,10 +9,7 @@
  */
 
 #pragma once
-
-
-
-#include "auth/permission.hh"
+import auth.permission;
 #include "cql3/functions/function.hh"
 import seastarx;
 import utils.hashers;

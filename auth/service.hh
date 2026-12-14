@@ -13,7 +13,7 @@
 #include "auth/authenticator.hh"
 #include "auth/authorizer.hh"
 #include "auth/command_desc.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/cache.hh"
 #include "auth/role_manager.hh"
 #include "auth/common.hh"
@@ -22,7 +22,7 @@ import seastarx;
 #include "service/raft/group0_fwd.hh"
 import utils.observable;
 #include "service/maintenance_mode.hh"
-#include "auth/config.hh"
+import auth.config;
 import std.compat;
 
 namespace cql3 {

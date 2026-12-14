@@ -59,7 +59,7 @@ import utils.log;
 #include "utils/directories.hh"
 #include "debug.hh"
 #include "auth/common.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "init.hh"
 #include "release.hh"
 #include "repair/repair.hh"

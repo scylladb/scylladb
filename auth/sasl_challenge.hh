@@ -11,8 +11,7 @@
 #pragma once
 
 import std.compat;
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 import bytes;
 import seastarx;
 

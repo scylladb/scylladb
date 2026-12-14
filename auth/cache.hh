@@ -12,8 +12,7 @@ import std.compat;
 import schema.fwd;
 
 #include "absl-flat_hash_map.hh"
-
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/common.hh"
 #include "auth/resource.hh"
 #include "auth/role_or_anonymous.hh"

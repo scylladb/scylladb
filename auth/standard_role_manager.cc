@@ -11,7 +11,7 @@
 
 
 #include "auth/common.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "auth/role_manager.hh"
 #include "auth/roles-metadata.hh"
 #include "cql3/query_processor.hh"

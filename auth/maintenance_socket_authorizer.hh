@@ -11,7 +11,7 @@
 #pragma once
 
 #include "auth/default_authorizer.hh"
-#include "auth/permission.hh"
+import auth.permission;
 
 namespace auth {
 

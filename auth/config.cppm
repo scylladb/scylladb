@@ -6,10 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module auth.config;
 
 import std.compat;
+import seastar;
 import utils.observable;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace auth {
 
@@ -28,3 +33,5 @@ struct config {
 };
 
 }
+
+} // export

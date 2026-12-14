@@ -7,8 +7,8 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "cql3/role_name.hh"
+import cql3.role_name;
+import seastarx;
 
 import std.compat;
 #include <cctype>

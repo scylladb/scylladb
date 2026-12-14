@@ -8,12 +8,15 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module auth.authenticated_user;
 
 import std.compat;
-
 import seastarx;
 import fmt;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace auth {
 
@@ -73,3 +76,5 @@ struct hash<auth::authenticated_user> final {
 };
 
 }
+
+} // export

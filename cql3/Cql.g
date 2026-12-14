@@ -82,7 +82,7 @@ options {
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/lists.hh"
-#include "cql3/role_name.hh"
+import cql3.role_name;
 #include "cql3/role_options.hh"
 #include "cql3/user_types.hh"
 #include "cql3/ut_name.hh"

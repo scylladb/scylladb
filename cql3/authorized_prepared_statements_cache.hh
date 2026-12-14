@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cql3/prepared_statements_cache.hh"
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 
 namespace cql3 {
 

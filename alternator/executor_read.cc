@@ -27,7 +27,7 @@
 #include "alternator/consumed_capacity.hh"
 #include "alternator/serialization.hh"
 #include "alternator/attribute_path.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
 #include "db/tags/utils.hh"

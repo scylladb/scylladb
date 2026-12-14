@@ -10,7 +10,7 @@
 #include <seastar/testing/test_case.hh>
 
 #include "auth/cache.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/resource.hh"
 #include "auth/role_or_anonymous.hh"
 #include "auth/service.hh"

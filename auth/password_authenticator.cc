@@ -9,13 +9,10 @@
  */
 
 #include "auth/password_authenticator.hh"
-
-
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 #include "auth/authentication_options.hh"
 #include "auth/common.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "auth/passwords.hh"
 import utils.error_injection;
 #include "auth/roles-metadata.hh"

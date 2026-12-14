@@ -15,9 +15,9 @@ import exceptions;
 #include "timeout_config.hh"
 import clocks;
 import replica.fwd;
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 #include "auth/authenticator.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "client_data.hh"
 
 #include "transport/cql_protocol_extension.hh"

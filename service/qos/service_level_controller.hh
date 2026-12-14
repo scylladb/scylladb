@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 import seastarx;
 #include "auth/service.hh"
 #include "cql3/description.hh"

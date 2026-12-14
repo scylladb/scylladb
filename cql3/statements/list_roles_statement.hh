@@ -13,7 +13,7 @@
 import std.compat;
 
 #include "cql3/statements/authorization_statement.hh"
-#include "cql3/role_name.hh"
+import cql3.role_name;
 import seastarx;
 
 namespace cql3 {

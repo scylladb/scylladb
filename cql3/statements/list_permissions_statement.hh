@@ -13,7 +13,7 @@
 import std.compat;
 
 #include "authorization_statement.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/resource.hh"
 
 namespace cql3 {

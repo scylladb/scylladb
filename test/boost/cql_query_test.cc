@@ -36,7 +36,7 @@
 #include "types/vector.hh"
 #include "db/config.hh"
 import db.extensions;
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 #include "service/client_state.hh"
 #include "cql3/cql_config.hh"
 #include "test/lib/exception_utils.hh"

@@ -18,7 +18,7 @@ extern "C" {
 
 
 #include "auth/common.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/role_or_anonymous.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"

@@ -11,7 +11,7 @@
 #include <ldap.h>
 
 #include "common.hh"
-#include "auth/config.hh"
+import auth.config;
 import exceptions;
 import seastarx;
 #include "service/raft/raft_group0_client.hh"

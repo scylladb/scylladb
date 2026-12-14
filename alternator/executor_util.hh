@@ -20,7 +20,7 @@
 #include "utils/rjson.hh"
 import schema.fwd;
 #include "types/types.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"

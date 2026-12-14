@@ -11,7 +11,7 @@
 #include "auth/saslauthd_authenticator.hh"
 
 import std.compat;
-#include "auth/config.hh"
+import auth.config;
 #include "common.hh"
 #include "cql3/query_processor.hh"
 import utils.log;

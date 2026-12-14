@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "auth/cache.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "cql3/description.hh"
 import utils.log;
 import utils.errors;

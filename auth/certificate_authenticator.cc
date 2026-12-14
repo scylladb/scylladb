@@ -9,7 +9,7 @@
 
 #include "auth/certificate_authenticator.hh"
 #include "auth/cache.hh"
-#include "auth/config.hh"
+import auth.config;
 
 #include "utils/to_string.hh"
 import utils.error_injection;

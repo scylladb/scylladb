@@ -8,11 +8,15 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module auth.permission;
 
 import std.compat;
 import db.enums;
 import seastarx;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace auth {
 
@@ -75,3 +79,5 @@ permission_set from_strings(const std::unordered_set<sstring>&);
 }
 
 }
+
+} // export

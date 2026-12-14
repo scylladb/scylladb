@@ -9,10 +9,7 @@
  */
 
 #pragma once
-
-
-
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/resource.hh"
 #include "service/raft/group0_fwd.hh"
 import seastarx;

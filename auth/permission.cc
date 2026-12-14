@@ -7,8 +7,8 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "auth/permission.hh"
+import auth.permission;
+import seastarx;
 
 import std.compat;
 import boost;
