@@ -13,7 +13,7 @@
 import utils.containers;
 
 #include "cql3/column_specification.hh"
-#include "types/types.hh"
+import types;
 #include "keys/compound.hh"
 import clocks;
 #include "sstables/compressor.hh"

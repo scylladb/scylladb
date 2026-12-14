@@ -24,7 +24,7 @@
 #include "repair/row.hh"
 #include "repair/row_level.hh"
 #include "types/map.hh"
-#include "types/types.hh"
+import types;
 import fmt;
 import std.compat;
 

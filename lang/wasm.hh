@@ -9,7 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "types/types.hh"
+import bytes;
+import types;
 #include "db/functions/function_name.hh"
 #include "rust/wasmtime_bindings.hh"
 #include "lang/wasm_instance_cache.hh"

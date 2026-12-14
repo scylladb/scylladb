@@ -14,7 +14,7 @@
 import exceptions;
 #include "index/pattern_index.hh"
 #include "index/secondary_index_manager.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 
 import std.compat;

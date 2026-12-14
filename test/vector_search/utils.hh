@@ -9,7 +9,7 @@
 #pragma once
 
 #include "schema/schema_builder.hh"
-#include "types/types.hh"
+import types;
 #include "test/lib/cql_test_env.hh"
 #include "db/config.hh"
 #include "replica/database.hh"

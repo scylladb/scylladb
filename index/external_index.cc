@@ -14,7 +14,7 @@ import exceptions;
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
-#include "types/types.hh"
+import types;
 import utils.uuid_gen;
 #include "utils/rjson.hh"
 

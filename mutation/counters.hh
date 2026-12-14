@@ -9,9 +9,11 @@
 #pragma once
 
 #include "utils/assert.hh"
+import utils.uuid;
+import utils.hashing;
 
 #include "atomic_cell.hh"
-#include "types/types.hh"
+import types;
 import locator.host_id;
 
 class mutation;

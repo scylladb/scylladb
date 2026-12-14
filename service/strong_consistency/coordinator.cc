@@ -7,6 +7,7 @@
  */
 
 #include "coordinator.hh"
+import utils.exceptions;
 import db.enums;
 import exceptions;
 #include "raft/raft.hh"

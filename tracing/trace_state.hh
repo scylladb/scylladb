@@ -15,7 +15,7 @@ import utils.chunked_string;
 import gms.inet_address;
 import auth.authenticated_user;
 import db.enums;
-#include "types/types.hh"
+import types;
 import clocks;
 #include "inet_address_vectors.hh"
 

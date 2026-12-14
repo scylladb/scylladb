@@ -9,8 +9,8 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
+import seastarx;
 import data_dictionary;
 import db.enums;
 import std.compat;

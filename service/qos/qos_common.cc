@@ -7,6 +7,7 @@
  */
 
 #include "qos_common.hh"
+import types.duration;
 #include "service/qos/service_level_controller.hh"
 import utils.errors;
 #include "cql3/query_processor.hh"

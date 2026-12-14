@@ -10,7 +10,7 @@
 
 #include "cql3/util.hh"
 import utils.log;
-#include "types/types.hh"
+import types;
 
 static logging::logger dlogger{"description"};
 

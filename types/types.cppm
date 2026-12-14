@@ -6,7 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module types;
 
 import std.compat;
 import seastarx;
@@ -19,11 +23,15 @@ import utils.hashing;
 import utils.fragmented_temporary_buffer;
 import utils.exceptions;
 import utils.managed_bytes;
-#include "utils/assert.hh"
 import utils.containers;
 import utils.lexicographical_compare;
 import tasks.types;
 import boost;
+
+// Attached to the global module: types/types.cc and other ordinary
+// translation units define what this declares.
+extern "C++" {
+export {
 
 class tuple_type_impl;
 class vector_type_impl;
@@ -581,6 +589,8 @@ inline bool operator==(const abstract_type& x, const abstract_type& y)
      return &x == &y;
 }
 
+} // export
+
 template <typename T>
 inline
 data_value
@@ -603,6 +613,8 @@ data_value::make_from_native(data_type type, NativeType value) {
         return make(std::move(type), std::make_unique<NativeType>(std::move(value)));
     }
 }
+
+export {
 
 // value_cast (and concrete_type::from_value) return a reference to the native
 // value stored inside the data_value. For inline (small-value-optimized) storage
@@ -752,9 +764,13 @@ public:
     }
 };
 
+} // export
+
 template <typename InternedType, typename... BaseTypes>
 thread_local typename type_interning_helper<InternedType, BaseTypes...>::map_type
     type_interning_helper<InternedType, BaseTypes...>::_instances;
+
+export {
 
 class reversed_type_impl : public abstract_type {
     using intern = type_interning_helper<reversed_type_impl, data_type>;
@@ -819,11 +835,15 @@ public:
     }
 };
 
+} // export
+
 inline
 serialized_compare
 abstract_type::as_less_comparator() const {
     return serialized_compare(shared_from_this());
 }
+
+export {
 
 class serialized_tri_compare {
     data_type _type;
@@ -837,11 +857,15 @@ public:
     }
 };
 
+} // export
+
 inline
 serialized_tri_compare
 abstract_type::as_tri_comparator() const {
     return serialized_tri_compare(shared_from_this());
 }
+
+export {
 
 using key_compare = serialized_compare;
 
@@ -1057,7 +1081,6 @@ utils::chunked_vector<managed_bytes_opt> partially_deserialize_listlike(View in)
 template <FragmentedView View>
 std::vector<std::pair<managed_bytes, managed_bytes>> partially_deserialize_map(View in);
 
-
 // Given a serialized tuple value, reads the nth element and returns it.
 // Returns std::nullopt when there's no element with such index.
 // The second std::nullopt signifies whether the value is NULL or not.
@@ -1081,6 +1104,8 @@ using user_type = shared_ptr<const user_type_impl>;
 using tuple_type = shared_ptr<const tuple_type_impl>;
 using vector_type = shared_ptr<const vector_type_impl>;
 
+} // export
+
 inline
 data_value::data_value(std::optional<bytes> v)
         : data_value(v ? data_value(*v) : data_value::make_null(data_type_for<bytes>())) {
@@ -1091,11 +1116,17 @@ data_value::data_value(std::optional<NativeType> v)
         : data_value(v ? data_value(*v) : data_value::make_null(data_type_for<NativeType>())) {
 }
 
+export {
+
 // In this case we want to turn it automatically to bool.
+} // export
+
 template <typename Tag> 
 data_value::data_value(bool_class<Tag> v) : data_value(bool(v)) {
 
 }
+
+export {
 
 template<>
 struct appending_hash<data_type> {
@@ -1154,3 +1185,5 @@ public:
     {}
 };
 
+} // export
+} // extern "C++"

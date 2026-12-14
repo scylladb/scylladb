@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "types/types.hh"
+import types;
 #include "types/collection.hh"
 
 class user_type_impl;

@@ -3,6 +3,7 @@
 
 
 #include "utils/assert.hh"
+import utils.exceptions;
 #include "dirty_memory_manager.hh"
 #include "database.hh" // for memtable_list
 import seastarx;

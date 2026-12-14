@@ -14,7 +14,7 @@ import exceptions;
 #include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
 #include "schema/schema.hh"
-#include "types/types.hh"
+import types;
 #include "types/vector.hh"
 #include "utils/assert.hh"
 #include "cql3/expr/expr-utils.hh"

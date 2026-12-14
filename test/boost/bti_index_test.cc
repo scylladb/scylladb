@@ -14,6 +14,7 @@
 // are consistent with a "reference" index on the same dataset.
 
 #include <seastar/testing/thread_test_case.hh>
+import utils.errors;
 #include <seastar/testing/test_case.hh>
 #include "sstables/checksum_utils.hh"
 #include "sstables/compress.hh"

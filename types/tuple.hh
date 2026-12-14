@@ -9,8 +9,12 @@
 #pragma once
 
 import std.compat;
-
-#include "types/types.hh"
+import utils.uuid;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import seastarx;
+import bytes;
+import types;
 
 struct tuple_deserializing_iterator {
 public:

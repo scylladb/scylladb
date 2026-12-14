@@ -9,8 +9,9 @@
 #define BOOST_TEST_MODULE big_decimal
 
 #include <boost/test/unit_test.hpp>
+import bytes;
 #include "utils/big_decimal.hh"
-#include "types/types.hh"
+import types;
 import utils.errors;
 
 namespace {

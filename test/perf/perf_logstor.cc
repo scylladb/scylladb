@@ -293,7 +293,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/perf/perf.hh"
-#include "types/types.hh"
+import types;
 import utils.logalloc;
 
 // The record size report measures the column mapping a record value carries through the serializer

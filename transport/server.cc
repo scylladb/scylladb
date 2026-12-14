@@ -7,6 +7,7 @@
  */
 
 #include "server.hh"
+import utils.exceptions;
 #include "gms/gossiper.hh"
 
 #include "cql3/cql3_type.hh"

@@ -7,8 +7,10 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
+import std.compat;
+import seastarx;
+import bytes;
 import utils.observable;
 
 namespace db {

@@ -7,6 +7,7 @@
  */
 
 #include "locator/abstract_replication_strategy.hh"
+import utils.errors;
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/local_strategy.hh"
 #include "locator/simple_strategy.hh"

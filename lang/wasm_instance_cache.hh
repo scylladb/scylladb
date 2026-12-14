@@ -12,7 +12,7 @@
 import std.compat;
 #include "rust/cxx.h"
 #include "rust/wasmtime_bindings.hh"
-#include "types/types.hh"
+import types;
 
 namespace wasm {
 

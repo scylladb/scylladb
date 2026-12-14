@@ -8,8 +8,15 @@
 
 #pragma once
 #include <sys/types.h>
-
-#include "types/types.hh"
+import utils.lexicographical_compare;
+import seastarx;
+import seastar;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import utils.errors;
+import fmt;
+import bytes;
+import types;
 import std.compat;
 #include "utils/assert.hh"
 import utils.uuid;

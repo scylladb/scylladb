@@ -19,7 +19,7 @@ import exceptions;
 #include "index/secondary_index_manager.hh"
 #include "index/target_parser.hh"
 #include "types/concrete_types.hh"
-#include "types/types.hh"
+import types;
 #include "cql3/statements/index_prop_defs.hh"
 import boost;
 import std.compat;

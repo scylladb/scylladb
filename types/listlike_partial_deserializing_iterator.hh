@@ -11,7 +11,7 @@
 import std.compat;
 import utils.managed_bytes;
 import exceptions;
-#include "types/types.hh"
+import types;
 
 int read_collection_size(bytes_view& in);
 bytes_view read_collection_key(bytes_view& in);

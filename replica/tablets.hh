@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
 import clocks;
 #include "locator/tablets.hh"
 import schema.fwd;

@@ -9,12 +9,13 @@
  */
 
 #include "cql3/attributes.hh"
+import types.duration;
 #include "cql3/column_identifier.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 import exceptions;
 #include "service/qos/service_level_controller.hh"
-#include "types/types.hh"
+import types;
 import std.compat;
 
 namespace cql3 {

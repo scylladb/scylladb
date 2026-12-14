@@ -9,8 +9,10 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import seastarx;
+import std.compat;
+import bytes;
+import types;
 
 namespace db {
 

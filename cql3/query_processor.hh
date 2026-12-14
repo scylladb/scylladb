@@ -31,7 +31,7 @@ import clocks;
 import utils.observable;
 #include "utils/rolling_max_tracker.hh"
 #include "service/raft/group0_fwd.hh"
-#include "types/types.hh"
+import types;
 import db.enums;
 #include "db/consistency_level_restriction.hh"
 #include "utils/enum_option.hh"

@@ -13,7 +13,7 @@ import exceptions;
 #include "service/qos/qos_common.hh"
 #include "service/query_state.hh"
 #include "cql3/result_set.hh"
-#include "types/types.hh"
+import types;
 import types.duration;
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"

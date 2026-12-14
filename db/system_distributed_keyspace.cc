@@ -15,7 +15,7 @@ import db.enums;
 #include "db/system_keyspace.hh"
 #include "schema/schema_builder.hh"
 #include "timeout_config.hh"
-#include "types/types.hh"
+import types;
 #include "types/tuple.hh"
 #include "types/set.hh"
 #include "cdc/generation.hh"

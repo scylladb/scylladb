@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "types/types.hh"
+import types;
 import exceptions;
 #include "vint-serialization.hh"
 

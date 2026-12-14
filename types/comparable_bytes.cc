@@ -11,7 +11,7 @@ import bytes_ostream;
 #include "concrete_types.hh"
 #include "types/collection.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
-#include "types/types.hh"
+import types;
 #include "types/vector.hh"
 import utils.managed_bytes;
 #include "utils/multiprecision_int.hh"

@@ -7,6 +7,7 @@
  */
 
 #include "types/json_utils.hh"
+import utils.errors;
 #include "types/concrete_types.hh"
 #include "mutation/counters.hh"
 #include "types/vector.hh"

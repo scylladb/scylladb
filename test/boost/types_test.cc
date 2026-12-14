@@ -7,9 +7,10 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import types.duration;
 import utils.allocation_strategy;
 import utils.uuid_gen;
-#include "types/types.hh"
+import types;
 #include "types/tuple.hh"
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"

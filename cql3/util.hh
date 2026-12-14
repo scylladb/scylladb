@@ -15,7 +15,7 @@ import std.compat;
 #include "cql3/column_identifier.hh"
 #include "cql3/cql3_type.hh"
 #include "cql3/dialect.hh"
-#include "types/types.hh"
+import types;
 import utils.containers;
 import bytes;
 

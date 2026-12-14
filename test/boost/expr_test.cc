@@ -3,7 +3,7 @@
 
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
-#include "types/types.hh"
+import types;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/vector.hh"

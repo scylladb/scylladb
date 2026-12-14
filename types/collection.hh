@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
 #include "mutation/collection_mutation.hh"
 import utils.log;
 

@@ -8,7 +8,7 @@
 
 #pragma once
 import bytes;
-#include "types/types.hh"
+import types;
 #include "keys/compound_compat.hh"
 import utils.managed_bytes;
 import utils.hashing;

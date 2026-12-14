@@ -11,6 +11,7 @@
 #pragma once
 
 #include "auth/command_desc.hh"
+import utils.errors;
 import exceptions;
 #include "timeout_config.hh"
 import clocks;

@@ -21,7 +21,7 @@ import db.enums;
 #include "transport/event.hh"
 #include "exceptions/coordinator_result.hh"
 import locator.host_id;
-#include "types/types.hh"
+import types;
 import std.compat;
 
 

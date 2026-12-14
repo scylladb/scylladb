@@ -8,6 +8,9 @@
 
 
 #include "dht/token.hh"
+import utils.managed_bytes;
+import seastarx;
+import seastar;
 #include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 import boost;

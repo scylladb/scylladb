@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "test/lib/scylla_test_case.hh"
+import types.duration;
 
 import std.compat;
 import bytes_ostream;
@@ -18,7 +19,7 @@ import bytes_ostream;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/set.hh"
-#include "types/types.hh"
+import types;
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
 import utils.managed_bytes;

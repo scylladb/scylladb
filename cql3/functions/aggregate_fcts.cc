@@ -9,7 +9,7 @@
  */
 import bytes;
 #include "cql3/description.hh"
-#include "types/types.hh"
+import types;
 #include "types/tuple.hh"
 #include "cql3/functions/scalar_function.hh"
 #include "db/functions/aggregate_function.hh"

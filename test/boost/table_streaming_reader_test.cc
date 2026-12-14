@@ -13,7 +13,7 @@
 #include "dht/i_partitioner.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/types.hh"
+import types;
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "locator/tablets.hh"

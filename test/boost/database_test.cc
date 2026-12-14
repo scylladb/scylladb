@@ -8,6 +8,7 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
+import utils.exceptions;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>

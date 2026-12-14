@@ -22,7 +22,7 @@ import data_dictionary;
 import exceptions;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "index/secondary_index_manager.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 import utils.errors;
 

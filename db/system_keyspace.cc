@@ -42,7 +42,7 @@ import gms.inet_address;
 #include "cdc/generation.hh"
 #include "replica/tablets.hh"
 #include "replica/query.hh"
-#include "types/types.hh"
+import types;
 #include "service/raft/raft_group0_client.hh"
 #include "message/shared_dict.hh"
 #include "replica/database.hh"

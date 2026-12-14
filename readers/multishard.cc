@@ -7,6 +7,7 @@
  */
 
 import std.compat;
+import utils.exceptions;
 #include "utils/assert.hh"
 
 #include "dht/sharder.hh"

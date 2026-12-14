@@ -10,6 +10,8 @@
 
 #pragma once
 import locator.host_id;
+import utils.managed_bytes;
+import utils.managed_bytes.fwd;
 import utils.chunked_string;
 #include "version_generator.hh"
 import gms.inet_address;

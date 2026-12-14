@@ -9,7 +9,7 @@
  */
 import std.compat;
 import bytes;
-#include "types/types.hh"
+import types;
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"

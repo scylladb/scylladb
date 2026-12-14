@@ -11,7 +11,7 @@ import db.cluster_config_registry;
 
 
 #include "gms/feature_service.hh"
-#include "types/types.hh"
+import types;
 import utils.chunked_string;
 import utils.log;
 import utils.logalloc;

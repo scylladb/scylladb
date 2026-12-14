@@ -8,6 +8,7 @@
 
 
 #include "sstables/generation_type.hh"
+import utils.exceptions;
 #include "sstables/sstables.hh"
 #include "compaction/compaction.hh"
 #undef SEASTAR_TESTING_MAIN

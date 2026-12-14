@@ -5,9 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "types/types.hh"
+import types;
 #include "types/tuple.hh"
 #include "types/list.hh"
 #include "types/map.hh"

@@ -35,7 +35,7 @@ import bytes;
 #include "utils/rjson.hh"
 import utils.uuid_gen;
 import utils.managed_bytes;
-#include "types/types.hh"
+import types;
 #include "types/concrete_types.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
 #include "tracing/trace_state.hh"

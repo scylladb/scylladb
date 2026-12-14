@@ -19,7 +19,7 @@
 import utils.hashers;
 #include "cell_locking.hh"
 import clocks;
-#include "types/types.hh"
+import types;
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"
 import schema.fwd;

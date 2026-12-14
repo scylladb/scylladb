@@ -9,6 +9,7 @@
 
 
 #include "dht/decorated_key.hh"
+import utils.exceptions;
 #include <cerrno>
 #include "readers/mutation_reader.hh"
 #include "replica/database.hh"

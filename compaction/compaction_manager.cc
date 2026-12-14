@@ -7,6 +7,7 @@
  */
 
 #include "compaction_manager.hh"
+import utils.exceptions;
 #include "compaction_descriptor.hh"
 #include "compaction_strategy.hh"
 #include "compaction_backlog_manager.hh"

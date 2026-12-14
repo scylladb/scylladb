@@ -7,6 +7,7 @@
  */
 
 #include "build_mode.hh"
+import types.duration;
 
 #ifndef SCYLLA_BUILD_MODE_RELEASE
 

@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
+import utils.managed_bytes.fwd;
 #include "utils/rjson.hh"
 
 bytes from_json_object(const abstract_type &t, const rjson::value& value);

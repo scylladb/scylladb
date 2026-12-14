@@ -7,8 +7,9 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
+import utils.uuid;
+import types.duration;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/set.hh"

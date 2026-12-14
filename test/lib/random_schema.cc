@@ -10,6 +10,7 @@
 
 
 #include "cql3/cql3_type.hh"
+import types.duration;
 #include "cql3/description.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"

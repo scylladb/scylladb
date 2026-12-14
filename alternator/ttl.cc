@@ -24,7 +24,7 @@ import clocks;
 #include "service/pager/query_pagers.hh"
 #include "gms/feature_service.hh"
 #include "mutation/mutation.hh"
-#include "types/types.hh"
+import types;
 #include "types/map.hh"
 #include "utils/assert.hh"
 #include "utils/rjson.hh"

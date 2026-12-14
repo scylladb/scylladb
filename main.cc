@@ -7,6 +7,7 @@
  */
 
 #include <fcntl.h>
+import utils.exceptions;
 
 #include <gnutls/pkcs11.h>
 import clocks;
@@ -20,7 +21,7 @@ import gms.inet_address;
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
 #include "db/view/view_building_state.hh"
 #include "tasks/task_manager.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 #include "utils/build_id.hh"
 #include "utils/only_on_shard0.hh"

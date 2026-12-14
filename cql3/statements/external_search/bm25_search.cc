@@ -15,7 +15,7 @@
 #include "schema/schema.hh"
 #include "utils/assert.hh"
 import exceptions;
-#include "types/types.hh"
+import types;
 
 namespace cql3::statements::bm25_search {
 

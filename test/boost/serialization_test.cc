@@ -10,7 +10,7 @@
 #define BOOST_TEST_MODULE test-serialization
 #include <boost/test/unit_test.hpp>
 import utils.uuid;
-#include "types/types.hh"
+import types;
 import gms.inet_address;
 #include "gms/inet_address_serializer.hh"
 #include "test/lib/test_utils.hh"

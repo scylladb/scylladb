@@ -11,7 +11,7 @@ import utils.uuid_gen;
 #include "db/system_keyspace.hh"
 #include "topology_mutation.hh"
 #include "types/tuple.hh"
-#include "types/types.hh"
+import types;
 #include "types/set.hh"
 #include "types/map.hh"
 

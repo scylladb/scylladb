@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "types/types.hh"
+import types;
 import seastarx;
 import std.compat;
 

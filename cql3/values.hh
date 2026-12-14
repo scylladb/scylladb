@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
 #include "types/collection.hh"
 import bytes;
 

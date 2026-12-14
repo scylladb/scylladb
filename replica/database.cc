@@ -8,6 +8,7 @@
 
 
 #include "db/view/view.hh"
+import utils.exceptions;
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
 import locator.token_metadata.fwd;

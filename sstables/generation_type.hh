@@ -9,7 +9,9 @@
 #pragma once
 
 import std.compat;
-#include "types/types.hh"
+import utils.uuid;
+import seastarx;
+import types;
 #include "utils/assert.hh"
 import utils.uuid_gen;
 import utils.log;

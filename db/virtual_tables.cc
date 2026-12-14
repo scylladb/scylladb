@@ -33,7 +33,7 @@ import auth.authenticated_user;
 #include "locator/load_sketch.hh"
 #include "types/list.hh"
 #include "types/map.hh"
-#include "types/types.hh"
+import types;
 #include "utils/build_id.hh"
 import utils.error_injection;
 import utils.log;

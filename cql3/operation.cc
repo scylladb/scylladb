@@ -20,7 +20,7 @@ import std.compat;
 #include "types/list.hh"
 #include "types/set.hh"
 #include "types/user.hh"
-#include "types/types.hh"
+import types;
 
 namespace cql3 {
 

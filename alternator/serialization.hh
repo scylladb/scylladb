@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "types/types.hh"
+import types;
 import schema.fwd;
 #include "keys/keys.hh"
 #include "utils/rjson.hh"

@@ -14,7 +14,7 @@
 #include "cql3/functions/function_name.hh"
 #include "cql3/cql3_type.hh"
 import bytes_ostream;
-#include "types/types.hh"
+import types;
 #include "types/json_utils.hh"
 
 namespace cql3 {

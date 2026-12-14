@@ -14,7 +14,7 @@
 #include "cql3/selection/selection.hh"
 import exceptions;
 #include "schema/schema.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 
 import std.compat;

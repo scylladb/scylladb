@@ -7,6 +7,7 @@
  */
 
 import fmt;
+import utils.errors;
 #include "compaction/compaction_strategy.hh"
 #include "compaction/time_window_compaction_strategy.hh"
 #include "db/config.hh"

@@ -9,8 +9,7 @@
 #pragma once
 
 // Not part of atomic_cell.hh to avoid cyclic dependency between types.hh and atomic_cell.hh
-
-#include "types/types.hh"
+import types;
 #include "atomic_cell.hh"
 #include "atomic_cell_or_collection.hh"
 import utils.hashing;

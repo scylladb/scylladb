@@ -13,7 +13,7 @@
 #include "cql3/sets.hh"
 #include "cql3/util.hh"
 #include "concrete_types.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 import utils.uuid;
 #include "vint-serialization.hh"

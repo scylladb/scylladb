@@ -10,7 +10,7 @@
 
 #include "cdc/log.hh"
 #include "index/external_index.hh"
-#include "types/types.hh"
+import types;
 #include "types/user.hh"
 #include "utils/assert.hh"
 #include "cql3/query_options.hh"

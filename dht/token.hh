@@ -8,7 +8,10 @@
 
 #pragma once
 import bytes;
-#include "types/types.hh"
+import utils.managed_bytes;
+import seastarx;
+import seastar;
+import types;
 import utils.containers;
 
 #include <byteswap.h>

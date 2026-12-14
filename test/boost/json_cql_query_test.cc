@@ -8,6 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
+import types.duration;
 
 
 #undef SEASTAR_TESTING_MAIN

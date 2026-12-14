@@ -7,7 +7,7 @@
  */
 
 #include "cql3/expr/expression.hh"
-#include "types/types.hh"
+import types;
 #include "utils/rjson.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils.hh"

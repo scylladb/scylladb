@@ -9,6 +9,7 @@
  */
 
 #include "locator/token_metadata.hh"
+import utils.exceptions;
 import utils.log;
 #include "message/messaging_service.hh"
 #include "streaming/stream_session.hh"

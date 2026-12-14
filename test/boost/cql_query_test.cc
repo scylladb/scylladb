@@ -27,7 +27,7 @@
 
 #include "transport/messages/result_message.hh"
 #include "transport/messages/result_message_base.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 #include "utils/big_decimal.hh"
 #include "types/map.hh"

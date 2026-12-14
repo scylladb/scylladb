@@ -11,10 +11,11 @@
 #pragma once
 
 #include "audit/audit_info.hh"
+import bytes;
 
 import std.compat;
 import exceptions;
-#include "types/types.hh"
+import types;
 
 namespace cql3 {
 
