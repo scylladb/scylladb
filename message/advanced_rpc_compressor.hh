@@ -161,8 +161,15 @@ struct control_protocol {
     // When signalled, an empty message will be sent over this connection soon.
     // Used to guarantee progress of algorithm negotiations.
     condition_variable& _needs_progress;
+    // Set with each signal of _needs_progress, by request_progress(), so that the fiber
+    // that sends the empty messages doesn't miss a signal that comes while it is sending one.
+    bool _progress_requested = false;
 public:
     control_protocol(condition_variable&);
+    void request_progress() noexcept;
+    // Waits until request_progress() is called, or returns at once if it was called
+    // since the previous wait. Used by the fiber that sends the empty messages.
+    future<> wait_for_progress_request();
     // These functions handle the control (negotiation) protocol.
     std::optional<control_protocol_frame> produce_control_header();
     void consume_control_header(control_protocol_frame);
