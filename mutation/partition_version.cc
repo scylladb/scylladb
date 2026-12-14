@@ -540,16 +540,19 @@ utils::coroutine partition_entry::apply_to_incomplete(const schema& s,
                 bool static_row_continuous = dst_snp->static_row_continuous();
                 auto current = &*src_snp->version();
                 while (current) {
+                    // Versions of an entry upgraded to a new schema keep their
+                    // schema until merged, so the chain can hold several.
+                    const schema& current_s = *current->get_schema();
                     dirty_size += allocator.object_memory_size_in_allocator(current)
-                        + current->partition().static_row().external_memory_usage(s, column_kind::static_column);
+                        + current->partition().static_row().external_memory_usage(current_s, column_kind::static_column);
                     dst.partition().apply(current->partition().partition_tombstone());
                     if (static_row_continuous) {
                         lazy_row& static_row = dst.partition().static_row();
                         if (can_move) {
-                            static_row.apply(s, column_kind::static_column,
+                            static_row.apply(s, current_s, column_kind::static_column,
                                 std::move(current->partition().static_row()));
                         } else {
-                            static_row.apply(s, column_kind::static_column, current->partition().static_row());
+                            static_row.apply(s, current_s, column_kind::static_column, current->partition().static_row());
                         }
                     }
                     current = current->next();
