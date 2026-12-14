@@ -2390,14 +2390,17 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             if (cfg->check_experimental(db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
                 // Here system.raft_groups holds every row write that survived the
                 // previous run, and this run has written none: its first writers are
-                // the raft replay below and the raft groups, which start after it.
+                // forget_sstables_to_delete() and the raft replay below, and the raft
+                // groups, which start after them.
                 db.invoke_on_all([] (replica::database& db) {
                     service::strong_consistency::seed_raft_groups_row_timestamp(db);
                 }).get();
             }
 
             checkpoint(stop_signal, "loading non-system sstables");
-            replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source(), {}).get();
+            replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source(),
+                    service::strong_consistency::load_sstables_to_delete(qp).get()).get();
+            service::strong_consistency::forget_sstables_to_delete(qp, db).get();
 
             checkpoint(stop_signal, "recovering logstor");
             db.invoke_on_all([] (replica::database& db) {

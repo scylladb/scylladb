@@ -353,6 +353,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     void schedule_raft_groups_deletion(group_deletion_reason reason);
 
+    // Deletes the sstables on the list of sstables to delete of a group whose server is gone.
+    future<> delete_sstables_to_delete(raft::group_id group_id, table_id table);
+
     // Queues a start or deletion of the group's raft::server behind the
     // previous one; at most one control operation runs per group. `op` is
     // kept alive until it completes.

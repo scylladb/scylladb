@@ -23,6 +23,7 @@
 
 #include <seastar/core/future.hh>
 #include <seastar/core/lowres_clock.hh>
+#include <seastar/core/sharded.hh>
 #include <seastar/util/noncopyable_function.hh>
 
 #include "seastarx.hh"
@@ -180,6 +181,13 @@ mutation make_sstables_to_delete_mutation(raft::group_id gid, shard_id shard,
 // for commitlog space which only the group can free. With `flush` the write is durable
 // when the future resolves; without it a crash may lose it.
 future<> apply_to_raft_groups_without_commitlog(replica::database& db, mutation m, bool flush);
+
+// The sstables which the groups of this node recorded as ones to delete. A starting node
+// deletes them before it loads its tables: each is either received data which didn't replace
+// a tablet's, or a tablet's data which was replaced.
+future<std::unordered_set<sstables::generation_type>> load_sstables_to_delete(sharded<cql3::query_processor>& qp);
+// Empties the lists, once the starting node has deleted the sstables.
+future<> forget_sstables_to_delete(sharded<cql3::query_processor>& qp, sharded<replica::database>& db);
 
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
 // in the commitlog, one commitlog entry per batch, and system.raft_groups keeps

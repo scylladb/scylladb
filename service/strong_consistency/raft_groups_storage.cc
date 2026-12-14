@@ -243,6 +243,52 @@ future<> apply_to_raft_groups_without_commitlog(replica::database& db, mutation 
     }
 }
 
+namespace {
+
+// Of the groups hosted on this shard.
+future<std::vector<std::pair<raft::group_id, std::vector<sstables::generation_type>>>> load_shard_sstables_to_delete(cql3::query_processor& qp) {
+    std::vector<std::pair<raft::group_id, std::vector<sstables::generation_type>>> ret;
+    // The table is there only if strongly consistent tables are enabled.
+    if (!qp.db().has_schema(db::system_keyspace::NAME, db::system_keyspace::RAFT_GROUPS)) {
+        co_return ret;
+    }
+    static const auto load_cql = format("SELECT group_id, sstables_to_delete FROM system.{} WHERE shard = ? ALLOW FILTERING",
+            db::system_keyspace::RAFT_GROUPS);
+    const auto rows = co_await qp.execute_internal(load_cql, {int16_t(this_shard_id())}, cql3::query_processor::cache_internal::yes);
+    for (const auto& row : *rows) {
+        auto sstables = read_sstables_to_delete(row);
+        if (!sstables.empty()) {
+            ret.emplace_back(raft::group_id{row.get_as<utils::UUID>("group_id")}, sstables | std::ranges::to<std::vector>());
+        }
+    }
+    co_return ret;
+}
+
+} // anonymous namespace
+
+future<std::unordered_set<sstables::generation_type>> load_sstables_to_delete(sharded<cql3::query_processor>& qp) {
+    return qp.map_reduce0([] (cql3::query_processor& qp) -> future<std::vector<sstables::generation_type>> {
+        std::vector<sstables::generation_type> ret;
+        for (const auto& [gid, sstables] : co_await load_shard_sstables_to_delete(qp)) {
+            ret.insert(ret.end(), sstables.begin(), sstables.end());
+        }
+        co_return ret;
+    }, std::unordered_set<sstables::generation_type>(), [] (std::unordered_set<sstables::generation_type> all, const std::vector<sstables::generation_type>& of_shard) {
+        all.insert(of_shard.begin(), of_shard.end());
+        return all;
+    });
+}
+
+future<> forget_sstables_to_delete(sharded<cql3::query_processor>& qp, sharded<replica::database>& db) {
+    return qp.invoke_on_all([&db] (cql3::query_processor& qp) -> future<> {
+        for (const auto& [gid, sstables] : co_await load_shard_sstables_to_delete(qp)) {
+            // Not flushed: a list which comes back after a crash names sstables which are gone.
+            co_await apply_to_raft_groups_without_commitlog(db.local(),
+                    make_sstables_to_delete_mutation(gid, this_shard_id(), {}, sstables, next_raft_groups_row_timestamp()), false);
+        }
+    });
+}
+
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
         recovered_raft_log recovered, std::function<void()> request_seal)
