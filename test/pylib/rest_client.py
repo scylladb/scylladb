@@ -571,10 +571,16 @@ class ScyllaRESTAPIClient:
         }
         await self.client.delete("/storage_service/snapshots", host=node_ip, params=params)
 
-    async def clear_cluster_snapshot(self, node_ip: str, tag: str) -> str:
-        """Clear a cluster snapshot; returns the task id"""
+    async def clear_cluster_snapshot(self, node_ip: str, tag: str,
+                                     keyspace: Optional[str] = None, table: Optional[str] = None) -> str:
+        """Clear a cluster snapshot, or one table of it; returns the task id"""
+        params = {"tag": tag}
+        if keyspace is not None:
+            params["keyspace"] = keyspace
+        if table is not None:
+            params["table"] = table
         return await self.client.delete("/storage_service/tablets/snapshots", response_type="json",
-                                        host=node_ip, params={"tag": tag})
+                                        host=node_ip, params=params)
 
     async def backup_cluster_snapshot_to_locations(self, node_ip: str, ks: str, snapshot: str, locations: list, tables: list[str] = None) -> str:
         """Backup cluster snapshot"""

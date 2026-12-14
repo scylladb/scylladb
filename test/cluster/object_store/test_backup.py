@@ -5003,6 +5003,97 @@ async def test_clear_backed_up_snapshot(manager: ScyllaClusterManager, object_st
                     assert len(list(cql.execute(f"SELECT key FROM {tbl2}"))) == 50
 
 
+@pytest.mark.parametrize("storage", ["object_storage", "local"])
+async def test_clear_backed_up_snapshot_table(manager: ScyllaClusterManager, object_storage, storage):
+    """Clearing one table of a backed-up snapshot removes that table's snapshot only: its references (a
+    table on object storage) or its snapshot directories (a local table), and its catalog rows. The
+    backup of both tables stays, so does the other table's snapshot, and the cleared table still
+    restores from the backup. It needs two tables: clearing the only one clears the whole snapshot."""
+    remote = storage == 'object_storage'
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    prefix = 'sstables' if remote else unique_name('bk_')
+    if remote:
+        ks_opts = keyspace_options(object_storage, rf=topology.rf)
+    else:
+        ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}"
+    ks_opts += " AND tablets = {'initial': 4}"
+    schema = "key int, c1 text, c2 text, PRIMARY KEY (key)"
+
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, schema) as t1, new_test_table(manager, ks, schema) as t2:
+            cf1, cf2 = t1.split('.')[1], t2.split('.')[1]
+            for t in (t1, t2):
+                await prepare_write_workload(cql, t, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag)
+            tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name,
+                                                            prefix, tables=[cf1, cf2])
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status.get('state') == 'done', f'Backup failed: {status}'
+            manifests = {cf: f'{prefix}/snapshots/{ks}/{cf}/{tag}/manifest.json' for cf in (cf1, cf2)}
+            names = snapshot_names(cql, tag)
+            locations = snapshot_location_rows(cql, names)
+            assert locations
+
+            def snapshot_refs(cf):
+                sids = backup_sstable_ids(object_storage, [manifests[cf]])
+                return {k for k in object_storage_keys(object_storage) if f'/refs/snapshot-{tag}/' in k and k.split('/')[1] in sids}
+
+            def table_dirs(dirs, cf):
+                return [d for d in dirs if f'/{cf}-' in d]
+
+            def table_rows(cf):
+                return [r for name in names for r in cql.execute(
+                    f"SELECT * FROM system_distributed.snapshot_tables WHERE snapshot_name = '{name}' AND keyspace_name = '{ks}' AND table_name = '{cf}'")]
+
+            if remote:
+                assert snapshot_refs(cf1) and snapshot_refs(cf2)
+            else:
+                dirs = await local_snapshot_dirs(manager, servers, ks, tag)
+                assert len(table_dirs(dirs, cf1)) == len(servers) and len(table_dirs(dirs, cf2)) == len(servers)
+            other_refs = snapshot_refs(cf2)
+            before = bucket_objects(object_storage)
+            assert all(m in before for m in manifests.values())
+
+            tid = await manager.api.clear_cluster_snapshot(server.ip_addr, tag, keyspace=ks, table=cf1)
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status.get('state') == 'done', f'Clear of {cf1}: {status}'
+
+            assert not table_rows(cf1), f'Catalog rows of {cf1} survived the clear'
+            assert table_rows(cf2), f'Catalog rows of {cf2} were removed'
+            assert len(snapshot_commit_rows(cql, tag)) == 1
+            assert [r.committed for r in snapshot_attempt_rows(cql, tag)] == [True]
+            assert snapshot_location_rows(cql, names) == locations, 'The clear changed the location rows of the backup'
+            if remote:
+                assert not snapshot_refs(cf1), f'Snapshot references of {cf1} survived the clear'
+                assert snapshot_refs(cf2) == other_refs, f'Snapshot references of {cf2} changed'
+            else:
+                dirs = await local_snapshot_dirs(manager, servers, ks, tag)
+                assert not table_dirs(dirs, cf1), f'A snapshot directory of {cf1} survived the clear'
+                assert len(table_dirs(dirs, cf2)) == len(servers)
+
+            # Only the cleared table's snapshot references are gone.
+            after = bucket_objects(object_storage)
+            lost = sorted(k for k in set(before) - set(after) if f'/refs/snapshot-{tag}/' not in k)
+            assert not lost, f'The clear removed objects other than snapshot references: {lost}'
+            assert all(m in after for m in manifests.values())
+
+            async with new_test_keyspace(manager, ks_opts) as ks2:
+                async with new_test_table(manager, ks2, schema) as restored:
+                    tid = await manager.api.restore_tablets(server.ip_addr, ks2, restored.split('.')[1], tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name, prefix=prefix,
+                                                            source_ks=ks, source_cf=cf1)
+                    status = await manager.api.wait_task(server.ip_addr, tid)
+                    assert status is not None and status.get('state') == 'done', f'Restore of {cf1} failed after the clear: {status}'
+                    assert len(list(cql.execute(f"SELECT key FROM {restored}"))) == 50
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_object_storage_clear_snapshot_failure_resume(manager: ScyllaClusterManager, object_storage):
     """A clear that fails midway leaves the catalog rows in place, so
