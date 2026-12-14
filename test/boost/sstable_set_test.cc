@@ -479,7 +479,9 @@ static void mutate_tablet_map(cql_test_env& env,
     auto guard = env.get_raft_group0_client().start_operation(as).get();
     auto& stm = env.shared_token_metadata().local();
     stm.mutate_token_metadata([table, updater = std::move(updater)] (auto& tm) mutable -> future<> {
-        return tm.tablets().mutate_tablet_map_async(table, std::move(updater));
+        return tm.mutate_tablets([table, &updater] (locator::tablet_metadata& tablets) {
+            return tablets.mutate_tablet_map_async(table, std::move(updater));
+        });
     }).get();
     save_tablet_metadata(env.local_db(), stm.get()->tablets(), guard.write_timestamp()).get();
     env.get_storage_service().local().update_tablet_metadata({}).get();

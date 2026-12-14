@@ -21,6 +21,7 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/smp.hh>
+#include <seastar/core/cacheline.hh>
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"
 #include "gms/gossiper.hh"
@@ -41,20 +42,146 @@ static void remove_by_value(C& container, V value) {
     }
 }
 
-class token_metadata_impl final {
-private:
+struct token_ring;
+
+// Shares a token_ring between token_metadata clones, on any shard.
+using token_ring_ptr = foreign_ptr<lw_shared_ptr<const token_ring>>;
+
+// The tokens of the normal token owners. Never changes once owned by a token_ring_ptr.
+// All shards read a shared token_ring, sorted_tokens on every vnode replica lookup.
+// The alignment keeps it off cache lines which the owning shard writes: those of
+// its neighbours in memory and the one holding its reference count.
+struct alignas(seastar::cache_line_size) token_ring {
     /**
      * Maintains token to endpoint map of every node in the cluster.
      * Each Token is associated with exactly one Address, but each Address may have
      * multiple tokens.  Hence, the BiMultiValMap collection.
      */
     // FIXME: have to be BiMultiValMap
-    std::unordered_map<token, host_id> _token_to_endpoint_map;
+    std::unordered_map<token, host_id> token_to_endpoint_map;
 
-    // Track the unique set of nodes in _token_to_endpoint_map
-    std::unordered_set<host_id> _normal_token_owners;
+    // Track the unique set of nodes in token_to_endpoint_map
+    std::unordered_set<host_id> normal_token_owners;
 
-    // Lazily computed views of _normal_token_owners grouped by datacenter
+    utils::chunked_vector<token> sorted_tokens;
+
+    future<token_ring> clone_gently() const;
+    future<> clear_gently() noexcept;
+
+    // Changes a private copy of a ring, see mutate().
+    class mutator {
+        token_ring& _ring;
+        bool _sort = false;
+        bool _update_owners = false;
+    public:
+        explicit mutator(token_ring& ring) noexcept : _ring(ring) {}
+        // Makes tokens the normal tokens of the endpoint, taking them over from their previous owners.
+        future<> set_normal_tokens(host_id endpoint, std::unordered_set<token> tokens);
+        void remove_endpoint(host_id endpoint);
+        future<> finish();
+    };
+
+    // Replaces ring with a copy changed by func.
+    static future<> mutate(token_ring_ptr& ring, noncopyable_function<future<>(mutator&)> func);
+};
+
+future<token_ring> token_ring::clone_gently() const {
+    token_ring ret;
+    ret.token_to_endpoint_map.reserve(token_to_endpoint_map.size());
+    for (const auto& p : token_to_endpoint_map) {
+        ret.token_to_endpoint_map.emplace(p);
+        co_await coroutine::maybe_yield();
+    }
+    ret.normal_token_owners = normal_token_owners;
+    ret.sorted_tokens = sorted_tokens;
+    co_return ret;
+}
+
+future<> token_ring::clear_gently() noexcept {
+    co_await utils::clear_gently(token_to_endpoint_map);
+    co_await utils::clear_gently(normal_token_owners);
+    co_await utils::clear_gently(sorted_tokens);
+}
+
+future<> token_ring::mutator::set_normal_tokens(host_id endpoint, std::unordered_set<token> tokens) {
+    if (tokens.empty()) {
+        co_return;
+    }
+
+    // Phase 1: erase all tokens previously owned by the endpoint.
+    for(auto it = _ring.token_to_endpoint_map.begin(), ite = _ring.token_to_endpoint_map.end(); it != ite;) {
+        co_await coroutine::maybe_yield();
+        if(it->second == endpoint) {
+            auto tokit = tokens.find(it->first);
+            if (tokit == tokens.end()) {
+                // token no longer owned by endpoint
+                it = _ring.token_to_endpoint_map.erase(it);
+                _sort = true;
+                continue;
+            }
+            // token ownership did not change,
+            // no further update needed for it.
+            tokens.erase(tokit);
+        }
+        ++it;
+    }
+
+    // Phase 2: update token_to_endpoint_map with the new endpoint->token mappings
+    //    - set `_sort` if new tokens were added
+    for (const token& t : tokens)
+    {
+        co_await coroutine::maybe_yield();
+        auto prev = _ring.token_to_endpoint_map.insert(std::pair<token, host_id>(t, endpoint));
+        _sort |= prev.second; // new token inserted -> sort
+        if (prev.first->second != endpoint) {
+            tlogger.debug("Token {} changing ownership from {} to {}", t, prev.first->second, endpoint);
+            prev.first->second = endpoint;
+        }
+    }
+    _update_owners = true;
+}
+
+void token_ring::mutator::remove_endpoint(host_id endpoint) {
+    remove_by_value(_ring.token_to_endpoint_map, endpoint);
+    _ring.normal_token_owners.erase(endpoint);
+    _sort = true;
+}
+
+future<> token_ring::mutator::finish() {
+    if (_update_owners) {
+        std::unordered_set<host_id> eps;
+        for (auto [t, ep]: _ring.token_to_endpoint_map) {
+            eps.insert(ep);
+            co_await coroutine::maybe_yield();
+        }
+        _ring.normal_token_owners = std::move(eps);
+    }
+    if (_sort) {
+        utils::chunked_vector<token> sorted;
+        sorted.reserve(_ring.token_to_endpoint_map.size());
+        for (auto&& i : _ring.token_to_endpoint_map) {
+            sorted.push_back(i.first);
+        }
+        std::sort(sorted.begin(), sorted.end());
+        _ring.sorted_tokens = std::move(sorted);
+    }
+}
+
+future<> token_ring::mutate(token_ring_ptr& ring, noncopyable_function<future<>(mutator&)> func) {
+    auto copy = make_lw_shared<token_ring>(co_await ring->clone_gently());
+    mutator m(*copy);
+    co_await func(m);
+    co_await m.finish();
+    auto old = std::exchange(ring, make_foreign(lw_shared_ptr<const token_ring>(std::move(copy))));
+    co_await utils::clear_gently(old);
+}
+
+class token_metadata_impl final {
+private:
+    // Null only after a move.
+    token_ring_ptr _ring = make_foreign(make_lw_shared<const token_ring>());
+
+    // Lazily computed views of the ring's normal_token_owners grouped by datacenter
     // and by datacenter/rack, as returned by get_datacenter_token_owners() and
     // get_datacenter_racks_token_owners(). Dropped by the mutators that
     // change their inputs (see invalidate_datacenter_token_owners()).
@@ -69,9 +196,8 @@ private:
 
     std::optional<topology_change_info> _topology_change_info;
 
-    utils::chunked_vector<token> _sorted_tokens;
-
-    tablet_metadata _tablets;
+    // Shared with clones, also on other shards, so never modified. Null only after a move.
+    foreign_ptr<lw_shared_ptr<tablet_metadata>> _tablets;
 
     topology _topology;
 
@@ -90,22 +216,31 @@ private:
     // Note: if any member is added to this class
     // clone_async() must be updated to copy that member.
 
-    void sort_tokens();
+    // Applies the non-ring part of removing an endpoint.
+    void forget_endpoint(host_id endpoint);
 
-    const tablet_metadata& tablets() const { return _tablets; }
-    tablet_metadata& tablets() { return _tablets; }
+    const tablet_metadata& tablets() const { return *_tablets; }
+
+    future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func) {
+        auto tablets = make_lw_shared<tablet_metadata>(co_await _tablets->copy());
+        co_await func(*tablets);
+        _tablets = make_foreign(std::move(tablets));
+    }
 
     void set_tablets(tablet_metadata&& tablets) {
-        _tablets = std::move(tablets);
+        _tablets = make_foreign(make_lw_shared<tablet_metadata>(std::move(tablets)));
         invalidate_cached_rings();
     }
 
     struct shallow_copy {};
 public:
-    token_metadata_impl(shallow_copy, const token_metadata_impl& o) noexcept
+    token_metadata_impl(shallow_copy, const token_metadata_impl& o)
         : _topology(topology::shallow_copy{}, topology::config{})
     {}
-    token_metadata_impl(token_metadata::config cfg) noexcept : _topology(std::move(cfg.topo_cfg)) {};
+    token_metadata_impl(token_metadata::config cfg)
+        : _tablets(make_foreign(make_lw_shared<tablet_metadata>()))
+        , _topology(std::move(cfg.topo_cfg))
+    {}
     token_metadata_impl(const token_metadata_impl&) = delete; // it's too huge for direct copy, use clone_async()
     token_metadata_impl(token_metadata_impl&&) noexcept = default;
     const utils::chunked_vector<token>& sorted_tokens() const;
@@ -115,7 +250,7 @@ public:
     std::optional<host_id> get_endpoint(const token& token) const;
     std::vector<token> get_tokens(const host_id& addr) const;
     const std::unordered_map<token, host_id>& get_token_to_endpoint() const {
-        return _token_to_endpoint_map;
+        return _ring->token_to_endpoint_map;
     }
 
     const std::unordered_set<host_id>& get_leaving_endpoints() const {
@@ -171,7 +306,7 @@ public:
     void add_leaving_endpoint(host_id endpoint);
     void del_leaving_endpoint(host_id endpoint);
 public:
-    void remove_endpoint(host_id endpoint);
+    future<> remove_endpoint(host_id endpoint);
 
     bool is_normal_token_owner(host_id endpoint) const;
 
@@ -201,7 +336,7 @@ public:
      * The caller must ensure that the cloned object will not change if
      * the function yields.
      */
-    future<std::unique_ptr<token_metadata_impl>> clone_only_token_map(bool clone_sorted_tokens = true) const noexcept;
+    future<std::unique_ptr<token_metadata_impl>> clone_only_token_map() const noexcept;
 
     /**
      * Create a copy of TokenMetadata with tokenToEndpointMap reflecting situation after all
@@ -210,14 +345,18 @@ public:
      * @return new token metadata
      */
     future<std::unique_ptr<token_metadata_impl>> clone_after_all_left() const noexcept {
-        return clone_only_token_map(false).then([this] (std::unique_ptr<token_metadata_impl> all_left_metadata) {
+        auto all_left_metadata = co_await clone_only_token_map();
+        co_await token_ring::mutate(all_left_metadata->_ring, [this] (token_ring::mutator& m) {
             for (auto endpoint : _leaving_endpoints) {
-                all_left_metadata->remove_endpoint(endpoint);
+                m.remove_endpoint(endpoint);
             }
-            all_left_metadata->sort_tokens();
-
-            return all_left_metadata;
+            return make_ready_future<>();
         });
+        for (auto endpoint : _leaving_endpoints) {
+            all_left_metadata->forget_endpoint(endpoint);
+        }
+
+        co_return all_left_metadata;
     }
 
     /**
@@ -248,7 +387,7 @@ public:
     // NORMAL status,
     // - zero-token nodes (the ones with join_ring=false).
     const std::unordered_set<host_id>& get_normal_token_owners() const noexcept {
-        return _normal_token_owners;
+        return _ring->normal_token_owners;
     }
 
     void for_each_token_owner(std::function<void(const node&)> func) const;
@@ -267,7 +406,6 @@ public:
     std::unordered_map<sstring, std::unordered_map<sstring, std::unordered_set<std::reference_wrapper<const node>>>>
     get_datacenter_racks_token_owners_nodes() const;
 private:
-    future<> update_normal_token_owners();
     void invalidate_datacenter_token_owners() noexcept {
         _datacenter_token_owners.reset();
         _datacenter_racks_token_owners.reset();
@@ -360,19 +498,10 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async() 
     co_return ret;
 }
 
-future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_token_map(bool clone_sorted_tokens) const noexcept {
+future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_token_map() const noexcept {
     auto ret = std::make_unique<token_metadata_impl>(shallow_copy{}, *this);
-    ret->_token_to_endpoint_map.reserve(_token_to_endpoint_map.size());
-    for (const auto& p : _token_to_endpoint_map) {
-        ret->_token_to_endpoint_map.emplace(p);
-        co_await coroutine::maybe_yield();
-    }
-    ret->_normal_token_owners = _normal_token_owners;
+    ret->_ring = co_await _ring.copy();
     ret->_topology = co_await _topology.clone_gently();
-    if (clone_sorted_tokens) {
-        ret->_sorted_tokens = _sorted_tokens;
-        co_await coroutine::maybe_yield();
-    }
     ret->_tablets = co_await _tablets.copy();
     ret->_read_new = _read_new;
     co_return ret;
@@ -380,40 +509,27 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_tok
 
 future<> token_metadata_impl::clear_gently() noexcept {
     _version_tracker = {};
-    co_await utils::clear_gently(_token_to_endpoint_map);
-    co_await utils::clear_gently(_normal_token_owners);
+    co_await utils::clear_gently(_ring);
+    _ring = make_foreign(make_lw_shared<const token_ring>());
     co_await utils::clear_gently(_datacenter_token_owners);
     co_await utils::clear_gently(_datacenter_racks_token_owners);
     co_await utils::clear_gently(_bootstrap_tokens);
     co_await utils::clear_gently(_leaving_endpoints);
     co_await utils::clear_gently(_replacing_endpoints);
-    co_await utils::clear_gently(_sorted_tokens);
     co_await _topology.clear_gently();
-    co_await _tablets.clear_gently();
+    co_await utils::clear_gently(_tablets);
+    _tablets = make_foreign(make_lw_shared<tablet_metadata>());
     co_await utils::clear_gently(_topology_change_info);
     _topology_change_info.reset();
     co_return;
-}
-
-void token_metadata_impl::sort_tokens() {
-    utils::chunked_vector<token> sorted;
-    sorted.reserve(_token_to_endpoint_map.size());
-
-    for (auto&& i : _token_to_endpoint_map) {
-        sorted.push_back(i.first);
-    }
-
-    std::sort(sorted.begin(), sorted.end());
-
-    _sorted_tokens = std::move(sorted);
 }
 
 const tablet_metadata& token_metadata::tablets() const {
     return _impl->tablets();
 }
 
-tablet_metadata& token_metadata::tablets() {
-    return _impl->tablets();
+future<> token_metadata::mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func) {
+    return _impl->mutate_tablets(std::move(func));
 }
 
 void token_metadata::set_tablets(tablet_metadata tm) {
@@ -421,12 +537,12 @@ void token_metadata::set_tablets(tablet_metadata tm) {
 }
 
 const utils::chunked_vector<token>& token_metadata_impl::sorted_tokens() const {
-    return _sorted_tokens;
+    return _ring->sorted_tokens;
 }
 
 std::vector<token> token_metadata_impl::get_tokens(const host_id& addr) const {
     std::vector<token> res;
-    for (auto&& i : _token_to_endpoint_map) {
+    for (auto&& i : _ring->token_to_endpoint_map) {
         if (i.second == addr) {
             res.push_back(i.first);
         }
@@ -444,75 +560,36 @@ future<> token_metadata_impl::update_normal_tokens(std::unordered_set<token> tok
         on_internal_error(tlogger, format("token_metadata_impl: {} must be a member of topology to update normal tokens", endpoint));
     }
 
-    bool should_sort_tokens = false;
-
-    // Phase 1: erase all tokens previously owned by the endpoint.
-    for(auto it = _token_to_endpoint_map.begin(), ite = _token_to_endpoint_map.end(); it != ite;) {
-        co_await coroutine::maybe_yield();
-        if(it->second == endpoint) {
-            auto tokit = tokens.find(it->first);
-            if (tokit == tokens.end()) {
-                // token no longer owned by endpoint
-                it = _token_to_endpoint_map.erase(it);
-                continue;
-            }
-            // token ownership did not change,
-            // no further update needed for it.
-            tokens.erase(tokit);
-        }
-        ++it;
-    }
-
-    // Phase 2:
-    // a. ...
-    // b. update pending _bootstrap_tokens and _leaving_endpoints
-    // c. update _token_to_endpoint_map with the new endpoint->token mappings
-    //    - set `should_sort_tokens` if new tokens were added
+    co_await token_ring::mutate(_ring, [&] (token_ring::mutator& m) {
+        return m.set_normal_tokens(endpoint, std::move(tokens));
+    });
     remove_by_value(_bootstrap_tokens, endpoint);
     _leaving_endpoints.erase(endpoint);
     invalidate_cached_rings();
-    for (const token& t : tokens)
-    {
-        co_await coroutine::maybe_yield();
-        auto prev = _token_to_endpoint_map.insert(std::pair<token, host_id>(t, endpoint));
-        should_sort_tokens |= prev.second; // new token inserted -> sort
-        if (prev.first->second != endpoint) {
-            tlogger.debug("Token {} changing ownership from {} to {}", t, prev.first->second, endpoint);
-            prev.first->second = endpoint;
-        }
-    }
-
-    co_await update_normal_token_owners();
-
-    // New tokens were added to _token_to_endpoint_map
-    // so re-sort all tokens.
-    if (should_sort_tokens) {
-        sort_tokens();
-    }
-    co_return;
+    invalidate_datacenter_token_owners();
 }
 
 size_t token_metadata_impl::first_token_index(const token& start) const {
-    if (_sorted_tokens.empty()) {
+    if (_ring->sorted_tokens.empty()) {
         auto msg = format("sorted_tokens is empty in first_token_index!");
         tlogger.error("{}", msg);
         throw std::runtime_error(msg);
     }
-    auto it = std::lower_bound(_sorted_tokens.begin(), _sorted_tokens.end(), start);
-    if (it == _sorted_tokens.end()) {
+    auto it = std::lower_bound(_ring->sorted_tokens.begin(), _ring->sorted_tokens.end(), start);
+    if (it == _ring->sorted_tokens.end()) {
         return 0;
     } else {
-        return std::distance(_sorted_tokens.begin(), it);
+        return std::distance(_ring->sorted_tokens.begin(), it);
     }
 }
 
 const token& token_metadata_impl::first_token(const token& start) const {
-    return _sorted_tokens[first_token_index(start)];
+    return _ring->sorted_tokens[first_token_index(start)];
 }
 
 std::optional<host_id> token_metadata_impl::get_endpoint(const token& token) const {
-    auto it = _token_to_endpoint_map.find(token);
-    if (it == _token_to_endpoint_map.end()) {
+    auto it = _ring->token_to_endpoint_map.find(token);
+    if (it == _ring->token_to_endpoint_map.end()) {
         return std::nullopt;
     } else {
         return it->second;
@@ -523,11 +600,11 @@ void token_metadata_impl::debug_show() const {
     auto reporter = std::make_shared<timer<lowres_clock>>();
     reporter->set_callback ([reporter, this] {
         fmt::print("Endpoint -> Token\n");
-        for (auto x : _token_to_endpoint_map) {
+        for (auto x : _ring->token_to_endpoint_map) {
             fmt::print("inet_address={}, token={}\n", x.second, x.first);
         }
         fmt::print("Sorted Token\n");
-        for (auto x : _sorted_tokens) {
+        for (auto x : _ring->sorted_tokens) {
             fmt::print("token={}\n", x);
         }
     });
@@ -542,7 +619,7 @@ std::unordered_set<host_id> token_metadata_impl::get_host_ids() const {
 }
 
 bool token_metadata_impl::is_normal_token_owner(host_id endpoint) const {
-    return _normal_token_owners.contains(endpoint);
+    return _ring->normal_token_owners.contains(endpoint);
 }
 
 void token_metadata_impl::add_bootstrap_token(token t, host_id endpoint) {
@@ -563,8 +640,8 @@ void token_metadata_impl::add_bootstrap_tokens(std::unordered_set<token> tokens,
             throw std::runtime_error(msg);
         }
 
-        auto old_endpoint2 = _token_to_endpoint_map.find(t);
-        if (old_endpoint2 != _token_to_endpoint_map.end() && (*old_endpoint2).second != endpoint) {
+        auto old_endpoint2 = _ring->token_to_endpoint_map.find(t);
+        if (old_endpoint2 != _ring->token_to_endpoint_map.end() && (*old_endpoint2).second != endpoint) {
             auto msg = format("Bootstrap Token collision between {} and {} (token {}", (*old_endpoint2).second, endpoint, t);
             throw std::runtime_error(msg);
         }
@@ -599,10 +676,16 @@ bool token_metadata_impl::is_any_node_being_replaced() const {
     return !_replacing_endpoints.empty();
 }
 
-void token_metadata_impl::remove_endpoint(host_id endpoint) {
+future<> token_metadata_impl::remove_endpoint(host_id endpoint) {
+    co_await token_ring::mutate(_ring, [endpoint] (token_ring::mutator& m) {
+        m.remove_endpoint(endpoint);
+        return make_ready_future<>();
+    });
+    forget_endpoint(endpoint);
+}
+
+void token_metadata_impl::forget_endpoint(host_id endpoint) {
     remove_by_value(_bootstrap_tokens, endpoint);
-    remove_by_value(_token_to_endpoint_map, endpoint);
-    _normal_token_owners.erase(endpoint);
     _topology.remove_endpoint(endpoint);
     invalidate_datacenter_token_owners();
     _leaving_endpoints.erase(endpoint);
@@ -702,12 +785,12 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
     }
 
     // target_token_metadata incorporates all the changes from leaving, bootstrapping and replacing
-    auto target_token_metadata = co_await clone_only_token_map(false);
+    auto target_token_metadata = co_await clone_only_token_map();
     {
         // construct new_normal_tokens based on _bootstrap_tokens and _replacing_endpoints
         std::unordered_map<host_id, std::unordered_set<token>> new_normal_tokens;
         if (!_replacing_endpoints.empty()) {
-            for (const auto& [token, inet_address]: _token_to_endpoint_map) {
+            for (const auto& [token, inet_address]: _ring->token_to_endpoint_map) {
                 const auto it = _replacing_endpoints.find(inet_address);
                 if (it == _replacing_endpoints.end()) {
                     continue;
@@ -715,22 +798,33 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
                 new_normal_tokens[it->second].insert(token);
             }
             for (const auto& [replace_from, replace_to]: _replacing_endpoints) {
-                target_token_metadata->remove_endpoint(replace_from);
+                target_token_metadata->forget_endpoint(replace_from);
             }
         }
         for (const auto& [token, inet_address]: _bootstrap_tokens) {
             new_normal_tokens[inet_address].insert(token);
         }
-        // apply new_normal_tokens
         for (auto& [endpoint, tokens]: new_normal_tokens) {
             target_token_metadata->update_topology(endpoint, get_dc_rack(endpoint), node::state::normal);
-            co_await target_token_metadata->update_normal_tokens(std::move(tokens), endpoint);
         }
-        // apply leaving endpoints
         for (const auto& endpoint: _leaving_endpoints) {
-            target_token_metadata->remove_endpoint(endpoint);
+            target_token_metadata->forget_endpoint(endpoint);
         }
-        target_token_metadata->sort_tokens();
+        co_await token_ring::mutate(target_token_metadata->_ring, [&] (token_ring::mutator& m) -> future<> {
+            for (const auto& [replace_from, replace_to]: _replacing_endpoints) {
+                m.remove_endpoint(replace_from);
+            }
+            // apply new_normal_tokens
+            for (auto& [endpoint, tokens]: new_normal_tokens) {
+                co_await m.set_normal_tokens(endpoint, std::move(tokens));
+            }
+            // apply leaving endpoints
+            for (const auto& endpoint: _leaving_endpoints) {
+                m.remove_endpoint(endpoint);
+            }
+        });
+        target_token_metadata->invalidate_cached_rings();
+        target_token_metadata->invalidate_datacenter_token_owners();
     }
 
     // merge tokens from token_to_endpoint and bootstrap_tokens,
@@ -750,7 +844,7 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
 }
 
 size_t token_metadata_impl::count_normal_token_owners() const {
-    return _normal_token_owners.size();
+    return _ring->normal_token_owners.size();
 }
 
 void token_metadata_impl::for_each_token_owner(std::function<void(const node&)> func) const {
@@ -813,16 +907,6 @@ token_metadata_impl::get_datacenter_racks_token_owners_nodes() const {
     return dc_racks_token_owners;
 }
 
-future<> token_metadata_impl::update_normal_token_owners() {
-    std::unordered_set<host_id> eps;
-    for (auto [t, ep]: _token_to_endpoint_map) {
-        eps.insert(ep);
-        co_await coroutine::maybe_yield();
-    }
-    _normal_token_owners = std::move(eps);
-    invalidate_datacenter_token_owners();
-}
-
 void token_metadata_impl::add_leaving_endpoint(host_id endpoint) {
      _leaving_endpoints.emplace(endpoint);
 }
@@ -851,10 +935,24 @@ void token_metadata_impl::del_replacing_endpoint(host_id existing_node) {
 topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
     utils::chunked_vector<dht::token> all_tokens_,
     token_metadata::read_new_t read_new_)
+    : topology_change_info(std::move(target_token_metadata_),
+            make_foreign(make_lw_shared<const utils::chunked_vector<dht::token>>(std::move(all_tokens_))),
+            read_new_)
+{
+}
+
+topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
+    foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens_,
+    token_metadata::read_new_t read_new_)
     : target_token_metadata(std::move(target_token_metadata_))
     , all_tokens(std::move(all_tokens_))
     , read_new(read_new_)
 {
+}
+
+future<topology_change_info> topology_change_info::clone_async() const {
+    auto target = make_lw_shared<token_metadata>(co_await target_token_metadata->clone_async());
+    co_return topology_change_info(std::move(target), co_await all_tokens.copy(), read_new);
 }
 
 future<> topology_change_info::clear_gently() {
@@ -1052,10 +1150,9 @@ token_metadata::del_leaving_endpoint(host_id endpoint) {
     _impl->del_leaving_endpoint(endpoint);
 }
 
-void
+future<>
 token_metadata::remove_endpoint(host_id endpoint) {
-    _impl->remove_endpoint(endpoint);
-    _impl->sort_tokens();
+    return _impl->remove_endpoint(endpoint);
 }
 
 bool

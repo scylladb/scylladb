@@ -1492,8 +1492,7 @@ SEASTAR_THREAD_TEST_CASE(test_topology_tracks_local_node) {
     // Local node cannot be removed
 
     stm.mutate_token_metadata([&] (token_metadata& tm) {
-        tm.remove_endpoint(host1);
-        return make_ready_future<>();
+        return tm.remove_endpoint(host1);
     }).get();
 
     n1 = stm.get()->get_topology().find_node(host1);
@@ -1502,8 +1501,7 @@ SEASTAR_THREAD_TEST_CASE(test_topology_tracks_local_node) {
     // Removing node with no local node
 
     stm.mutate_token_metadata([&] (token_metadata& tm) {
-        tm.remove_endpoint(host2);
-        return make_ready_future<>();
+        return tm.remove_endpoint(host2);
     }).get();
 
     n2 = stm.get()->get_topology().find_node(host2);
@@ -1641,9 +1639,11 @@ SEASTAR_THREAD_TEST_CASE(tablets_simple_rack_aware_view_pairing_test) {
     auto view_tmap = tab_awr_ptr->allocate_tablets_for_new_table(view_schema, tmptr, 1).get();
     testlog.debug("view_table_id={}", view_table_id);
 
-    stm.mutate_token_metadata([&] (token_metadata& tm) -> future<> {
-        tm.tablets().set_tablet_map(base_table_id, co_await base_tmap.clone_gently());
-        tm.tablets().set_tablet_map(view_table_id, co_await view_tmap.clone_gently());
+    stm.mutate_token_metadata([&] (token_metadata& tm) {
+        return tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+            tablets.set_tablet_map(base_table_id, co_await base_tmap.clone_gently());
+            tablets.set_tablet_map(view_table_id, co_await view_tmap.clone_gently());
+        });
     }).get();
 
     tmptr = stm.get();

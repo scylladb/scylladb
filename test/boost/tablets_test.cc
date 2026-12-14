@@ -209,7 +209,7 @@ sstring add_keyspace_racks(cql_test_env& e, std::unordered_map<sstring, std::vec
 void mutate_tablets(cql_test_env& e, const group0_guard& guard, seastar::noncopyable_function<future<>(tablet_metadata&)> mutator) {
     auto& stm = e.shared_token_metadata().local();
     stm.mutate_token_metadata([&] (token_metadata& tm) -> future<> {
-        return mutator(tm.tablets());
+        return tm.mutate_tablets(std::move(mutator));
     }).get();
     save_tablet_metadata(e.local_db(), stm.get()->tablets(), guard.write_timestamp()).get();
 }
@@ -2279,13 +2279,15 @@ SEASTAR_THREAD_TEST_CASE(test_token_ownership_splitting) {
 
 static
 future<> apply_resize_plan(token_metadata& tm, const migration_plan& plan) {
-    for (auto [table_id, resize_decision] : plan.resize_plan().resize) {
-        co_await tm.tablets().mutate_tablet_map_async(table_id, [&] (tablet_map& tmap) {
-            resize_decision.sequence_number = tmap.resize_decision().sequence_number + 1;
-            tmap.set_resize_decision(resize_decision);
-            return make_ready_future();
-        });
-    }
+    co_await tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+        for (auto [table_id, resize_decision] : plan.resize_plan().resize) {
+            co_await tablets.mutate_tablet_map_async(table_id, [&] (tablet_map& tmap) {
+                resize_decision.sequence_number = tmap.resize_decision().sequence_number + 1;
+                tmap.set_resize_decision(resize_decision);
+                return make_ready_future();
+            });
+        }
+    });
 }
 
 static
@@ -2331,9 +2333,11 @@ future<> handle_resize_finalize(cql_test_env& e, group0_guard& guard, const migr
 
         co_await stm.mutate_token_metadata([table_id, &new_tmap, &changed] (token_metadata& tm) {
             changed = true;
-            tm.tablets().set_tablet_map(table_id, std::move(new_tmap));
             tm.set_version(tm.get_version() + 1);
-            return make_ready_future<>();
+            return tm.mutate_tablets([&] (tablet_metadata& tablets) {
+                tablets.set_tablet_map(table_id, std::move(new_tmap));
+                return make_ready_future<>();
+            });
         });
     }
 
@@ -2364,40 +2368,44 @@ future<> handle_resize_finalize(cql_test_env& e, group0_guard& guard, const migr
 }
 
 static future<> apply_repair_transitions(token_metadata& tm, const migration_plan& plan) {
-    for (const auto& repair : plan.repair_plan().repairs()) {
-        co_await tm.tablets().mutate_tablet_map_async(repair.table, [&] (tablet_map& tmap) {
-            auto tablet_info = tmap.get_tablet_info(repair.tablet);
-            tmap.set_tablet_transition_info(repair.tablet, tablet_transition_info{
-                tablet_transition_stage::repair,
-                tablet_transition_kind::repair,
-                tablet_info.replicas,
-                std::nullopt,
+    co_await tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+        for (const auto& repair : plan.repair_plan().repairs()) {
+            co_await tablets.mutate_tablet_map_async(repair.table, [&] (tablet_map& tmap) {
+                auto tablet_info = tmap.get_tablet_info(repair.tablet);
+                tmap.set_tablet_transition_info(repair.tablet, tablet_transition_info{
+                    tablet_transition_stage::repair,
+                    tablet_transition_kind::repair,
+                    tablet_info.replicas,
+                    std::nullopt,
+                });
+                return make_ready_future();
             });
-            return make_ready_future();
-        });
-    }
+        }
+    });
 }
 
 // Reflects the plan in a given token metadata as if the migrations were fully executed.
 static
 future<> apply_plan(token_metadata& tm, const migration_plan& plan, service::topology& topology, shared_load_stats* load_stats) {
-    for (auto&& mig : plan.migrations()) {
-        co_await tm.tablets().mutate_tablet_map_async(mig.tablet.table, [&] (tablet_map& tmap) {
-            if (load_stats && mig.src && mig.dst) {
-                global_tablet_id gid {mig.tablet.table, mig.tablet.tablet};
-                dht::token_range trange {tmap.get_token_range(mig.tablet.tablet)};
-                auto new_stats = load_stats->stats.migrate_tablet_size(mig.src->host, mig.dst->host, gid, trange, tm.tablets().get_table_group(gid.table));
-                if (new_stats) {
-                    load_stats->stats = std::move(*new_stats);
+    co_await tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+        for (auto&& mig : plan.migrations()) {
+            co_await tablets.mutate_tablet_map_async(mig.tablet.table, [&] (tablet_map& tmap) {
+                if (load_stats && mig.src && mig.dst) {
+                    global_tablet_id gid {mig.tablet.table, mig.tablet.tablet};
+                    dht::token_range trange {tmap.get_token_range(mig.tablet.tablet)};
+                    auto new_stats = load_stats->stats.migrate_tablet_size(mig.src->host, mig.dst->host, gid, trange, tablets.get_table_group(gid.table));
+                    if (new_stats) {
+                        load_stats->stats = std::move(*new_stats);
+                    }
                 }
-            }
-            auto tinfo = tmap.get_tablet_info(mig.tablet.tablet);
-            testlog.trace("Replacing tablet {} replica from {} to {}", mig.tablet.tablet, mig.src, mig.dst);
-            tinfo.replicas = replace_replica(tinfo.replicas, mig.src, mig.dst);
-            tmap.set_tablet(mig.tablet.tablet, tinfo);
-            return make_ready_future();
-        });
-    }
+                auto tinfo = tmap.get_tablet_info(mig.tablet.tablet);
+                testlog.trace("Replacing tablet {} replica from {} to {}", mig.tablet.tablet, mig.src, mig.dst);
+                tinfo.replicas = replace_replica(tinfo.replicas, mig.src, mig.dst);
+                tmap.set_tablet(mig.tablet.tablet, tinfo);
+                return make_ready_future();
+            });
+        }
+    });
     co_await apply_resize_plan(tm, plan);
     if (auto request_id = plan.rack_list_colocation_plan().request_to_resume(); request_id) {
         topology.paused_rf_change_requests.erase(request_id);
@@ -2411,13 +2419,15 @@ future<> apply_plan(token_metadata& tm, const migration_plan& plan, service::top
 // Reflects the plan in a given token metadata as if the migrations were started but not yet executed.
 static
 future<> apply_plan_as_in_progress(token_metadata& tm, const migration_plan& plan) {
-    for (auto&& mig : plan.migrations()) {
-        co_await tm.tablets().mutate_tablet_map_async(mig.tablet.table, [&] (tablet_map& tmap) {
-            auto tinfo = tmap.get_tablet_info(mig.tablet.tablet);
-            tmap.set_tablet_transition_info(mig.tablet.tablet, migration_to_transition_info(tinfo, mig));
-            return make_ready_future();
-        });
-    }
+    co_await tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+        for (auto&& mig : plan.migrations()) {
+            co_await tablets.mutate_tablet_map_async(mig.tablet.table, [&] (tablet_map& tmap) {
+                auto tinfo = tmap.get_tablet_info(mig.tablet.tablet);
+                tmap.set_tablet_transition_info(mig.tablet.tablet, migration_to_transition_info(tinfo, mig));
+                return make_ready_future();
+            });
+        }
+    });
     co_await apply_resize_plan(tm, plan);
 }
 
@@ -2581,18 +2591,20 @@ void rebalance_tablets_as_in_progress(cql_test_env& env, shared_load_stats& stat
 // Completes any in progress tablet migrations.
 static
 void execute_transitions(shared_token_metadata& stm) {
-    stm.mutate_token_metadata([&] (token_metadata& tm) -> future<> {
-        for (auto&& [table, tables] : tm.tablets().all_table_groups()) {
-            co_await tm.tablets().mutate_tablet_map_async(table, [&] (tablet_map& tmap) {
-                for (auto&& [tablet, trinfo]: tmap.transitions()) {
-                    auto ti = tmap.get_tablet_info(tablet);
-                    ti.replicas = trinfo.next;
-                    tmap.set_tablet(tablet, ti);
-                }
-                tmap.clear_transitions();
-                return make_ready_future();
-            });
-        }
+    stm.mutate_token_metadata([&] (token_metadata& tm) {
+        return tm.mutate_tablets([&] (tablet_metadata& tablets) -> future<> {
+            for (auto&& [table, tables] : tm.tablets().all_table_groups()) {
+                co_await tablets.mutate_tablet_map_async(table, [&] (tablet_map& tmap) {
+                    for (auto&& [tablet, trinfo]: tmap.transitions()) {
+                        auto ti = tmap.get_tablet_info(tablet);
+                        ti.replicas = trinfo.next;
+                        tmap.set_tablet(tablet, ti);
+                    }
+                    tmap.clear_transitions();
+                    return make_ready_future();
+                });
+            }
+        });
     }).get();
 }
 
@@ -5198,8 +5210,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancer_disabling) {
 
         // Disable load balancing
         stm.mutate_token_metadata([&] (token_metadata& tm) {
-            tm.tablets().set_balancing_enabled(false);
-            return make_ready_future<>();
+            return tm.mutate_tablets([] (tablet_metadata& tablets) {
+                tablets.set_balancing_enabled(false);
+                return make_ready_future<>();
+            });
         }).get();
 
         {
@@ -5219,8 +5233,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancer_disabling) {
 
         // Enable load balancing back
         stm.mutate_token_metadata([&] (token_metadata& tm) {
-            tm.tablets().set_balancing_enabled(true);
-            return make_ready_future<>();
+            return tm.mutate_tablets([] (tablet_metadata& tablets) {
+                tablets.set_balancing_enabled(true);
+                return make_ready_future<>();
+            });
         }).get();
 
         {
@@ -7305,16 +7321,16 @@ static void do_test_load_balancing_merge_colocation(cql_test_env& e, const int n
         abort_source as;
         auto guard = e.get_raft_group0_client().start_operation(as).get();
         stm.mutate_token_metadata([&](token_metadata& tm) -> future<> {
-            tablet_metadata& tmeta = tm.tablets();
-            tablet_map tmap = tmeta.get_tablet_map(table1).clone();
-            locator::resize_decision decision;
-            // leaves growing mode, allowing for merge decision.
-            decision.sequence_number = decision.next_sequence_number();
-            tmap.set_resize_decision(std::move(decision));
-            set_tablets(tm, tmap, racks, hosts_by_rack);
-            tmeta.set_tablet_map(table1, std::move(tmap));
-            tm.set_tablets(std::move(tmeta));
-            return make_ready_future < > ();
+            return tm.mutate_tablets([&] (tablet_metadata& tmeta) {
+                tablet_map tmap = tmeta.get_tablet_map(table1).clone();
+                locator::resize_decision decision;
+                // leaves growing mode, allowing for merge decision.
+                decision.sequence_number = decision.next_sequence_number();
+                tmap.set_resize_decision(std::move(decision));
+                set_tablets(tm, tmap, racks, hosts_by_rack);
+                tmeta.set_tablet_map(table1, std::move(tmap));
+                return make_ready_future<>();
+            });
         }).get();
         save_tablet_metadata(e.local_db(), stm.get()->tablets(), guard.write_timestamp()).get();
     }
@@ -7640,8 +7656,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancer_resize_disabling) {
             // Reloading tablet metadata takes the setting from the topology state.
             e.get_topology_state_machine().local()._topology.tablet_resize_enabled = enabled;
             stm.mutate_token_metadata([&] (token_metadata& tm) {
-                tm.tablets().set_resize_enabled(enabled);
-                return make_ready_future<>();
+                return tm.mutate_tablets([&] (tablet_metadata& tablets) {
+                    tablets.set_resize_enabled(enabled);
+                    return make_ready_future<>();
+                });
             }).get();
         };
 
@@ -11039,6 +11057,43 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_does_not_advance_tombstone_gc) {
                     fmt::format("tablet {}: gc_before={} expected={}", tid, gc_before, expected_gc_before(t)));
         }
     }
+}
+
+// Token metadata of all shards should point to the same tablet_metadata object.
+SEASTAR_TEST_CASE(test_shards_share_tablet_metadata) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& stm = e.shared_token_metadata();
+        auto ks_name = add_keyspace(e, {{stm.local().get()->get_topology().get_location().dc, 1}}, 2);
+        auto table = add_table(e, ks_name).get();
+
+        // Keeps concurrent token metadata updates away.
+        auto lock = stm.local().get_lock().get();
+
+        auto tablets_of_shards = stm.map([] (shared_token_metadata& stm) {
+            return &stm.get()->tablets();
+        }).get();
+        for (auto* tablets : tablets_of_shards) {
+            BOOST_REQUIRE(tablets == tablets_of_shards[0]);
+        }
+
+        // A clone points to the same tablet_metadata until it mutates tablets.
+        // The copy it switches to points to the same maps of unchanged tables.
+        auto tm = stm.local().get()->clone_async().get();
+        BOOST_REQUIRE(&tm.tablets() == tablets_of_shards[0]);
+        tm.mutate_tablets([] (tablet_metadata& tablets) {
+            tablets.set_balancing_enabled(!tablets.balancing_enabled());
+            return make_ready_future<>();
+        }).get();
+        BOOST_REQUIRE(&tm.tablets() != tablets_of_shards[0]);
+        BOOST_REQUIRE(tm.tablets().balancing_enabled() != tablets_of_shards[0]->balancing_enabled());
+        BOOST_REQUIRE(&tm.tablets().get_tablet_map(table) == &tablets_of_shards[0]->get_tablet_map(table));
+        tm.clear_gently().get();
+
+        // Clearing a clone leaves the tablet_metadata it shares intact.
+        auto shared_tm = stm.local().get()->clone_async().get();
+        shared_tm.clear_gently().get();
+        BOOST_REQUIRE(stm.local().get()->tablets().has_tablet_map(table));
+    }, tablet_cql_test_config());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

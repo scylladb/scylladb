@@ -316,7 +316,7 @@ class coordinator::replica_selector {
 public:
     replica_selector(locator::effective_replication_map_ptr erm, table_id table, const dht::token& token)
         : _erm(std::move(erm))
-        , _tablet_map(_erm->get_token_metadata().tablets().get_tablet_map(table))
+        , _tablet_map(_erm->get_tablet_map())
         , _tablet_id(_tablet_map.get_tablet_id(token))
         , _tablet_info(_tablet_map.get_tablet_info(_tablet_id))
         , _trinfo(_tablet_map.get_tablet_transition_info(_tablet_id))

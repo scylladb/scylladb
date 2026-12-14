@@ -143,7 +143,7 @@ int64_t compaction_group::get_sstables_repaired_at() const noexcept {
         if (!erm->get_replication_strategy().uses_tablets()) {
             return 0;
         }
-        auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_t.schema()->id());
+        auto& tmap = erm->get_tablet_map();
         auto& tinfo = tmap.get_tablet_info(tid);
         return tinfo.sstables_repaired_at;
     } catch (locator::no_such_tablet_map) {
@@ -1032,7 +1032,7 @@ public:
     tablet_storage_group_manager(table& t, const locator::effective_replication_map& erm)
         : _t(t)
         , _my_host_id(erm.get_token_metadata().get_my_id())
-        , _tablet_map(&erm.get_token_metadata().tablets().get_tablet_map(schema()->id()))
+        , _tablet_map(&erm.get_tablet_map())
         , _merge_completion_fiber(merge_completion_fiber())
         , _merge_fiber_barrier(format("[table {}.{}] merge_fiber_barrier", _t.schema()->ks_name(), _t.schema()->cf_name()))
     {
@@ -4328,7 +4328,7 @@ void tablet_storage_group_manager::update_effective_replication_map(
         const locator::effective_replication_map& erm,
         noncopyable_function<void()> refresh_mutation_source)
 {
-    auto* new_tablet_map = &erm.get_token_metadata().tablets().get_tablet_map(schema()->id());
+    auto* new_tablet_map = &erm.get_tablet_map();
     auto* old_tablet_map = std::exchange(_tablet_map, new_tablet_map);
 
     size_t old_tablet_count = old_tablet_map->tablet_count();
@@ -4834,7 +4834,7 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, c
         std::unordered_set<size_t> tids;
         if (t.uses_tablets()) {
             auto erm = t.get_effective_replication_map();
-            auto& tm = erm->get_token_metadata().tablets().get_tablet_map(s->id());
+            auto& tm = erm->get_tablet_map();
             tablet_count = tm.tablet_count();
             tablet_layout = tm.get_layout();
             auto add_tablet = [&] (locator::tablet_id tid, const locator::tablet_info& tinfo) {

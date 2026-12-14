@@ -1731,13 +1731,6 @@ private:
         return result;
     }
 
-    const tablet_map& get_tablet_map() const {
-        if (!_tmap) {
-            _tmap = &_tmptr->tablets().get_tablet_map(_table);
-        }
-        return *_tmap;
-    }
-
     const tablet_replica_set& get_replicas_for_write(dht::token search_token) const {
         auto&& tablets = get_tablet_map();
         auto tablet = tablets.get_tablet_id(search_token);
@@ -1951,6 +1944,13 @@ public:
         return _sharder;
     }
 
+    const tablet_map& get_tablet_map() const override {
+        if (!_tmap) {
+            _tmap = &_tmptr->tablets().get_tablet_map(_table);
+        }
+        return *_tmap;
+    }
+
     virtual dht::shard_replica_set shards_ready_for_reads(const schema& s, const token& token) const override {
         return _sharder.shards_ready_for_reads(token);
     }
@@ -1997,8 +1997,8 @@ effective_replication_map_ptr tablet_aware_replication_strategy::do_make_replica
 
 void tablet_metadata_guard::check() noexcept {
     auto erm = _table->get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_tablet.table);
-    auto& old_tmap = _erm->get_token_metadata().tablets().get_tablet_map(_tablet.table);
+    auto& tmap = erm->get_tablet_map();
+    auto& old_tmap = _erm->get_tablet_map();
     auto* trinfo = tmap.get_tablet_transition_info(_tablet.tablet);
     tablet_logger.debug("tablet_metadata_guard::check: table {}.{}, tablet {}, "
         "old erm version {}, new erm version {}, old tablet map {}, new tablet map {}",
@@ -2056,7 +2056,7 @@ token_metadata_guard::token_metadata_guard(replica::table& table, dht::token tok
             return std::move(erm);
         }
         const auto table_id = table.schema()->id();
-        const auto& tablet_map = erm->get_token_metadata().tablets().get_tablet_map(table_id);
+        const auto& tablet_map = erm->get_tablet_map();
         return make_lw_shared<tablet_metadata_guard>(table, global_tablet_id {
             .table = table_id,
             .tablet = tablet_map.get_tablet_id(token)

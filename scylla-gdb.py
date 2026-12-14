@@ -6716,7 +6716,7 @@ class scylla_tablet_metadata(gdb.Command):
 
         db = find_db()
         token_metadata = seastar_lw_shared_ptr(db['_shared_token_metadata']['_shared']).get()
-        tablet_metadata = std_unique_ptr(token_metadata['_impl']).get()['_tablets']
+        tablet_metadata = seastar_lw_shared_ptr(std_unique_ptr(token_metadata['_impl']).get()['_tablets']['_value']).get().dereference()
         topology = std_unique_ptr(token_metadata['_impl']).get()['_topology']
         this_node = topology['_this_node'].dereference()
 

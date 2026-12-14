@@ -3774,7 +3774,7 @@ storage_service::get_changed_ranges_for_leaving(const locator::vnode_effective_r
     // endpoint might or might not be 'leaving'. If it was not leaving (that is, removenode
     // command was used), it is still present in temp and must be removed.
     if (temp.is_normal_token_owner(endpoint)) {
-        temp.remove_endpoint(endpoint);
+        co_await temp.remove_endpoint(endpoint);
     }
 
     std::unordered_multimap<dht::token_range, locator::host_id> changed_ranges;
@@ -4012,7 +4012,7 @@ storage_service::describe_ring_for_table(table_id tid) const {
         co_return ranges;
     }
     auto erm = t.get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata_ptr()->tablets().get_tablet_map(tid);
+    auto& tmap = erm->get_tablet_map();
     const auto& topology = erm->get_topology();
     utils::chunked_vector<dht::token_range_endpoints> ranges;
     ranges.reserve(tmap.tablet_count());
@@ -4147,13 +4147,20 @@ future<> storage_service::keyspace_changed(const sstring& ks_name) {
 
 future<locator::mutable_token_metadata_ptr> storage_service::prepare_tablet_metadata(const locator::tablet_metadata_change_hint& hint, mutable_token_metadata_ptr pending_token_metadata) {
     SCYLLA_ASSERT(this_shard_id() == 0);
+    auto set_flags = [this] (locator::tablet_metadata& tablets) {
+        tablets.set_balancing_enabled(_topology_state_machine._topology.tablet_balancing_enabled);
+        tablets.set_resize_enabled(_topology_state_machine._topology.tablet_resize_enabled);
+    };
     if (hint) {
-        co_await replica::update_tablet_metadata(_db.local(), _qp, pending_token_metadata->tablets(), hint);
+        co_await pending_token_metadata->mutate_tablets([&] (locator::tablet_metadata& tablets) -> future<> {
+            co_await replica::update_tablet_metadata(_db.local(), _qp, tablets, hint);
+            set_flags(tablets);
+        });
     } else {
-        pending_token_metadata->set_tablets(co_await replica::read_tablet_metadata(_qp));
+        auto tablets = co_await replica::read_tablet_metadata(_qp);
+        set_flags(tablets);
+        pending_token_metadata->set_tablets(std::move(tablets));
     }
-    pending_token_metadata->tablets().set_balancing_enabled(_topology_state_machine._topology.tablet_balancing_enabled);
-    pending_token_metadata->tablets().set_resize_enabled(_topology_state_machine._topology.tablet_resize_enabled);
     co_return pending_token_metadata;
 }
 

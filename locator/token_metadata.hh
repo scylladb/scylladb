@@ -197,7 +197,8 @@ public:
     ~token_metadata();
     const utils::chunked_vector<token>& sorted_tokens() const;
     const tablet_metadata& tablets() const;
-    tablet_metadata& tablets();
+    // Modifies tablets() with func. Use only before this token_metadata is published.
+    future<> mutate_tablets(noncopyable_function<future<> (tablet_metadata&)> func);
     void set_tablets(tablet_metadata);
     // Update token->endpoint mappings for a given \c endpoint.
     // \c tokens are all the tokens that are now owned by \c endpoint.
@@ -262,7 +263,7 @@ public:
     void add_leaving_endpoint(host_id endpoint);
     void del_leaving_endpoint(host_id endpoint);
 
-    void remove_endpoint(host_id endpoint);
+    future<> remove_endpoint(host_id endpoint);
 
     // Checks if the node is part of the token ring. If yes, the node is one of
     // the nodes that owns the tokens and inside the set _normal_token_owners.
@@ -385,12 +386,18 @@ private:
 
 struct topology_change_info {
     lw_shared_ptr<token_metadata> target_token_metadata;
-    utils::chunked_vector<dht::token> all_tokens;
+    // Immutable, so it can be shared across shards.
+    foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens;
     token_metadata::read_new_t read_new;
 
     topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
         utils::chunked_vector<dht::token> all_tokens_,
         token_metadata::read_new_t read_new_);
+    topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
+        foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens_,
+        token_metadata::read_new_t read_new_);
+    // Works on any shard.
+    future<topology_change_info> clone_async() const;
     future<> clear_gently();
 };
 
