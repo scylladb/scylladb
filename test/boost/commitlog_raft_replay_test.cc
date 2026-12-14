@@ -1742,8 +1742,8 @@ struct replayed_writes_fixture {
 // the previous one or replaces its end, and add_batch() refuses one that starts further
 // on: a segment holding the entries in between is gone. The first batch read may be
 // preceded by entries in deleted segments, so what is missing in front of it shows only
-// later: when an entry is applied, which must happen at or below the index after the
-// row's, or in finalize(), where the log left must continue the commit index. The
+// in finalize(), where the log left must continue what was applied. An entry that does
+// not follow the row's index or the last entry applied is not applied. The
 // refusal needs no damage report: a segment file that is simply missing leaves the same
 // evidence.
 SEASTAR_TEST_CASE(test_replay_refuses_a_hole_in_the_log) {
@@ -1784,15 +1784,15 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_hole_in_the_log) {
         }
 
         // The first batch read starts at 4 over a row of 0, and the header of the next
-        // batch commits it. 1..3 are committed too and are in no segment, so applying 4
-        // is refused.
+        // batch commits it. 1..3 are committed too, so 4 is not applied: a later batch
+        // could still bring 1..3, and the end of the pass finds that none did.
         {
             const auto gid = make_group_id();
             seed_hosted_group(env, table, gid, raft::index_t(0), raft::term_t(0));
             auto buffer = make_replay_buffer(env);
             replay_batch(buffer, gid, raft::index_t(0), dummies(1, 4, 6));
-            require_refused_over_a_hole(buffer, gid, raft::index_t(6), dummies(1, 7, 8),
-                    "is missing indexes 1 to 3");
+            replay_batch(buffer, gid, raft::index_t(6), dummies(1, 7, 8));
+            require_refused_over_a_hole([&] { finalize(buffer); }, "is missing indexes 1 to 3");
         }
 
         // A crash while the old segments were being deleted after a replay. The group's
@@ -2603,8 +2603,10 @@ SEASTAR_TEST_CASE(test_replay_applies_again_the_entries_at_or_below_the_row_inde
 
 // Test: a batch header that no run of the group can have written is an internal error,
 // not a damaged log. A group's commit index never goes back, also across a restart:
-// replay leaves the row at or above every commit index the old batches carried. And a
-// batch is written after the entries its commit index covers, so it holds none of them.
+// replay leaves the row at or above every commit index the old batches carried, or,
+// when it stopped applying, rewrites the log with a header right below its first index.
+// And a batch is written after the entries its commit index covers, so it holds none of
+// them.
 SEASTAR_TEST_CASE(test_replay_treats_an_impossible_batch_header_as_an_internal_error) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         const auto table = table_id(utils::UUID_gen::get_time_UUID());
