@@ -182,6 +182,10 @@ public:
     // Must be called on shard 0
     void cancel_expiration(sstring tag, std::vector<sstring> ks_names = {}, sstring table_name = "");
 
+    // The per-node step of a cluster clearsnapshot of one table: removes the node's snapshot
+    // directories of the tag for that table.
+    future<> clear_snapshot_table_directories(sstring tag, sstring ks_name, sstring cf_name);
+
     // The lock lives on shard 0, so a caller that wants to abort the wait for
     // it must run there too.
     future<> run_snapshot_modify_operation(noncopyable_function<future<>()>&&, seastar::abort_source* = nullptr);
