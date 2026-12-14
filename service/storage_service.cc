@@ -409,16 +409,16 @@ future<> storage_service::raft_topology_update_ip(locator::host_id id, gms::inet
             // Populate the table with the state from the gossiper here since storage_service::on_change()
             // (which is called each time gossiper state changes) may have skipped it because the tokens
             // for the node were not in the 'normal' state yet
-            auto info = get_peer_info_for_update(id);
-            if (info) {
-                // And then amend with the info from raft
-                info->tokens = rs.ring.value().tokens;
-                info->data_center = rs.datacenter;
-                info->rack = rs.rack;
-                info->release_version = rs.release_version;
-                info->supported_features = fmt::to_string(fmt::join(rs.supported_features, ","));
-                sys_ks_futures.push_back(_sys_ks.local().update_peer_info(ip, id, *info));
-            }
+            // Gossip may hold none of the columns it owns yet (a node known only from system.peers);
+            // the raft-owned ones are written anyway, since a later load writes the row only if they change.
+            auto info = get_peer_info_for_update(id).value_or(db::system_keyspace::peer_info{});
+            // And then amend with the info from raft
+            info.tokens = rs.ring.value().tokens;
+            info.data_center = rs.datacenter;
+            info.rack = rs.rack;
+            info.release_version = rs.release_version;
+            info.supported_features = fmt::to_string(fmt::join(rs.supported_features, ","));
+            sys_ks_futures.push_back(_sys_ks.local().update_peer_info(ip, id, info));
 
             if (nodes_to_notify) {
                 nodes_to_notify->joined.emplace_back(ip, id);
@@ -472,7 +472,8 @@ static std::unordered_set<locator::host_id> get_released_nodes(const service::to
 
 // Synchronizes the local node state (token_metadata, system.peers/system.local tables,
 // gossiper) to align it with the other raft topology nodes.
-future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_topology_nodes(mutable_token_metadata_ptr tmptr, std::unordered_set<raft::server_id> prev_normal, std::optional<std::unordered_set<locator::host_id>> prev_released) {
+future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_topology_nodes(mutable_token_metadata_ptr tmptr, std::unordered_set<raft::server_id> prev_normal,
+        std::optional<std::unordered_set<locator::host_id>> prev_released, const std::unordered_map<raft::server_id, replica_state>* prev_normal_rs) {
     nodes_to_notify_after_sync nodes_to_notify;
 
     rtlogger.debug("Start sync_raft_topology_nodes");
@@ -484,11 +485,28 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                                to_topology_node_state(rs.state), rs.shard_count);
     };
 
+    // Whether a normal node's columns of system.peers / system.local were already written by the previous load.
+    auto saved = [&] (raft::server_id id, const replica_state& rs) {
+        if (!prev_normal_rs) {
+            return false;
+        }
+        const auto it = prev_normal_rs->find(id);
+        if (it == prev_normal_rs->end()) {
+            return false;
+        }
+        const auto& prev = it->second;
+        return &prev == &rs || (prev.ring && prev.ring->tokens == rs.ring.value().tokens && prev.datacenter == rs.datacenter && prev.rack == rs.rack
+                && prev.release_version == rs.release_version && prev.supported_features == rs.supported_features);
+    };
+
     std::vector<future<>> sys_ks_futures;
+    // A left node's IP may now belong to a normal node, whose row the delete below removes.
+    std::unordered_set<gms::inet_address> removed_ips;
 
     auto process_left_node = [&] (raft::server_id id, locator::host_id host_id, std::optional<gms::inet_address> ip, bool notify) -> future<> {
         if (ip) {
             sys_ks_futures.push_back(_sys_ks.local().remove_endpoint(*ip));
+            removed_ips.insert(*ip);
 
             co_await _gossiper.force_remove_endpoint(host_id, gms::null_permit_id);
             if (notify) {
@@ -506,8 +524,11 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                       id, ip, rs.state, rs.datacenter, rs.rack, _topology_state_machine._topology.tstate, rs.ring.value().tokens, rs.shard_count, rs.cleanup);
         // Save tokens, not needed for raft topology management, but needed by legacy
         // Also ip -> id mapping is needed for address map recreation on reboot
-        if (is_me(host_id)) {
+        if (is_me(host_id) && !saved(id, rs)) {
             sys_ks_futures.push_back(_sys_ks.local().update_tokens(rs.ring.value().tokens));
+        }
+        // Checked against the gossiper: a STATUS published before gossip started is dropped with only a warning.
+        if (is_me(host_id) && (!saved(id, rs) || !_gossiper.is_normal(host_id))) {
             co_await _gossiper.add_local_application_state(std::pair(gms::application_state::STATUS, gms::versioned_value::normal(rs.ring.value().tokens)));
         }
         update_topology(host_id, rs);
@@ -597,7 +618,9 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
         if (ip) {
             auto it = id_to_ip_map.find(host_id);
             bool notify = it == id_to_ip_map.end() || it->second != ip || !prev_normal.contains(id);
-            sys_ks_futures.push_back(raft_topology_update_ip(host_id, *ip, id_to_ip_map, notify ?  &nodes_to_notify : nullptr));
+            if (notify || removed_ips.contains(*ip) || !saved(id, rs)) {
+                sys_ks_futures.push_back(raft_topology_update_ip(host_id, *ip, id_to_ip_map, notify ?  &nodes_to_notify : nullptr));
+            }
         }
     }
     for (const auto& [id, rs]: t.transition_nodes) {
@@ -644,7 +667,7 @@ future<> storage_service::notify_nodes_after_sync(nodes_to_notify_after_sync&& n
     }
 }
 
-future<> storage_service::topology_state_load(state_change_hint hint) {
+future<> storage_service::topology_state_load(state_change_hint hint, bool force_sync) {
 #ifdef SEASTAR_DEBUG
     static bool running = false;
     SCYLLA_ASSERT(!running); // The function is not re-entrant
@@ -659,6 +682,8 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
     });
 
     rtlogger.debug("reload raft topology state");
+    // A load that failed before its system table writes completed may have left them stale.
+    force_sync |= std::exchange(_topology_sync_incomplete, true);
     std::unordered_set<raft::server_id> prev_normal = _topology_state_machine._topology.normal_nodes | std::views::keys | std::ranges::to<std::unordered_set>();
     std::optional<std::unordered_set<locator::host_id>> prev_released;
     if (!_topology_state_machine._topology.is_empty()) {
@@ -667,13 +692,17 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
 
     using scope = topology_change_hint::scope;
     scope reload_kind = hint.topology_hint ? hint.topology_hint->reload_scope : scope::full;
+    // Normal nodes before a full reload; other reloads don't change them.
+    std::unordered_map<raft::server_id, replica_state> prev_normal_rs;
 
     if (reload_kind == scope::full) {
         std::unordered_set<locator::host_id> tablet_hosts = co_await replica::read_required_hosts(_qp);
 
         // read topology state from disk and recreate token_metadata from it
         rtlogger.debug("topology_state_load: loading topology state");
-        _topology_state_machine._topology = co_await _sys_ks.local().load_topology_state(tablet_hosts);
+        auto loaded = co_await _sys_ks.local().load_topology_state(tablet_hosts);
+        prev_normal_rs = std::move(_topology_state_machine._topology.normal_nodes);
+        _topology_state_machine._topology = std::move(loaded);
     } else if (reload_kind == scope::versions_only) {
         // Versions are monotonic; a re-applied stale command must not move them back.
         if (hint.topology_hint->version) {
@@ -759,10 +788,19 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
         // left_nodes_rs must be narrowed before sync_raft_topology_nodes() reads it.
         co_await topology.update_tablet_dependent_state(tmptr->tablets(), _feature_service);
 
-        auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
+        auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released),
+                force_sync ? nullptr : reload_kind == scope::full ? &prev_normal_rs : &topology.normal_nodes);
 
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
         co_await replicate_to_all_cores(std::move(tmptr));
+        // on_change() skips the gossip-owned columns of a node until it is a member, which a joined
+        // node is only now, and a later load won't rewrite its row unless the raft-owned ones change.
+        for (const auto& [ip, host_id] : nodes_to_notify.joined) {
+            if (auto info = get_peer_info_for_update(host_id)) {
+                co_await _sys_ks.local().update_peer_info(ip, host_id, *info);
+            }
+        }
+        _topology_sync_incomplete = false;
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
         co_await notify_nodes_after_sync(std::move(nodes_to_notify));
         rtlogger.debug("topology_state_load: token metadata replication to all cores finished");
@@ -800,11 +838,11 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
     slogger.debug("topology_state_load: excluded tablet nodes: {}", topology.excluded_tablet_nodes);
 }
 
-future<> storage_service::topology_transition(state_change_hint hint) {
+future<> storage_service::topology_transition(state_change_hint hint, bool force_sync) {
     SCYLLA_ASSERT(this_shard_id() == 0);
     // An engaged hint may be empty, if the command has no tablet mutations.
     const bool tablets_changed = hint.tablets_hint && *hint.tablets_hint;
-    co_await topology_state_load(std::move(hint)); // reload new state
+    co_await topology_state_load(std::move(hint), force_sync); // reload new state
     if (!tablets_changed) {
         // A tablets change reloads the view building state, which recomputes this.
         co_await update_built_views(co_await _sys_ks.local().get_view_build_status_map());
@@ -891,7 +929,7 @@ future<> storage_service::reload_raft_topology_state(service::raft_group0_client
     auto holder = co_await group0_client.hold_read_apply_mutex(_abort_source);
     slogger.info("Reloading Raft topology state");
     // Using topology_transition() instead of topology_state_load(), because the former notifies listeners
-    co_await topology_transition();
+    co_await topology_transition({}, true);
     slogger.info("Reloaded Raft topology state");
 }
 
