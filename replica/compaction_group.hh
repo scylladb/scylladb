@@ -450,6 +450,7 @@ public:
     api::timestamp_type min_memtable_timestamp() const;
     api::timestamp_type min_memtable_live_timestamp() const;
     api::timestamp_type min_memtable_live_row_marker_timestamp() const;
+    bool memtable_has_key(const dht::decorated_key& key) const;
 
     bool compaction_disabled() const;
     // Returns true when all compacted sstables were already deleted.

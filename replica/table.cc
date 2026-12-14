@@ -514,6 +514,14 @@ api::timestamp_type storage_group::min_memtable_live_row_marker_timestamp() cons
     return min_timestamp;
 }
 
+bool storage_group::memtable_has_key(const dht::decorated_key& key) const {
+    bool found = false;
+    for_each_compaction_group([&found, &key] (const compaction_group_ptr& cg) {
+        found = found || cg->memtable_has_key(key);
+    });
+    return found;
+}
+
 api::timestamp_type table::min_memtable_timestamp() const {
     return std::ranges::min(storage_groups() | std::views::values
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_timestamp)));
@@ -1409,6 +1417,18 @@ lw_shared_ptr<const sstables::sstable_set> table::sstable_set_for_tombstone_gc(c
 lw_shared_ptr<const sstables::sstable_set> table::make_repaired_sstable_set_for_tombstone_gc(const compaction_group& cg) const {
     auto& sg = storage_group_for_id(cg.group_id());
     return sg.make_repaired_sstable_set();
+}
+
+const storage_group* table::storage_group_for_tombstone_gc(const compaction_group& cg) const {
+    auto* sg = _sg_manager->maybe_storage_group_for_id(_schema, cg.group_id());
+    if (sg) [[likely]] {
+        return sg;
+    }
+    if (!cg.empty()) {
+        throw std::runtime_error(format("Storage group of compaction group {} of table {}.{} wasn't found, so tombstone gc cannot be done safely",
+                cg.group_id(), _schema->ks_name(), _schema->cf_name()));
+    }
+    return nullptr;
 }
 
 bool tablet_storage_group_manager::all_storage_groups_split() {
@@ -3456,17 +3476,23 @@ public:
         auto cfg = _t.get_sstables_manager().configure_writer(std::move(origin));
         return cfg;
     }
+    // The memtables are consulted across the whole storage group, see table::storage_group_for_tombstone_gc().
+    // If no storage group is found for the group, it's empty, so its own memtables are consulted.
     api::timestamp_type min_memtable_timestamp() const override {
-        return _cg.min_memtable_timestamp();
+        auto* sg = _t.storage_group_for_tombstone_gc(_cg);
+        return sg ? sg->min_memtable_timestamp() : _cg.min_memtable_timestamp();
     }
     api::timestamp_type min_memtable_live_timestamp() const override {
-        return _cg.min_memtable_live_timestamp();
+        auto* sg = _t.storage_group_for_tombstone_gc(_cg);
+        return sg ? sg->min_memtable_live_timestamp() : _cg.min_memtable_live_timestamp();
     }
     api::timestamp_type min_memtable_live_row_marker_timestamp() const override {
-        return _cg.min_memtable_live_row_marker_timestamp();
+        auto* sg = _t.storage_group_for_tombstone_gc(_cg);
+        return sg ? sg->min_memtable_live_row_marker_timestamp() : _cg.min_memtable_live_row_marker_timestamp();
     }
     bool memtable_has_key(const dht::decorated_key& key) const override {
-        return _cg.memtable_has_key(key);
+        auto* sg = _t.storage_group_for_tombstone_gc(_cg);
+        return sg ? sg->memtable_has_key(key) : _cg.memtable_has_key(key);
     }
     future<> on_compaction_completion(compaction::compaction_completion_desc desc, sstables::offstrategy offstrategy) override {
         co_await _cg.update_sstable_sets_on_compaction_completion(std::move(desc));

@@ -138,6 +138,33 @@ async def wait_until_hints_are_sent_from(manager: ScyllaClusterManager, servers:
     await wait_for(check, time.time() + timeout)
 
 
+async def pause_servers(manager: ScyllaClusterManager, servers: list[ServerInfo], observers: list[ServerInfo]) -> None:
+    """
+    Make `servers` unresponsive and wait until `observers` consider them dead. From the point of view
+    of the observers, it's the same as stopping the servers, but pausing and unpausing the processes
+    is much faster than shutting them down and starting them again.
+
+    `observers` must be running and must not be paused.
+    """
+    host_ids = await gather_safely(*[manager.get_host_id(server.server_id) for server in servers])
+    await gather_safely(*[manager.server_pause(server.server_id) for server in servers])
+    await gather_safely(*[manager.api.convict(observer.ip_addr, host_id)
+                          for observer in observers for host_id in host_ids])
+    await gather_safely(*[manager.server_not_sees_other_server(observer.ip_addr, server.ip_addr)
+                          for observer in observers for server in servers])
+
+
+async def unpause_servers(manager: ScyllaClusterManager, servers: list[ServerInfo], observers: list[ServerInfo]) -> None:
+    """
+    Resume servers paused with `pause_servers()` and wait until each of them and `observers` see each other.
+    """
+    await gather_safely(*[manager.server_unpause(server.server_id) for server in servers])
+    await gather_safely(*[manager.server_sees_other_server(observer.ip_addr, server.ip_addr)
+                          for observer in observers for server in servers],
+                        *[manager.server_sees_other_server(server.ip_addr, observer.ip_addr)
+                          for observer in observers for server in servers])
+
+
 async def create_sync_point(client: TCPRESTClient, server_ip: IPAddress, target_hosts=None) -> str:
     params = {"target_hosts": target_hosts} if target_hosts else None
     response = await client.post_json(
@@ -186,6 +213,17 @@ async def flush_hints(client: TCPRESTClient, server_ip: IPAddress) -> None:
     Only available in non-release modes.
     """
     await client.post("/hinted_handoff_test/flush", host=server_ip, port=10_000)
+
+
+async def settle_and_flush_hints(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> None:
+    """
+    Wait until the hints being written on `servers` have settled and close the segments they're
+    written to. Otherwise, hint senders would only learn about them after the periodic flush.
+
+    Only available in non-release modes.
+    """
+    await wait_until_hint_writing_settled(manager, servers)
+    await gather_safely(*[flush_hints(manager.api.client, srv.ip_addr) for srv in servers])
 
 
 async def update_hh_enabled_via_http_api(manager: ScyllaClusterManager, server: ServerInfo, new_value: str) -> None:

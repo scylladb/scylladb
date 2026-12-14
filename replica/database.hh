@@ -829,6 +829,18 @@ private:
     // groups of the same tablet (storage group).  Used by the tombstone_gc=repair optimization to avoid
     // scanning unrepaired sstables when looking for GC-blocking shadows.
     lw_shared_ptr<const sstables::sstable_set> make_repaired_sstable_set_for_tombstone_gc(const compaction_group&) const;
+    // Returns the storage group whose memtables tombstone gc in a compaction group has to consult.
+    // Like with sstable_set_for_tombstone_gc(), the memtables of the compaction group alone are not
+    // sufficient, since during tablet split, writes go to the split ready groups while the main group
+    // still holds sstables with overlapping token range.
+    // Returns nullptr if no storage group is found for the compaction group, and it's empty.
+    // That's the case for the main group of a tablet on split completion, which is stopped in the
+    // background while still carrying its old id. That id either refers to no storage group anymore,
+    // or to the one of an unrelated tablet in the new tablet map. The latter is harmless, as the old
+    // group is empty, so it has no tombstone to purge.
+    // Throws if no storage group is found, but the compaction group isn't empty, as tombstone gc
+    // cannot be done safely.
+    const storage_group* storage_group_for_tombstone_gc(const compaction_group&) const;
 
     bool cache_enabled() const {
         return _config.enable_cache && _schema->caching_options().enabled();
