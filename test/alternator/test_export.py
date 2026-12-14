@@ -26,7 +26,7 @@ import requests
 from botocore.exceptions import ClientError
 from contextlib import contextmanager, ExitStack
 
-from test.alternator.util import get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string, scylla_config_read, scylla_config_temporary, scylla_inject_error, full_scan, export_id_of, read_exported_items, unique_table_name
+from test.alternator.util import get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string, scylla_config_read, scylla_config_temporary, scylla_inject_error, full_scan, export_id_of, exported_lines, parse_exported_line, read_exported_items, unique_table_name
 from test.pylib.s3mock_server import S3MockServer
 from test.pylib.skip_types import skip_env
 
@@ -389,8 +389,9 @@ def fetch_all_exported_items(s3, bucket):
 
 # Test that an export of a table with data completes.
 # Test will fetch S3 files and verify that they contain expected items and that manifest files are correct.
-# Test for ION will skip S3 file content verification for now until we get python ion library set up for testing -
-#   directory content will still be verified and as will be manifest files.
+# The items have an attribute of each type, so the test reads each type back from both formats. An
+# attribute name with a space and a string with characters to escape check the quoting of Ion. For
+# i = 0, d13 is 600, the number of the AWS example. It must be an Ion decimal.
 # Test is parameterized to run with both supported export formats and with/without S3 prefix.
 # A prefix that ends with '/' must not add an empty directory before "AWSDynamoDB".
 # A prefix with "!*'()" checks that the S3 requests for keys with these characters are valid.
@@ -402,9 +403,7 @@ def fetch_all_exported_items(s3, bucket):
     [(10, 'ION', p) for p in [None, 'dira/dirb/dirc', 'dira/dirb/']] +
     [(0, 'DYNAMODB_JSON', None)] +
     [pytest.param(10, 'DYNAMODB_JSON', ('x' * 188 + '/') * 5 + 'xxx', id='10-DYNAMODB_JSON-longest_prefix')])
-def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, num_items, s3, request):
-    if export_format_value == 'ION' and not is_aws(dynamodb):
-        request.node.add_marker(pytest.mark.xfail(reason="ION export format not yet implemented on Scylla"))
+def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, num_items, s3):
     with new_table_s(dynamodb) as table:
         # Insert some items
         inserted_items_as_text = []
@@ -422,6 +421,8 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
                                  'd09': [ i + 5, 'qwerty' ],
                                  'd10': None,
                                  'd11': bool(i & 1 == 0),
+                                 'd12 x': f'quote " backslash \\ newline \n zażółć {i}',
+                                 'd13': 600 + i,
                                  })
 
             # Note: sets are not ordered, so for text-based comparison we will sort them here.
@@ -443,6 +444,8 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
                 'd09': { 'L': [ { 'N': str(i + 5) }, { 'S': 'qwerty' } ] },
                 'd10': { 'NULL': True },
                 'd11': { 'BOOL': bool(i & 1 == 0) },
+                'd12 x': { 'S': f'quote " backslash \\ newline \n zażółć {i}' },
+                'd13': { 'N': str(600 + i) },
             }}
 
             #  we insert items as text, because text lines can be sorted.
@@ -505,7 +508,7 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
             # We're expecting this directory structure:
             # AWSDynamoDB/<some-unique-str>/
             #                    data/
-            #                         <unique-string>.json.gz # note - files might be empty
+            #                         <unique-string>.json.gz # note - files might be empty; .ion.gz for ION
             #                         <unique-string>.json.gz
             #                         <unique-string>.json.gz
             #                         <unique-string>.json.gz
@@ -554,32 +557,27 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
             # We also need to count items in each file to verify manifest file later on.
             item_count_map = collections.defaultdict(int)
             for data_file, data_file_content in data_dir.items():
-                # For now we validate content file only for json format.
-                if export_format_value == 'DYNAMODB_JSON':
-                    # Decipher and read file with items. Insert read items into `items` list and count them in `item_count_map`.
-                    assert data_file.endswith('.json.gz')
+                # Decipher and read file with items. Insert read items into `items` list and count them in `item_count_map`.
+                assert data_file.endswith('.json.gz' if export_format_value == 'DYNAMODB_JSON' else '.ion.gz')
 
-                    content = gzip.decompress(data_file_content).decode('utf-8')
-                    for line in content.splitlines():
-                        line = line.strip()
-                        js = json.loads(line)
-                        # Note: sets are not ordered, so we will sort them here before text comparison.
-                        sort_field(js, 'Item.d04.SS')
-                        sort_field(js, 'Item.d05.NS')
-                        sort_field(js, 'Item.d06.BS')
+                content = gzip.decompress(data_file_content).decode('utf-8')
+                for line in exported_lines(content):
+                    line = line.strip()
+                    # An ION line is converted to the DynamoDB JSON format, to compare it the same way.
+                    js = parse_exported_line(line, export_format_value)
+                    # Note: sets are not ordered, so we will sort them here before text comparison.
+                    sort_field(js, 'Item.d04.SS')
+                    sort_field(js, 'Item.d05.NS')
+                    sort_field(js, 'Item.d06.BS')
 
-                        items.append(json.dumps(js, indent=None, sort_keys=True))
-                        item_count_map[data_file] += 1
-                else:
-                    assert data_file.endswith('.ion.gz')
+                    items.append(json.dumps(js, indent=None, sort_keys=True))
+                    item_count_map[data_file] += 1
 
 
             # We've read all files with data content, so `items` should contain all items exported and `item_count_map` should contain count of items in each file
             # (that will be checked later).
-            # For now we validate content file only for json format.
-            if export_format_value == 'DYNAMODB_JSON':
-                # we assert with message here, as pytest will shorten output of `items` and `inserted_items_as_text` if the assert fails and even `-vv` sometimes doesn't help.
-                assert set(items) == set(inserted_items_as_text), f"items1: {list(sorted(items))}\nitems2: {list(sorted(inserted_items_as_text))}"
+            # we assert with message here, as pytest will shorten output of `items` and `inserted_items_as_text` if the assert fails and even `-vv` sometimes doesn't help.
+            assert set(items) == set(inserted_items_as_text), f"items1: {list(sorted(items))}\nitems2: {list(sorted(inserted_items_as_text))}"
 
             def calculate_md5(content):
                 h = hashlib.md5()
@@ -617,11 +615,9 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
                     assert p.startswith(t + 'AWSDynamoDB/')
 
                 # We counted items in each file while reading them, now we verify that the count matches the manifest file.
-                # This is done only for json export format.
-                if export_format_value == 'DYNAMODB_JSON':
-                    real_item_count = item_count_map[p.split('/')[-1]]
-                    assert js['itemCount'] == real_item_count
-                    total_real_item_count += real_item_count
+                real_item_count = item_count_map[p.split('/')[-1]]
+                assert js['itemCount'] == real_item_count
+                total_real_item_count += real_item_count
                 # The etag in the manifest has to be the one S3 reports for the data file. For a
                 # data file of several parts it is not the md5 of the content, so Scylla takes it
                 # from S3 - see `s3_storage_sink` in alternator/export.cc.
@@ -635,9 +631,7 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
                 assert calculated_md5 == md5_checksum, f"{calculated_md5} != {md5_checksum} for file {p}"
 
             # Verify total item count in manifest files matches the number of items inserted into the table.
-            # We count items only with json export format.
-            if export_format_value == 'DYNAMODB_JSON':
-                assert total_real_item_count == num_items
+            assert total_real_item_count == num_items
 
             # Read and verify manifest-summary.json file.
             manifest_summary_json = root_dir['manifest-summary.json'].decode('utf-8')
@@ -686,6 +680,26 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
 
             assert 'outputFormat' in manifest_summary
             assert manifest_summary['outputFormat'] == export_format_value
+
+
+# Test that an export in the ION format fails at once, with the FailureCode UnsupportedItem, if an
+# item has a value that has no Ion form. FLOAT32VECTOR is a type of ScyllaDB only, and boto3 does not
+# know it, so the PutItem request is written out.
+def test_export_ion_unsupported_item(dynamodb, scylla_only, s3):
+    with new_table_s(dynamodb) as table:
+        manual_request(table, 'PutItem', json.dumps({
+            'TableName': table.name,
+            'Item': {'p': {'S': random_string()}, 'v': {'FLOAT32VECTOR': [1.0, 2.5]}},
+        }))
+        client = table.meta.client
+        with new_s3_bucket(s3) as bucket:
+            export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                    ExportFormat='ION', ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+            desc = wait_for_export(client, export_arn)
+            assert desc['ExportStatus'] == 'FAILED', desc
+            assert desc['FailureCode'] == 'UnsupportedItem', desc
+            assert 'FLOAT32VECTOR' in desc['FailureMessage'], desc
+
 
 # Test that an export of a table with a sort key writes each item once, with both key attributes.
 # Several items share a partition, so the scan of a partition with several rows is covered too.
@@ -828,7 +842,7 @@ def test_export_client_token_idempotent_explicit_defaults(test_table_s, s3):
 # Note: we postpone test for `S3SseKmsKeyId` (due to complexity of setting up KMS)
 
 # Test that trying to export a different table reusing the same client token fails with ExportConflictException.
-def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_table_s_2, request, s3):
+def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_table_s_2, s3):
     client1 = enable_pitr(test_table_s)
     table_arn1 = get_table_arn(test_table_s)
     client2 = enable_pitr(test_table_s_2)
@@ -842,13 +856,7 @@ def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_
             ExportFormat='DYNAMODB_JSON',
             ClientToken=token,
         )['ExportDescription']
-        # Wait here, and not at the end: on Scylla the request below makes the test xfail.
         wait_for_exports(client1, desc['ExportArn'])
-        if not is_aws(dynamodb):
-            # Scylla does not support ION, and checks the parameters before the ClientToken. Thus
-            # the request below gets ValidationException. Mark the test here, so that a failure
-            # of the request above is not taken for this one.
-            request.node.add_marker(pytest.mark.xfail(reason="ION export format not yet implemented on Scylla"))
         with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
             client2.export_table_to_point_in_time(
                 TableArn=table_arn2,
@@ -875,8 +883,8 @@ def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_va
     # Scylla checks the parameters before the ClientToken. If Scylla does not support a value, the
     # request with it gets ValidationException, not ExportConflictException. The test is marked
     # just before that request, so that a failure of an earlier request is not taken for it.
-    # Scylla does not support the first value of S3SseAlgorithm, and the second values of
-    # ExportFormat and S3BucketOwner.
+    # Scylla does not support the first value of S3SseAlgorithm, and the second value of
+    # S3BucketOwner.
     def mark_unsupported_on_scylla():
         if not is_aws(dynamodb):
             request.node.add_marker(pytest.mark.xfail(
@@ -902,7 +910,7 @@ def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_va
         )['ExportDescription']
         # Wait here, and not at the end: on Scylla the request below makes the test xfail.
         wait_for_exports(client1, desc['ExportArn'])
-        if param_name in ('ExportFormat', 'S3BucketOwner'):
+        if param_name == 'S3BucketOwner':
             mark_unsupported_on_scylla()
         with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
             kwargs = {
@@ -1798,11 +1806,10 @@ def test_export_table_export_type_echoed_only_when_requested(test_table_s_for_ex
 
 
 # Test that the parameters of the export features which Alternator does not support are refused:
-# another ExportFormat, an incremental export, the S3 options, and FilterSpecification (DynamoDB
+# an incremental export, the S3 options, and FilterSpecification (DynamoDB
 # applies it to the exported items, Alternator exports all the items). The botocore version of the
 # tests does not know FilterSpecification, so the requests are written out.
 @pytest.mark.parametrize('parameters, error', [
-    ({'ExportFormat': 'ION'}, '[eE]xportFormat'),
     ({'ExportType': 'INCREMENTAL_EXPORT'}, '[eE]xportType'),
     ({'IncrementalExportSpecification': {'ExportFromTime': 1700000000, 'ExportToTime': 1700003600,
                                          'ExportViewType': 'NEW_IMAGE'}}, '[iI]ncrementalExportSpecification'),
@@ -1810,7 +1817,7 @@ def test_export_table_export_type_echoed_only_when_requested(test_table_s_for_ex
     ({'S3SseAlgorithm': 'AES256'}, 'S3SseAlgorithm'),
     ({'S3SseKmsKeyId': 'test-key-id'}, 'S3SseKmsKeyId'),
     ({'FilterSpecification': {'FilterExpression': 'attribute_exists(p)'}}, 'FilterSpecification'),
-], ids=['ExportFormat', 'ExportType', 'IncrementalExportSpecification', 'S3BucketOwner', 'S3SseAlgorithm',
+], ids=['ExportType', 'IncrementalExportSpecification', 'S3BucketOwner', 'S3SseAlgorithm',
         'S3SseKmsKeyId', 'FilterSpecification'])
 def test_export_table_unsupported_parameters(dynamodb, test_table_s_for_export_only, scylla_only, parameters, error):
     payload = json.dumps({'TableArn': get_table_arn(test_table_s_for_export_only), 'S3Bucket': 'my-bucket',

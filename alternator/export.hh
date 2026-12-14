@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <variant>
 #include <vector>
 #include <seastar/core/abort_source.hh>
@@ -33,11 +34,34 @@ struct no_compression {};
 struct gzip_compression {};
 using compression_type = std::variant<no_compression, gzip_compression>;
 
+// Selects the format in which a sink pipeline writes the items, the ExportFormat of
+// ExportTableToPointInTime. Pass one of these structs to create_sink_pipeline.
+// - dynamodb_json_format - each item serialized as-is, as a line of JSON,
+// - ion_format - each item as a line of Ion text, as DynamoDB writes an export in the ION format:
+//   an Ion version marker, then the item. The item must be an object whose members are items in
+//   the DynamoDB JSON format (the export passes {"Item": <item>}). The typed values become Ion
+//   values: N a decimal, B a blob, a set a list with the annotation $dynamodb_SS, $dynamodb_NS or
+//   $dynamodb_BS, M a struct.
+// A source pipeline reads only dynamodb_json_format.
+struct dynamodb_json_format {};
+struct ion_format {};
+using item_format = std::variant<dynamodb_json_format, ion_format>;
+
+// process() of an ion_format sink pipeline throws this error for an item that it cannot write, such
+// as a FLOAT32VECTOR value or a value that is not in the DynamoDB JSON format. Alternator does not
+// validate the value of NULL and the values inside L, M and sets on write, so a stored item can hold
+// such values.
+// The export then fails with the FailureCode UnsupportedItem, and what() is its FailureMessage.
+class unsupported_item_error : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // An interface encapsulating write (sink) pipeline for exporting data. Is used to implement DynamoDB export api (ExportTableToPointInTime call).
-// The pipeline is a multistage processing unit, which takes `rjson::value` item (of any content), serializes it as-is and writes it depending on the configuration.
-// Currently supporting test-only in-memory pipeline and writing to S3, in both cases serializing to raw text JSON lines,
-// written either uncompressed (`no_compression`) or gzip compressed (`gzip_compression`) - see `compression_type` above.
-// In the future we will add support for different formats (e.g. Ion, CSV).
+// The pipeline is a multistage processing unit. It takes an `rjson::value` item, serializes it in the `item_format` given to
+// the factory, and writes it. `dynamodb_json_format` serializes an item of any content as-is. The pipeline writes to
+// test-only in-memory storage or to S3, uncompressed (`no_compression`) or gzip compressed (`gzip_compression`) - see
+// `compression_type` above.
 // Call respective factory method below (`create_sink_pipeline`) to construct.
 // Call `process()` method for each item (they might come in random order) - they will be serialized and written to the appropriate sink.
 // After all items are processed, call `flush_and_close()` to flush and finalize the pipeline - the call is mandatory, otherwise part of the data might not be written.
@@ -47,6 +71,7 @@ struct export_pipeline_interface {
     // This doesn't mean the item hit external storage, but you're free to process another item.
     // Call to `process()` is allowed only after previous call to `process()` or `flush_and_close()` future is completed.
     // Caller is responsible for ensuring `item` is kept alive until the future is completed.
+    // With `ion_format`, throws `unsupported_item_error` for an item that it cannot write. Then no part of the item is written.
     virtual future<> process(const rjson::value &item) = 0;
 
     struct result {
@@ -155,7 +180,8 @@ struct s3_target_config {
 // so a failed call can leave an empty object behind, overwriting whatever was stored under that name before -
 // see `export_pipeline_interface::flush_and_close()` above for what that means for the caller, and the
 // definition of this function for why that object appears and why it is not worth avoiding.
-future<std::unique_ptr<export_pipeline_interface>> create_sink_pipeline(std::variant<in_memory_target_config, s3_target_config> target_config, compression_type compression);
+future<std::unique_ptr<export_pipeline_interface>> create_sink_pipeline(std::variant<in_memory_target_config, s3_target_config> target_config, compression_type compression,
+        item_format format = dynamodb_json_format{});
 
 // Create source pipeline for a single file. Depending on the configuration:
 // - in_memory_target_config - creates in-memory source pipeline for testing.

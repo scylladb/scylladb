@@ -5,6 +5,7 @@
 # Various utility functions which are useful for multiple tests
 
 import base64
+import decimal
 import gzip
 import string
 import random
@@ -655,6 +656,64 @@ def export_id_of(export_arn):
     return export_arn.split('/export/')[1]
 
 
+# Converts a value of an export in the ION format to the DynamoDB JSON format, checking that it has
+# the Ion type that DynamoDB documents for its type: N is a decimal, B a blob, a set a list with the
+# annotation $dynamodb_SS, $dynamodb_NS or $dynamodb_BS, L a list and M a struct. A number is converted
+# to text without an exponent (6d2 as "600"), unless that form has more than 38 digits after its
+# leading zeros.
+# amazon-ion is imported here, and not at the top, so that a pytest without the test environment
+# can still run the other tests.
+def ion_to_dynamodb_json(value):
+    from amazon.ion.core import IonType
+    annotations = [a.text for a in value.ion_annotations]
+    if annotations:
+        assert len(annotations) == 1 and annotations[0].startswith('$dynamodb_') and value.ion_type == IonType.LIST, repr(value)
+        set_type = annotations[0].removeprefix('$dynamodb_')
+        assert set_type in ('SS', 'NS', 'BS'), repr(value)
+        # The type of the elements is the first letter of the set type: SS has S.
+        return {set_type: [ion_to_dynamodb_json(v)[set_type[0]] for v in value]}
+    match value.ion_type:
+        case IonType.STRING:
+            return {'S': str(value)}
+        case IonType.DECIMAL:
+            number = decimal.Decimal(value)
+            plain = format(number, 'f')
+            # TypeDeserializer of boto3 refuses more than 38 digits, so a longer plain form keeps the exponent.
+            return {'N': plain if len(decimal.Decimal(plain).as_tuple().digits) <= 38 else str(number)}
+        case IonType.BLOB:
+            return {'B': base64.b64encode(bytes(value)).decode()}
+        case IonType.BOOL:
+            return {'BOOL': bool(value)}
+        case IonType.NULL:
+            return {'NULL': True}
+        case IonType.LIST:
+            return {'L': [ion_to_dynamodb_json(v) for v in value]}
+        case IonType.STRUCT:
+            return {'M': {k: ion_to_dynamodb_json(v) for k, v in value.items()}}
+    assert False, f'unexpected Ion type {value.ion_type} of {value!r}'
+
+# Parses a line of a data file of an export, in the format `output_format` (the outputFormat of
+# manifest-summary.json), to an object such as {"Item": {...}}, with the values of the item in the
+# DynamoDB JSON format.
+def parse_exported_line(line, output_format):
+    if output_format == 'DYNAMODB_JSON':
+        return json.loads(line)
+    assert output_format == 'ION', output_format
+    from amazon.ion import simpleion
+    from amazon.ion.core import IonType
+    # Each line of an Ion export of DynamoDB begins with an Ion version marker, so each line can be read on its own.
+    assert line.startswith('$ion_1_0 '), line
+    # The limit is in bytes. It must hold the longest value of the line, which can be longer than the
+    # default limit of the C extension of amazon-ion, 16 KiB.
+    [value] = simpleion.loads(line, single_value=False, text_buffer_size_limit=max(len(line.encode()), 1 << 14))
+    assert value.ion_type == IonType.STRUCT, line
+    return {name: {attribute: ion_to_dynamodb_json(v) for attribute, v in item.items()} for name, item in value.items()}
+
+# Splits the content of a data file into its lines. str.splitlines() also splits at characters such
+# as U+2028, which an exported string can hold without an escape.
+def exported_lines(content):
+    return [line for line in content.split('\n') if line]
+
 # Reads the items of a COMPLETED export through its manifests, and returns them as Python values.
 # Also checks that data/ holds exactly the data files that manifest-files.json lists.
 def read_exported_items(s3, bucket, desc):
@@ -680,8 +739,9 @@ def read_exported_items(s3, bucket, desc):
     items = []
     for f in files:
         data = gzip.decompress(s3.get_object(Bucket=bucket, Key=f['dataFileS3Key'])['Body'].read())
-        lines = data.decode().splitlines()
+        lines = exported_lines(data.decode())
         assert len(lines) == f['itemCount']
-        items += [{k: deserializer.deserialize(decode_binary(v)) for k, v in json.loads(line)['Item'].items()} for line in lines]
+        items += [{k: deserializer.deserialize(decode_binary(v)) for k, v in parse_exported_line(line, summary['outputFormat'])['Item'].items()}
+                  for line in lines]
     assert len(items) == desc['ItemCount']
     return items

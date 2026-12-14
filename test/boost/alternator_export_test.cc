@@ -72,7 +72,8 @@
 // Except for the test_s3_* ones, which need an S3 server, they use the in-memory storage backend,
 // so they exercise the serialization, framing and flushing logic of the pipelines themselves,
 // without involving S3.
-// The pipelines write JSON lines: one serialized item per line, each terminated by '\n'.
+// The pipelines write lines of JSON, or of Ion for `ion_format`: one serialized item per line, each
+// terminated by '\n'.
 // A test usually writes items through a sink pipeline and reads them back with a source
 // pipeline over the same storage, and expects to get exactly the items it wrote, in order.
 
@@ -985,4 +986,165 @@ SEASTAR_TEST_CASE(test_s3_close_without_read_all, *boost::unit_test::preconditio
         });
         BOOST_CHECK_EQUAL(received, 0u);
     });
+}
+
+// Writes `items`, each the text of a JSON object, through a sink pipeline in the Ion format, and
+// returns the text it wrote.
+static future<std::string> write_ion(std::vector<std::string> items) {
+    auto storage = std::make_shared<alternator::in_memory_test_storage>();
+    auto sink = co_await alternator::create_sink_pipeline(alternator::in_memory_target_config{ storage }, alternator::no_compression{},
+            alternator::ion_format{});
+    for (const auto& item : items) {
+        auto value = rjson::parse(item);
+        co_await sink->process(value);
+    }
+    co_await sink->flush_and_close();
+    auto data = storage->data();
+    co_return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+}
+
+// The Ion format writes each item on its own line, after an Ion version marker, as DynamoDB writes
+// an export in the ION format. Each type of DynamoDB becomes the Ion type that DynamoDB documents
+// for it: a set is a list with an annotation of its type, a map a struct, a binary a blob. NULL
+// becomes null.
+SEASTAR_TEST_CASE(test_ion_format_all_types) {
+    auto text = co_await write_ion({
+        R"({"Item": {"p": {"S": "k"}, "s": {"S": "text"}, "n": {"N": "600"}, "b": {"B": "cXdlcnR5"},
+                     "t": {"BOOL": true}, "f": {"BOOL": false}, "z": {"NULL": true},
+                     "ss": {"SS": ["a", "b"]}, "ns": {"NS": ["1", "2.5"]}, "bs": {"BS": ["YQ==", "Yg=="]},
+                     "l": {"L": [{"N": "1"}, {"S": "x"}, {"L": []}, {"M": {}}]},
+                     "m": {"M": {"a": {"N": "-3"}, "e": {"M": {"f": {"BOOL": true}}}}}}})",
+        R"({"Item": {"p": {"S": "k2"}}})",
+    });
+    BOOST_CHECK_EQUAL(text,
+        "$ion_1_0 {Item:{p:\"k\",s:\"text\",n:6d2,b:{{cXdlcnR5}},t:true,f:false,z:null,"
+        "ss:$dynamodb_SS::[\"a\",\"b\"],ns:$dynamodb_NS::[1.,2.5],bs:$dynamodb_BS::[{{YQ==}},{{Yg==}}],"
+        "l:[1.,\"x\",[],{}],m:{a:-3.,e:{f:true}}}}\n"
+        "$ion_1_0 {Item:{p:\"k2\"}}\n");
+}
+
+// A number is an Ion decimal, with the trailing zeros of its digits in the exponent, and written
+// as ion-java writes a decimal: the digits with the point among them, after "0." and up to 5
+// zeros, or else with an exponent. A decimal always has a point or an exponent, otherwise Ion
+// reads it as an integer. Other spellings of a number, and numbers outside the range that
+// Alternator accepts on write, are written in the same form.
+SEASTAR_TEST_CASE(test_ion_format_numbers) {
+    const std::vector<std::pair<std::string, std::string>> numbers = {
+        {"103", "103."},
+        {"600", "6d2"},
+        {"1000.0", "1d3"},
+        {"1.5", "1.5"},
+        {"1.50", "1.5"},
+        {"100.5", "100.5"},
+        {"-12.75", "-12.75"},
+        {"0", "0."},
+        {"0.00", "0."},
+        {"-0", "0."},
+        {"0.001", "0.001"},
+        {"0.000001", "0.000001"},
+        {"0.0000001", "1d-7"},
+        {"0.00000012", "12d-8"},
+        {"1E+125", "1d125"},
+        {"-1.23E-130", "-123d-132"},
+        {"12345678901234567890123456789012345678", "12345678901234567890123456789012345678."},
+        {"+5", "5."},
+        {".5", "0.5"},
+        {"5.", "5."},
+        {"007", "7."},
+        {"-0.00", "0."},
+        {"0e5", "0."},
+        {"1E+3", "1d3"},
+        {"123e-2", "1.23"},
+        {"1.5e-7", "15d-8"},
+        {"1E-130", "1d-130"},
+        {"-9.9999E+125", "-99999d121"},
+        {"1.8E+126", "18d125"},
+        {"1E-131", "1d-131"},
+        {"1E+1000", "1d1000"},
+        {"-1E-1000", "-1d-1000"},
+        {std::string(1000, '7'), std::string(1000, '7') + "."},
+    };
+    std::string item = R"({"Item": {"n": {"NS": [)";
+    std::string expected = "$ion_1_0 {Item:{n:$dynamodb_NS::[";
+    for (const auto& [number, ion] : numbers) {
+        if (&number != &numbers.front().first) {
+            item += ',';
+            expected += ',';
+        }
+        item += fmt::format("\"{}\"", number);
+        expected += ion;
+    }
+    item += "]}}}";
+    expected += "]}}\n";
+    BOOST_CHECK_EQUAL(co_await write_ion({item}), expected);
+}
+
+// A name that is an Ion identifier is written as it is, any other name is quoted. Strings and
+// quoted names are UTF-8, with the quote, the backslash and the control characters escaped.
+SEASTAR_TEST_CASE(test_ion_format_names_and_strings) {
+    auto text = co_await write_ion({
+        R"({"Item": {"a_B$9": {"S": "q\"b\\'é\n\t\r\u0000\u0001\u007f\u0085"}, "with space": {"N": "1"},
+                     "null": {"N": "1"}, "nan": {"N": "1"}, "$12": {"N": "1"}, "$": {"N": "1"}, "1st": {"N": "1"},
+                     "it's": {"N": "1"}, "zażółć": {"N": "1"}}})",
+    });
+    BOOST_CHECK_EQUAL(text,
+        "$ion_1_0 {Item:{a_B$9:\"q\\\"b\\\\'é\\n\\t\\r\\0\\x01\\x7f\\x85\",'with space':1.,"
+        "'null':1.,'nan':1.,'$12':1.,$:1.,'1st':1.,'it\\'s':1.,'zażółć':1.}}\n");
+}
+
+// A byte 0xC2 that no byte 0x80 to 0x9F follows starts no C1 control character. The writer copies
+// it and the next byte as they are.
+SEASTAR_TEST_CASE(test_ion_format_invalid_utf8) {
+    auto text = co_await write_ion({"{\"Item\": {\"s\": {\"S\": \"a\xc2" "Ab\"}}}"});
+    BOOST_CHECK_EQUAL(text, "$ion_1_0 {Item:{s:\"a\xc2" "Ab\"}}\n");
+}
+
+// Alternator does not check the value of NULL on write, so {"NULL": false} can be stored.
+SEASTAR_TEST_CASE(test_ion_format_null_false) {
+    BOOST_CHECK_EQUAL(co_await write_ion({R"({"Item": {"z": {"NULL": false}}})"}), "$ion_1_0 {Item:{z:null}}\n");
+}
+
+// Checks that the Ion format refuses `item` with unsupported_item_error, and writes no part of it.
+static future<> check_ion_refuses(std::string item) {
+    auto storage = std::make_shared<alternator::in_memory_test_storage>();
+    auto sink = co_await alternator::create_sink_pipeline(alternator::in_memory_target_config{ storage }, alternator::no_compression{},
+            alternator::ion_format{});
+    auto value = rjson::parse(item);
+    BOOST_TEST_INFO("item: " << item);
+    BOOST_CHECK_THROW(co_await sink->process(value), alternator::unsupported_item_error);
+    co_await sink->flush_and_close();
+    BOOST_CHECK_EQUAL(storage->data().size(), 0u);
+}
+
+// The Ion format refuses values that it cannot write: a FLOAT32VECTOR, values that are not in the
+// DynamoDB JSON format, numbers beyond its limits and text that is not base64. Alternator does not
+// validate the values inside L, M and sets on write, so a stored item can hold such values.
+SEASTAR_TEST_CASE(test_ion_format_refuses_unsupported_values) {
+    for (const std::string& value : std::vector<std::string>{
+            R"({"FLOAT32VECTOR": [1.0, 2.5]})",
+            R"({"M": {"dog": "cat"}})",
+            R"({"M": {"a": {"L": 5}}})",
+            R"({"M": 5})",
+            R"({"L": [{"FOO": "x"}]})",
+            R"({"L": [{"S": "a", "N": "1"}]})",
+            R"({"L": [{"BOOL": "true"}]})",
+            R"({"L": [{"NULL": {"S": "x"}}]})",
+            R"({"L": [{"N": 3}]})",
+            R"({"L": [{"N": "abc"}]})",
+            R"({"L": [{"N": ""}]})",
+            R"({"L": [{"N": "1e"}]})",
+            R"({"L": [{"N": "1e2147483648"}]})",
+            R"({"L": [{"N": "1e-2147483649"}]})",
+            R"({"L": [{"N": "1e1001"}]})",
+            R"({"NS": ["1e-1001"]})",
+            fmt::format(R"({{"NS": ["{}"]}})", std::string(1001, '7')),
+            R"({"SS": [1, 2]})",
+            R"({"SS": "a"})",
+            R"({"L": [{"B": "YQ"}]})",
+            R"({"BS": ["YQ==", "!!!!"]})",
+            // A copy of this text would end the blob and add a field.
+            R"({"M": {"a": {"B": "}},x:{{"}}})",
+    }) {
+        co_await check_ion_refuses(fmt::format(R"({{"Item": {{"p": {{"S": "k"}}, "v": {}}}}})", value));
+    }
 }

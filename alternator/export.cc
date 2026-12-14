@@ -60,7 +60,7 @@ static logging::logger xlogger("alternator-export");
 
 // Interfaces for `sink` / `source` pipelines.
 // The `sink` pipeline consists of 3 stages:
-//   - formatter (implements public interface `export_pipeline_interface`) - serializes rjson::value as-is to simple binary format (JSON lines, Ion, CSV are required by Amazon specs),
+//   - formatter (implements public interface `export_pipeline_interface`) - serializes rjson::value to text lines: JSON as-is, or Ion,
 //   - compressor (implements `compression_interface`) - optionally compresses the data - Amazon S3 requires support for gzip compression,
 //   - writer (implements `storage_sink_interface`) - writes the data to the storage (e.g. S3 or in-memory).
 // After construction user is expected to call `export_pipeline_interface::process()` with an item to export,
@@ -297,6 +297,331 @@ public:
         // TODO(rcybulski): this is extremely slow and naive - we need a streaming version of `rjson::print` here.
         auto line = rjson::print(item);
         line += "\n";
+        co_await _sink->compress(std::as_bytes(std::span<const char>(line)));
+    }
+    future<result> flush_and_close() override {
+        return _sink->flush_and_close();
+    }
+};
+
+// The functions below write Ion text in the form of the ION example in the AWS documentation, and
+// in the form of ion-java where the example shows none. Any Ion reader also reads other forms of the
+// same values, so this form only makes the output easier to compare with an export of DynamoDB.
+
+// Appends `text` as an Ion string (`quote` is '"') or a quoted symbol (`quote` is '\''). Copies the
+// bytes of `text`, and escapes the backslash, the quote, and the ASCII and C1 control characters, as
+// ion-java does. In UTF-8, a C1 control character (U+0080 to U+009F) is the byte 0xC2 followed by
+// the byte of the code point, and Ion reads `\xHH` as U+00HH. Alternator does not validate UTF-8, so
+// bytes that are not valid UTF-8 are copied as they are, as in the DYNAMODB_JSON format.
+static void append_ion_quoted(std::string& out, std::string_view text, char quote) {
+    out.reserve(out.size() + text.size() + 2);
+    out += quote;
+    auto append_hex_escape = [&] (unsigned char c) {
+        static constexpr char hex_digits[] = "0123456789abcdef";
+        out += "\\x";
+        out += hex_digits[c >> 4];
+        out += hex_digits[c & 0xf];
+    };
+    size_t run_start = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        const bool c1_control = c == 0xc2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) >= 0x80
+                && static_cast<unsigned char>(text[i + 1]) <= 0x9f;
+        if (c >= 0x20 && c != 0x7f && c != '\\' && c != static_cast<unsigned char>(quote) && !c1_control) {
+            continue;
+        }
+        out += text.substr(run_start, i - run_start);
+        switch (c) {
+        case 0x00: out += "\\0"; break;
+        case 0x07: out += "\\a"; break;
+        case 0x08: out += "\\b"; break;
+        case '\t': out += "\\t"; break;
+        case '\n': out += "\\n"; break;
+        case 0x0b: out += "\\v"; break;
+        case '\f': out += "\\f"; break;
+        case '\r': out += "\\r"; break;
+        case '\\': out += "\\\\"; break;
+        default:
+            if (c == static_cast<unsigned char>(quote)) {
+                out += '\\';
+                out += quote;
+            } else if (c1_control) {
+                append_hex_escape(static_cast<unsigned char>(text[++i]));
+            } else {
+                append_hex_escape(c);
+            }
+        }
+        run_start = i + 1;
+    }
+    out += text.substr(run_start);
+    out += quote;
+}
+
+// Appends `name` as the name of a field of an Ion struct: an identifier as it is, any other name
+// quoted. An Ion keyword, or `$` followed by digits (a symbol id), is not an identifier.
+static void append_ion_field_name(std::string& out, std::string_view name) {
+    auto is_identifier_start = [] (char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
+    };
+    auto is_digit = [] (char c) { return c >= '0' && c <= '9'; };
+    const bool identifier = !name.empty() && is_identifier_start(name[0])
+            && std::ranges::all_of(name.substr(1), [&] (char c) { return is_identifier_start(c) || is_digit(c); })
+            && name != "null" && name != "true" && name != "false" && name != "nan"
+            && !(name.size() > 1 && name[0] == '$' && std::ranges::all_of(name.substr(1), is_digit));
+    if (identifier) {
+        out += name;
+    } else {
+        append_ion_quoted(out, name, '\'');
+    }
+}
+
+// Appends the DynamoDB number `number` as an Ion decimal, in the form of an Ion export of DynamoDB.
+// The trailing zeros of the digits go into the exponent: 600 becomes `6d2`, and 103 becomes `103.`.
+// Without a point or an exponent, Ion reads an integer. The rest follows ion-java for a BigDecimal:
+// the point is among the digits, or after `0.` and at most 5 zeros, or else there is an exponent.
+// Alternator does not validate a number inside L, M or NS on write, so `number` can have any
+// spelling, or be no number. Such a number can be very long, so the parser takes linear time.
+static void append_ion_decimal(std::string& out, std::string_view number) {
+    auto not_a_number = [&] {
+        return unsupported_item_error("Ion export: a value of type N is not a number");
+    };
+    auto too_large = [&] {
+        return unsupported_item_error("Ion export: a value of type N has too many digits or too large an exponent");
+    };
+    std::string_view rest = number;
+    auto take_sign = [&] {
+        const bool negative = rest.starts_with('-');
+        if (negative || rest.starts_with('+')) {
+            rest.remove_prefix(1);
+        }
+        return negative;
+    };
+    auto take_digits = [&] {
+        const auto end = std::min(rest.find_first_not_of("0123456789"), rest.size());
+        const auto digits = rest.substr(0, end);
+        rest.remove_prefix(end);
+        return digits;
+    };
+    const bool negative = take_sign();
+    const std::string_view integer = take_digits();
+    std::string_view fraction;
+    if (rest.starts_with('.')) {
+        rest.remove_prefix(1);
+        fraction = take_digits();
+    }
+    if (integer.empty() && fraction.empty()) {
+        throw not_a_number();
+    }
+    int64_t exponent = 0;
+    if (rest.starts_with('e') || rest.starts_with('E')) {
+        rest.remove_prefix(1);
+        const bool negative_exponent = take_sign();
+        const std::string_view exponent_digits = take_digits();
+        if (exponent_digits.empty()) {
+            throw not_a_number();
+        }
+        // This bound only keeps the arithmetic below inside int64_t. The check of the magnitude sets the real limit.
+        for (const char c : exponent_digits) {
+            exponent = exponent * 10 + (c - '0');
+            if (exponent > std::numeric_limits<int32_t>::max()) {
+                throw too_large();
+            }
+        }
+        if (negative_exponent) {
+            exponent = -exponent;
+        }
+    }
+    if (!rest.empty()) {
+        throw not_a_number();
+    }
+    std::string all_digits;
+    all_digits.reserve(integer.size() + fraction.size());
+    all_digits += integer;
+    all_digits += fraction;
+    // The value is `all_digits` times 10 to the power `exponent`.
+    exponent -= int64_t(fraction.size());
+    const auto first_nonzero = all_digits.find_first_not_of('0');
+    if (first_nonzero == std::string::npos) {
+        // Zero has no sign and no exponent: -0 and 0.00 both become `0.`.
+        out += "0.";
+        return;
+    }
+    const auto last_nonzero = all_digits.find_last_not_of('0');
+    exponent += int64_t(all_digits.size() - 1 - last_nonzero);
+    const std::string_view digits = std::string_view(all_digits).substr(first_nonzero, last_nonzero - first_nonzero + 1);
+    const auto precision = int64_t(digits.size());
+    // The exponent of the first digit: 1.5 has 0, 600 has 2, 0.001 has -3.
+    const int64_t magnitude = precision - 1 + exponent;
+    // Alternator refuses more than 38 digits and a magnitude outside -130 to 125 on write. It does not
+    // check the result of an addition that it stores inside L or M: 9e125 + 9e125, or 1e125 + 1e-130
+    // with 256 digits. These limits accept such results. Values beyond them can only be values that
+    // Alternator stored without parsing, inside L, M or a set, and Ion readers refuse some of them:
+    // the C extension of amazon-ion reads at most 10000 digits.
+    if (precision > 1000 || magnitude > 1000 || magnitude < -1000) {
+        throw too_large();
+    }
+    if (negative) {
+        out += '-';
+    }
+    if (exponent == 0) {
+        out += digits;
+        out += '.';
+    } else if (exponent < 0 && magnitude >= 0) {
+        const auto digits_before_point = precision + exponent;
+        out += digits.substr(0, digits_before_point);
+        out += '.';
+        out += digits.substr(digits_before_point);
+    } else if (exponent < 0 && magnitude >= -6) {
+        // A magnitude of -1 to -6 gives at most 5 zeros after the point.
+        out += "0.";
+        out.append(-exponent - precision, '0');
+        out += digits;
+    } else {
+        fmt::format_to(std::back_inserter(out), "{}d{}", digits, exponent);
+    }
+}
+
+static bool is_base64(std::string_view text) {
+    if (text.size() % 4 != 0) {
+        return false;
+    }
+    const size_t padding = text.ends_with("==") ? 2 : text.ends_with('=') ? 1 : 0;
+    return std::ranges::all_of(text.substr(0, text.size() - padding), [] (char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/';
+    });
+}
+
+static void append_ion_struct(std::string& out, const rjson::value& attributes);
+
+// Appends a value of the scalar type `type` (S, N or B) of DynamoDB.
+static void append_ion_scalar(std::string& out, std::string_view type, const rjson::value& value) {
+    if (!value.IsString()) {
+        throw unsupported_item_error(fmt::format("Ion export: a value of type {} is not a JSON string", type));
+    }
+    const std::string_view text = rjson::to_string_view(value);
+    if (type == "S") {
+        append_ion_quoted(out, text, '"');
+    } else if (type == "N") {
+        append_ion_decimal(out, text);
+    } else if (type == "B") {
+        // DynamoDB JSON and Ion text both write a blob in base64, so the text goes into the output as
+        // it is. Alternator does not validate a B value inside L, M or BS. Text that is not base64,
+        // such as `}},x:{{`, could end the blob and add Ion values.
+        if (!is_base64(text)) {
+            throw unsupported_item_error("Ion export: a value of type B is not valid base64");
+        }
+        out += "{{";
+        out += text;
+        out += "}}";
+    } else {
+        on_internal_error(xlogger, fmt::format("Ion export: unknown scalar type {}", type));
+    }
+}
+
+// Appends a value in the DynamoDB JSON format, an object such as {"S": "text"}, as an Ion value.
+static void append_ion_value(std::string& out, const rjson::value& typed_value) {
+    if (!typed_value.IsObject() || typed_value.MemberCount() != 1) {
+        throw unsupported_item_error("Ion export: a value is not an object with one member, as in the DynamoDB JSON format");
+    }
+    const auto& member = *typed_value.MemberBegin();
+    const std::string_view type = rjson::to_string_view(member.name);
+    const rjson::value& value = member.value;
+    auto append_list = [&] (auto append_element) {
+        if (!value.IsArray()) {
+            throw unsupported_item_error(fmt::format("Ion export: a value of type {} is not a JSON array", type));
+        }
+        out += '[';
+        bool first = true;
+        for (const rjson::value& element : value.GetArray()) {
+            if (!first) {
+                out += ',';
+            }
+            first = false;
+            append_element(element);
+        }
+        out += ']';
+    };
+    if (type == "BOOL") {
+        if (!value.IsBool()) {
+            throw unsupported_item_error("Ion export: a value of type BOOL is not a JSON boolean");
+        }
+        out += value.GetBool() ? "true" : "false";
+    } else if (type == "NULL") {
+        // Alternator does not check the value of NULL on write. An Ion null holds no value, so
+        // {"NULL": false} also becomes null.
+        if (!value.IsBool()) {
+            throw unsupported_item_error("Ion export: a value of type NULL is not a JSON boolean");
+        }
+        out += "null";
+    } else if (type == "SS" || type == "NS" || type == "BS") {
+        // Ion has no set type. The annotation, such as $dynamodb_SS, tells a set from a list. The first
+        // letter of the set type is the type of the elements.
+        out += "$dynamodb_";
+        out += type;
+        out += "::";
+        append_list([&] (const rjson::value& element) { append_ion_scalar(out, type.substr(0, 1), element); });
+    } else if (type == "L") {
+        append_list([&] (const rjson::value& element) { append_ion_value(out, element); });
+    } else if (type == "M") {
+        append_ion_struct(out, value);
+    } else if (type == "S" || type == "N" || type == "B") {
+        append_ion_scalar(out, type, value);
+    } else {
+        // FLOAT32VECTOR is a type of ScyllaDB only, so the Ion export of DynamoDB has no form for it.
+        // A form of our own would be unknown to the readers of an export, so the export fails. Other
+        // type names are stored data, which the message must not hold: DescribeExport shows it
+        // without a permission on the table.
+        if (type == "FLOAT32VECTOR") {
+            throw unsupported_item_error("Ion export: the type FLOAT32VECTOR cannot be exported in the ION format");
+        }
+        throw unsupported_item_error("Ion export: a value has an unknown type");
+    }
+}
+
+// Appends the attributes of an item or a map, an object of names and values in the DynamoDB JSON
+// format, as an Ion struct.
+static void append_ion_struct(std::string& out, const rjson::value& attributes) {
+    if (!attributes.IsObject()) {
+        throw unsupported_item_error("Ion export: a value of type M is not a JSON object");
+    }
+    out += '{';
+    bool first = true;
+    for (auto it = attributes.MemberBegin(); it != attributes.MemberEnd(); ++it) {
+        if (!first) {
+            out += ',';
+        }
+        first = false;
+        append_ion_field_name(out, rjson::to_string_view(it->name));
+        out += ':';
+        append_ion_value(out, it->value);
+    }
+    out += '}';
+}
+
+// Formatter that converts an rjson::value item to a single line of Ion text, as DynamoDB writes an
+// export in the ION format, and passes it to the compressor. Each line begins with an Ion version
+// marker, so each line can be read on its own. See ion_format in export.hh for the input it takes.
+class ion_formatter : public export_pipeline_interface {
+    std::unique_ptr<compression_interface> _sink;
+public:
+    ion_formatter(std::unique_ptr<compression_interface> sink) : _sink(std::move(sink)) {}
+
+    // Like json_formatter, builds the whole line in one contiguous string. A fix of SCYLLADB-4227,
+    // which is about that string, must also change this formatter.
+    future<> process(const rjson::value &item) override {
+        std::string line = "$ion_1_0 {";
+        // Each member of `item`, such as "Item", holds the attributes of an item, not a typed value.
+        bool first = true;
+        for (auto it = item.MemberBegin(); it != item.MemberEnd(); ++it) {
+            if (!first) {
+                line += ',';
+            }
+            first = false;
+            append_ion_field_name(line, rjson::to_string_view(it->name));
+            line += ':';
+            append_ion_struct(line, it->value);
+        }
+        line += "}\n";
         co_await _sink->compress(std::as_bytes(std::span<const char>(line)));
     }
     future<result> flush_and_close() override {
@@ -778,7 +1103,8 @@ static std::unique_ptr<decompression_interface> create_decompression_pipeline(st
 // Factory function to create sink pipeline. Depending on target_config it will be either
 // - in_memory_target_config - in-memory sink pipeline for testing.
 // - s3_target_config - pipeline that will write to S3 object.
-future<std::unique_ptr<export_pipeline_interface>> create_sink_pipeline(std::variant<in_memory_target_config, s3_target_config> target_config, compression_type compression) {
+future<std::unique_ptr<export_pipeline_interface>> create_sink_pipeline(std::variant<in_memory_target_config, s3_target_config> target_config, compression_type compression,
+        item_format format) {
     std::unique_ptr<storage_sink_interface> sink;
     std::unique_ptr<compression_interface> compressor;
 
@@ -804,10 +1130,17 @@ future<std::unique_ptr<export_pipeline_interface>> create_sink_pipeline(std::var
                 return std::make_unique<s3_storage_sink>(std::move(cfg.client), std::move(cfg.object_name), cfg.as, cfg.part_size);
             }
         }, target_config);
-        // json_formatter's own constructor cannot fail, but the allocation which precedes it can - and
-        // then the compressor, with the sink already inside it, is still owned by the local below.
+        // The constructors of the formatters cannot fail, but the allocation before them can. Then the
+        // local `compressor` still owns the compressor, with the sink inside it.
         compressor = make_compressor(compression, std::move(sink));
-        co_return std::make_unique<json_formatter>(std::move(compressor));
+        co_return std::visit(overloaded_functor{
+            [&](const dynamodb_json_format&) -> std::unique_ptr<export_pipeline_interface> {
+                return std::make_unique<json_formatter>(std::move(compressor));
+            },
+            [&](const ion_format&) -> std::unique_ptr<export_pipeline_interface> {
+                return std::make_unique<ion_formatter>(std::move(compressor));
+            }
+        }, format);
     } catch(...) {
         exception = std::current_exception();
     }
@@ -1115,9 +1448,9 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
     // request with a used token gets the validation error, not ExportConflictException. Conditions
     // that can change after we accept a request (ExportTime, the configuration, the limit of
     // exports) are checked after the lookup, so that a retry finds its export.
-    if (export_format != "DYNAMODB_JSON") {
+    if (export_format != "DYNAMODB_JSON" && export_format != "ION") {
         co_return api_error::validation(
-                fmt::format("ExportFormat attribute: must be DYNAMODB_JSON, not `{}`", export_format));
+                fmt::format("ExportFormat attribute: must be DYNAMODB_JSON or ION, not `{}`", export_format));
     }
     if (export_type != "FULL_EXPORT") {
         co_return api_error::validation(

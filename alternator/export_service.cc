@@ -225,16 +225,20 @@ struct export_target {
     sstring bucket;
     // Empty if the request had no S3Prefix.
     sstring prefix;
+    // The ExportFormat of the request: DYNAMODB_JSON or ION.
+    sstring format;
 };
 
 static export_target get_export_target(const export_entry& exp) {
     // The request was validated when it was accepted.
     auto request = rjson::parse(exp.request);
     const rjson::value* prefix = rjson::find(request, "S3Prefix");
+    const rjson::value* format = rjson::find(request, "ExportFormat");
     return export_target{
         .table_arn = sstring(rjson::to_string_view(rjson::get(request, "TableArn"))),
         .bucket = sstring(rjson::to_string_view(rjson::get(request, "S3Bucket"))),
         .prefix = prefix ? sstring(rjson::to_string_view(*prefix)) : sstring(),
+        .format = format ? sstring(rjson::to_string_view(*format)) : sstring("DYNAMODB_JSON"),
     };
 }
 
@@ -575,8 +579,11 @@ static future<> write_items(schema_ptr schema, reader_permit permit, const std::
 }
 
 // S3 accepts at most 10,000 parts in one upload. The part size keeps the data file of the tablet
-// below 9,000 parts. It assumes that a data file, which is gzip-compressed JSON, is at most twice as
-// large as the uncompressed SSTables of the tablet.
+// below 9,000 parts. It assumes that a data file, gzip-compressed JSON or Ion, is at most twice as
+// large as the uncompressed SSTables of the tablet. Ion text is usually shorter than JSON, because it
+// has no objects that name the type of each value. Some parts of Ion are longer: the version marker of
+// each line, the annotation of each set, and the escape of DEL or of a C1 control character. These are
+// few repeated forms, which gzip compresses well.
 static size_t data_file_part_size(uint64_t sstables_size) {
     constexpr uint64_t max_parts = 9000;
     // The upload sink clamps the part size to the limits of S3.
@@ -1031,11 +1038,13 @@ future<export_conversion_result> export_service::convert_tablet(utils::UUID expo
         // Each attempt to convert the tablet writes an object of its own: a late attempt cannot
         // overwrite the data file of another attempt. The finalization keeps one data file of each
         // tablet.
-        auto key = fmt::format("{}data/{:016x}-{:08x}.json.gz", export_s3_key_prefix(target.prefix, export_id), uint64_t(last_token), random_bits());
+        const bool is_ion = target.format == "ION";
+        auto key = fmt::format("{}data/{:016x}-{:08x}.{}.gz", export_s3_key_prefix(target.prefix, export_id), uint64_t(last_token), random_bits(),
+                is_ion ? "ion" : "json");
         elogger.debug("Export {}: converting tablet {} ({} SSTables, {} bytes) to s3://{}/{}", export_id, last_token, sstables.size(),
                 sstables_size, target.bucket, key);
         auto pipeline = co_await create_sink_pipeline(s3_target_config{s3.client, s3_object_name(target.bucket, key), &as,
-                data_file_part_size(sstables_size)}, gzip_compression{});
+                data_file_part_size(sstables_size)}, gzip_compression{}, is_ion ? item_format{ion_format{}} : item_format{dynamodb_json_format{}});
         int64_t item_count = 0;
         // The conversion runs in a maintenance group, so this is the semaphore of the maintenance reads.
         auto permit = db.get_reader_concurrency_semaphore().make_tracking_only_permit(schema, "alternator_export", db::no_timeout, {});
@@ -1096,6 +1105,11 @@ future<export_conversion_result> export_service::convert_tablet(utils::UUID expo
     } catch (...) {
         ++_stats.conversion_failures;
         auto ep = classify_s3_error(std::current_exception());
+        // The backup does not change, so a retry of the conversion fails on the same item. The
+        // FailureCode UnsupportedItem is Alternator's own: DynamoDB has no such failure.
+        if (const auto* e = try_catch<unsupported_item_error>(ep)) {
+            ep = std::make_exception_ptr(export_failure("UnsupportedItem", e->what()));
+        }
         const auto* f = try_catch<export_failure>(ep);
         if (!f) {
             elogger.info("Export {}: the conversion of tablet {} failed, the coordinator will try it again: {}", export_id, last_token, ep);
@@ -1813,7 +1827,7 @@ class export_coordinator {
             // ScyllaDB does not bill exports. This is the size of the data files.
             rjson::add(summary, "billedSizeBytes", rjson::value(size_bytes));
             rjson::add(summary, "itemCount", rjson::value(item_count));
-            rjson::add(summary, "outputFormat", "DYNAMODB_JSON");
+            rjson::add(summary, "outputFormat", rjson::from_string(target.format));
             const auto summary_json = rjson::print(summary);
             memory_data_sink_buffers summary_buffers;
             summary_buffers.push_back(temporary_buffer<char>(summary_json.data(), summary_json.size()));
