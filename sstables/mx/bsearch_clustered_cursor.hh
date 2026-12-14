@@ -11,7 +11,7 @@
 #include "sstables/index_entry.hh"
 #include "sstables/column_translation.hh"
 #include "parsers.hh"
-#include "schema/schema.hh"
+import schema;
 #include "utils/cached_file.hh"
 import utils.to_string;
 

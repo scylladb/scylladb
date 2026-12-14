@@ -18,7 +18,7 @@ import sstables.exceptions;
 #include "sstables/progress_monitor.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction.hh"
-#include "schema/schema.hh"
+import schema;
 #include "db/system_keyspace.hh"
 import clocks;
 #include "mutation/mutation_compactor.hh"

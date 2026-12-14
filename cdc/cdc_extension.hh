@@ -9,7 +9,7 @@
 import bytes;
 #include "cdc/cdc_options.hh"
 import clocks;
-#include "schema/schema.hh"
+import schema;
 import serializer_impl;
 import std.compat;
 

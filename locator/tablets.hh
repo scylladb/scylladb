@@ -9,6 +9,7 @@
 #pragma once
 
 #include "locator/tablet_types.hh"
+import clocks;
 import dht.token;
 import locator.token_metadata.fwd;
 #include "service/session.hh"

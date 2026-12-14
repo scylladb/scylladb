@@ -8,7 +8,7 @@
 
 #pragma once
 import data_dictionary;
-#include "schema/schema.hh"
+import schema;
 #include "replica/global_table_ptr.hh"
 import std.compat;
 

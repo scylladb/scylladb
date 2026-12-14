@@ -10,6 +10,7 @@
 #pragma once
 
 import std.compat;
+import utils.containers;
 import utils.interval;
 #include "dht/ring_position.hh"
 

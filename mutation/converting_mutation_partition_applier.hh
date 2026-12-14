@@ -10,7 +10,7 @@
 
 #include "mutation/mutation_partition_visitor.hh"
 import mutation.atomic_cell;
-#include "schema/schema.hh" // temporary: bring in definition of `column_kind`
+import schema;
 
 class schema;
 class row;

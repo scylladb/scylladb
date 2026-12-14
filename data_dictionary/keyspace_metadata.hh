@@ -8,7 +8,7 @@
 
 #pragma once
 import cql3.description;
-#include "schema/schema.hh"
+import schema;
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/storage_options.hh"

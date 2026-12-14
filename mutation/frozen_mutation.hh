@@ -14,7 +14,7 @@ import replica.fwd;
 #include "mutation_fragment_v2.hh"
 #include "mutation_consumer_concepts.hh"
 #include "range_tombstone_list.hh"
-#include "schema/schema.hh"
+import schema;
 
 class mutation;
 class mutation_reader;

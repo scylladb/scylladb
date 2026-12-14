@@ -11,7 +11,7 @@
 #include "cql3/functions/functions.hh"
 import data_dictionary;
 import exceptions;
-#include "schema/schema.hh"
+import schema;
 import types.tuple;
 import types;
 import utils.log;

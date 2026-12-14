@@ -35,7 +35,7 @@ import db.extensions;
 #include "db/system_keyspace.hh"
 import serializer;
 import serializer_impl;
-#include "schema/schema.hh"
+import schema;
 #include "sstables/sstables.hh"
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"

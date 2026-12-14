@@ -9,6 +9,8 @@
 #pragma once
 
 import seastarx;
+import db.tablet_options;
+import data_dictionary;
 import bytes;
 import utils.managed_bytes;
 import schema.fwd;

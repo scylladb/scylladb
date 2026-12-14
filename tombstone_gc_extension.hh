@@ -9,7 +9,7 @@
 
 import std.compat;
 import bytes;
-#include "schema/schema.hh"
+import schema;
 import serializer_impl;
 import tombstone_gc_options;
 

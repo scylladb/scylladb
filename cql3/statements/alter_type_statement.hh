@@ -14,7 +14,7 @@
 import cql3.cql3_type;
 #include "cql3/ut_name.hh"
 import data_dictionary;
-#include "schema/schema.hh"
+import schema;
 
 namespace cql3 {
 

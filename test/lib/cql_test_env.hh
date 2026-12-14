@@ -21,7 +21,7 @@ import data_dictionary;
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/statements/batch_statement.hh"
 import bytes;
-#include "schema/schema.hh"
+import schema;
 import std.compat;
 
 namespace replica {

@@ -9,6 +9,7 @@
 
 
 #include "dht/decorated_key.hh"
+import tombstone_gc_options;
 import utils.uuid_gen;
 import utils.exceptions;
 #include <cerrno>

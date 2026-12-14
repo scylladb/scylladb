@@ -18,7 +18,7 @@ import exceptions;
 #include "keys/keys.hh"
 import utils.rjson;
 #include "types/json_utils.hh"
-#include "schema/schema.hh"
+import schema;
 import std.compat;
 
 import fmt;

@@ -10,6 +10,7 @@
 #pragma once
 
 #include "keys/keys.hh"
+import utils.containers;
 import std.compat;
 import dht.token;
 #include "dht/token-sharding.hh"

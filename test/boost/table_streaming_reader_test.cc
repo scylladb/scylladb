@@ -14,7 +14,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 import types;
-#include "schema/schema.hh"
+import schema;
 #include "replica/database.hh"
 #include "locator/tablets.hh"
 #include "readers/mutation_reader.hh"

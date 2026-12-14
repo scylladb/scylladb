@@ -10,6 +10,8 @@
 
 
 #include "index/secondary_index_manager.hh"
+import utils.managed_string;
+import cql3.description;
 #include "index/secondary_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
@@ -18,7 +20,7 @@
 #include "cql3/expr/expression.hh"
 #include "cql3/util.hh"
 #include "index/target_parser.hh"
-#include "schema/schema.hh"
+import schema;
 #include "utils/histogram_metrics_helper.hh"
 import std.compat;
 

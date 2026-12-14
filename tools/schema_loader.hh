@@ -11,7 +11,7 @@
 import std.compat;
 
 import seastarx;
-#include "schema/schema.hh"
+import schema;
 
 namespace db {
 class config;

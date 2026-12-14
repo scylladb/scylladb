@@ -10,7 +10,7 @@
 
 #include "mutation/mutation.hh"
 import cql3.cql3_type;
-#include "schema/schema.hh"
+import schema;
 
 namespace tests::data_model {
 

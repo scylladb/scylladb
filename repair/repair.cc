@@ -7,6 +7,7 @@
  */
 
 #include "repair.hh"
+import tombstone_gc_options;
 import utils.exceptions;
 #include "gms/gossip_address_map.hh"
 #include "node_ops/node_ops_ctl.hh"

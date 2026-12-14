@@ -10,7 +10,7 @@
 
 import seastarx;
 import std.compat;
-#include "schema/schema.hh"
+import schema;
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"
 #include "mutation/mutation_partition_visitor.hh"

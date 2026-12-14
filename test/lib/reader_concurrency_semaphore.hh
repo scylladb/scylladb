@@ -9,7 +9,7 @@
 #pragma once
 
 #include "../../reader_concurrency_semaphore.hh"
-#include "schema/schema.hh"
+import schema;
 #include "tracing/trace_state.hh"
 
 namespace tests {

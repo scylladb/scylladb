@@ -8,7 +8,7 @@
 
 #include "cdc_partitioner.hh"
 import dht.token;
-#include "schema/schema.hh"
+import schema;
 #include "sstables/key.hh"
 #include "cdc/generation.hh"
 #include "keys/keys.hh"

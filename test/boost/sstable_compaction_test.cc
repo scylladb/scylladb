@@ -14,7 +14,7 @@ import utils.exceptions;
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_fixture.hh>
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
 #include "compaction/leveled_manifest.hh"

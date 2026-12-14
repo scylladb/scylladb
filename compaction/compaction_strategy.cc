@@ -14,7 +14,7 @@ import sstables.shared_sstable;
 #include "compaction_strategy_impl.hh"
 #include "compaction_strategy_state.hh"
 #include "cql3/statements/property_definitions.hh"
-#include "schema/schema.hh"
+import schema;
 #include "leveled_compaction_strategy.hh"
 #include "time_window_compaction_strategy.hh"
 #include "backlog_controller.hh"

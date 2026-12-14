@@ -7,7 +7,7 @@
 
 #pragma once
 import serializer;
-#include "schema/schema.hh"
+import schema;
 import utils.log;
 import std.compat;
 

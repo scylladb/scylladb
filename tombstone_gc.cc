@@ -5,8 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "schema/schema.hh"
+import schema;
+import tombstone_gc_options;
 import clocks;
 import tombstone_gc;
 #include "tombstone_gc-internals.hh"

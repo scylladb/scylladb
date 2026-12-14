@@ -10,7 +10,7 @@
 #include "replica/querier.hh"
 #include "dht/i_partitioner.hh"
 #include "reader_concurrency_semaphore.hh"
-#include "schema/schema.hh"
+import schema;
 import utils.log;
 import utils.error_injection;
 

@@ -11,7 +11,7 @@
 #include "keys/keys.hh"
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
-#include "schema/schema.hh"
+import schema;
 import types;
 #include "utils/assert.hh"
 import std.compat;

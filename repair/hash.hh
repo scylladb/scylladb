@@ -1,6 +1,6 @@
 #pragma once
 import std.compat;
-#include "schema/schema.hh"
+import schema;
 import abseil;
 import fmt;
 

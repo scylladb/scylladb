@@ -8,6 +8,8 @@
 
 #pragma once
 import schema.fwd;
+import std.compat;
+import seastarx;
 
 namespace replica {
 class database;

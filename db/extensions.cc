@@ -9,7 +9,7 @@
 import db.extensions;
 #include "sstables/sstables.hh"
 #include "commitlog/commitlog_extensions.hh"
-#include "schema/schema.hh"
+import schema;
 
 db::extensions::extensions()
 {}

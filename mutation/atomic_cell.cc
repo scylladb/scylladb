@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import mutation.atomic_cell;
+import seastarx;
+import seastar;
 import utils.fragmented_temporary_buffer;
 import serializer;
 #include "atomic_cell_or_collection.hh"

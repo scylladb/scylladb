@@ -9,6 +9,7 @@
 #pragma once
 
 #include "message/messaging_service_fwd.hh"
+import db.tablet_options;
 import utils.uuid;
 #include "dht/i_partitioner.hh"
 import bytes;

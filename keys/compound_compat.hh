@@ -9,13 +9,17 @@
 #pragma once
 
 import std.compat;
+import types;
+import seastarx;
+import seastar;
+import fmt;
 import utils.uuid;
 import utils.managed_bytes.fwd;
 import utils.managed_bytes;
 import utils.errors;
 import utils.lexicographical_compare;
 import keys.compound;
-#include "schema/schema.hh"
+import schema;
 import sstables.version;
 import utils.log;
 

@@ -12,7 +12,7 @@
 #include "cql3/statements/index_target.hh"
 #include "cql3/util.hh"
 import exceptions;
-#include "schema/schema.hh"
+import schema;
 #include "index/vector_index.hh"
 #include "index/index_option_utils.hh"
 #include "index/secondary_index.hh"

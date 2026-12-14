@@ -34,6 +34,7 @@
 // level Cassandra rows, not disk blocks.
 
 #include "utils/assert.hh"
+import sstables.compressor;
 #include "utils/div_ceil.hh"
 import types;
 #include "sstables/types.hh"

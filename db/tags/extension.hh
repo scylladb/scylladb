@@ -8,7 +8,7 @@
 
 #pragma once
 import serializer;
-#include "schema/schema.hh"
+import schema;
 
 namespace db {
 

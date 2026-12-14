@@ -33,7 +33,7 @@ import exceptions;
 #include "utils/assert.hh"
 import utils.containers;
 import utils.histograms;
-#include "schema/schema.hh"
+import schema;
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"
 import clocks;

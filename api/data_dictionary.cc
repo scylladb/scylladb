@@ -11,7 +11,7 @@
 #include "api/api.hh"
 #include "api/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "schema/schema.hh"
+import schema;
 import std.compat;
 
 namespace api {

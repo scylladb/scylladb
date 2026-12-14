@@ -10,7 +10,7 @@
 
 #include <boost/test/unit_test.hpp>
 #include "keys/keys.hh"
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_builder.hh"
 import types;
 

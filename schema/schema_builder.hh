@@ -7,8 +7,16 @@
  */
 
 #pragma once
-
-#include "schema.hh"
+import schema;
+import types;
+import sstables.compressor;
+import seastarx;
+import schema.fwd;
+import schema.column_computation;
+import schema.caching_options;
+import cql3.column_specification;
+import compaction.compaction_strategy_type;
+import bytes;
 import replica.fwd;
 import clocks;
 import tombstone_gc_options;

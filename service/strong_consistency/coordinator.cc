@@ -12,7 +12,7 @@ import db.enums;
 import exceptions;
 #include "raft/raft.hh"
 #include "locator/tablets.hh"
-#include "schema/schema.hh"
+import schema;
 #include "replica/database.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "service/strong_consistency/state_machine.hh"

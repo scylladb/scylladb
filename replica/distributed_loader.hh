@@ -10,6 +10,7 @@
 
 
 import seastarx;
+import compaction.compaction_strategy_type;
 #include "compaction/compaction_descriptor.hh"
 #include "db/system_keyspace.hh"
 #include "sstables/sstable_directory.hh"

@@ -21,7 +21,7 @@ import utils.log;
 #include "query/query-request.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "replica/database.hh"
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_registry.hh"
 #include "service/pager/query_pagers.hh"
 #include "tracing/trace_state.hh"

@@ -13,7 +13,7 @@
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
 import exceptions;
-#include "schema/schema.hh"
+import schema;
 import types;
 #include "utils/assert.hh"
 

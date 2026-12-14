@@ -11,6 +11,7 @@
 
 
 #include "db/functions/function_name.hh"
+import clocks;
 #include "db/functions/function.hh"
 #include "db/functions/aggregate_function.hh"
 import db.enums;

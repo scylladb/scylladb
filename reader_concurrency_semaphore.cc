@@ -13,7 +13,7 @@
 #include "readers/mutation_reader.hh"
 #include "utils/assert.hh"
 import utils.exceptions;
-#include "schema/schema.hh"
+import schema;
 #include "utils/human_readable.hh"
 import utils.logalloc;
 #include "tracing/trace_state.hh"

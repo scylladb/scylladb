@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "schema/schema.hh"
+import schema;
 
 #include "cql3/statements/index_target.hh"
 import data_dictionary;

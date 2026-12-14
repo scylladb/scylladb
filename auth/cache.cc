@@ -14,7 +14,7 @@
 #include "cql3/untyped_result_set.hh"
 import db.enums;
 #include "db/system_keyspace.hh"
-#include "schema/schema.hh"
+import schema;
 import std.compat;
 
 namespace auth {

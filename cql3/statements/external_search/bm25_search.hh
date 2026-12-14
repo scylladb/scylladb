@@ -12,7 +12,7 @@
 #include "cql3/statements/external_search/values_provider.hh"
 import data_dictionary;
 #include "index/secondary_index.hh"
-#include "schema/schema.hh"
+import schema;
 #include "vector_search/vector_store_client.hh"
 
 import std.compat;

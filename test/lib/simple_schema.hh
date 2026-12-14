@@ -9,9 +9,7 @@
  */
 
 #pragma once
-
-
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_registry.hh"
 #include "keys/keys.hh"
 #include "mutation/mutation_fragment.hh"

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "cql3/statements/index_target.hh"
+import schema.fwd;
 
 namespace secondary_index {
 

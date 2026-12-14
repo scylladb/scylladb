@@ -7,6 +7,7 @@
  */
 
 import fmt;
+import tombstone_gc_options;
 import utils.errors;
 #include "compaction/compaction_strategy.hh"
 #include "compaction/time_window_compaction_strategy.hh"

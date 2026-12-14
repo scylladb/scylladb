@@ -9,6 +9,7 @@
 #pragma once
 
 #include "compaction/compaction.hh"
+import compaction.compaction_strategy_type;
 import replica.fwd;
 import schema.fwd;
 #include "tasks/task_manager.hh"

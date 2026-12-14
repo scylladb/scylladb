@@ -10,6 +10,7 @@
 
 
 #include "batchlog_manager.hh"
+import tombstone_gc_options;
 #include "batchlog.hh"
 import data_dictionary;
 import mutation.canonical_mutation;

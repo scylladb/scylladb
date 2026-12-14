@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema.hh"
+import schema;
 #include "test/lib/data_model.hh"
 
 ///

@@ -8,6 +8,7 @@
  */
 
 #include "db/schema_tables.hh"
+import db.tablet_options;
 #include "cql3/statements/property_definitions.hh"
 #include "unimplemented.hh"
 

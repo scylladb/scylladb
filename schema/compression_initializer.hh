@@ -12,7 +12,7 @@ import std.compat;
 
 #include "db/config.hh"
 import db.extensions;
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_builder.hh"
 
 bool is_internal_keyspace(std::string_view name);

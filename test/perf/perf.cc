@@ -9,7 +9,7 @@
 #include "perf.hh"
 import seastarx;
 #include "reader_concurrency_semaphore.hh"
-#include "schema/schema.hh"
+import schema;
 import utils.logalloc;
 #include <signal.h>
 #include <time.h>

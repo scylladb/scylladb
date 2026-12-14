@@ -8,7 +8,7 @@
 
 #include "cql3/statements/request_validations.hh"
 import exceptions;
-#include "schema/schema.hh"
+import schema;
 #include "cql3/prepare_context.hh"
 #include "cql3/expr/expr-utils.hh"
 import types.list;

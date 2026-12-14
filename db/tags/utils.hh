@@ -9,8 +9,7 @@
 #pragma once
 
 import seastarx;
-
-#include "schema/schema.hh"
+import schema;
 #include "service/migration_manager.hh"
 import std.compat;
 

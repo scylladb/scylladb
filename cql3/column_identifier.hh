@@ -9,8 +9,11 @@
  */
 
 #pragma once
-
-#include "schema/schema.hh"
+import schema;
+import utils.big_decimal;
+import types;
+import seastarx;
+import bytes;
 
 import std.compat;
 

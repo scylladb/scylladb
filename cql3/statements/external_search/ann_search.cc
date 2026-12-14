@@ -13,7 +13,7 @@
 import exceptions;
 #include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
-#include "schema/schema.hh"
+import schema;
 import types;
 import types.vector;
 #include "utils/assert.hh"

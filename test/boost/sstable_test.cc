@@ -21,7 +21,7 @@ import sstables.version;
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-#include "schema/schema.hh"
+import schema;
 import sstables.compressor;
 #include "replica/database.hh"
 #include "test/boost/sstable_test.hh"

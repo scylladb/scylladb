@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import bytes;
 
 #include "query/query-result-set.hh"
 

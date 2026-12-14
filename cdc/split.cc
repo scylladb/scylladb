@@ -7,7 +7,7 @@
  */
 
 #include "mutation/mutation.hh"
-#include "schema/schema.hh"
+import schema;
 import types.concrete_types;
 import types.user;
 

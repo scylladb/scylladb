@@ -10,7 +10,7 @@
 import dht.token;
 import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
-#include "schema/schema.hh"
+import schema;
 #include "service/topology_state_machine.hh"
 import clocks;
 import utils.uuid;

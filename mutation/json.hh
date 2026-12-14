@@ -11,7 +11,7 @@
 #include "dht/decorated_key.hh"
 import clocks;
 import dht.token;
-#include "schema/schema.hh"
+import schema;
 import utils.rjson;
 
 /*

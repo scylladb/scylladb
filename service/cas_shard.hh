@@ -9,7 +9,7 @@
 
 import std.compat;
 import seastarx;
-#include "schema/schema.hh"
+import schema;
 #include "locator/abstract_replication_strategy.hh"
 import dht.token;
 

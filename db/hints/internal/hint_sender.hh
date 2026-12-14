@@ -15,7 +15,7 @@ import db.commitlog.replay_position;
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema.hh"
+import schema;
 import utils.fragmented_temporary_buffer;
 import db.enums;
 import clocks;

@@ -11,7 +11,7 @@ import bytes;
 #include "test/lib/limiting_data_source.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/random_utils.hh"
-#include "schema/schema.hh"
+import schema;
 #include "sstables/processing_result_generator.hh"
 
 #include <boost/test/unit_test.hpp>

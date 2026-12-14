@@ -30,7 +30,7 @@ import sstables.compressor;
 import types;
 import types.user;
 #include "partition_slice_builder.hh"
-#include "schema/schema.hh"
+import schema;
 #include "encoding_stats.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/exception_utils.hh"

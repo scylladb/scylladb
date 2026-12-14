@@ -15,7 +15,7 @@ import utils.uuid_gen;
 import utils.managed_bytes;
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
-#include "schema.hh"
+import schema;
 #include "schema_builder.hh"
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"

@@ -13,7 +13,7 @@ import utils.fragmented_temporary_buffer;
 #include "commitlog_types.hh"
 #include "mutation/frozen_mutation.hh"
 import schema.fwd;
-#include "schema/schema.hh"
+import schema;
 #include "raft/raft.hh"
 import db.commitlog.replay_position;
 import std.compat;

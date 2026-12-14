@@ -13,7 +13,7 @@
 import types.map;
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_builder.hh"
 import types.set;
 import types.list;

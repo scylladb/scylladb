@@ -11,7 +11,7 @@
 #include "cql3/statements/external_search/external_search_plan.hh"
 import data_dictionary;
 #include "index/secondary_index.hh"
-#include "schema/schema.hh"
+import schema;
 
 import std.compat;
 

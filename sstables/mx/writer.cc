@@ -10,7 +10,7 @@
 #include "sstables/writer.hh"
 #include "sstables/trie/bti_index.hh"
 #include "encoding_stats.hh"
-#include "schema/schema.hh"
+import schema;
 #include "mutation/mutation_fragment.hh"
 import vint_serialization;
 #include "sstables/types.hh"

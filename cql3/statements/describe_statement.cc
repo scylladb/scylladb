@@ -13,7 +13,7 @@ import cql3.column_specification;
 #include "cql3/statements/prepared_statement.hh"
 import exceptions;
 #include "index/vector_index.hh"
-#include "schema/schema.hh"
+import schema;
 #include "service/client_state.hh"
 #include "service/paxos/paxos_state.hh"
 import types;

@@ -28,7 +28,7 @@ import utils.log;
 import exceptions;
 #include "service/client_state.hh"
 import types.map;
-#include "schema/schema.hh"
+import schema;
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
 #include "cql3/selection/selection.hh"
@@ -42,7 +42,6 @@ import bytes;
 #include "utils/assert.hh"
 import utils.errors;
 import mutation.collection_mutation;
-#include "schema/schema.hh"
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"
 #include "replica/database.hh"

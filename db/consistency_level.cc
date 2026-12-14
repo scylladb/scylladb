@@ -12,7 +12,7 @@
 #include "db/consistency_level_validations.hh"
 import exceptions;
 import locator.host_id;
-#include "schema/schema.hh"
+import schema;
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"

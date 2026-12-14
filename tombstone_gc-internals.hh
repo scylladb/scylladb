@@ -3,6 +3,7 @@
 
 #pragma once
 import tombstone_gc;
+import seastarx;
 import db.commitlog.replay_position;
 import boost;
 import dht.token;

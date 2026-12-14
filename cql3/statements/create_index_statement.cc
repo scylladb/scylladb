@@ -23,7 +23,7 @@ import types;
 #include "validation.hh"
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_builder.hh"
 #include "request_validations.hh"
 import data_dictionary;

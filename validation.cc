@@ -9,7 +9,7 @@
  */
 
 #include "validation.hh"
-#include "schema/schema.hh"
+import schema;
 #include "keys/keys.hh"
 import data_dictionary;
 import exceptions;

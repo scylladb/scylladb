@@ -10,7 +10,7 @@
 #include "cql3/statements/index_target.hh"
 import exceptions;
 #include "gms/feature_service.hh"
-#include "schema/schema.hh"
+import schema;
 #include "index/fulltext_index.hh"
 #include "index/index_option_utils.hh"
 #include "index/secondary_index_manager.hh"

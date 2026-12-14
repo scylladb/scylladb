@@ -4,6 +4,7 @@
 #pragma once
 
 #include "expression.hh"
+import utils.containers;
 #include "cql3/expr/temporary_allocator.hh"
 import bytes;
 #include "keys/keys.hh"

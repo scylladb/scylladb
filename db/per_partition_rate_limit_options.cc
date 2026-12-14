@@ -7,9 +7,12 @@
  */
 
 import std.compat;
+import utils.big_decimal;
+import seastarx;
+import db.enums;
 import exceptions;
 import serializer;
-#include "schema/schema.hh"
+import schema;
 import utils.log;
 
 namespace db {

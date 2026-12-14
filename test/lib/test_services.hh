@@ -21,9 +21,7 @@
  */
 
 #pragma once
-
-
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_builder.hh"
 #include "db/row_cache.hh"
 #include "replica/database.hh"

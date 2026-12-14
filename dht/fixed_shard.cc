@@ -8,7 +8,7 @@
 
 #include "dht/fixed_shard.hh"
 import dht.token;
-#include "schema/schema.hh"
+import schema;
 #include "sstables/key.hh"
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"

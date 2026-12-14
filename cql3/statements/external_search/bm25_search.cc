@@ -12,7 +12,7 @@
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "index/secondary_index_manager.hh"
-#include "schema/schema.hh"
+import schema;
 #include "utils/assert.hh"
 import exceptions;
 import types;

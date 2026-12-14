@@ -6,13 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module schema;
+
 import cql3.description;
 import utils.big_decimal;
 import seastarx;
 import bytes;
 import utils.managed_string;
-#include "utils/assert.hh"
 import utils.containers;
 import cql3.column_specification;
 import types;
@@ -29,6 +33,10 @@ import schema.fwd;
 import db.view.base_info;
 import boost;
 import std.compat;
+
+// Attached to the global module: schema/schema.cc, an ordinary translation
+// unit, defines what this declares, and other headers forward-declare it.
+export extern "C++" {
 
 namespace dht {
 
@@ -318,10 +326,10 @@ class schema_builder;
 
 bool operator==(const column_definition&, const column_definition&);
 
-static constexpr int DEFAULT_MIN_COMPACTION_THRESHOLD = 4;
-static constexpr int DEFAULT_MAX_COMPACTION_THRESHOLD = 32;
-static constexpr int DEFAULT_MIN_INDEX_INTERVAL = 128;
-static constexpr int DEFAULT_GC_GRACE_SECONDS = 864000;
+inline constexpr int DEFAULT_MIN_COMPACTION_THRESHOLD = 4;
+inline constexpr int DEFAULT_MAX_COMPACTION_THRESHOLD = 32;
+inline constexpr int DEFAULT_MIN_INDEX_INTERVAL = 128;
+inline constexpr int DEFAULT_GC_GRACE_SECONDS = 864000;
 
 // Unsafe to access across shards.
 // Safe to copy across shards.
@@ -1065,7 +1073,6 @@ std::ostream& operator<<(std::ostream& os, const view_ptr& view);
 
 table_id generate_legacy_id(const sstring& ks_name, const sstring& cf_name, unsigned version = 0);
 
-
 // Thrown when attempted to access a schema-dependent object using
 // an incompatible version of the schema object.
 class schema_mismatch_error : public std::runtime_error {
@@ -1107,3 +1114,5 @@ std::ostream& operator<<(std::ostream& os, const schema& s);
 template <> struct fmt::formatter<view_ptr> : fmt::formatter<string_view> {
     auto format(const view_ptr& view, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export
