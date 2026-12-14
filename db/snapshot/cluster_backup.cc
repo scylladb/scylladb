@@ -732,6 +732,7 @@ static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const task
         }
     }
     total_progress.completed += 1;
+    co_await utils::get_local_injector().inject("cluster_clear_snapshot_uncommitted", utils::wait_for_message(std::chrono::minutes(5), &as));
 
     // Clean up the snapshot directories of the tag on every member of the cluster.
     // The catalog does not name every node that has them: a node can fail after it
