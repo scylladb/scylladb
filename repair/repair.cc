@@ -39,7 +39,7 @@ import utils.error_injection;
 #include "idl/repair.dist.hh"
 #include "idl/node_ops.dist.hh"
 #include "utils/user_provided_param.hh"
-#include "utils/labels.hh"
+import utils.labels;
 import fmt;
 import boost;
 import std.compat;

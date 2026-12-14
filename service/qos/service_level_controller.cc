@@ -21,7 +21,7 @@ import db.enums;
 #include "service/topology_state_machine.hh"
 #include "utils/sorting.hh"
 import utils.managed_string;
-#include "utils/labels.hh"
+import utils.labels;
 #include "service/raft/raft_group0_client.hh"
 import std.compat;
 

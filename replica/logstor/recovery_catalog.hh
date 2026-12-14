@@ -6,9 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-
-#include "dht/token.hh"
+import dht.token;
 import schema.fwd;
 
 namespace replica::logstor {

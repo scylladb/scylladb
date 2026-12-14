@@ -8,6 +8,7 @@
 
 
 #include "init.hh"
+import utils.uuid_gen;
 #include "compaction/compaction.hh"
 #include "compaction/compaction_strategy.hh"
 #include "compaction/compaction_strategy_state.hh"

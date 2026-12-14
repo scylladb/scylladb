@@ -22,7 +22,7 @@
 import std.compat;
 import replica.fwd;
 import clocks;
-#include "dht/token.hh"
+import dht.token;
 #include "locator/token_metadata.hh"
 import utils.containers;
 #include "cdc/generation_id.hh"

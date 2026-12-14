@@ -8,7 +8,7 @@
 
 #pragma once
 import dht.fwd;
-#include "dht/token.hh"
+import dht.token;
 import schema.fwd;
 import sstables.shared_sstable;
 #include "tasks/task_manager.hh"

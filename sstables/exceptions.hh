@@ -12,7 +12,7 @@
 import std.compat;
 
 #include "sstables/component_type.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 import seastarx;
 
 namespace sstables {

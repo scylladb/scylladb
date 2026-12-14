@@ -12,7 +12,7 @@ import schema.fwd;
 import replica.fwd;
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"
-#include "dht/token.hh"
+import dht.token;
 
 namespace sstables {
 

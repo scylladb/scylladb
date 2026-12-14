@@ -10,6 +10,7 @@
 
 
 #include "auth/service.hh"
+import utils.uuid_gen;
 #include "cdc/cdc_options.hh"
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
@@ -71,8 +72,7 @@ import utils.observable;
 #include "idl/sstables_loader.dist.hh"
 
 #include "service/topology_coordinator.hh"
-
-#include "utils/labels.hh"
+import utils.labels;
 #include "utils/assert.hh"
 import fmt;
 import std.compat;

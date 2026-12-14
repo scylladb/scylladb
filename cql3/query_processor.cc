@@ -29,7 +29,7 @@ import data_dictionary;
 import utils.hashers;
 import utils.error_injection;
 #include "service/migration_manager.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "audit/audit.hh"
 
 namespace cql3 {

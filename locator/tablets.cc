@@ -7,6 +7,7 @@
  */
 
 #include "locator/network_topology_strategy.hh"
+import utils.uuid_gen;
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/tablets.hh"
 #include "locator/tablet_metadata_guard.hh"

@@ -47,7 +47,7 @@ import utils.error_injection;
 import data_dictionary;
 #include "absl-flat_hash_map.hh"
 #include "utils/cross-shard-barrier.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/table_storage_handle.hh"
 #include "db/rate_limiter.hh"
 import db.enums;

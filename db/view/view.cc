@@ -63,7 +63,7 @@ import types.list;
 import types.map;
 import utils.error_injection;
 #include "utils/exponential_backoff_retry.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "query/query-result-writer.hh"
 #include "readers/from_fragments.hh"
 #include "readers/evictable.hh"

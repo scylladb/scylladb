@@ -39,7 +39,7 @@ import utils.uuid_gen;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "service/storage_service.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"

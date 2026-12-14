@@ -14,7 +14,7 @@ import auth.permission;
 import seastarx;
 import utils.hashers;
 import utils.containers;
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import fmt;
 import std.compat;
 

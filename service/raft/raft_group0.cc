@@ -7,6 +7,7 @@
  */
 
 #include "mutation/async_utils.hh"
+import utils.uuid_gen;
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_group0.hh"

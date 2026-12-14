@@ -21,6 +21,7 @@
 // ConsistentRead, ProjectionExpression, and more.
 
 #include "alternator/executor.hh"
+import data_dictionary;
 #include "alternator/executor_util.hh"
 #include "alternator/conditions.hh"
 #include "alternator/expressions.hh"

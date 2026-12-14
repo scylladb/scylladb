@@ -11,7 +11,7 @@
 
 #include "readers/combined_reader_stats.hh"
 import sstables.shared_sstable;
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "compaction/compaction_descriptor.hh"
 #include "mutation/mutation_tombstone_stats.hh"
 import clocks;

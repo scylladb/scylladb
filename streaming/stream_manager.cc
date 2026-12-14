@@ -16,7 +16,7 @@
 import utils.log;
 #include "streaming/stream_session_state.hh"
 #include "db/config.hh"
-#include "utils/labels.hh"
+import utils.labels;
 
 namespace streaming {
 

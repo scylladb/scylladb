@@ -10,7 +10,7 @@
 
 
 #include "cql3/column_identifier.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/functions/function_name.hh"
 import seastarx;
 #include "cql3/values.hh"

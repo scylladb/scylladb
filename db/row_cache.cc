@@ -19,7 +19,7 @@
 #include "keys/clustering_key_filter.hh"
 #include "utils/assert.hh"
 import utils.observable;
-#include "utils/labels.hh"
+import utils.labels;
 import utils.error_injection;
 import utils.containers;
 import fmt;

@@ -102,7 +102,7 @@ import utils.error_injection;
 #include "db/view/view_build_status.hh"
 #include "cql3/query_processor.hh"
 #include <csignal>
-#include "utils/labels.hh"
+import utils.labels;
 #include "view_info.hh"
 #include "debug.hh"
 

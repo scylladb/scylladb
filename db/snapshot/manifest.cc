@@ -11,7 +11,7 @@
 #include "manifest.hh"
 #include <cerrno>
 #include "db/snapshot_types.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "sstables/sstables_manager.hh"
 #include "locator/tablets.hh"
 import utils.log;

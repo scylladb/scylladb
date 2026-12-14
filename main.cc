@@ -122,7 +122,7 @@ import auth.config;
 #include "sstables/dictionary_service.hh"
 #include "utils/disk_space_monitor.hh"
 #include "auth/cache.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "tools/utils.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"

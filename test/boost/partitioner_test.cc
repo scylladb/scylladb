@@ -9,8 +9,7 @@
 
 #include <boost/test/tools/old/interface.hpp>
 #include "test/lib/scylla_test_case.hh"
-
-#include "dht/token.hh"
+import dht.token;
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "dht/murmur3_partitioner.hh"

@@ -7,7 +7,7 @@
  */
 
 #include "dht/fixed_shard.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "schema/schema.hh"
 #include "sstables/key.hh"
 #include "keys/keys.hh"

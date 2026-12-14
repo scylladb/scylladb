@@ -8,8 +8,7 @@
 
 #include "utils/assert.hh"
 import types.collection;
-
-#include "cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/util.hh"
 import exceptions;
 #include "ut_name.hh"

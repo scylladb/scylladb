@@ -24,13 +24,13 @@ import locator.host_id;
 #include "sstables/open_info.hh"
 #include "dht/auto_refreshing_sharder.hh"
 #include "sstables/sstable_version.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/types.hh"
 #include "idl/streaming.dist.hh"
 #include "service/topology_guard.hh"
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/labels.hh"
+import utils.labels;
 import fmt;
 import std.compat;
 

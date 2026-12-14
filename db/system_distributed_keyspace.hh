@@ -13,7 +13,7 @@ import schema.fwd;
 import utils.containers;
 import db.enums;
 import locator.host_id;
-#include "dht/token.hh"
+import dht.token;
 #include "sstables/types.hh"
 import std.compat;
 

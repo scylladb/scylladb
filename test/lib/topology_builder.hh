@@ -10,6 +10,7 @@
 #pragma once
 
 #include "cql_test_env.hh"
+import utils.uuid_gen;
 #include "locator/topology.hh"
 import gms.inet_address;
 #include "service/topology_mutation.hh"

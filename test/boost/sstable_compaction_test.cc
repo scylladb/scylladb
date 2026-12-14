@@ -5,9 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
+import utils.uuid_gen;
 import utils.exceptions;
 #include "sstables/sstables.hh"
 #include "compaction/compaction.hh"

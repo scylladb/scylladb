@@ -5,9 +5,10 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "dht/token.hh"
+import dht.token;
+import utils.containers;
+import types;
+import bytes;
 import utils.managed_bytes;
 import seastarx;
 import seastar;

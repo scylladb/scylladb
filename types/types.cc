@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import types.duration;
 import mutation.collection_mutation;
 import cql3.description;

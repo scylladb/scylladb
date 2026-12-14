@@ -18,7 +18,7 @@ import seastarx;
 import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
 #include "sstables/component_type.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/types.hh"
 import locator.host_id;
 #include "utils/disk-error-handler.hh"

@@ -7,7 +7,7 @@
  */
 
 #include "local_strategy.hh"
-#include "dht/token.hh"
+import dht.token;
 import exceptions;
 import std.compat;
 

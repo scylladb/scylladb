@@ -11,7 +11,7 @@
 import gms.inet_address;
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "dht/token.hh"
+import dht.token;
 import std.compat;
 import replica.fwd;
 #include "streaming/stream_reason.hh"

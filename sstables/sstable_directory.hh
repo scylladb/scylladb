@@ -18,7 +18,7 @@ import sstables.shared_sstable;
 import utils.containers;
 import utils.observable;
 #include "utils/disk-error-handler.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/sstables_registry.hh"
 #include "sstables/object_storage_client.hh"
 

@@ -8,7 +8,7 @@
 #pragma once
 
 #include "dht/i_partitioner.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "types.hh"
 import utils.logalloc;
 #include "utils/assert.hh"

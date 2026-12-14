@@ -10,7 +10,7 @@
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_build_status.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"

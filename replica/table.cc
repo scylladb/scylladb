@@ -9,6 +9,7 @@
 
 
 #include "dht/decorated_key.hh"
+import utils.uuid_gen;
 import utils.exceptions;
 #include <cerrno>
 #include "readers/mutation_reader.hh"
@@ -55,7 +56,7 @@ import utils.error_injection;
 #include "db/config.hh"
 #include "db/commitlog/commitlog.hh"
 import utils.lister;
-#include "dht/token.hh"
+import dht.token;
 #include "dht/i_partitioner.hh"
 #include "replica/global_table_ptr.hh"
 #include "locator/tablets.hh"

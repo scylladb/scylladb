@@ -9,6 +9,7 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+import utils.uuid_gen;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/make_random_string.hh"
 

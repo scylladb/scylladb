@@ -10,7 +10,7 @@
 
 #include "cql3/statements/function_statement.hh"
 #include "audit/audit_info.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 
 namespace cql3 {
 

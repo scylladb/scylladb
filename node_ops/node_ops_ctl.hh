@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/token.hh"
+import dht.token;
 import gms.inet_address;
 import locator.host_id;
 #include "node_ops/id.hh"

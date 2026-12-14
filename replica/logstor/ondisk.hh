@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "dht/token.hh"
+import dht.token;
 #include "dht/decorated_key.hh"
 #include "keys/keys.hh"
 #include "replica/logstor/fixed_serializer.hh"

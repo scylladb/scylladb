@@ -9,7 +9,7 @@
 
 #pragma once
 import dht.fwd;
-#include "dht/token.hh"
+import dht.token;
 
 namespace dht {
 

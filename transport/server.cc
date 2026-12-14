@@ -9,8 +9,7 @@
 #include "server.hh"
 import utils.exceptions;
 #include "gms/gossiper.hh"
-
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import db.cluster_config_registry;
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
@@ -54,7 +53,7 @@ import types.user;
 #include "message/messaging_service.hh"
 #include "idl/forward_cql.dist.hh"
 import utils.managed_bytes;
-#include "utils/labels.hh"
+import utils.labels;
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
 import utils.error_injection;

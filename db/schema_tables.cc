@@ -33,7 +33,7 @@ import utils.log;
 #include "system_keyspace.hh"
 #include "system_distributed_keyspace.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"

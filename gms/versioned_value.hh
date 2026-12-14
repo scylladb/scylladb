@@ -10,12 +10,13 @@
 
 #pragma once
 import locator.host_id;
+import bytes;
 import utils.managed_bytes;
 import utils.managed_bytes.fwd;
 import utils.chunked_string;
 #include "version_generator.hh"
 import gms.inet_address;
-#include "dht/token.hh"
+import dht.token;
 import schema.fwd;
 #include "service/state_id.hh"
 #include "version.hh"

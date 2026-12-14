@@ -20,7 +20,7 @@ import utils.hashers;
 import utils.containers;
 #include "utils/tagged_integer.hh"
 import seastarx;
-#include "dht/token.hh"
+import dht.token;
 import fmt;
 import std.compat;
 

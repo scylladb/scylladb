@@ -9,7 +9,7 @@
 #pragma once
 import utils.containers;
 #include "raft/raft.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "db/commitlog/replay_position.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/state_machine.hh"

@@ -8,12 +8,17 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module cql3.cql3_type;
+
 import types;
 import seastarx;
 import data_dictionary;
 import db.enums;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace data_dictionary {
 class database;
@@ -384,3 +389,5 @@ struct fmt::formatter<cql3::cql3_type>: fmt::formatter<string_view> {
         return formatter<string_view>::format(format_as(t), ctx);
     }
 };
+
+} // export

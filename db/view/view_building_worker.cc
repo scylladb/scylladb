@@ -10,7 +10,7 @@
 #include "db/view/view_building_worker.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "db/view/view_consumer.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "service/storage_proxy.hh"

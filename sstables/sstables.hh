@@ -28,7 +28,7 @@ import utils.observable;
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
 #include "sstables/table_storage_handle.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/types.hh"
 #include "sstables/checksummed_data_source.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"

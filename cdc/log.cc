@@ -40,7 +40,7 @@ import types.concrete_types;
 import types.listlike_partial_deserializing_iterator;
 #include "tracing/trace_state.hh"
 #include "stats.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
 import boost;

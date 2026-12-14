@@ -11,7 +11,7 @@
 
 #include "keys/keys.hh"
 import schema.fwd;
-#include "dht/token.hh"
+import dht.token;
 import dht.fwd;
 
 namespace dht {

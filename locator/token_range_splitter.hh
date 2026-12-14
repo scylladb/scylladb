@@ -9,7 +9,7 @@
 #pragma once
 
 #include "dht/ring_position.hh"
-#include "dht/token.hh"
+import dht.token;
 import locator.token_metadata.fwd;
 
 import std.compat;

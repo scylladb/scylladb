@@ -37,7 +37,7 @@ import utils.rjson;
 #include "sstables/sstables.hh"
 #include "sstables/consumer.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/sstable_version.hh"
 #include "db/config.hh"
 #include "db/commitlog/commitlog_replayer.hh"

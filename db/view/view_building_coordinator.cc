@@ -8,6 +8,7 @@
 
 
 #include "db/view/view_building_coordinator.hh"
+import utils.uuid_gen;
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
 import mutation.canonical_mutation;

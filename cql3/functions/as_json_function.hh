@@ -12,7 +12,7 @@
 
 #include "cql3/functions/scalar_function.hh"
 #include "cql3/functions/function_name.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import bytes_ostream;
 import types;
 #include "types/json_utils.hh"

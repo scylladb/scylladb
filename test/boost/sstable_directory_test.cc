@@ -8,8 +8,8 @@
 
 
 import std.compat;
-#include "dht/token.hh"
-#include "sstables/generation_type.hh"
+import dht.token;
+import sstables.generation_type;
 import boost;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>

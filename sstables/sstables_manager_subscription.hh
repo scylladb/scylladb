@@ -8,11 +8,7 @@
  */
 
 #pragma once
-
-
-
-
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "utils/assert.hh"
 import seastarx;
 import boost;

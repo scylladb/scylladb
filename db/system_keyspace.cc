@@ -38,7 +38,7 @@ import gms.inet_address;
 #include "idl/frozen_mutation.dist.hh"
 #include "idl/frozen_mutation.dist.impl.hh"
 #include "service/topology_state_machine.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "cdc/generation.hh"
 #include "replica/tablets.hh"
 #include "replica/query.hh"

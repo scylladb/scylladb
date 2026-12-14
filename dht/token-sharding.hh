@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "dht/token.hh"
+import dht.token;
+import std.compat;
 import seastarx;
 import boost;
 

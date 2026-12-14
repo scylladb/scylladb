@@ -77,7 +77,7 @@ options {
 #include "cql3/operation_impl.hh"
 #include "cql3/error_listener.hh"
 #include "cql3/index_name.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/cf_name.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"

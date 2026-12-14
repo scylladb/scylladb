@@ -13,7 +13,7 @@
 import std.compat;
 
 #include "cql3/column_identifier.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/dialect.hh"
 import types;
 import utils.containers;

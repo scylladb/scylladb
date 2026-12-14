@@ -17,7 +17,7 @@
 #include "table_helper.hh"
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "service/client_state.hh"
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"

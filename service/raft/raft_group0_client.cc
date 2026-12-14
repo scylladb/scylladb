@@ -9,6 +9,7 @@
  */
 
 #include "raft_group0_client.hh"
+import utils.uuid_gen;
 #include "raft_group_registry.hh"
 
 #include "schema/frozen_schema.hh"

@@ -12,7 +12,7 @@
 import mutation.atomic_cell;
 #include "cql3/selection/selection.hh"
 #include "dht/i_partitioner.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "message/messaging_service.hh"
 import mutation.canonical_mutation;
 #include "mutation/mutation.hh"

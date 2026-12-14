@@ -9,7 +9,7 @@
 #pragma once
 
 #include "mutation/mutation.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "schema/schema.hh"
 
 namespace tests::data_model {

@@ -76,7 +76,7 @@ import utils.to_string;
 #include "replica/exceptions.hh"
 import db.enums;
 #include "locator/util.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "debug.hh"
 import fmt;
 import boost;

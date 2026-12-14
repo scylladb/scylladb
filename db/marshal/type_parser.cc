@@ -12,8 +12,7 @@
 import exceptions;
 
 import std.compat;
-
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import types.user;
 import types.map;
 import types.list;

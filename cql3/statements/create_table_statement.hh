@@ -13,7 +13,7 @@
 #include "cql3/statements/schema_altering_statement.hh"
 #include "cql3/statements/cf_properties.hh"
 #include "cql3/statements/raw/cf_statement.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import schema.fwd;
 import utils.containers;
 import std.compat;

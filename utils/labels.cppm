@@ -1,9 +1,13 @@
 // Copyright (C) 2025-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-#pragma once
+export module utils.labels;
 
 import seastar;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 extern seastar::metrics::label level_label;
 /*!
@@ -16,7 +20,6 @@ extern seastar::metrics::label level_label;
  */
 extern seastar::metrics::label_instance basic_level;
 
-
 /*!
  * \brief The following labels are used for specific features
  * It allows user disable a set of metrics that belong to the same
@@ -26,3 +29,5 @@ extern seastar::metrics::label_instance cdc_label;
 extern seastar::metrics::label_instance cas_label;
 extern seastar::metrics::label_instance lwt_label;
 extern seastar::metrics::label_instance alternator_label;
+
+} // export

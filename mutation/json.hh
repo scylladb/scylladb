@@ -10,7 +10,7 @@
 
 #include "dht/decorated_key.hh"
 import clocks;
-#include "dht/token.hh"
+import dht.token;
 #include "schema/schema.hh"
 import utils.rjson;
 

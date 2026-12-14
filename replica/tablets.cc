@@ -20,7 +20,7 @@ import types.map;
 #include "replica/tablets.hh"
 #include "replica/tablet_mutation_builder.hh"
 #include "sstables/sstable_set.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "mutation/async_utils.hh"
 #include "compaction/compaction_manager.hh"
 #include "dht/fixed_shard.hh"

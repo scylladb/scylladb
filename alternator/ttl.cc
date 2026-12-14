@@ -41,7 +41,7 @@ import utils.big_decimal;
 #include "dht/sharder.hh"
 #include "db/config.hh"
 #include "db/tags/utils.hh"
-#include "utils/labels.hh"
+import utils.labels;
 import utils.error_injection;
 
 #include "ttl.hh"

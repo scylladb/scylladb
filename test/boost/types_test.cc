@@ -15,7 +15,7 @@ import types;
 import types.tuple;
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 import utils.big_decimal;
 import utils.chunked_string;
 import utils.managed_bytes;

@@ -30,7 +30,7 @@ import utils.error_injection;
 #include "idl/gossip.dist.hh"
 #include <csignal>
 #include "build_mode.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "service/topology_state_machine.hh"
 #include "raft/raft_fwd.hh"
 import fmt;

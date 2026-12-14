@@ -8,7 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 

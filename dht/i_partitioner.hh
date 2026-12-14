@@ -11,7 +11,7 @@
 
 #include "keys/keys.hh"
 import std.compat;
-#include "dht/token.hh"
+import dht.token;
 #include "dht/token-sharding.hh"
 #include "dht/decorated_key.hh"
 #include "utils/maybe_yield.hh"

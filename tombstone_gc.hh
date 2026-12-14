@@ -9,7 +9,7 @@
 #pragma once
 import clocks;
 #include "db/commitlog/replay_position.hh"
-#include "dht/token.hh"
+import dht.token;
 import schema.fwd;
 import utils.interval;
 import utils.containers;

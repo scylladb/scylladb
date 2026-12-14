@@ -22,7 +22,7 @@
 #include "replica/compaction_group.hh"
 #include "utils/assert.hh"
 import utils.errors;
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/storage.hh"
 import fmt;
 import boost;

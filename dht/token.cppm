@@ -6,18 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module dht.token;
+
 import bytes;
 import utils.managed_bytes;
 import seastarx;
 import seastar;
 import types;
 import utils.containers;
-
-#include <byteswap.h>
-#include "utils/assert.hh"
 import fmt;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace dht {
 
@@ -404,8 +410,10 @@ struct hash<dht::token> {
         // We have to reverse the bytes here to keep compatibility with
         // the behaviour that was here when tokens were represented as
         // sequence of bytes.
-        return bswap_64(t._data);
+        return std::byteswap(t._data);
     }
 };
 
 } // namespace std
+
+} // export

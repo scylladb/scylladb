@@ -20,7 +20,7 @@
 #include "locator/network_topology_strategy.hh"
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "db/view/view_builder.hh"
 import utils.uuid_gen;
 import utils.error_injection;

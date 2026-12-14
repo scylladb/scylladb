@@ -28,7 +28,7 @@ import utils.log;
 
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/labels.hh"
+import utils.labels;
 import utils.error_injection;
 import utils.exceptions;
 import fmt;

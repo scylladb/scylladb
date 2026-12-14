@@ -62,7 +62,7 @@ import utils.managed_bytes;
 
 #include "release.hh"
 #include "utils/build_id.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "utils/io-wrappers.hh"
 
 #include "db/system_keyspace.hh"

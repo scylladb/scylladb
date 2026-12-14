@@ -19,7 +19,7 @@ import utils.log;
 #include "utils/preempt.hh"
 #include "utils/vle.hh"
 #include "utils/coarse_steady_clock.hh"
-#include "utils/labels.hh"
+import utils.labels;
 
 
 using namespace std::chrono_literals;

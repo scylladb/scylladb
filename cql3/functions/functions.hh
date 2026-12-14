@@ -12,7 +12,7 @@
 
 #include "function.hh"
 #include "cql3/assignment_testable.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/functions/function_name.hh"
 #include "schema/schema.hh"
 import std.compat;

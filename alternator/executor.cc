@@ -15,7 +15,7 @@ import auth.permission;
 #include "cdc/cdc_options.hh"
 #include "cdc/cdc_extension.hh"
 #include "auth/service.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "db/config.hh"
 import db.enums;
 #include "db/view/view.hh"

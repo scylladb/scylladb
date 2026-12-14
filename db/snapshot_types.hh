@@ -8,7 +8,7 @@
 
 #pragma once
 import schema.fwd;
-#include "dht/token.hh"
+import dht.token;
 import locator.host_id;
 #include "sstables/types.hh"
 import utils.uuid;

@@ -6,16 +6,23 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module sstables.generation_type;
 
 import std.compat;
 import utils.uuid;
 import seastarx;
 import types;
-#include "utils/assert.hh"
 import utils.uuid_gen;
 import utils.log;
 import fmt;
+
+// Attached to the global module: other headers declare generation_type
+// and sstlog.
+export extern "C++" {
 
 namespace sstables {
 
@@ -206,3 +213,5 @@ struct fmt::formatter<sstables::generation_type> : fmt::formatter<string_view> {
         }
     }
 };
+
+} // export

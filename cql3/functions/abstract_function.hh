@@ -12,7 +12,7 @@
 
 #include "function.hh"
 import types;
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/functions/function_name.hh"
 import std.compat;
 import fmt;

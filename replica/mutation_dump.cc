@@ -8,6 +8,7 @@
 
 
 #include "multishard_query.hh"
+import utils.uuid_gen;
 #include "mutation/json.hh"
 #include "mutation_query.hh"
 #include "partition_slice_builder.hh"

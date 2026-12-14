@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "dht/token.hh"
+import dht.token;
 import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "schema/schema.hh"

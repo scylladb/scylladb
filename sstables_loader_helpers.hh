@@ -8,8 +8,8 @@
 
 #pragma once
 import dht.fwd;
-#include "dht/token.hh"
-#include "sstables/generation_type.hh"
+import dht.token;
+import sstables.generation_type;
 import sstables.shared_sstable;
 #include "sstables/types.hh"
 #include "sstables/version.hh"

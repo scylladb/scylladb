@@ -10,8 +10,9 @@
 #pragma once
 
 #include "cdc/generation_id.hh"
+import utils.containers;
 import schema.fwd;
-#include "dht/token.hh"
+import dht.token;
 #include "raft/raft.hh"
 import utils.uuid;
 #include "service/session.hh"

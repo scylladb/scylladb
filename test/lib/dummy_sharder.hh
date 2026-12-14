@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/token.hh"
+import dht.token;
 #include "dht/token-sharding.hh"
 
 // Shards tokens such that tokens are owned by shards in a round-robin manner.
