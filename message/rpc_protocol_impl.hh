@@ -5,7 +5,7 @@
 
 #include "messaging_service.hh"
 import serializer;
-#include "serializer_impl.hh"
+import serializer_impl;
 import seastarx;
 import utils.exceptions;
 

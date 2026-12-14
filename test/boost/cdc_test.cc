@@ -34,7 +34,7 @@ import types.vector;
 
 #include "utils/assert.hh"
 import utils.uuid_gen;
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 import mutation.canonical_mutation;

@@ -7,7 +7,7 @@
  */
 #include "service/raft/raft_rpc.hh"
 import gms.inet_address;
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "message/msg_addr.hh"
 #include "message/messaging_service.hh"
 import clocks;

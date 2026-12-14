@@ -18,7 +18,7 @@
 #include "partition_builder.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "schema/schema.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
 import boost;

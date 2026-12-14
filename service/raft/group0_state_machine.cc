@@ -21,7 +21,7 @@ import mutation.canonical_mutation;
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
 import serializer;
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"
 #include "idl/frozen_schema.dist.hh"
@@ -38,7 +38,7 @@ import serializer;
 import clocks;
 #include "utils/assert.hh"
 import utils.errors;
-#include "utils/to_string.hh"
+import utils.to_string;
 import utils.error_injection;
 #include "db/config.hh"
 #include "replica/database.hh"

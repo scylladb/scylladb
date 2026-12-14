@@ -18,7 +18,7 @@
 import sstables.shared_sstable;
 #include "sstables/sstables.hh"
 #include "sstables/types.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
 namespace sstables {
 

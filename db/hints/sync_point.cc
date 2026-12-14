@@ -7,6 +7,7 @@
  */
 
 import std.compat;
+import bytes;
 
 #include "db/hints/sync_point.hh"
 #include "sync_point.hh"

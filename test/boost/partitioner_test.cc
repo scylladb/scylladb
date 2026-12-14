@@ -18,7 +18,7 @@
 import types;
 #include "schema/schema_builder.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/log.hh"

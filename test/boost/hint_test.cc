@@ -7,6 +7,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import bytes;
 #include "test/lib/scylla_test_case.hh"
 import std.compat;
 import utils.base64;

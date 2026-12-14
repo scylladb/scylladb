@@ -19,7 +19,7 @@
 #include "replica/database.hh"
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "db/system_keyspace.hh"
 import clocks;
 #include "replica/tablets.hh"

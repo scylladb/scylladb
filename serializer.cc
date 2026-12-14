@@ -5,8 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "serializer_impl.hh"
+import serializer_impl;
+import utils.managed_bytes;
+import utils.log;
+import std.compat;
+import serializer;
+import bytes_ostream;
 import utils.managed_bytes.fwd;
 
 namespace ser {

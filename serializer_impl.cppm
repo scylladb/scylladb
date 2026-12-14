@@ -6,21 +6,25 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module serializer_impl;
+
 import boost;
 import utils.managed_bytes.fwd;
 import utils.managed_bytes;
 import seastarx;
 import bytes;
-#include <sys/types.h>
-import serializer;
+export import serializer;
 import utils.chunked_string;
 import db.enums;
 import utils.containers;
-#include "utils/input_stream.hh"
+export import utils.input_stream;
 import utils.log;
 import abseil;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace seastar {
 extern logger seastar_logger;
@@ -37,7 +41,6 @@ template<typename Stream, typename T>
 void set_size(Stream& os, const T& obj) {
     serialize(os, get_sizeof(obj));
 }
-
 
 template<typename Output>
 void safe_serialize_as_uint32(Output& out, uint64_t data) {
@@ -536,7 +539,6 @@ struct serializer<temporary_buffer<char>> {
     }
 };
 
-
 template<>
 struct serializer<bytes> {
     template<typename Input>
@@ -899,7 +901,6 @@ private:
         }
     };
 
-
 public:
     vector_deserializer() noexcept
         : _in(simple_input_stream())
@@ -946,7 +947,7 @@ public:
         using value_type = T;
         using pointer = value_type*;
         using reference = value_type&;
-        using difference_type = ssize_t;
+        using difference_type = std::ptrdiff_t;
 
         iterator() noexcept = default;
 
@@ -977,7 +978,7 @@ public:
             return pre;
         }
 
-        ssize_t operator-(const iterator& it) const noexcept {
+        std::ptrdiff_t operator-(const iterator& it) const noexcept {
             return _idx - it._idx;
         }
     };
@@ -1032,3 +1033,5 @@ public:
 static_assert(std::ranges::range<vector_deserializer<int>>);
 
 }
+
+} // export

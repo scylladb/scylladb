@@ -54,7 +54,7 @@ import utils.uuid;
 import utils.error_injection;
 import utils.errors;
 import utils.stall_free;
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "sstables_loader.hh"
 

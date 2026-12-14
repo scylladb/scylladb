@@ -18,7 +18,7 @@ import locator.host_id;
 #include "utils/assert.hh"
 import utils.uuid_gen;
 #include "utils/sequenced_set.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "locator/network_topology_strategy.hh"
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>

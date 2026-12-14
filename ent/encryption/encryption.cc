@@ -14,9 +14,7 @@
 #include <openssl/md5.h>
 #include <openssl/sha.h>
 #include <openssl/hmac.h>
-
-
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "encryption.hh"
 #include "symmetric_key.hh"
@@ -36,7 +34,7 @@ import bytes;
 import db.extensions;
 #include "db/system_keyspace.hh"
 import serializer;
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "schema/schema.hh"
 #include "sstables/sstables.hh"
 #include "service/storage_service.hh"

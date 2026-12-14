@@ -29,7 +29,7 @@ import mutation.canonical_mutation;
 #include "gms/feature_service.hh"
 #include "init.hh"
 #include "partition_slice_builder.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/logstor_record_utils.hh"

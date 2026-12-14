@@ -14,11 +14,11 @@
 #include "raft/raft.hh"
 #include "raft/server.hh"
 import serializer;
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "utils/assert.hh"
 import utils.error_injection;
 import utils.hashers;
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"

@@ -12,7 +12,7 @@
 #include "db/config.hh"
 import db.extensions;
 #include "partition_slice_builder.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "query/query-result-set.hh"
 #include "mutation_query.hh"
 #include "test/lib/cql_test_env.hh"

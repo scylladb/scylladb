@@ -10,7 +10,7 @@
 
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "replica/database.hh"
 import seastarx;
 import std.compat;

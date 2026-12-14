@@ -12,8 +12,7 @@ import auth.config;
 #include "auth/ldap_role_manager.hh"
 #include "auth/password_authenticator.hh"
 #include "db/config.hh"
-
-#include "utils/to_string.hh"
+import utils.to_string;
 #include <seastar/testing/test_case.hh>
 
 #include "test/lib/exception_utils.hh"

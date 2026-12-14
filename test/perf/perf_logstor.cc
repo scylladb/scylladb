@@ -298,7 +298,7 @@ import utils.logalloc;
 
 // The record size report measures the column mapping a record value carries through the serializer
 // the value is written with.
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
 import fmt;

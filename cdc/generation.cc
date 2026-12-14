@@ -21,7 +21,7 @@ import types.set;
 import utils.error_injection;
 import utils.uuid_gen;
 import utils.stall_free;
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "cdc/generation.hh"
 #include "cdc/cdc_options.hh"

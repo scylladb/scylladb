@@ -15,8 +15,7 @@ import std.compat;
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
-
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "replicated_key_provider.hh"
 #include "encryption.hh"

@@ -11,7 +11,7 @@
 #include "column_translation.hh"
 import types.concrete_types;
 import utils.managed_bytes;
-#include "utils/to_string.hh"
+import utils.to_string;
 import boost;
 
 namespace sstables {

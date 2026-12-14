@@ -7,8 +7,7 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "utils/input_stream.hh"
+import utils.input_stream;
 import bytes_ostream;
 
 #include <boost/test/unit_test.hpp>

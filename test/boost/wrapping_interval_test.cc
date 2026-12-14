@@ -14,7 +14,7 @@ import boost;
 
 #include "schema/schema_builder.hh"
 #include "locator/token_metadata.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "test/lib/test_utils.hh"
 
 // yuck, but what can one do?  needed for BOOST_REQUIRE_EQUAL

@@ -7,7 +7,7 @@
  */
 
 #undef SEASTAR_TESTING_MAIN
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "replication.hh"
 
 import fmt;

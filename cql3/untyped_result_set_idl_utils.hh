@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "cql3/untyped_result_set.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 
 namespace cql3::ser {
 

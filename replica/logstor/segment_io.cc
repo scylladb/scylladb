@@ -7,10 +7,7 @@
  */
 
 #include "replica/logstor/segment_io.hh"
-
-
-
-#include "serializer_impl.hh"
+import serializer_impl;
 import std.compat;
 
 namespace replica::logstor {

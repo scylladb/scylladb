@@ -45,7 +45,7 @@ import mutation.atomic_cell;
 #include "locator/snitch_base.hh"
 import utils.uuid_gen;
 import utils.error_injection;
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "service/topology_coordinator.hh"
 #include "service/topology_state_machine.hh"
 #include "service/migration_manager.hh"

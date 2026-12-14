@@ -9,7 +9,7 @@ import utils.log;
 #include <cerrno>
 import utils.error_injection;
 import utils.exceptions;
-#include "utils/to_string.hh"
+import utils.to_string;
 import exceptions;
 #include "data_dictionary/storage_options.hh"
 #include "dht/sharder.hh"

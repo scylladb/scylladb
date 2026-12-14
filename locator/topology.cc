@@ -11,7 +11,7 @@ import utils.uuid_gen;
 #include "locator/production_snitch_base.hh"
 #include "utils/assert.hh"
 import utils.stall_free;
-#include "utils/to_string.hh"
+import utils.to_string;
 import fmt;
 import std.compat;
 

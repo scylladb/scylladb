@@ -15,7 +15,7 @@
 import types;
 
 #include "idl/keys.dist.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/keys.dist.impl.hh"
 
 BOOST_AUTO_TEST_CASE(test_key_is_prefixed_by) {

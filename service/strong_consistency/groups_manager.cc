@@ -29,7 +29,7 @@ import std.compat;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "service/topology_state_machine.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"

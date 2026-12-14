@@ -10,8 +10,7 @@
 #include "auth/certificate_authenticator.hh"
 #include "auth/cache.hh"
 import auth.config;
-
-#include "utils/to_string.hh"
+import utils.to_string;
 import utils.error_injection;
 import data_dictionary;
 #include "cql3/query_processor.hh"

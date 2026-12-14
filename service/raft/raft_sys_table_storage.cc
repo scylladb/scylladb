@@ -15,7 +15,7 @@
 import utils.uuid;
 import serializer;
 #include "idl/raft_storage.dist.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/raft_storage.dist.impl.hh"
 
 #include "cql3/statements/batch_statement.hh"

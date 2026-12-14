@@ -13,7 +13,7 @@
 #include "parsers.hh"
 #include "schema/schema.hh"
 #include "utils/cached_file.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
 import std.compat;
 import fmt;

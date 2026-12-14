@@ -9,10 +9,11 @@
 #define BOOST_TEST_MODULE core
 
 #include "utils/assert.hh"
+import utils.managed_bytes;
 import utils.managed_bytes.fwd;
 import bytes_ostream;
 #include <boost/test/unit_test.hpp>
-#include "serializer_impl.hh"
+import serializer_impl;
 
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"

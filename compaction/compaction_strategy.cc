@@ -20,7 +20,7 @@ import sstables.shared_sstable;
 #include "backlog_controller.hh"
 #include "compaction_backlog_manager.hh"
 #include "leveled_manifest.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "incremental_compaction_strategy.hh"
 #include "incremental_backlog_tracker.hh"
 #include "sstables/sstable_set_impl.hh"

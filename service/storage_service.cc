@@ -45,7 +45,7 @@ import mutation.canonical_mutation;
 #include "service/topology_state_machine.hh"
 #include "utils/assert.hh"
 import utils.uuid;
-#include "utils/to_string.hh"
+import utils.to_string;
 import gms.inet_address;
 import utils.log;
 #include "service/migration_manager.hh"

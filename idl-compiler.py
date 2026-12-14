@@ -1871,7 +1871,7 @@ def load_file(name):
 
     print_cw(cout)
     fprintln(cout, f"#include \"{os.path.basename(hname)}\"")
-    fprintln(cout, "#include \"serializer_impl.hh\"")
+    fprintln(cout, "import serializer_impl;")
     fprintln(cout, "#include \"serialization_visitors.hh\"")
 
     def maybe_open_namespace(printed=False):

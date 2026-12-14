@@ -15,7 +15,7 @@
 import db.extensions;
 #include "db/config.hh"
 import serializer;
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "sstables/sstables.hh"
 #include "cdc/cdc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"

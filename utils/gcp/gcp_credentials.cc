@@ -14,7 +14,7 @@
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 import utils.errors;
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
 import fmt;

@@ -10,8 +10,7 @@
 
 #include <rapidxml.h>
 import clocks;
-
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "kms_host.hh"
 #include "encryption.hh"

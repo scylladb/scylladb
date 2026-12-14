@@ -30,7 +30,7 @@ import utils.uuid;
 #include "gms/gossiper.hh"
 #include "repair/row_level.hh"
 import utils.stall_free;
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "service/migration_manager.hh"
 #include "streaming/consumer.hh"
 #include "db/config.hh"

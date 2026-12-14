@@ -9,12 +9,14 @@
 
 #define BOOST_TEST_MODULE test-serialization
 #include <boost/test/unit_test.hpp>
+import bytes_ostream;
+import bytes;
 import utils.uuid;
 import types;
 import gms.inet_address;
 #include "gms/inet_address_serializer.hh"
 #include "test/lib/test_utils.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 import std.compat;
 #include <cassert>
 

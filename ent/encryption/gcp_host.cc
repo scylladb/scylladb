@@ -11,9 +11,7 @@
 #include <rapidxml.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
-
-
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "gcp_host.hh"
 #include "encryption.hh"

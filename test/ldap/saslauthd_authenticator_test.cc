@@ -9,8 +9,7 @@
 #include <cstdlib>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "auth/saslauthd_authenticator.hh"
 #include "db/config.hh"

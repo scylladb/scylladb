@@ -10,7 +10,7 @@
 import std.compat;
 import bytes;
 #include "schema/schema.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "tombstone_gc_options.hh"
 
 class tombstone_gc_extension : public schema_extension {

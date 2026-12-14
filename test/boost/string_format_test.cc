@@ -10,8 +10,7 @@
 #define BOOST_TEST_MODULE string_format
 
 #include <boost/test/unit_test.hpp>
-
-#include "utils/to_string.hh"
+import utils.to_string;
 
 import fmt;
 // Test scylla's string formatters and printers defined in utils/to_string.hh

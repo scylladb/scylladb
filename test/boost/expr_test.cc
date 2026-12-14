@@ -14,7 +14,7 @@ import types.vector;
 import std.compat;
 #include "cql3/expr/expression.hh"
 import utils.errors;
-#include "utils/to_string.hh"
+import utils.to_string;
 import utils.chunked_string;
 #include <cassert>
 #include "cql3/query_options.hh"

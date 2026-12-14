@@ -72,7 +72,7 @@ import utils.error_injection;
 import utils.exceptions;
 #include "utils/tuple_utils.hh"
 #include "utils/rpc_utils.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "replica/exceptions.hh"
 import db.enums;
 #include "locator/util.hh"
