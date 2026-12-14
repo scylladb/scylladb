@@ -57,7 +57,8 @@ class view_building_coordinator : public service::endpoint_lifecycle_subscriber 
     const raft::term_t _term;
     abort_source& _as;
 
-    bool _remote_work_finished;
+    // Set by wakeups that don't change `_vb_sm.version` (finished remote work, node up).
+    bool _wakeup_pending = false;
     std::unordered_map<locator::tablet_replica, shared_future<std::optional<std::vector<utils::UUID>>>> _remote_work;
     shared_mutex _mutex; // guards `_finished_tasks` field
     std::unordered_map<locator::tablet_replica, std::unordered_set<utils::UUID>> _finished_tasks;
@@ -86,7 +87,7 @@ public:
 
 private:
     future<service::group0_guard> start_operation();
-    future<> await_event();
+    future<> await_event(uint64_t seen_version);
     future<> commit_mutations(service::group0_guard guard, utils::chunked_vector<mutation> mutations, std::string_view description);
     void handle_coordinator_error(std::exception_ptr eptr);
 
