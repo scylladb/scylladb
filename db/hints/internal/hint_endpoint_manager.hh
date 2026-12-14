@@ -17,7 +17,7 @@
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/resource_manager.hh"
 import clocks;
-#include "enum_set.hh"
+import db.enums;
 import std.compat;
 
 // STD.

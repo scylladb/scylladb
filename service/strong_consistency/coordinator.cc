@@ -7,7 +7,7 @@
  */
 
 #include "coordinator.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "exceptions/exceptions.hh"
 #include "raft/raft.hh"
 #include "locator/tablets.hh"

@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "consistency_level_type.hh"
+import db.enums;
 
 import seastarx;
 

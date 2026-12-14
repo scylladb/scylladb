@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "enum_set.hh"
+import db.enums;
 
 namespace cdc {
 

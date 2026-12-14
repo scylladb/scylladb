@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "utils/assert.hh"
 
 #include "test/lib/cql_test_env.hh"

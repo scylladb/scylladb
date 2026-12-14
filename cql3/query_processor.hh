@@ -32,7 +32,7 @@ import utils.observable;
 #include "utils/rolling_max_tracker.hh"
 #include "service/raft/group0_fwd.hh"
 #include "types/types.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/consistency_level_restriction.hh"
 #include "utils/enum_option.hh"
 #include "service/storage_proxy_fwd.hh"

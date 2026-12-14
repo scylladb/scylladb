@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "inet_address_vectors.hh"
 import utils.log;
 #include "replica/database_fwd.hh"

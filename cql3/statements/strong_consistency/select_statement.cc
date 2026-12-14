@@ -7,8 +7,7 @@
  */
 
 #include "select_statement.hh"
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "query/query-request.hh"
 #include "cql3/query_processor.hh"
 #include "replica/database.hh"

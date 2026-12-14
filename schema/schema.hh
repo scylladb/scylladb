@@ -21,7 +21,7 @@ import clocks;
 #include "caching_options.hh"
 #include "column_computation.hh"
 #include "tombstone_gc_options.hh"
-#include "db/per_partition_rate_limit_options.hh"
+import db.enums;
 #include "db/tablet_options.hh"
 #include "schema_fwd.hh"
 #include "db/view/base_info.hh"

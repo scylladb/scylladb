@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "locator/tablets.hh"
 #include "mutation/mutation.hh"
 #include "query/query-result.hh"

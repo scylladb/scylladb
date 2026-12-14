@@ -17,7 +17,7 @@ import std.compat;
 #include <seastar/testing/test_fixture.hh>
 
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_distributed_keyspace.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"

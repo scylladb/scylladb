@@ -12,7 +12,7 @@
 #include "auth/roles-metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
 #include "schema/schema.hh"
 import std.compat;

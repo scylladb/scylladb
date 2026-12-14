@@ -21,7 +21,7 @@ import seastarx;
 import utils.error_injection;
 #include "message/dict_trainer.hh"
 #include "message/advanced_rpc_compressor.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/tri_mode_restriction.hh"
 #include "sstables/compressor.hh"
 import std.compat;

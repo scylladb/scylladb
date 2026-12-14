@@ -9,9 +9,7 @@
  */
 
 #pragma once
-
-
-#include "enum_set.hh"
+import db.enums;
 
 #include "locator/types.hh"
 #include "inet_address_vectors.hh"

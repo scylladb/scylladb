@@ -17,7 +17,7 @@
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-#include "enum_set.hh"
+import db.enums;
 import clocks;
 import std.compat;
 

@@ -11,7 +11,7 @@
 
 #include "cql3/untyped_result_set.hh"
 #include "replica/database.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
 #include "schema/schema_builder.hh"
 #include "timeout_config.hh"

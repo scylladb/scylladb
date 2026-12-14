@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "enum_set.hh"
+import db.enums;
+import seastar;
 import std.compat;
 
 namespace cql_transport {

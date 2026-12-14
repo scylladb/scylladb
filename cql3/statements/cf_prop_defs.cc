@@ -24,7 +24,7 @@
 #include "tombstone_gc_extension.hh"
 #include "tombstone_gc.hh"
 #include "db/per_partition_rate_limit_extension.hh"
-#include "db/per_partition_rate_limit_options.hh"
+import db.enums;
 #include "db/tablet_options.hh"
 #include "utils/bloom_calculations.hh"
 import utils.errors;

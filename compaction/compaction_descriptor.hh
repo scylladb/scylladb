@@ -13,7 +13,7 @@
 #include "sstables/types_fwd.hh"
 #include "sstables/sstable_set.hh"
 #include "compaction_fwd.hh"
-#include "enum_set.hh"
+import db.enums;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 import utils.containers;
 #include "tombstone_gc.hh"

@@ -13,14 +13,12 @@
 #include "db/functions/function_name.hh"
 #include "db/functions/function.hh"
 #include "db/functions/aggregate_function.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "keys/keys.hh"
 #include "dht/ring_position.hh"
-#include "enum_set.hh"
 import utils.interval;
 #include "tracing/tracing_fwd.hh"
 import utils.containers;
-#include "db/per_partition_rate_limit_info.hh"
 #include "query_id.hh"
 import bytes;
 import fmt;

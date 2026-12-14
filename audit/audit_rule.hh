@@ -8,7 +8,7 @@
 #pragma once
 
 import seastarx;
-#include "enum_set.hh"
+import db.enums;
 
 import std.compat;
 import fmt;

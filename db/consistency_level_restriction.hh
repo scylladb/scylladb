@@ -10,7 +10,7 @@
 #pragma once
 
 import seastarx;
-#include "db/consistency_level_type.hh"
+import db.enums;
 import std.compat;
 
 namespace db {

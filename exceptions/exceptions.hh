@@ -9,10 +9,7 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
-#include "db/write_type.hh"
-#include "db/operation_type.hh"
+import db.enums;
 #include "locator/host_id.hh"
 import utils.containers;
 import bytes;

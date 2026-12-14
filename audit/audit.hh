@@ -11,12 +11,10 @@ import seastarx;
 import utils.log;
 import utils.observable;
 #include "service/client_state.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "audit/audit_info.hh"
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"
-
-#include "enum_set.hh"
 import std.compat;
 
 

@@ -50,7 +50,7 @@ import utils.error_injection;
 #include "sstables/generation_type.hh"
 #include "sstables/table_storage_handle.hh"
 #include "db/rate_limiter.hh"
-#include "db/operation_type.hh"
+import db.enums;
 #include "locator/tablet_types.hh"
 #include "compaction/compaction_fwd.hh"
 #include "replica/compaction_group_fwd.hh"

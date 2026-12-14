@@ -11,7 +11,7 @@
 import utils.log;
 import std.compat;
 #include "alternator/auth.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
 #include "service/storage_proxy.hh"
 #include "alternator/executor.hh"

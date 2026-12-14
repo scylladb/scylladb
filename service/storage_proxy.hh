@@ -14,7 +14,7 @@
 #include "inet_address_vectors.hh"
 #include "replica/database_fwd.hh"
 #include "message/messaging_service_fwd.hh"
-#include "db/write_type.hh"
+import db.enums;
 #include "db/commitlog/commitlog_types.hh"
 #include "db/hints/directory_initializer.hh"
 #include "db/view/node_view_update_backlog.hh"

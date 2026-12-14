@@ -18,7 +18,7 @@
 #include "cql3/description.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
 #include "exceptions/exceptions.hh"
 import utils.error_injection;

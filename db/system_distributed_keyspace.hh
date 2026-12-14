@@ -11,7 +11,7 @@
 #include "snapshot_types.hh"
 #include "schema/schema_fwd.hh"
 import utils.containers;
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "locator/host_id.hh"
 #include "dht/token.hh"
 #include "sstables/types.hh"

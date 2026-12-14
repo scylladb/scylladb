@@ -47,7 +47,7 @@ import utils.log;
 #include "timeout_config.hh"
 #include "service/storage_proxy.hh"
 #include "cdc/log.hh"
-#include "db/operation_type.hh"
+import db.enums;
 #include "db/view/view_update_generator.hh"
 #include "replica/multishard_query.hh"
 

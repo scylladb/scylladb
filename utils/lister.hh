@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "enum_set.hh"
+import db.enums;
 import seastarx;
 
 namespace fs = std::filesystem;

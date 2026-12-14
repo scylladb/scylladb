@@ -35,7 +35,7 @@
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/functions/function_name.hh"
 import utils.log;
 #include "schema/schema_fwd.hh"

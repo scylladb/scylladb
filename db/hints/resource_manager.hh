@@ -13,7 +13,7 @@ import std.compat;
 import seastarx;
 import utils.containers;
 import utils.observable;
-#include "enum_set.hh"
+import db.enums;
 #include "db/hints/internal/common.hh"
 #include "gms/inet_address.hh"
 

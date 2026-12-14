@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "enum_set.hh"
+import db.enums;
 import fmt;
 
 import seastarx;

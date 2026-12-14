@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 import seastarx;
 import std.compat;
 #include "exceptions/exceptions.hh"

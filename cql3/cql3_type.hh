@@ -12,7 +12,7 @@
 
 #include "types/types.hh"
 #include "data_dictionary/data_dictionary.hh"
-#include "enum_set.hh"
+import db.enums;
 import std.compat;
 
 namespace data_dictionary {

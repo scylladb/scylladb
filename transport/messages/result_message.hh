@@ -15,7 +15,7 @@
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_options.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 
 #include "transport/messages/result_message_base.hh"
 #include "transport/event.hh"

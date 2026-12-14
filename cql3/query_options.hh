@@ -11,7 +11,7 @@
 #pragma once
 import clocks;
 import bytes;
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
 import utils.result;

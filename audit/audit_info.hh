@@ -13,7 +13,7 @@ import std.compat;
 
 import seastarx;
 #include "audit/audit_rule.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 
 namespace audit {
 

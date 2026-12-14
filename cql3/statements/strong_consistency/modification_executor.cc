@@ -12,7 +12,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 import clocks;
 #include "exceptions/exceptions.hh"
 #include "service/strong_consistency/coordinator.hh"

@@ -12,7 +12,7 @@ import std.compat;
 
 import seastarx;
 import utils.containers;
-#include "db/per_partition_rate_limit_info.hh"
+import db.enums;
 
 // A data structure used to implement per-partition rate limiting. It accounts
 // operations and enforces limits when it is detected that the operation rate

@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include "utils/assert.hh"
 #include "exceptions.hh"
 import std.compat;
 #include "default_credentials.hh"

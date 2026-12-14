@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db/per_partition_rate_limit_options.hh"
+import db.enums;
 #include "schema/schema.hh"
 #include "serializer.hh"
 

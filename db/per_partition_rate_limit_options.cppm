@@ -6,13 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module db.enums:per_partition_rate_limit_options;
 
+import :operation_type;
 import std.compat;
-
-#include "operation_type.hh"
-
 import seastarx;
+
+// Defined outside the module (formatters, parsers, members).
+export extern "C++" {
 
 namespace db {
 
@@ -59,3 +60,5 @@ public:
 };
 
 }
+
+} // export

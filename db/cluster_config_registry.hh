@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "enum_set.hh"
+import db.enums;
 import utils.interval;
 import seastarx;
 import std.compat;

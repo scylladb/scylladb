@@ -29,7 +29,7 @@ import clocks;
 import utils.containers;
 #include "exceptions/coordinator_result.hh"
 #include "exceptions/exceptions.hh"
-#include "db/operation_type.hh"
+import db.enums;
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"
 import utils.histograms;

@@ -12,7 +12,7 @@
 
 #include "serializer.hh"
 #include "utils/chunked_string.hh"
-#include "enum_set.hh"
+import db.enums;
 import utils.containers;
 #include "utils/input_stream.hh"
 import utils.log;

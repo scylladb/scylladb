@@ -14,7 +14,7 @@
 // other widely-included headers.  Does NOT pull in the heavy tracing
 // machinery (sharded<tracing>, reactor, metrics, ...).
 import utils.uuid;
-#include "enum_set.hh"
+import db.enums;
 import seastarx;
 import fmt;
 import std.compat;
