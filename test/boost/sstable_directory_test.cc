@@ -23,6 +23,7 @@
 #include "replica/distributed_loader.hh"
 #include "replica/global_table_ptr.hh"
 #include "compaction/resharding.hh"
+#include "compaction/time_window_compaction_strategy.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/cql_test_env.hh"
@@ -74,12 +75,15 @@ make_sstable_for_this_shard(std::function<sstables::shared_sstable()> sst_factor
     return make_sstable_containing(sst_factory, {m}).get();
 }
 
-/// Create a shared SSTable belonging to all shards for the following schema: "create table cf (p text PRIMARY KEY, c int)"
+/// Create a shared SSTable belonging to all shards for the following schema: "create table cf (p text PRIMARY KEY, c int)",
+/// or for one where c has the type of value. The SSTable has partitions_per_shard partitions of each shard, whose cells
+/// are written with the given timestamp.
 ///
 /// Arguments passed to the function are passed to table::make_sstable
 template <typename... Args>
 sstables::shared_sstable
-make_sstable_for_all_shards(replica::table& table, sstables::sstable_state state, sstables::generation_type generation, unsigned num_shards = this_smp_shard_count()) {
+make_sstable_for_all_shards(replica::table& table, sstables::sstable_state state, sstables::generation_type generation, unsigned num_shards = this_smp_shard_count(),
+        unsigned partitions_per_shard = 1, api::timestamp_type timestamp = 0, data_value value = data_value(int32_t(0))) {
     // Unlike the previous helper, we'll assume we're in a thread here. It's less flexible
     // but the users are usually in a thread, and rewrite_toc_without_component requires
     // a thread. We could fix that, but deferring that for now.
@@ -87,10 +91,11 @@ make_sstable_for_all_shards(replica::table& table, sstables::sstable_state state
     cache_tracker tracker;
     auto mt = make_lw_shared<replica::memtable>(s);
     for (shard_id shard = 0; shard < num_shards; ++shard) {
-        auto key = tests::generate_partition_key(s, shard);
-        mutation m(s, key);
-        m.set_clustered_cell(clustering_key::make_empty(), bytes("c"), data_value(int32_t(0)), api::timestamp_type(0));
-        mt->apply(std::move(m));
+        for (auto& key : tests::generate_partition_keys(partitions_per_shard, s, shard)) {
+            mutation m(s, key);
+            m.set_clustered_cell(clustering_key::make_empty(), bytes("c"), value, timestamp);
+            mt->apply(std::move(m));
+        }
     }
     auto sst = table.get_sstables_manager().make_sstable(s, table.get_table_storage(), generation, state);
     write_memtable_to_sstable(*mt, sst).get();
@@ -808,6 +813,51 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_respect_max_threshol
     });
 }
 
+// Reshards num_sstables shared sstables of table ks.cf, made by make_shared_sstable, and calls verify on every
+// shard, with the resharded sstables the shard owns.
+static void reshard_shared_sstables(cql_test_env& e, unsigned num_sstables,
+        std::function<void (replica::table&, sstables::generation_type, unsigned)> make_shared_sstable,
+        std::function<void (std::vector<sstables::shared_sstable>)> verify) {
+    e.db().invoke_on_all([] (replica::database& db) {
+        return db.find_column_family("ks", "cf").disable_auto_compaction();
+    }).get();
+    auto& cf = e.local_db().find_column_family("ks", "cf");
+
+    sharded<sstables::sstable_generation_generator> sharded_gen;
+    sharded_gen.start().get();
+    auto stop_generator = deferred_stop(sharded_gen);
+
+    for (unsigned nr = 0; nr < num_sstables; ++nr) {
+        auto generation = sharded_gen.invoke_on(nr % this_smp_shard_count(), [] (auto& gen) {
+            return gen();
+        }).get();
+        make_shared_sstable(cf, generation, nr);
+    }
+
+    with_sstable_directory(e.db(), "ks", "cf", sstables::sstable_state::upload, [&] (sharded<sstables::sstable_directory>& sstdir) {
+        distributed_loader_for_tests::process_sstable_dir(sstdir, { .throw_on_missing_toc = true }).get();
+        verify_that_all_sstables_are_local(sstdir, 0).get();
+
+        auto make_sstable = [&e, &sharded_gen] (shard_id shard) {
+            auto generation = sharded_gen.invoke_on(shard, [] (auto& gen) {
+                return gen();
+            }).get();
+            auto& cf = e.local_db().find_column_family("ks", "cf");
+            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
+        };
+        distributed_loader_for_tests::reshard(sstdir, e.db(), "ks", "cf", std::move(make_sstable)).get();
+
+        sstdir.invoke_on_all([&] (sstables::sstable_directory& d) -> future<> {
+            std::vector<sstables::shared_sstable> sstables;
+            co_await d.do_for_each_sstable([&] (sstables::shared_sstable sst) {
+                sstables.push_back(std::move(sst));
+                return make_ready_future<>();
+            });
+            verify(std::move(sstables));
+        }).get();
+    });
+}
+
 // Resharding limits each job by space, by max_threshold, and to sstables with a common owner shard,
 // while producing as few jobs as possible, but no fewer than the fair share of work requires.
 SEASTAR_TEST_CASE(sstable_directory_reshard_jobs_respect_limits) {
@@ -897,6 +947,43 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_jobs_respect_limits) {
                         std::views::iota(first, first + count) | std::ranges::to<std::vector>());
             }
             verify_jobs(sstables, 500 * MB, (total_size(sstables) + num_shards - 1) / num_shards);
+        }
+    });
+}
+
+// Resharding a TWCS table writes each time window to sstables of its own.
+SEASTAR_TEST_CASE(sstable_directory_reshard_twcs_keeps_windows_apart) {
+    if (this_smp_shard_count() == 1) {
+        fmt::print("Skipping sstable_directory_reshard_twcs_keeps_windows_apart, smp == 1\n");
+        return make_ready_future<>();
+    }
+
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("create table cf (p text PRIMARY KEY, c int) with compaction = "
+                "{'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'HOURS', 'compaction_window_size': '1'}").get();
+
+        constexpr unsigned windows = 3;
+        constexpr api::timestamp_type window_size = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
+        auto window_of = [] (api::timestamp_type ts) {
+            return ts / window_size;
+        };
+
+        // Windows found in the resharded sstables of every shard.
+        std::vector<std::array<bool, windows>> windows_per_shard(this_smp_shard_count());
+        reshard_shared_sstables(e, windows * 2 * this_smp_shard_count(), [] (replica::table& cf, sstables::generation_type generation, unsigned nr) {
+            auto timestamp = (nr % windows) * window_size + nr;
+            make_sstable_for_all_shards(cf, sstables::sstable_state::upload, generation, this_smp_shard_count(), 1, timestamp);
+        }, [&] (std::vector<sstables::shared_sstable> sstables) {
+            for (const auto& sst : sstables) {
+                const auto& stats = sst->get_stats_metadata();
+                THREADSAFE_BOOST_REQUIRE_EQUAL(window_of(stats.min_timestamp), window_of(stats.max_timestamp));
+                THREADSAFE_BOOST_REQUIRE(window_of(stats.min_timestamp) < windows);
+                windows_per_shard[this_shard_id()][window_of(stats.min_timestamp)] = true;
+            }
+        });
+
+        for (const auto& shard_windows : windows_per_shard) {
+            BOOST_REQUIRE(std::ranges::all_of(shard_windows, std::identity{}));
         }
     });
 }
