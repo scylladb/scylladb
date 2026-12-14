@@ -13,7 +13,7 @@ import clocks;
 #include "locator/tablets.hh"
 import schema.fwd;
 #include "mutation/mutation.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 import replica.fwd;
 import std.compat;
 

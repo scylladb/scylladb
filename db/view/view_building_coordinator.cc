@@ -10,7 +10,7 @@
 #include "db/view/view_building_coordinator.hh"
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_machine.hh"

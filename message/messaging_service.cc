@@ -21,7 +21,7 @@ import gms.inet_address;
 #include "gms/gossip_digest_ack.hh"
 #include "gms/gossip_digest_ack2.hh"
 #include "query/query-result.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "db/config.hh"
 #include "db/view/view_update_backlog.hh"
 #include "dht/i_partitioner.hh"

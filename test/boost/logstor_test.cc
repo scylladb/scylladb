@@ -7,7 +7,7 @@
  */
 #include <boost/test/unit_test.hpp>
 import exceptions;
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"

@@ -10,11 +10,12 @@
 #pragma once
 
 #include "cdc/generation_id.hh"
+import schema.fwd;
 #include "dht/token.hh"
 #include "raft/raft.hh"
 import utils.uuid;
 #include "service/session.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 import replica.fwd;
 import locator.host_id;
 #include "gms/feature_service.hh"

@@ -10,7 +10,7 @@ import data_dictionary;
 #include "keys/keys.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_id_handler.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "service/raft/raft_state_machine.hh"
 #include "gms/feature.hh"

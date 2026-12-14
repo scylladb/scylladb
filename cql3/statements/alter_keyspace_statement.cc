@@ -12,7 +12,7 @@
 #include "cql3/statements/property_definitions.hh"
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"

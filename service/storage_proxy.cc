@@ -58,7 +58,7 @@ import clocks;
 #include "service/paxos/paxos_state.hh"
 #include "gms/feature_service.hh"
 #include "db/virtual_table.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "locator/tablets.hh"
 #include "locator/tablet_metadata_guard.hh"
 #include "service/raft/raft_group0_client.hh"

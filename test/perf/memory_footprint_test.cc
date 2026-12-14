@@ -15,7 +15,7 @@
 #include "mutation/frozen_mutation.hh"
 #include "test/lib/tmpdir.hh"
 #include "sstables/sstables.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 import utils.chunked_string;
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/test_services.hh"

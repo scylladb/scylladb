@@ -14,7 +14,7 @@
 #include "dht/i_partitioner.hh"
 #include "dht/token.hh"
 #include "message/messaging_service.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "mutation/async_utils.hh"
 #include "schema/schema_mutations.hh"
