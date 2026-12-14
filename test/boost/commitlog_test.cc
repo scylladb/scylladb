@@ -21,7 +21,7 @@ import utils.uuid_gen;
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/commitlog/commitlog_extensions.hh"
 #include "db/commitlog/rp_set.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "readers/combined.hh"
 import utils.log;
 #include "test/lib/exception_utils.hh"

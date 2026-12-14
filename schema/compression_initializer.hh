@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 

@@ -26,7 +26,7 @@
 #include "cql3/statements/raw/delete_statement.hh"
 #include "db/cql_type_parser.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/system_distributed_keyspace.hh"

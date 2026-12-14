@@ -32,7 +32,7 @@
 #include "test/lib/azure_kms_fixture.hh"
 #include "test/lib/gcp_kms_fixture.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/system_keyspace.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"

@@ -17,7 +17,7 @@ import seastarx;
 #include "commitlog.hh"
 #include "rp_set.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "utils/assert.hh"
 #include "utils/crc.hh"
 #include "utils/runtime.hh"

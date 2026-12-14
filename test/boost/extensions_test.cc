@@ -12,8 +12,7 @@
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
-
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/config.hh"
 #include "serializer.hh"
 #include "serializer_impl.hh"

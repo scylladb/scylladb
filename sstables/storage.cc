@@ -13,7 +13,7 @@
 
 
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "sstables/exceptions.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"

@@ -35,7 +35,7 @@
 #include "types/set.hh"
 #include "types/vector.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "auth/authenticated_user.hh"
 #include "service/client_state.hh"
 #include "cql3/cql_config.hh"

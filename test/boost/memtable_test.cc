@@ -38,7 +38,7 @@ import utils.error_injection;
 #include "db/commitlog/commitlog.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/make_random_string.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/config.hh"
 #include "service/storage_service.hh"
 import fmt;

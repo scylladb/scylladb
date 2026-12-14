@@ -44,7 +44,7 @@ import utils.errors;
 #include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
-#include "db/extensions.hh"
+import db.extensions;
 import utils.containers;
 #include "utils/sorting.hh"
 #include "replica/database.hh"

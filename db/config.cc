@@ -22,7 +22,7 @@
 #include "audit/audit.hh"
 #include "config.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "extensions.hh"
+import db.extensions;
 #include "sstables/compressor.hh"
 import utils.log;
 #include "service/tablet_allocator_fwd.hh"

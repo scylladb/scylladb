@@ -15,7 +15,7 @@
 #include "alternator/ttl_tag.hh"
 #include "compaction/compaction_strategy_impl.hh"
 import data_dictionary;
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/tags/extension.hh"
 #include "cdc/log.hh"
 #include "cdc/cdc_extension.hh"

@@ -32,7 +32,7 @@ import utils.uuid_gen;
 #include "transport/server.hh"
 #include "api/api_init.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "service/tablet_allocator.hh"

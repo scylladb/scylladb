@@ -35,7 +35,7 @@ import exceptions;
 import utils.stall_free;
 #include "utils/checked-file-impl.hh"
 #include "utils/memory_data_sink.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "sstables/partition_index_cache.hh"
 #include "db/large_data_handler.hh"
 #include "db/config.hh"

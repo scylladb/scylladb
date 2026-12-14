@@ -45,7 +45,7 @@ import utils.log;
 #include "replica/tablets.hh"
 
 #include "db/marshal/type_parser.hh"
-#include "db/extensions.hh"
+import db.extensions;
 import utils.hashers;
 
 

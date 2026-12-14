@@ -27,7 +27,7 @@ import exceptions;
 #include "service/storage_proxy.hh"
 import clocks;
 #include "validation.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "cql3/util.hh"
 #include "view_info.hh"
 import data_dictionary;

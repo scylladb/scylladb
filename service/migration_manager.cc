@@ -33,7 +33,7 @@ import utils.error_injection;
 #include "locator/tablets.hh"
 #include "replica/query.hh"
 #include "sstables/sstables.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
 #include "types/user.hh"

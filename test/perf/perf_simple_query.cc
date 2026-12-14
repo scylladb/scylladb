@@ -19,7 +19,7 @@ import db.enums;
 #include "types/map.hh"
 #include "service/storage_proxy.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/tags/extension.hh"
 #include "gms/gossiper.hh"
 #include "audit/audit.hh"

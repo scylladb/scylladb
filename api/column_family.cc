@@ -24,7 +24,7 @@ using namespace std::chrono_literals;
 import utils.histograms;
 #include "db/data_listeners.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 import utils.hashers;
 #include "storage_service.hh"
 #include "compaction/compaction_manager.hh"

@@ -10,7 +10,7 @@
 #include "replica/multishard_query.hh"
 #include "schema/schema_registry.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "partition_slice_builder.hh"
 #include "serializer_impl.hh"
 #include "query/query-result-set.hh"

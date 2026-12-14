@@ -41,7 +41,7 @@ import utils.managed_bytes;
 #include "sstables/sstable_directory.hh"
 #include "db/system_keyspace.hh"
 #include "db/snapshot_types.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "query/query-result-writer.hh"
 #include "db/view/view.hh"
 #include "db/view/view_update_generator.hh"

@@ -9,7 +9,7 @@
 import fmt;
 
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "tools/utils.hh"
 #include "utils/assert.hh"
 import utils.logalloc;

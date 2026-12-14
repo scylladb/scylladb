@@ -13,7 +13,7 @@
 
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/manager.hh"
 #include "init.hh"

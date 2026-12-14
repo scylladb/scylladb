@@ -11,7 +11,7 @@
 #include "replica/database.hh"
 #include "partition_slice_builder.hh"
 #include "gms/feature_service.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "sstables/exceptions.hh"
 
 import std.compat;

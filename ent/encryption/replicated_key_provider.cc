@@ -35,7 +35,7 @@ import utils.hashers;
 #include "replica/distributed_loader.hh"
 #include "schema/schema_builder.hh"
 #include "db/system_keyspace.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "locator/everywhere_replication_strategy.hh"
 #include "release.hh"
 

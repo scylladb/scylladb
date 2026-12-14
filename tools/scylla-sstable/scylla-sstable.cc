@@ -20,7 +20,7 @@
 #include "cql3/query_result_printer.hh"
 #include "cdc/cdc_partitioner.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/object_storage_endpoint_param.hh"
