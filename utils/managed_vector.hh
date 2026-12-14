@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-import utils.lsa_containers;
+import utils.allocation_strategy;
 
 template<typename T, unsigned InternalSize = 0, typename SizeType = size_t>
 requires std::is_nothrow_move_constructible_v<T>

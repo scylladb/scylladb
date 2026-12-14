@@ -9,7 +9,7 @@
 #pragma once
 
 #include "range_tombstone.hh"
-import utils.lsa_containers;
+import utils.allocation_strategy;
 #include "query/query-request.hh"
 #include "utils/assert.hh"
 #include "utils/preempt.hh"

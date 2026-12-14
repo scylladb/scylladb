@@ -7,7 +7,7 @@
  */
 
 #pragma once
-import utils.lsa_containers;
+import utils.allocation_strategy;
 
 //
 // ~~ Definitions ~~

@@ -7,7 +7,7 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-import utils.lsa_containers;
+import utils.allocation_strategy;
 import utils.uuid_gen;
 #include "types/types.hh"
 #include "types/tuple.hh"

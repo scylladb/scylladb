@@ -12,7 +12,6 @@ module;
 
 export module utils.logalloc:logalloc;
 
-import :entangled;
 import :memory_limit_reached;
 import :abstract_formatter;
 import std.compat;

@@ -7,7 +7,7 @@
  */
 
 import std.compat;
-import utils.lsa_containers;
+import utils.allocation_strategy;
 import utils.logalloc;
 import utils.log;
 #include "test/perf/perf.hh"

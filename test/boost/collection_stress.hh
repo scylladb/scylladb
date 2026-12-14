@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-import utils.lsa_containers;
+import utils.allocation_strategy;
 #include "utils/assert.hh"
 import utils.logalloc;
 

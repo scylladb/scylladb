@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-export module utils.lsa_containers:allocation_strategy;
+export module utils.allocation_strategy;
 
 import seastar;
 import std.compat;

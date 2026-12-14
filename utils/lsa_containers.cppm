@@ -8,7 +8,8 @@
 
 export module utils.lsa_containers;
 
-export import :allocation_strategy;
+export import utils.allocation_strategy;
+export import :entangled;
 export import :managed_ref;
 export import :collection_concepts;
 export import :neat_object_id;

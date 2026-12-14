@@ -9,7 +9,7 @@
 #define BOOST_TEST_MODULE core
 import utils.managed_bytes;
 import utils.hashing;
-import utils.lsa_containers;
+import utils.allocation_strategy;
 import utils.chunked_string;
 import utils.uuid;
 #include "test/lib/random_utils.hh"

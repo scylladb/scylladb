@@ -8,7 +8,8 @@
 
 export module utils.lsa_containers:managed_ref;
 
-import :allocation_strategy;
+import utils.allocation_strategy;
+import std.compat;
 
 export {
 

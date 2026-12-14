@@ -12,7 +12,7 @@ module;
 
 export module utils.lsa_containers:compact_radix_tree;
 
-import :allocation_strategy;
+import utils.allocation_strategy;
 import :array_search;
 import std.compat;
 import fmt;

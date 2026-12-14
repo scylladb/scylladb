@@ -13,7 +13,7 @@ import :fragment_range;
 import bytes;
 import utils.hashing;
 import xxhash;
-import utils.lsa_containers;
+import utils.allocation_strategy;
 import utils.managed_bytes.fwd;
 import fmt;
 import std.compat;

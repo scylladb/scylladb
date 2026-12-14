@@ -7,7 +7,7 @@
  */
 
 #include "utils/assert.hh"
-import utils.lsa_containers;
+import utils.allocation_strategy;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/large_data_handler.hh"

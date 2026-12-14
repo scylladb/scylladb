@@ -13,8 +13,9 @@ module;
 export module utils.lsa_containers:intrusive_btree;
 
 import :collection_concepts;
+import seastar;
 import :neat_object_id;
-import :allocation_strategy;
+import utils.allocation_strategy;
 import fmt;
 import boost;
 import std.compat;

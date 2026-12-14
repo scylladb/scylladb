@@ -10,7 +10,7 @@ module;
 
 #include "utils/assert.hh"
 
-export module utils.logalloc:entangled;
+export module utils.lsa_containers:entangled;
 
 import boost;
 import std.compat;

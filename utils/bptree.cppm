@@ -12,7 +12,8 @@ module;
 
 export module utils.lsa_containers:bptree;
 
-import :allocation_strategy;
+import utils.allocation_strategy;
+import seastar;
 import :collection_concepts;
 import :neat_object_id;
 import :array_search;
