@@ -805,10 +805,11 @@ add_batch(g, batch):
         st.top = none                               // the last index of the latest batch
         st.buf = []                                 // entries above st.c, oldest first
     first = batch.entries.front().idx
-    internal error unless st.c <= batch.commit_idx < first
+    internal error unless batch.commit_idx < first, and st.c <= batch.commit_idx
+        or batch.commit_idx + 1 == first (a tail rewritten by a replay that stopped applying)
     hole unless st.top is none or first <= st.top + 1
-    st.c = batch.commit_idx
-    apply and drop the buffered entries with idx <= st.c
+    st.c = max(st.c, batch.commit_idx)
+    apply and drop the buffered entries with idx <= st.c, until one cannot be applied yet
     drop the buffered entries with idx >= first     // the batch replaces them
     st.buf.append(batch.entries)
     st.top = batch.entries.back().idx
@@ -818,7 +819,8 @@ finalize(), after the pass, for each group:
     apply and drop the buffered entries with idx <= S
     accounted = max(st.row.snapshot_idx, the last entry applied)
     next = st.buf.front().idx, or st.top + 1 if st.buf is empty
-    hole unless next == accounted + 1               // then accounted == S
+    hole unless next == accounted + 1               // then accounted == S, unless applying stopped
+    S = accounted
     if S > st.row.snapshot_idx:
         store_descriptor(S, the term of entry S, the newest configuration applied)   // CQL
     write st.buf as one batch with header S into the new commitlog
@@ -832,8 +834,8 @@ yet when the node shuts down is detached, never released.
 ```
 
 "Apply" an entry (`apply_committed()`): it must be at or below
-`max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
-memtable of its table; a resize marker goes to the group's row; a truncate runs
+`max(st.row.snapshot_idx, the last entry applied) + 1`, or replay stops applying the
+group; a write goes to the memtable of its table; a resize marker goes to the group's row; a truncate runs
 `apply_truncate_command()`; a configuration is remembered for the row that
 `finalize()` writes. No write made by replay carries a segment reference: all
 memtables are flushed before any replayed segment is deleted.
@@ -869,8 +871,11 @@ The checks and rules, one by one:
   internal error.
 - **The header check.** A group's commit index never goes back while it runs, and a batch
   is written after the entries its commit index covers. A group restarts only through a
-  replay, which leaves the row at or above every commit index the old batches carried.
-  A header that breaks this is an internal error.
+  replay, which leaves the row at or above every commit index the old batches carried,
+  unless it stopped applying the group. Then the rewritten batch starts right after the
+  last entry applied and carries that entry's index, and the next replay may read it
+  after higher headers. Such a batch has its header right below its first index, and
+  it does not lower `st.c`. Any other header that breaks this is an internal error.
 - **The hole check.** Every batch after the first one read continues the previous one or
   replaces its end: the commitlog deletes a shard's segments oldest first, so once one
   batch of the group is read, every later one is on disk too. A batch that starts beyond
@@ -879,9 +884,10 @@ The checks and rules, one by one:
   hole is an internal error that refuses the start (`cannot replay the raft log: group
   ... is missing indexes ...`).
 - **The first batch read is judged later.** The entries before it were in segments that
-  are deleted. They are at or below the row's index, or they are the start of an
-  uncommitted tail which an earlier replay rewrote before the node crashed while deleting
-  the old segments; the rewritten copy comes later in the commitlog. So replay checks
+  are deleted. They are at or below the row's index, or they are the start of a tail
+  which an earlier replay rewrote before the node crashed while deleting the old segments;
+  the rewritten copy comes later in the commitlog. The tail is uncommitted, unless that
+  replay stopped applying the group. So replay checks
   only where the missing entries are needed: an entry is applied right after what is
   accounted for, the row's index or the last entry applied, and the log handed to Raft
   in `finalize()` continues right after what is accounted for.
@@ -890,7 +896,8 @@ The checks and rules, one by one:
   hole too when the log read ends at or below the row's index: once one batch is read,
   every later segment is on disk, and a segment that held the rest is gone. When the
   check passes, what is accounted for is `S`, so the last entry applied is entry `S`
-  whenever `S` is above the row's index.
+  whenever `S` is above the row's index. A group whose applying stopped is the exception,
+  see below.
 - **A refusal can come after a truncate was applied again.** Replay applies the
   entries in log order and finds a hole only when it reaches it, so a truncate before
   the hole may already have deleted the tablet's sstables, which held writes made after
@@ -922,6 +929,21 @@ The checks and rules, one by one:
 - **A crash during startup converges.** Until the replayed segments are deleted, the next
   replay reads the same segments, followed by the new row and the rewritten batch. That
   batch only replaces the buffered entries with identical ones.
+- **Replay stops applying a group at an entry it cannot apply yet** (SCYLLADB-5027).
+  Usually it is a write in a schema version this node does not have: group0 and the
+  tablet's group are independent, so a replica can commit writes in a version that
+  group0 has not brought to it yet. Only a group0 barrier fetches the version, and group0
+  does not run during replay. From that entry on nothing of the group is applied, since
+  a later entry, such as a truncate, may depend on it. `finalize()` lowers `S` to what is
+  accounted for, so the entry and the rest go back to Raft, and the state machine applies
+  them after startup behind a barrier. This is possible only above the row's index, where
+  Raft's log starts. At or below it the state machine applied the write before the crash,
+  so the version is known, and an unknown one is an internal error. An entry that does
+  not follow what was applied stops the applying too: after a crash during the deletion
+  of the old segments, the tail rewritten by such a replay brings the entries in between
+  later, and `finalize()` refuses the boot if nothing does. The rewritten tail is one
+  batch, and it fits: the state machine never applied its first entry, so before the
+  crash all of it was in Raft's log, and the commitlog holds a follower's whole log.
 
 ### Strictness
 

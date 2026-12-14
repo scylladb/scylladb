@@ -310,6 +310,20 @@ schema_store::schema_store(replica::database& db, db::system_keyspace& sys_ks, s
 }
 
 future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
+    auto schema = co_await try_resolve_and_upgrade(m);
+    if (!schema) {
+        // Old schema are TTLed after 10 days (see comment in `schema_applier::finalize_tables_and_views()`),
+        // so this error theoretically may be triggered if a node is stuck longer than this.
+        // But in practice we should do a snapshot much earlier, that's why `on_internal_error()` here.
+        // And if the table or keyspace was already dropped, `no_such_column_family`
+        // or `no_such_keyspace` will be thrown earlier.
+        on_internal_error(logger, fmt::format("couldn't find schema for table {} and mutation schema version {}",
+                m.column_family_id(), m.schema_version()));
+    }
+    co_return schema;
+}
+
+future<schema_ptr> schema_store::try_resolve_and_upgrade(frozen_mutation& m) {
     const auto schema_version = m.schema_version();
 
     auto it = _schema_mappings.find(schema_version);
@@ -328,13 +342,7 @@ future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
             }
         }
         if (!schema) {
-            // Old schema are TTLed after 10 days (see comment in `schema_applier::finalize_tables_and_views()`),
-            // so this error theoretically may be triggered if a node is stuck longer than this.
-            // But in practice we should do a snapshot much earlier, that's why `on_internal_error()` here.
-            // And if the table or keyspace was already dropped, `no_such_column_family`
-            // or `no_such_keyspace` will be thrown earlier.
-            on_internal_error(logger, fmt::format("couldn't find schema for table {} and mutation schema version {}",
-                    table, schema_version));
+            co_return nullptr;
         }
         if (cm_ptr) {
             logger.trace("Upgrading mutations of table {} from schema version {} to {}.",
