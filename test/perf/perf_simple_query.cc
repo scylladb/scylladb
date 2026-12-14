@@ -146,6 +146,8 @@ struct test_config {
     bool bypass_cache;
     std::optional<unsigned> initial_tablets;
     unsigned collection = 0;
+    bool select_collection = true;
+    bool collection_only = false;
     db::consistency_level consistency_level;
     bool shard_aware;
     // Store the table with logstor rather than with sstables. Implies tablets, which is the only
@@ -180,6 +182,8 @@ std::ostream& operator<<(std::ostream& os, const test_config& cfg) {
            << ", query_single_key=" << (cfg.query_single_key ? "yes" : "no")
            << ", counters=" << (cfg.counters ? "yes" : "no")
            << ", collection=" << cfg.collection
+           << ", select_collection=" << (cfg.select_collection ? "yes" : "no")
+           << ", collection_only=" << (cfg.collection_only ? "yes" : "no")
            << ", shard_aware=" << (cfg.shard_aware ? "yes" : "no")
            << ", logstor=" << (cfg.logstor ? "yes" : "no")
            << ", auto_compaction=" << (cfg.auto_compaction ? "yes" : "no")
@@ -202,6 +206,9 @@ static sstring make_write_query(const test_config& cfg, std::string_view usings 
                 "VALUES (?, {}, {}, {}, {}, {}{}) {}",
                 collection_column, cell_values[0], cell_values[1], cell_values[2], cell_values[3], cell_values[4],
                 collection_value, usings);
+    }
+    if (cfg.collection_only) {
+        return format("UPDATE cf {}SET \"CC\" = {} WHERE \"KEY\" = ?", usings, make_collection_literal(cfg.collection));
     }
     std::string collection_assignment;
     if (cfg.collection > 0) {
@@ -325,7 +332,7 @@ static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, cql3::
 static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
     create_partitions(env, cfg);
     sstring query = "select \"C0\", \"C1\", \"C2\", \"C3\", \"C4\"";
-    if (cfg.collection > 0) {
+    if (cfg.collection > 0 && cfg.select_collection) {
         query += ", \"CC\"";
     }
     query += " from cf where \"KEY\" = ?";
@@ -470,6 +477,8 @@ void write_json_result(std::string result_file, const test_config& cfg, const ag
     }
     if (cfg.collection > 0) {
         params["collection"] = cfg.collection;
+        params["select_collection"] = cfg.select_collection;
+        params["collection_only"] = cfg.collection_only;
     }
     params["logstor"] = cfg.logstor;
     params["auto_compaction"] = cfg.auto_compaction;
@@ -523,6 +532,8 @@ int scylla_simple_query_main(int argc, char** argv) {
         ("operations-per-shard", bpo::value<unsigned>(), "run this many operations per shard (overrides duration)")
         ("counters", "test counters")
         ("collection", bpo::value<unsigned>()->default_value(0), "add map<text,text> collection column with N cells per row (excludes --counters)")
+        ("select-collection", bpo::value<bool>()->default_value(true), "select the collection column in reads (use --select-collection 0 to read the row without it)")
+        ("collection-only", bpo::bool_switch(), "write only the collection column, so a row is alive only through it (needs --collection)")
         ("tablets", "use tablets")
         ("logstor", "store the table with the logstor storage engine instead of sstables (implies --tablets)")
         ("logstor-disk-size-in-mb", bpo::value<unsigned>()->default_value(1024), "size of the logstor segment pool")
@@ -620,9 +631,17 @@ int scylla_simple_query_main(int argc, char** argv) {
             cfg.counters = app.configuration().contains("counters");
             cfg.flush_memtables = app.configuration().contains("flush");
             cfg.collection = app.configuration()["collection"].as<unsigned>();
+            cfg.select_collection = app.configuration()["select-collection"].as<bool>();
+            cfg.collection_only = app.configuration()["collection-only"].as<bool>();
+            if (cfg.collection_only && cfg.collection == 0) {
+                throw std::invalid_argument("--collection-only needs --collection");
+            }
             cfg.logstor = app.configuration().contains("logstor");
             if (cfg.counters && cfg.collection > 0) {
                 throw std::invalid_argument("--collection and --counters are mutually exclusive");
+            }
+            if (cfg.collection_only && cfg.logstor) {
+                throw std::invalid_argument("--collection-only and --logstor are mutually exclusive: logstor writes the whole row");
             }
             if (cfg.counters && cfg.logstor) {
                 throw std::invalid_argument("--counters and --logstor are mutually exclusive: logstor does not store counters");
