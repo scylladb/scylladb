@@ -23,6 +23,7 @@
 #include "service/storage_proxy.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/overloaded_functor.hh"
 #include <fmt/format.h>
 
@@ -602,7 +603,7 @@ static void check_big_object(const rjson::value& val, int& size_left);
 // add more than a couple of levels in its own output construction.
 bool is_big(const rjson::value& val, int big_size) {
     if (val.IsString()) {
-        return ssize_t(val.GetStringLength()) > big_size;
+        return utils::signed_size_t(val.GetStringLength()) > big_size;
     } else if (val.IsObject()) {
         check_big_object(val, big_size);
         return big_size < 0;

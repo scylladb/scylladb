@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/allocation_strategy.hh"
 #include "utils/collection-concepts.hh"
 #include "utils/neat-object-id.hh"
@@ -916,7 +917,7 @@ struct searcher<K, int64_t, Less, Size, key_search::linear> {
 template <typename K, typename Key, typename Less, size_t Size>
 struct searcher<K, Key, Less, Size, key_search::binary> {
     static size_t gt(const K& k, const maybe_key<Key, Less>* keys, size_t nr, Less less) noexcept {
-        ssize_t s = 0, e = nr - 1; // signed for below s <= e corner cases
+        utils::signed_size_t s = 0, e = nr - 1; // signed for below s <= e corner cases
 
         while (s <= e) {
             size_t i = (s + e) / 2;

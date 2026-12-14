@@ -29,6 +29,7 @@
 #include "utils/phased_barrier.hh"
 #endif
 #include "utils/logalloc.hh"
+#include "utils/signed_size.hh"
 #include "replica/dirty_memory_manager.hh"
 #include "utils/managed_ref.hh"
 #include "utils/managed_bytes.hh"
@@ -49,7 +50,7 @@ class listener_for_region_group : public region_listener {
     region_group& _rg;
 public:
     listener_for_region_group(region_group& rg) : _rg(rg) {}
-    void increase_usage(logalloc::region* r, ssize_t delta) override {
+    void increase_usage(logalloc::region* r, utils::signed_size_t delta) override {
         _rg.increase_usage(r);
         _rg.update_unspooled(delta);
     }
@@ -58,7 +59,7 @@ public:
         _rg.decrease_usage(r);
     }
 
-    void decrease_usage(logalloc::region* r, ssize_t delta) override {
+    void decrease_usage(logalloc::region* r, utils::signed_size_t delta) override {
         _rg.decrease_usage(r);
         _rg.update_unspooled(delta); // FIXME: this should be -delta. Fixed in next patches.
     }
@@ -99,8 +100,8 @@ SEASTAR_TEST_CASE(test_region_groups) {
                 one_objs.emplace_back(make_managed<int>());
             }
         });
-        BOOST_REQUIRE_GE(ssize_t(one->occupancy().used_space()), ssize_t(one_count * sizeof(int)));
-        BOOST_REQUIRE_GE(ssize_t(one->occupancy().total_space()), ssize_t(one->occupancy().used_space()));
+        BOOST_REQUIRE_GE(utils::signed_size_t(one->occupancy().used_space()), utils::signed_size_t(one_count * sizeof(int)));
+        BOOST_REQUIRE_GE(utils::signed_size_t(one->occupancy().total_space()), utils::signed_size_t(one->occupancy().used_space()));
         BOOST_REQUIRE_EQUAL(one_and_two.unspooled_memory_used(), one->occupancy().total_space());
         BOOST_REQUIRE_EQUAL(one_and_two.real_memory_used(), one->occupancy().total_space());
 
@@ -111,8 +112,8 @@ SEASTAR_TEST_CASE(test_region_groups) {
                 two_objs.emplace_back(make_managed<int>());
             }
         });
-        BOOST_REQUIRE_GE(ssize_t(two->occupancy().used_space()), ssize_t(two_count * sizeof(int)));
-        BOOST_REQUIRE_GE(ssize_t(two->occupancy().total_space()), ssize_t(two->occupancy().used_space()));
+        BOOST_REQUIRE_GE(utils::signed_size_t(two->occupancy().used_space()), utils::signed_size_t(two_count * sizeof(int)));
+        BOOST_REQUIRE_GE(utils::signed_size_t(two->occupancy().total_space()), utils::signed_size_t(two->occupancy().used_space()));
         BOOST_REQUIRE_EQUAL(one_and_two.unspooled_memory_used(), one->occupancy().total_space() + two->occupancy().total_space());
         BOOST_REQUIRE_EQUAL(one_and_two.real_memory_used(), one_and_two.unspooled_memory_used());
 
@@ -123,8 +124,8 @@ SEASTAR_TEST_CASE(test_region_groups) {
                 three_objs.emplace_back(make_managed<int>());
             }
         });
-        BOOST_REQUIRE_GE(ssize_t(three->occupancy().used_space()), ssize_t(three_count * sizeof(int)));
-        BOOST_REQUIRE_GE(ssize_t(three->occupancy().total_space()), ssize_t(three->occupancy().used_space()));
+        BOOST_REQUIRE_GE(utils::signed_size_t(three->occupancy().used_space()), utils::signed_size_t(three_count * sizeof(int)));
+        BOOST_REQUIRE_GE(utils::signed_size_t(three->occupancy().total_space()), utils::signed_size_t(three->occupancy().used_space()));
         BOOST_REQUIRE_EQUAL(one_and_two.real_memory_used(), one_and_two.unspooled_memory_used());
 
         constexpr size_t four_count = 4 * base_count;
@@ -134,8 +135,8 @@ SEASTAR_TEST_CASE(test_region_groups) {
                 four_objs.emplace_back(make_managed<int>());
             }
         });
-        BOOST_REQUIRE_GE(ssize_t(four->occupancy().used_space()), ssize_t(four_count * sizeof(int)));
-        BOOST_REQUIRE_GE(ssize_t(four->occupancy().total_space()), ssize_t(four->occupancy().used_space()));
+        BOOST_REQUIRE_GE(utils::signed_size_t(four->occupancy().used_space()), utils::signed_size_t(four_count * sizeof(int)));
+        BOOST_REQUIRE_GE(utils::signed_size_t(four->occupancy().total_space()), utils::signed_size_t(four->occupancy().used_space()));
         BOOST_REQUIRE_EQUAL(just_four.unspooled_memory_used(), four->occupancy().total_space());
 
         with_allocator(five->allocator(), [] {
@@ -147,14 +148,14 @@ SEASTAR_TEST_CASE(test_region_groups) {
         });
 
         three->merge(*four);
-        BOOST_REQUIRE_GE(ssize_t(three->occupancy().used_space()), ssize_t((three_count  + four_count)* sizeof(int)));
-        BOOST_REQUIRE_GE(ssize_t(three->occupancy().total_space()), ssize_t(three->occupancy().used_space()));
+        BOOST_REQUIRE_GE(utils::signed_size_t(three->occupancy().used_space()), utils::signed_size_t((three_count  + four_count)* sizeof(int)));
+        BOOST_REQUIRE_GE(utils::signed_size_t(three->occupancy().total_space()), utils::signed_size_t(three->occupancy().used_space()));
         BOOST_REQUIRE_EQUAL(one_and_two.real_memory_used(), one_and_two.unspooled_memory_used());
         BOOST_REQUIRE_EQUAL(just_four.unspooled_memory_used(), 0);
 
         three->merge(*five);
-        BOOST_REQUIRE_GE(ssize_t(three->occupancy().used_space()), ssize_t((three_count  + four_count)* sizeof(int)));
-        BOOST_REQUIRE_GE(ssize_t(three->occupancy().total_space()), ssize_t(three->occupancy().used_space()));
+        BOOST_REQUIRE_GE(utils::signed_size_t(three->occupancy().used_space()), utils::signed_size_t((three_count  + four_count)* sizeof(int)));
+        BOOST_REQUIRE_GE(utils::signed_size_t(three->occupancy().total_space()), utils::signed_size_t(three->occupancy().used_space()));
         BOOST_REQUIRE_EQUAL(one_and_two.real_memory_used(), one_and_two.unspooled_memory_used());
 
         with_allocator(two->allocator(), [&] {
@@ -665,7 +666,7 @@ public:
         BOOST_REQUIRE(!contains(old_region));
         BOOST_REQUIRE(contains(new_region));
     }
-    virtual void increase_usage(region* r, ssize_t delta) override {
+    virtual void increase_usage(region* r, utils::signed_size_t delta) override {
         testlog.debug("test_region_listener [{}:{}]: increase_usage region={} delta={}", _name, fmt::ptr(this), fmt::ptr(r), delta);
 
         BOOST_REQUIRE(contains(r));
@@ -677,7 +678,7 @@ public:
         BOOST_REQUIRE(contains(r));
         listener_for_region_group(*this).decrease_evictable_usage(r);
     }
-    virtual void decrease_usage(region* r, ssize_t delta) override {
+    virtual void decrease_usage(region* r, utils::signed_size_t delta) override {
         testlog.debug("test_region_listener [{}:{}]: decrease_usage region={} delta={}", _name, fmt::ptr(this), fmt::ptr(r), delta);
 
         BOOST_REQUIRE(contains(r));

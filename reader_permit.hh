@@ -14,6 +14,7 @@
 #include "db/timeout_clock.hh"
 #include "schema/schema_fwd.hh"
 #include "tracing/tracing_fwd.hh"
+#include "utils/signed_size.hh"
 
 namespace query {
 
@@ -27,13 +28,13 @@ namespace seastar {
 
 struct reader_resources {
     int count = 0;
-    ssize_t memory = 0;
+    utils::signed_size_t memory = 0;
 
-    static reader_resources with_memory(ssize_t memory) { return reader_resources(0, memory); }
+    static reader_resources with_memory(utils::signed_size_t memory) { return reader_resources(0, memory); }
 
     reader_resources() = default;
 
-    reader_resources(int count, ssize_t memory)
+    reader_resources(int count, utils::signed_size_t memory)
         : count(count)
         , memory(memory) {
     }

@@ -19,6 +19,7 @@
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/rp_set.hh"
 #include "utils/extremum_tracking.hh"
+#include "utils/signed_size.hh"
 #include "mutation/mutation_cleaner.hh"
 #include "utils/double-decker.hh"
 #include "readers/empty.hh"
@@ -377,9 +378,9 @@ public:
     }
 
     // Implementation of region_listener.
-    virtual void increase_usage(logalloc::region* r, ssize_t delta) override;
+    virtual void increase_usage(logalloc::region* r, utils::signed_size_t delta) override;
     virtual void decrease_evictable_usage(logalloc::region* r) override;
-    virtual void decrease_usage(logalloc::region* r, ssize_t delta) override;
+    virtual void decrease_usage(logalloc::region* r, utils::signed_size_t delta) override;
     virtual void add(logalloc::region* r) override;
     virtual void del(logalloc::region* r) override;
     virtual void moved(logalloc::region* old_address, logalloc::region* new_address) override;

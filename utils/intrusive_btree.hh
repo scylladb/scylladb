@@ -14,6 +14,7 @@
 #include <fmt/core.h>
 #include <type_traits>
 #include "utils/assert.hh"
+#include "utils/signed_size.hh"
 #include "utils/collection-concepts.hh"
 #include "utils/neat-object-id.hh"
 #include "utils/allocation_strategy.hh"
@@ -1065,7 +1066,7 @@ struct searcher<K, Key, Hook, Compare, key_search::linear> {
 template <typename K, typename Key, member_hook Key::* Hook, typename Compare>
 struct searcher<K, Key, Hook, Compare, key_search::binary> {
     static key_index ge(const K& k, const node_base& node, const Compare& cmp, bool& match) {
-        ssize_t s = 0, e = node.num_keys - 1; // signed for below s <= e corner cases
+        utils::signed_size_t s = 0, e = node.num_keys - 1; // signed for below s <= e corner cases
 
         while (s <= e) {
             key_index i = (s + e) / 2;
@@ -1510,7 +1511,7 @@ private:
         _parent.t->do_set_left(*leaf);
 
         key_index src = 0;
-        ssize_t rem = ShatterKeysRemain;
+        utils::signed_size_t rem = ShatterKeysRemain;
 
         auto adjust_idx = [&] () noexcept {
             if (new_insertion == nullptr && src == idx) {

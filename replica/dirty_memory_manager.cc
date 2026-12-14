@@ -152,7 +152,7 @@ void region_group::update_limits(size_t unspooled_hard_limit, size_t unspooled_s
     update_unspooled(0);
 }
 
-bool region_group::do_update_real_and_check_relief(ssize_t delta) {
+bool region_group::do_update_real_and_check_relief(utils::signed_size_t delta) {
     _real_total_memory += delta;
 
     if (_real_total_memory > real_throttle_threshold()) {
@@ -164,13 +164,13 @@ bool region_group::do_update_real_and_check_relief(ssize_t delta) {
     return false;
 }
 
-void region_group::update_real(ssize_t delta) {
+void region_group::update_real(utils::signed_size_t delta) {
     if (do_update_real_and_check_relief(delta)) {
         notify_unspooled_pressure_relieved();
     }
 }
 
-void region_group::update_unspooled(ssize_t delta) {
+void region_group::update_unspooled(utils::signed_size_t delta) {
     // Most-enclosing group which was relieved.
     bool relief = false;
 
