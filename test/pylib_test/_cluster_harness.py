@@ -28,6 +28,7 @@ CONFTEST = textwrap.dedent("""\
 
     import pytest
 
+    from test.cluster import cluster_specs
     from test.cluster import conftest as cluster_conftest
     from test.cluster.conftest import manager, scylla_cluster, scylla_cluster_teardowns
     from test.pylib import runner
@@ -40,7 +41,7 @@ CONFTEST = textwrap.dedent("""\
     async def decode_backtrace(build_mode, backtrace):
         return f"decoded {backtrace}"
 
-    cluster_conftest.decode_backtrace = decode_backtrace
+    cluster_specs.decode_backtrace = decode_backtrace
 
     def pytest_addoption(parser):
         cluster_conftest.pytest_addoption(parser)
