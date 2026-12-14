@@ -19,7 +19,7 @@ import data_dictionary;
 import types.list;
 import types.map;
 import types.set;
-#include "types/vector.hh"
+import types.vector;
 
 namespace cql3 {
 namespace expr {

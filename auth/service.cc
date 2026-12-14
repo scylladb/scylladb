@@ -47,7 +47,7 @@ import clocks;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "service/storage_service.hh"
 #include "service_permit.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
 import boost;
 import std.compat;
 

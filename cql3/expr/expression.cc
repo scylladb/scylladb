@@ -20,10 +20,10 @@
 import types.list;
 import types.map;
 import types.set;
-#include "types/vector.hh"
+import types.vector;
 #include "utils/like_matcher.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
+import utils.big_decimal;
+import utils.multiprecision_int;
 #include "query/query-result-reader.hh"
 #include "types/user.hh"
 #include "cql3/functions/scalar_function.hh"

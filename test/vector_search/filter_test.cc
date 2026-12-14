@@ -16,7 +16,7 @@ import exceptions;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 import types;
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 #include "utils/rjson.hh"
 #include "cql3/statements/external_search/filter.hh"
 #include "replica/database.hh"

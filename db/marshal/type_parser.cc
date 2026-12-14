@@ -18,7 +18,7 @@ import std.compat;
 import types.map;
 import types.list;
 import types.set;
-#include "types/vector.hh"
+import types.vector;
 
 class parse_exception : public exceptions::syntax_exception {
 public:

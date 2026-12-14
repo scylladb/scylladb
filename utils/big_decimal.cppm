@@ -6,12 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.big_decimal;
 
-#include "multiprecision_int.hh"
+import utils.multiprecision_int;
+import boost;
 import std.compat;
 import seastarx;
 import fmt;
+
+// Attached to the global module: types/types.cppm forward-declares
+// big_decimal, and utils/big_decimal.cc, an ordinary translation unit,
+// defines its members.
+export extern "C++" {
 
 using seastar::sstring;
 
@@ -67,3 +73,5 @@ struct fmt::formatter<big_decimal> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", v.to_string());
     }
 };
+
+} // export

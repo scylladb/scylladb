@@ -11,7 +11,7 @@
 #include "cql3/util.hh"
 import utils.log;
 #include "lang/wasm.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
 import std.compat;
 
 

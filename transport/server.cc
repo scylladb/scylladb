@@ -19,7 +19,7 @@ import types.collection;
 import types.list;
 import types.set;
 import types.map;
-#include "types/vector.hh"
+import types.vector;
 #include "dht/token-sharding.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_service.hh"

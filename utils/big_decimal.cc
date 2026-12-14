@@ -7,8 +7,12 @@
  */
 
 #include "utils/assert.hh"
-#include "big_decimal.hh"
+import seastarx;
+import seastar;
+import boost;
+import utils.multiprecision_int;
 #include <cassert>
+import utils.big_decimal;
 import utils.errors;
 import std.compat;
 

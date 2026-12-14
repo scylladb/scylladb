@@ -10,7 +10,7 @@
 import utils.errors;
 #include "types/concrete_types.hh"
 #include "mutation/counters.hh"
-#include "types/vector.hh"
+import types.vector;
 #include "utils/rjson.hh"
 import types.list;
 import types.map;

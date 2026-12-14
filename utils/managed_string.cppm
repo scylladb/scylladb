@@ -6,12 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.managed_string;
+
 import utils.managed_bytes;
 import seastarx;
 import bytes;
 import std.compat;
 import bytes_ostream;
+
+export {
 
 // A thin wrapper over `managed_bytes` representing a fragmented UTF-8 encoded string.
 class managed_string {
@@ -133,3 +136,5 @@ public:
         return managed_string::from_managed_bytes_unsafe(std::move(_impl).to_managed_bytes());
     }
 };
+
+} // export

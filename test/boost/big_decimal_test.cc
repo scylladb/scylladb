@@ -9,8 +9,12 @@
 #define BOOST_TEST_MODULE big_decimal
 
 #include <boost/test/unit_test.hpp>
+import seastar;
+import std.compat;
+import fmt;
+import boost;
 import bytes;
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 import types;
 import utils.errors;
 

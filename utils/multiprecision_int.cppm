@@ -6,10 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module utils.multiprecision_int;
 
 import std.compat;
 import boost;
+
+// Attached to the global module: types/types.cppm forward-declares
+// multiprecision_int, and utils/multiprecision_int.cc, an ordinary
+// translation unit, defines its members.
+export extern "C++" {
 
 namespace utils {
 
@@ -214,6 +219,6 @@ public:
     friend std::ostream& operator<<(std::ostream& os, const multiprecision_int& x);
 };
 
-
 }
 
+} // export

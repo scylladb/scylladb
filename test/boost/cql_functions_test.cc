@@ -17,9 +17,9 @@
 #include "test/lib/cql_assertions.hh"
 
 #include "transport/messages/result_message.hh"
-#include "types/vector.hh"
+import types.vector;
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 #include "utils/unique_view.hh"
 import types.map;
 import types.list;

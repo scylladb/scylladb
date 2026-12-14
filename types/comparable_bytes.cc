@@ -12,9 +12,9 @@ import bytes_ostream;
 import types.collection;
 import types.listlike_partial_deserializing_iterator;
 import types;
-#include "types/vector.hh"
+import types.vector;
 import utils.managed_bytes;
-#include "utils/multiprecision_int.hh"
+import utils.multiprecision_int;
 import vint_serialization;
 
 logging::logger cblogger("comparable_bytes");

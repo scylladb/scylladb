@@ -21,17 +21,17 @@ import vint_serialization;
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 #include "utils/date.h"
 #include "utils/utf8.hh"
 #include "utils/ascii.hh"
 import utils.managed_bytes;
-#include "utils/managed_string.hh"
+import utils.managed_string;
 import utils.chunked_string;
 
 #include "types/user.hh"
 import types.tuple;
-#include "types/vector.hh"
+import types.vector;
 import types.collection;
 import types.map;
 import types.list;

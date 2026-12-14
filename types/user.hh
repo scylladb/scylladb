@@ -9,6 +9,8 @@
 #pragma once
 
 #include "cql3/description.hh"
+import utils.managed_bytes.fwd;
+import bytes;
 import types;
 import types.tuple;
 

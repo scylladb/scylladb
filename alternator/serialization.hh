@@ -13,7 +13,7 @@ import types;
 import schema.fwd;
 #include "keys/keys.hh"
 #include "utils/rjson.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 
 class position_in_partition;
 

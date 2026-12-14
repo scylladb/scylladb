@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/managed_string.hh"
+import utils.managed_string;
+import utils.managed_bytes;
 
 import std.compat;
 

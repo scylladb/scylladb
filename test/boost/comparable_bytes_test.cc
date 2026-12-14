@@ -20,10 +20,10 @@ import types.list;
 import types.map;
 import types.set;
 import types;
-#include "types/vector.hh"
-#include "utils/big_decimal.hh"
+import types.vector;
+import utils.big_decimal;
 import utils.managed_bytes;
-#include "utils/multiprecision_int.hh"
+import utils.multiprecision_int;
 import utils.uuid;
 import utils.uuid_gen;
 #include "utils/rjson.hh"

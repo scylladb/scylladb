@@ -37,7 +37,7 @@ import data_dictionary;
 #include "db/schema_tables.hh"
 #include "index/secondary_index_manager.hh"
 #include "types/concrete_types.hh"
-#include "types/vector.hh"
+import types.vector;
 #include "db/tags/extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "index/secondary_index.hh"

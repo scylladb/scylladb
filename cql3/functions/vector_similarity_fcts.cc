@@ -7,8 +7,9 @@
  */
 
 #include "vector_similarity_fcts.hh"
+import bytes;
 import types;
-#include "types/vector.hh"
+import types.vector;
 import exceptions;
 import std.compat;
 

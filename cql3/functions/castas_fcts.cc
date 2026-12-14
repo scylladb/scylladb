@@ -10,7 +10,7 @@
 import utils.uuid;
 import clocks;
 import bytes;
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 import utils.uuid_gen;
 #include "cql3/functions/native_scalar_function.hh"
 import boost;

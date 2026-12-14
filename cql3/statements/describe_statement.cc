@@ -33,7 +33,7 @@ import types.map;
 import types.list;
 #include "cql3/functions/functions.hh"
 #include "types/user.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
 #include "view_info.hh"
 #include "validation.hh"
 #include "index/secondary_index_manager.hh"

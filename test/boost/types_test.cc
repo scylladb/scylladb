@@ -16,14 +16,14 @@ import types.tuple;
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
 #include "cql3/cql3_type.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 import utils.chunked_string;
 import utils.managed_bytes;
 #include "types/json_utils.hh"
 import types.map;
 import types.list;
 import types.set;
-#include "types/vector.hh"
+import types.vector;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
 import boost;

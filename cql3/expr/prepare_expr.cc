@@ -22,7 +22,7 @@
 import types.list;
 import types.set;
 import types.map;
-#include "types/vector.hh"
+import types.vector;
 #include "types/user.hh"
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"

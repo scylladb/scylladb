@@ -10,8 +10,7 @@
 #include <seastar/testing/test_runner.hh>
 
 import std.compat;
-
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 #include "test/lib/make_random_string.hh"
 
 struct big_decimal_test {

@@ -25,7 +25,7 @@ import utils.error_injection;
 import utils.log;
 #include "service/raft/raft_group0_client.hh"
 #include "service/migration_manager.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
 #include "service/raft/raft_group_registry.hh"
 import std.compat;
 

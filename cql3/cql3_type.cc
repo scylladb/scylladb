@@ -19,7 +19,7 @@ import data_dictionary;
 import types.map;
 import types.set;
 import types.list;
-#include "types/vector.hh"
+import types.vector;
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
 import db.cluster_config_registry;

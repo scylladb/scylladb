@@ -38,7 +38,7 @@ import db.extensions;
 import utils.hashing;
 import utils.hashers;
 #include "alternator/extract_from_attrs.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
 #include "alternator/ttl_tag.hh"
 
 import boost;

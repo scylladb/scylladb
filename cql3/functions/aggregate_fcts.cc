@@ -14,17 +14,17 @@ import types.tuple;
 #include "cql3/functions/scalar_function.hh"
 #include "db/functions/aggregate_function.hh"
 #include "cql3/util.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 #include "aggregate_fcts.hh"
 #include "user_aggregate.hh"
 #include "user_function.hh"
 #include "functions.hh"
 #include "first_function.hh"
 import exceptions;
-#include "utils/multiprecision_int.hh"
+import utils.multiprecision_int;
 #include <cstddef>
 import std.compat;
-#include "utils/managed_string.hh"
+import utils.managed_string;
 
 using namespace cql3;
 using namespace functions;

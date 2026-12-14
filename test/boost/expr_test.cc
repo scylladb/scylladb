@@ -6,7 +6,7 @@
 import types;
 import types.list;
 import types.map;
-#include "types/vector.hh"
+import types.vector;
 #include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE core
 
@@ -27,8 +27,8 @@ import types.set;
 #include "test/lib/test_utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
+import utils.big_decimal;
+import utils.multiprecision_int;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
 import exceptions;

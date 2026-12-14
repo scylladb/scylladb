@@ -23,9 +23,9 @@ import types.map;
 import types.set;
 import types.tuple;
 #include "types/user.hh"
-#include "types/vector.hh"
+import types.vector;
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 import utils.uuid_gen;
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"

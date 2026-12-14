@@ -5,9 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "multiprecision_int.hh"
+import utils.multiprecision_int;
+import boost;
 import std.compat;
 
 namespace utils {

@@ -17,8 +17,8 @@ import types.duration;
 #include "test/lib/cql_assertions.hh"
 
 #include "transport/messages/result_message.hh"
-#include "types/vector.hh"
-#include "utils/big_decimal.hh"
+import types.vector;
+import utils.big_decimal;
 import types.tuple;
 #include "types/user.hh"
 import types.list;

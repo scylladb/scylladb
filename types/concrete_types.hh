@@ -15,9 +15,9 @@ import types.list;
 import types.map;
 import types.set;
 import types.tuple;
-#include "types/vector.hh"
+import types.vector;
 #include "types/user.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 
 struct empty_type_impl final : public abstract_type {
     using native_type = empty_type_representation;

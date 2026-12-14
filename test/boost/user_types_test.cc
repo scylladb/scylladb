@@ -17,7 +17,7 @@ import types.set;
 import types.list;
 #include "test/lib/exception_utils.hh"
 #include "db/config.hh"
-#include "types/vector.hh"
+import types.vector;
 
 #include "replica/database.hh"
 import fmt;

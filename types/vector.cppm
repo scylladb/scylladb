@@ -6,13 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module types.vector;
+
 import types;
+import std.compat;
+import seastarx;
 import utils.managed_bytes.fwd;
 import utils.managed_bytes;
 import bytes;
 import exceptions;
 import vint_serialization;
+
+// Attached to the global module: types/types.cc defines what this declares.
+export extern "C++" {
 
 class vector_type_impl : public concrete_type<std::vector<data_value>> {
     using intern = type_interning_helper<vector_type_impl, data_type, vector_dimension_t>;
@@ -183,3 +189,5 @@ View read_vector_element(View& v, std::optional<size_t> value_length_if_fixed) {
 }
 
 data_value make_vector_value(data_type type, vector_type_impl::native_type value);
+
+} // export

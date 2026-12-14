@@ -8,8 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
-
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 import exceptions;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
