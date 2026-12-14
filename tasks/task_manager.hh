@@ -13,7 +13,7 @@ import utils.log;
 import locator.host_id;
 import locator.token_metadata.fwd;
 import schema.fwd;
-#include "tasks/types.hh"
+import tasks.types;
 import utils.containers;
 import utils.observable;
 import std.compat;

@@ -18,7 +18,7 @@ import locator.host_id;
 #include "service/session.hh"
 #include "service/maintenance_mode.hh"
 #include "gms/gossip_address_map.hh"
-#include "tasks/types.hh"
+import tasks.types;
 #include "message/advanced_rpc_compressor.hh"
 import utils.containers;
 

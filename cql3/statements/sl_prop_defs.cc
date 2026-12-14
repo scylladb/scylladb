@@ -7,7 +7,7 @@
  */
 
 #include "cql3/statements/sl_prop_defs.hh"
-#include "types/duration.hh"
+import types.duration;
 #include "types/concrete_types.hh"
 import utils.chunked_string;
 import boost;

@@ -15,7 +15,7 @@
 #include "auth/authenticator.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "timeout_config.hh"
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 import utils.result;
 #include "service_permit.hh"
 import utils.observable;

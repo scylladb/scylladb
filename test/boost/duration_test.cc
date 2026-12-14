@@ -7,8 +7,7 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "types/duration.hh"
+import types.duration;
 
 #include <boost/test/unit_test.hpp>
 

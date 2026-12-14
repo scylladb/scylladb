@@ -40,7 +40,7 @@ import db.extensions;
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction/compaction_manager.hh"
-#include "tasks/types.hh"
+import tasks.types;
 #include "cql3/untyped_result_set.hh"
 import utils.error_injection;
 import utils.uuid_gen;

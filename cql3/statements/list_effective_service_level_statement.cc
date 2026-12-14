@@ -14,7 +14,7 @@ import exceptions;
 #include "service/query_state.hh"
 #include "cql3/result_set.hh"
 #include "types/types.hh"
-#include "types/duration.hh"
+import types.duration;
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/qos/service_level_controller.hh"

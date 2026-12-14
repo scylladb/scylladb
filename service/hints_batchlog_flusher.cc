@@ -13,7 +13,7 @@
 #include "gms/gossiper.hh"
 #include "locator/token_metadata.hh"
 #include "repair/repair.hh"
-#include "tasks/types.hh"
+import tasks.types;
 import utils.log;
 import utils.errors;
 import fmt;

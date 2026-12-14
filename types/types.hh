@@ -9,19 +9,20 @@
 #pragma once
 
 import std.compat;
+import seastarx;
 import utils.uuid;
 import clocks;
 import bytes;
-#include "duration.hh"
+import types.duration;
 import utils.errors;
 import utils.hashing;
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 #include "utils/exceptions.hh"
 import utils.managed_bytes;
 #include "utils/assert.hh"
 import utils.containers;
-#include "utils/lexicographical_compare.hh"
-#include "tasks/types.hh"
+import utils.lexicographical_compare;
+import tasks.types;
 import boost;
 
 class tuple_type_impl;

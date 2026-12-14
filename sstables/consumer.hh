@@ -12,7 +12,7 @@
 #include "sstables/progress_monitor.hh"
 import bytes;
 #include "reader_permit.hh"
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 import utils.containers;
 #include "exceptions.hh"
 import std.compat;

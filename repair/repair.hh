@@ -18,7 +18,7 @@ import utils.hashers;
 #include "repair/hash.hh"
 import utils.stall_free;
 #include "repair/sync_boundary.hh"
-#include "tasks/types.hh"
+import tasks.types;
 #include "gms/gossip_address_map.hh"
 import seastarx;
 import fmt;

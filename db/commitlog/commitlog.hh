@@ -13,7 +13,7 @@
 #include "replay_position.hh"
 #include "commitlog_entry.hh"
 import clocks;
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 
 namespace seastar { class file; }
 

@@ -9,8 +9,11 @@
 #pragma once
 
 #include "utils/assert.hh"
+import seastarx;
+import seastar;
+import bytes;
 import utils.result;
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 import utils.managed_bytes;
 import std.compat;
 

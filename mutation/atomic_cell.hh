@@ -8,9 +8,11 @@
 
 #pragma once
 import clocks;
+import seastarx;
+import bytes;
 #include "utils/assert.hh"
 import utils.managed_bytes;
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 import serializer;
 import std.compat;
 

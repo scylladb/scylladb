@@ -9,7 +9,7 @@ import utils.uuid;
 import schema.fwd;
 #include "query/query_id.hh"
 import locator.host_id;
-#include "tasks/types.hh"
+import tasks.types;
 #include "service/session.hh"
 
 namespace utils {

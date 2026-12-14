@@ -6,9 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module tasks.types;
+
 import utils.uuid;
 import std.compat;
+
+// Attached to the global module: ordinary translation units define what
+// this declares.
+export extern "C++" {
 
 namespace tasks {
 
@@ -77,3 +82,5 @@ inline task_info make_cluster_task_info(task_id id) noexcept {
 }
 
 }
+
+} // export

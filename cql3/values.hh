@@ -13,8 +13,7 @@
 import bytes;
 
 import std.compat;
-
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 import utils.errors;
 import fmt;
 

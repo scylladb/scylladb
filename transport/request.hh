@@ -10,7 +10,7 @@
 
 #include "server.hh"
 #include "utils/utf8.hh"
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 import utils.result;
 import utils.chunked_string;
 

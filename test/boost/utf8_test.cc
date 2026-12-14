@@ -9,10 +9,11 @@
 #define BOOST_TEST_MODULE core
 
 import std.compat;
+import seastarx;
 #include <boost/test/unit_test.hpp>
 
 #include "utils/utf8.hh"
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 
 struct test_str {
    const void *data;
