@@ -964,6 +964,10 @@ trunc(const std::chrono::duration<Rep, Period>& d)
 #    define HAS_CHRONO_ROUNDING 1
 #  elif defined(__cpp_lib_chrono) && __cplusplus > 201402 && __cpp_lib_chrono >= 201510
 #    define HAS_CHRONO_ROUNDING 1
+// Scylla: C++17 has chrono rounding; test the language version too, since
+// __cpp_lib_chrono is not defined where the library is imported as a module.
+#  elif __cplusplus >= 201703
+#    define HAS_CHRONO_ROUNDING 1
 #  elif defined(_LIBCPP_VERSION) && __cplusplus > 201402 && _LIBCPP_VERSION >= 3800
 #    define HAS_CHRONO_ROUNDING 1
 #  else
