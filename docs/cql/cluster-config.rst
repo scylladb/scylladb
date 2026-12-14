@@ -370,6 +370,14 @@ Available options
      - The most the rate-matching compaction controller can change the shares of regular
        compaction by in one update, as a factor, either way. Range: greater than 1.
        Default: ``2``.
+   * - ``repair_relay_rows_across_dcs``
+     - boolean
+     - ``CLUSTER``
+     - Sync the repair followers of each remote datacenter that has at least two of them through
+       one of them, the relay. The relay collects the row hashes of its datacenter and sends the
+       repair master one summary, the master sends the relay only the rows no follower in that
+       datacenter has, and the relay copies the rest between the followers. Row hashes and rows
+       then cross datacenters once per datacenter instead of once per follower. Default: ``false``.
 
 .. _cql-cluster-config-yaml-options:
 

@@ -19,6 +19,7 @@
 #include "tasks/task_manager.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include <seastar/core/sharded.hh>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/util/bool_class.hh>
 #include <seastar/core/rwlock.hh>
 #include "utils/user_provided_param.hh"
@@ -162,8 +163,14 @@ private:
 
     size_t _max_repair_memory;
     seastar::semaphore _memory_sem;
+    // Rows a relay holds while it syncs its DC for a master. Separate from
+    // _memory_sem, which masters hold while they wait on relays.
+    seastar::semaphore _relay_memory_sem;
+    // Relays whose request failed, not chosen again before the time point.
+    std::unordered_map<locator::host_id, lowres_clock::time_point> _relay_avoid_until;
     seastar::named_semaphore _load_parallelism_semaphore = {16, named_semaphore_exception_factory{"Load repair history parallelism"}};
 
+    std::unordered_set<locator::host_id> _rtt_warm_peers;
     utils::disk_space_monitor::subscription _out_of_space_subscription;
 
     future<> _load_history_done = make_ready_future<>();
@@ -213,6 +220,10 @@ public:
     future<> stop();
 
     const config& get_config() const noexcept { return _config; }
+    // Nodes this shard has sent a repair RPC to, so their connection is open.
+    std::unordered_set<locator::host_id>& rtt_warm_peers() noexcept { return _rtt_warm_peers; }
+    // The repair_relay_rows_across_dcs cluster config option; false until every node supports it.
+    bool relay_rows_across_dcs() const;
 
     // shutdown() stops all ongoing repairs started on this node (and
     // prevents any further repairs from being started). It returns a future
@@ -302,6 +313,26 @@ public:
     gms::gossiper& get_gossiper() noexcept { return _gossiper.local(); }
     size_t max_repair_memory() const { return _max_repair_memory; }
     seastar::semaphore& memory_sem() { return _memory_sem; }
+    size_t max_relay_memory() const { return _max_repair_memory / 4; }
+    seastar::semaphore& relay_memory_sem() { return _relay_memory_sem; }
+    static constexpr auto relay_avoid_duration = std::chrono::minutes(10);
+    // Avoids h as a relay on every shard.
+    future<> avoid_relay(locator::host_id h) {
+        return container().invoke_on_all([h, until = lowres_clock::now() + relay_avoid_duration] (repair_service& rs) {
+            rs._relay_avoid_until[h] = until;
+        });
+    }
+    bool relay_avoided(locator::host_id h) {
+        auto it = _relay_avoid_until.find(h);
+        if (it == _relay_avoid_until.end()) {
+            return false;
+        }
+        if (it->second <= lowres_clock::now()) {
+            _relay_avoid_until.erase(it);
+            return false;
+        }
+        return true;
+    }
     locator::host_id my_host_id() const noexcept;
 
     repair::task_manager_module& get_repair_module() noexcept {
@@ -383,15 +414,47 @@ class repair_writer;
 future<> repair_cf_range_row_level(shard_repair_state& rstate,
         sstring cf_name, table_id table_id, dht::token_range range,
         const std::vector<locator::host_id>& all_peer_nodes, gc_clock::time_point flush_time);
+// count_rx_rows is false for rows a relay converts only to forward them,
+// which are counted when their members apply them.
 future<std::list<repair_row>> to_repair_rows_list(repair_rows_on_wire rows,
         schema_ptr s, uint64_t seed, repair_master is_master,
-        reader_permit permit, repair_hasher hasher);
+        reader_permit permit, repair_hasher hasher, bool count_rx_rows = true);
 // False for fragments repair makes no row from: partition end, and partition start without a tombstone.
 bool makes_repair_row(const mutation_fragment& mf);
 // The row repair builds from a fragment it read from disk; dk is the current partition, never null.
 repair_row make_repair_row_from_disk(
         const lw_shared_ptr<const decorated_key_with_hash>& dk, repair_hasher& hasher, const schema& s, const mutation_fragment& mf);
 void flush_rows(schema_ptr s, std::list<repair_row>& rows, lw_shared_ptr<repair_writer>& writer, std::optional<small_table_optimization_params> small_table_optimization = std::nullopt, repair_meta* rm = nullptr);
+
+// Assign each hash in peer_hashes that is not in master_hashes to one peer
+// that has it: the lowest peer_ranks value wins, ties go to the peer with the
+// fewest rows assigned so far. Returns the hashes to pull from each peer.
+future<std::vector<repair_hash_set>>
+assign_missing_rows_to_peers(const repair_hash_set& master_hashes, const std::vector<repair_hash_set>& peer_hashes, const std::vector<unsigned>& peer_ranks);
+
+// The hash sets of a DC in the form a relay returns them: the union of the
+// sets, then for each set the hashes it lacks from the union.
+future<std::vector<repair_hash_set>> summarize_dc_hash_sets(const std::vector<repair_hash_set>& sets);
+// The inverse of summarize_dc_hash_sets().
+future<std::vector<repair_hash_set>> expand_dc_hash_sets(const std::vector<repair_hash_set>& summary);
+
+// Pick the relay of a remote DC among its members. The members not avoided
+// whose RTT is within 20% plus 1ms of the closest one are equally good;
+// seed spreads the role over them, so the ranges of a table do not all relay
+// through one node. Returns an index into rtts, or nullopt if all are avoided.
+std::optional<size_t> choose_relay(const std::vector<std::chrono::microseconds>& rtts, const std::vector<bool>& avoided, uint64_t seed);
+
+// How the master brings the members of a remote DC (relay first) up to
+// master_set through the relay. A row no member has comes from the master;
+// a row some member has is copied inside the DC from the first member that
+// has it. All vectors are indexed by member.
+struct relay_rows_plan {
+    std::vector<repair_hash_set> from_master;
+    repair_hash_set all_from_master;
+    std::vector<repair_hash_set> fills;
+    std::vector<repair_hash_set> sources;
+};
+future<relay_rows_plan> plan_relay_rows(const repair_hash_set& master_set, const std::vector<const repair_hash_set*>& member_sets);
 
 // A struct to hold the first and last token of a tablet.
 struct tablet_token_range {

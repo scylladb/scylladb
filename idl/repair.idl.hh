@@ -121,3 +121,10 @@ verb [[with_client_info]] repair_get_diff_algorithms () -> std::vector<row_level
 verb [[with_client_info]] repair_update_compaction_ctrl (locator::global_tablet_id gid, service::frozen_topology_guard topo_guard);
 verb [[with_client_info]] repair_update_repaired_at_for_merge(table_id);
 verb [[with_client_info]] repair_get_table_size(table_id table) -> uint64_t;
+// Sync the followers of a remote DC through one of them, the relay, so hashes and rows cross DCs once.
+// The master calls the relay_ verbs; the relay calls the _for verbs on its DC peers, naming the master.
+verb [[with_client_info]] repair_relay_get_full_row_hashes (uint32_t repair_meta_id, shard_id dst_shard_id, std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards) -> std::vector<repair_hash_set>;
+verb [[with_client_info]] repair_get_full_row_hashes_for (locator::host_id master, uint32_t repair_meta_id, shard_id dst_shard_id) -> repair_hash_set;
+verb [[with_client_info]] repair_relay_put_row_diff (uint32_t repair_meta_id, shard_id dst_shard_id, std::vector<locator::host_id> peers, std::vector<shard_id> peer_shards, repair_rows_on_wire rows, std::vector<std::vector<uint32_t>> targets, std::vector<repair_hash_set> sources, std::vector<repair_hash_set> fills, uint64_t memory_estimate);
+verb [[with_client_info]] repair_get_row_diff_for (locator::host_id master, uint32_t repair_meta_id, shard_id dst_shard_id, repair_hash_set set_diff) -> repair_rows_on_wire;
+verb [[with_client_info]] repair_put_row_diff_for (locator::host_id master, uint32_t repair_meta_id, shard_id dst_shard_id, repair_rows_on_wire rows);
