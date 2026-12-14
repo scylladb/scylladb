@@ -16,7 +16,7 @@ import utils.log;
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/assert.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 import fmt;
 
 namespace dht {

@@ -10,7 +10,7 @@
 #include "exceptions/exceptions.hh"
 
 #include "cdc/generation.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "cdc/metadata.hh"
 import std.compat;
 

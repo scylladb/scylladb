@@ -20,7 +20,7 @@ import std.compat;
 #include "utils/assert.hh"
 import utils.error_injection;
 import utils.uuid_gen;
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "utils/to_string.hh"
 
 #include "cdc/generation.hh"

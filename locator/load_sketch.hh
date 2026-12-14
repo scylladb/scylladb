@@ -13,7 +13,7 @@
 #include "locator/topology.hh"
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "utils/extremum_tracking.hh"
 #include "utils/div_ceil.hh"
 #include "utils/pretty_printers.hh"

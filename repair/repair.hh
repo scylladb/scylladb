@@ -16,7 +16,7 @@ import gms.inet_address;
 #include "mutation/frozen_mutation.hh"
 import utils.hashers;
 #include "repair/hash.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "repair/sync_boundary.hh"
 #include "tasks/types.hh"
 #include "gms/gossip_address_map.hh"

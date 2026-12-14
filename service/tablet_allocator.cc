@@ -24,7 +24,7 @@
 import utils.uuid;
 #include "utils/assert.hh"
 import utils.error_injection;
-#include "utils/stall_free.hh"
+import utils.stall_free;
 import utils.errors;
 #include "utils/div_ceil.hh"
 #include "db/config.hh"

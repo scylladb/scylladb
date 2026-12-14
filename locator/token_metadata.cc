@@ -14,7 +14,7 @@ import utils.containers;
 import utils.log;
 #include "partition_range_compat.hh"
 #include "utils/assert.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "gms/gossiper.hh"
 #include "service/topology_state_machine.hh"
 import boost;

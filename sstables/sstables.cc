@@ -32,7 +32,7 @@ import utils.error_injection;
 #include "binary_search.hh"
 #include "utils/bloom_filter.hh"
 #include "utils/cached_file.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "utils/checked-file-impl.hh"
 #include "utils/memory_data_sink.hh"
 #include "db/extensions.hh"

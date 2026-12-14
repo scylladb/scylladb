@@ -84,7 +84,7 @@ import utils.log;
 #include "repair/row_level.hh"
 #include "gms/generation-number.hh"
 #include "utils/pretty_printers.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 import utils.error_injection;
 #include "locator/util.hh"
 #include "idl/storage_service.dist.hh"

@@ -7,8 +7,9 @@
  */
 
 #include "utils/assert.hh"
+import seastarx;
 #include "large_bitset.hh"
-#include "stall_free.hh"
+import utils.stall_free;
 
 // Bound the preemption-check granularity to one chunk of the storage.
 static constexpr size_t words_per_yield = large_bitset::storage_type::max_chunk_capacity();

@@ -53,7 +53,7 @@ import utils.uuid;
 #include "utils/chain_abort_source.hh"
 import utils.error_injection;
 import utils.errors;
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "utils/to_string.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "sstables_loader.hh"
