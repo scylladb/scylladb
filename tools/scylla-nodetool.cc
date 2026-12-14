@@ -2953,7 +2953,7 @@ void status_operation(scylla_rest_client& client, const bpo::variables_map& vm) 
     const auto leaving = get_nodes_of_state(client, "leaving");
     const auto moving = get_nodes_of_state(client, "moving");
     const auto excluded = get_nodes_of_state(client, "excluded");
-    const auto endpoint_load = rjson_to_map<ssize_t>(client.get("/storage_service/load_map"));
+    const auto endpoint_load = rjson_to_map<ptrdiff_t>(client.get("/storage_service/load_map"));
 
     const auto tablets_keyspace = keyspace && keyspace_uses_tablets(client, *keyspace);
 

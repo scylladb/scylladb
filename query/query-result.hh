@@ -53,7 +53,7 @@ public:
     result_memory_limiter(const result_memory_limiter&) = delete;
     result_memory_limiter(result_memory_limiter&&) = delete;
 
-    ssize_t total_used_memory() const {
+    ptrdiff_t total_used_memory() const {
         return _maximum_total_result_memory - _memory_limiter.available_units();
     }
 

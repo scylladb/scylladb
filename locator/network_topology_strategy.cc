@@ -98,7 +98,7 @@ class natural_endpoints_tracker {
 
         /** Number of replicas left to fill from this DC. */
         size_t _rf_left;
-        ssize_t _acceptable_rack_repeats;
+        ptrdiff_t _acceptable_rack_repeats;
 
         data_center_endpoints(size_t rf, size_t rack_count, size_t node_count, host_id_set& endpoints, endpoint_dc_rack_set& racks)
             : _endpoints(endpoints)

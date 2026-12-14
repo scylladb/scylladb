@@ -5559,7 +5559,7 @@ table::local_base_lock(
     }
 }
 
-const ssize_t new_reader_base_cost{16 * 1024};
+const ptrdiff_t new_reader_base_cost{16 * 1024};
 
 size_t table::estimate_read_memory_cost() const {
     return new_reader_base_cost;

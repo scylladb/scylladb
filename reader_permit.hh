@@ -27,13 +27,13 @@ namespace seastar {
 
 struct reader_resources {
     int count = 0;
-    ssize_t memory = 0;
+    ptrdiff_t memory = 0;
 
-    static reader_resources with_memory(ssize_t memory) { return reader_resources(0, memory); }
+    static reader_resources with_memory(ptrdiff_t memory) { return reader_resources(0, memory); }
 
     reader_resources() = default;
 
-    reader_resources(int count, ssize_t memory)
+    reader_resources(int count, ptrdiff_t memory)
         : count(count)
         , memory(memory) {
     }

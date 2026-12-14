@@ -86,7 +86,7 @@ class load_sketch {
             }
         }
 
-        void update_shard_load(shard_id shard, ssize_t tablet_count_delta, int64_t tablet_size_delta) {
+        void update_shard_load(shard_id shard, ptrdiff_t tablet_count_delta, int64_t tablet_size_delta) {
             _shards_by_load.erase(_shards[shard]);
             _shards[shard].tablet_count += tablet_count_delta;
             _shards[shard].du.used += tablet_size_delta;
@@ -329,7 +329,7 @@ public:
     void unload(host_id node, shard_id shard, size_t tablet_count_delta, uint64_t tablet_sizes_delta) {
         throw_on_incomplete_data(node);
         auto& n = _nodes.at(node);
-        n.update_shard_load(shard, -ssize_t(tablet_count_delta), -int64_t(tablet_sizes_delta));
+        n.update_shard_load(shard, -ptrdiff_t(tablet_count_delta), -int64_t(tablet_sizes_delta));
     }
 
     void pick(host_id node, shard_id shard, size_t tablet_count_delta, uint64_t tablet_sizes_delta) {

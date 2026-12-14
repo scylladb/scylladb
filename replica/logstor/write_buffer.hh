@@ -467,7 +467,7 @@ public:
 
 private:
     bool would_wait(size_t count) const noexcept {
-        return _available_sem.available_units() < static_cast<ssize_t>(count) || _available_sem.waiters() > 0;
+        return _available_sem.available_units() < static_cast<ptrdiff_t>(count) || _available_sem.waiters() > 0;
     }
 
     // Permanently removes a buffer from the pool after it could not be taken back.

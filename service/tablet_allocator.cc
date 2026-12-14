@@ -3080,7 +3080,7 @@ public:
         // Limits the amount of new resize requests to be generated in a single round, as each one is a mutation to group0.
         constexpr size_t max_new_resize_requests = 10;
 
-        auto available_shards = std::max(ssize_t(total_shard_count) - ssize_t(resizing_shard_count), ssize_t(0));
+        auto available_shards = std::max(ptrdiff_t(total_shard_count) - ptrdiff_t(resizing_shard_count), ptrdiff_t(0));
 
         std::make_heap(resize_load.tables_need_resize.begin(), resize_load.tables_need_resize.end(), resize_load.resize_urgency_cmp());
         while (resize_load.tables_need_resize.size() && resize_plan.size() < max_new_resize_requests) {
@@ -3256,7 +3256,7 @@ public:
         for (auto&& [table, tablets] : candidates) {
             total += tablets.size();
         }
-        ssize_t candidate_index = rand_int() % total;
+        ptrdiff_t candidate_index = rand_int() % total;
         for (auto&& [table, tablets] : candidates) {
             candidate_index -= tablets.size();
             if (candidate_index <= 0 && !tablets.empty()) {

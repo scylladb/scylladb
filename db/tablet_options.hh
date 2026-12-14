@@ -32,10 +32,10 @@ struct tablet_options {
 
     using map_type = std::map<sstring, sstring>;
 
-    std::optional<ssize_t> min_tablet_count;
-    std::optional<ssize_t> max_tablet_count;
+    std::optional<ptrdiff_t> min_tablet_count;
+    std::optional<ptrdiff_t> max_tablet_count;
     std::optional<double> min_per_shard_tablet_count;
-    std::optional<ssize_t> expected_data_size_in_gb;
+    std::optional<ptrdiff_t> expected_data_size_in_gb;
     std::optional<bool> pow2_count;
 
     tablet_options() = default;

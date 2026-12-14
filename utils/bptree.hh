@@ -583,7 +583,7 @@ public:
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = std::conditional_t<Const, const T, T>;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
         using pointer = value_type*;
         using reference = value_type&;
 
@@ -915,7 +915,7 @@ struct searcher<K, int64_t, Less, Size, key_search::linear> {
 template <typename K, typename Key, typename Less, size_t Size>
 struct searcher<K, Key, Less, Size, key_search::binary> {
     static size_t gt(const K& k, const maybe_key<Key, Less>* keys, size_t nr, Less less) noexcept {
-        ssize_t s = 0, e = nr - 1; // signed for below s <= e corner cases
+        ptrdiff_t s = 0, e = nr - 1; // signed for below s <= e corner cases
 
         while (s <= e) {
             size_t i = (s + e) / 2;

@@ -57,7 +57,7 @@ public:
 
 // A custom allocator for zstd, so that we can track its memory usage.
 struct zstd_callback_allocator {
-    using callback_type = std::function<void(ssize_t)>;
+    using callback_type = std::function<void(ptrdiff_t)>;
     callback_type _callback;
     using self = zstd_callback_allocator;
     zstd_callback_allocator(callback_type cb) : _callback(std::move(cb)) {}
@@ -66,7 +66,7 @@ struct zstd_callback_allocator {
         return ZSTD_customMem{
             .customAlloc = [] (void* opaque, size_t n) -> void* {
                 auto addr = malloc(n);
-                static_cast<self*>(opaque)->_callback(static_cast<ssize_t>(malloc_usable_size(addr)));
+                static_cast<self*>(opaque)->_callback(static_cast<ptrdiff_t>(malloc_usable_size(addr)));
                 return addr;
             },
             .customFree = [] (void* opaque, void* addr) {
@@ -981,8 +981,8 @@ public:
         co_return co_await ptr->copy();
     }
 
-    void account_memory_delta(ssize_t n) {
-        if (static_cast<ssize_t>(_total_live_dict_memory) + n < 0) {
+    void account_memory_delta(ptrdiff_t n) {
+        if (static_cast<ptrdiff_t>(_total_live_dict_memory) + n < 0) {
             compressor_factory_logger.error(
                 "Error in dictionary memory accounting: delta {} brings live memory {} below 0",
                 n, _total_live_dict_memory);
@@ -1185,7 +1185,7 @@ zstd_cdict::zstd_cdict(dictionary_holder& owner, lw_shared_ptr<const raw_dict> r
     : _owner(owner.weak_from_this())
     , _raw(raw)
     , _level(level)
-    , _alloc([this] (ssize_t n) {
+    , _alloc([this] (ptrdiff_t n) {
         _used_memory += n;
         if (_owner) {
             _owner->account_memory_delta(n);
@@ -1224,7 +1224,7 @@ zstd_cdict::~zstd_cdict() {
 zstd_ddict::zstd_ddict(dictionary_holder& owner, lw_shared_ptr<const raw_dict> raw)
     : _owner(owner.weak_from_this())
     , _raw(raw)
-    , _alloc([this] (ssize_t n) {
+    , _alloc([this] (ptrdiff_t n) {
         _used_memory += n;
         if (_owner) {
             _owner->account_memory_delta(n);

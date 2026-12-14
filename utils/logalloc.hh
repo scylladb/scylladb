@@ -49,9 +49,9 @@ public:
     virtual void add(region* r) = 0;
     virtual void del(region* r) = 0;
     virtual void moved(region* old_address, region* new_address) = 0;
-    virtual void increase_usage(region* r, ssize_t delta) = 0;
+    virtual void increase_usage(region* r, ptrdiff_t delta) = 0;
     virtual void decrease_evictable_usage(region* r) = 0;
-    virtual void decrease_usage(region* r, ssize_t delta) = 0;
+    virtual void decrease_usage(region* r, ptrdiff_t delta) = 0;
 };
 
 // Controller for all LSA regions. There's one per shard.

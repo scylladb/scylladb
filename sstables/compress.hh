@@ -193,13 +193,13 @@ struct compression {
                 return *this;
             }
 
-            const_iterator operator+(ssize_t i) const {
+            const_iterator operator+(ptrdiff_t i) const {
                 const_iterator it{*this};
                 it += i;
                 return it;
             }
 
-            const_iterator& operator+=(ssize_t i) {
+            const_iterator& operator+=(ptrdiff_t i) {
                 _index += i;
 
                 return *this;
@@ -216,13 +216,13 @@ struct compression {
                 return *this;
             }
 
-            const_iterator operator-(ssize_t i) const {
+            const_iterator operator-(ptrdiff_t i) const {
                 const_iterator it{*this};
                 it -= i;
                 return it;
             }
 
-            const_iterator& operator-=(ssize_t i) {
+            const_iterator& operator-=(ptrdiff_t i) {
                 _index -= i;
                 return *this;
             }
@@ -231,7 +231,7 @@ struct compression {
                 return difference_type(_index) - difference_type(other._index);
             }
 
-            friend const_iterator operator+(ssize_t i, const const_iterator& it) {
+            friend const_iterator operator+(ptrdiff_t i, const const_iterator& it) {
                 return it + i;
             }
 
@@ -239,7 +239,7 @@ struct compression {
                 return _offsets.at(_index);
             }
 
-            value_type operator[](ssize_t i) const {
+            value_type operator[](ptrdiff_t i) const {
                 return _offsets.at(_index + i);
             }
 

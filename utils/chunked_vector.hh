@@ -92,7 +92,7 @@ private:
 public:
     using value_type = T;
     using size_type = size_t;
-    using difference_type = ssize_t;
+    using difference_type = ptrdiff_t;
     using reference = T&;
     using const_reference = const T&;
     using pointer = T*;
@@ -223,7 +223,7 @@ public:
     public:
         using iterator_category = std::random_access_iterator_tag;
         using value_type = ValueType;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
         using pointer = ValueType*;
         using reference = ValueType&;
     private:
@@ -240,7 +240,7 @@ public:
         pointer operator->() const {
             return addr();
         }
-        reference operator[](ssize_t n) const {
+        reference operator[](ptrdiff_t n) const {
             return *(*this + n);
         }
         iterator_type& operator++() {
@@ -261,26 +261,26 @@ public:
             --_i;
             return x;
         }
-        iterator_type& operator+=(ssize_t n) {
+        iterator_type& operator+=(ptrdiff_t n) {
             _i += n;
             return *this;
         }
-        iterator_type& operator-=(ssize_t n) {
+        iterator_type& operator-=(ptrdiff_t n) {
             _i -= n;
             return *this;
         }
-        iterator_type operator+(ssize_t n) const {
+        iterator_type operator+(ptrdiff_t n) const {
             auto x = *this;
             return x += n;
         }
-        iterator_type operator-(ssize_t n) const {
+        iterator_type operator-(ptrdiff_t n) const {
             auto x = *this;
             return x -= n;
         }
-        friend iterator_type operator+(ssize_t n, iterator_type a) {
+        friend iterator_type operator+(ptrdiff_t n, iterator_type a) {
             return a + n;
         }
-        friend ssize_t operator-(iterator_type a, iterator_type b) {
+        friend ptrdiff_t operator-(iterator_type a, iterator_type b) {
             return a._i - b._i;
         }
         bool operator==(iterator_type x) const {

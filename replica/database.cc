@@ -3667,7 +3667,7 @@ std::pair<sstring, table_id> parse_table_directory_name(const sstring& directory
     // cf directory is of the form: 'cf_name-uuid'
     // uuid is assumed to be exactly 32 hex characters wide.
     constexpr size_t uuid_size = 32;
-    ssize_t pos = directory_name.size() - uuid_size - 1;
+    ptrdiff_t pos = directory_name.size() - uuid_size - 1;
     if (pos <= 0 || directory_name[pos] != '-') {
         on_internal_error(dblog, format("table directory entry name '{}' is invalid: no '-' separator found at pos {}", directory_name, pos));
     }
