@@ -7,19 +7,11 @@
  */
 
 #include "gms/generation-number.hh"
-#include "gms/inet_address.hh"
-#include <seastar/core/shard_id.hh>
+import gms.inet_address;
 #include "message/msg_addr.hh"
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/all.hh>
 
 #include "message/messaging_service.hh"
-#include <seastar/core/sharded.hh>
 #include "gms/gossiper.hh"
 #include "service/storage_service.hh"
 #include "service/qos/service_level_controller.hh"
@@ -29,12 +21,11 @@
 #include "gms/gossip_digest_ack.hh"
 #include "gms/gossip_digest_ack2.hh"
 #include "query/query-result.hh"
-#include <seastar/rpc/rpc.hh>
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "db/config.hh"
 #include "db/view/view_update_backlog.hh"
 #include "dht/i_partitioner.hh"
-#include "utils/interval.hh"
+import utils.interval;
 #include "schema/frozen_schema.hh"
 #include "repair/repair.hh"
 #include "node_ops/node_ops_ctl.hh"
@@ -43,18 +34,18 @@
 #include "query/query-request.hh"
 #include "mutation_query.hh"
 #include "repair/repair.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "streaming/stream_blob.hh"
 #include "replica/cache_temperature.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "replica/exceptions.hh"
-#include "serializer.hh"
-#include "db/per_partition_rate_limit_info.hh"
+import serializer;
+import db.enums;
 #include "service/tablet_operation.hh"
 #include "service/topology_state_machine.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "service/raft/join_node.hh"
 #include "db/view/view_building_state.hh"
 #include "transport/forward.hh"
@@ -125,9 +116,6 @@
 #include "idl/gossip.dist.impl.hh"
 #include "idl/migration_manager.dist.impl.hh"
 #include "idl/snapshot_backup.dist.impl.hh"
-#include <seastar/rpc/lz4_compressor.hh>
-#include <seastar/rpc/lz4_fragmented_compressor.hh>
-#include <seastar/rpc/multi_algo_compressor_factory.hh>
 #include "partition_range_compat.hh"
 #include "mutation/frozen_mutation.hh"
 #include "streaming/stream_manager.hh"
@@ -143,8 +131,9 @@
 #include "idl/forward_cql.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.impl.hh"
 #include "gms/feature_service.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "idl/sstables_loader.dist.impl.hh"
+import std.compat;
 
 namespace netw {
 

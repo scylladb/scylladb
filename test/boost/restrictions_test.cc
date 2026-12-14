@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -19,10 +17,11 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(restrictions_test)
 

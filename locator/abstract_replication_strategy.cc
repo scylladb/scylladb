@@ -7,23 +7,20 @@
  */
 
 #include "locator/abstract_replication_strategy.hh"
+import utils.errors;
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/local_strategy.hh"
 #include "locator/simple_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/everywhere_replication_strategy.hh"
-#include "exceptions/exceptions.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
+import exceptions;
 #include "replica/database.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <variant>
+import std.compat;
+import boost;
 
+import fmt;
 namespace locator {
 
 using ring_mapping_underlying_type = boost::icl::interval_map<token, std::unordered_set<locator::host_id>>;

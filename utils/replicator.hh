@@ -7,14 +7,10 @@
  */
 #pragma once
 
+import seastarx;
+import std.compat;
 #include "utils/assert.hh"
-
-#include <seastar/util/later.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/coroutine.hh>
-#include "utils/on_internal_error.hh"
+import utils.errors;
 
 namespace {
 

@@ -12,9 +12,8 @@
 
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablet_replication_strategy.hh"
+import std.compat;
 
-#include <optional>
-#include <unordered_set>
 
 namespace locator {
 

@@ -6,15 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
 
 #include "cql3/statements/cluster_config_read.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 #include "service_permit.hh"
+import std.compat;
 
 namespace cql3::statements {
 

@@ -9,45 +9,34 @@
 #pragma once
 
 #include "auth/service.hh"
-#include <seastar/core/seastar.hh>
-#include <seastar/core/scheduling.hh>
 #include "cql3/prepared_statements_cache.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "service/migration_listener.hh"
 #include "auth/authenticator.hh"
-#include <seastar/core/sharded.hh>
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "timeout_config.hh"
-#include <seastar/core/semaphore.hh>
-#include <memory>
-#include <type_traits>
-#include <boost/intrusive/list.hpp>
-#include <seastar/net/tls.hh>
-#include <seastar/core/metrics_registration.hh>
-#include "utils/fragmented_temporary_buffer.hh"
-#include "utils/result.hh"
+import utils.fragmented_temporary_buffer;
+import utils.result;
 #include "service_permit.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/core/execution_stage.hh>
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "generic_server.hh"
 #include "service/query_state.hh"
 #include "cql3/query_options.hh"
-#include "mutation/timestamp.hh"
-#include "cql3/dialect.hh"
+import clocks;
+import cql3.dialect;
 #include "db/cluster_config_manager.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "exceptions/coordinator_result.hh"
-#include "exceptions/exceptions.hh"
-#include "db/operation_type.hh"
+import exceptions;
+import db.enums;
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include "transport/forward.hh"
 #include "service/qos/service_level_controller.hh"
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/shared_future.hh>
+import boost;
+import std.compat;
 
 namespace cql3 {
 

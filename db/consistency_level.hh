@@ -9,11 +9,11 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
+import db.enums;
+import seastarx;
 #include "inet_address_vectors.hh"
-#include "utils/log.hh"
-#include "replica/database_fwd.hh"
+import utils.log;
+import replica.fwd;
 
 namespace gms {
 class gossiper;

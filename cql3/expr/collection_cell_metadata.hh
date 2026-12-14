@@ -3,10 +3,9 @@
 
 #pragma once
 
-#include <map>
-
-#include "bytes.hh"
-#include "mutation/timestamp.hh"
+import std.compat;
+import bytes;
+import clocks;
 
 namespace cql3::expr {
 

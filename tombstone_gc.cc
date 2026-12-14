@@ -5,22 +5,21 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <chrono>
-#include <boost/icl/interval.hpp>
-#include "schema/schema.hh"
-#include "gc_clock.hh"
-#include "tombstone_gc.hh"
+import schema;
+import tombstone_gc_options;
+import clocks;
+import tombstone_gc;
 #include "tombstone_gc-internals.hh"
 #include "locator/token_metadata.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "db/system_keyspace.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "gms/feature_service.hh"
 #include "compaction/compaction_manager.hh"
-#include <seastar/coroutine/maybe_yield.hh>
+import boost;
+import std.compat;
 
 extern logging::logger dblog;
 

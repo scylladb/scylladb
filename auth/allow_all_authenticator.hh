@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <stdexcept>
-
-#include "auth/authenticated_user.hh"
+import std.compat;
+import auth.authenticated_user;
 #include "auth/authenticator.hh"
 #include "auth/cache.hh"
 #include "auth/common.hh"

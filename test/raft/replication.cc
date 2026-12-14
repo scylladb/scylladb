@@ -7,10 +7,10 @@
  */
 
 #undef SEASTAR_TESTING_MAIN
-#include <fmt/std.h>
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "replication.hh"
 
+import fmt;
 seastar::logger tlogger("test");
 
 seastar::semaphore snapshot_sync(0);

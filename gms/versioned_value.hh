@@ -9,19 +9,18 @@
  */
 
 #pragma once
-
-#include <seastar/core/sstring.hh>
-#include "locator/host_id.hh"
-#include "utils/chunked_string.hh"
+import locator.host_id;
+import bytes;
+import utils.managed_bytes;
+import utils.managed_bytes.fwd;
+import utils.chunked_string;
 #include "version_generator.hh"
-#include "gms/inet_address.hh"
-#include "dht/token.hh"
-#include "schema/schema_fwd.hh"
+import gms.inet_address;
+import dht.token;
+import schema.fwd;
 #include "service/state_id.hh"
 #include "version.hh"
-#include <set>
-#include <unordered_set>
-#include <fmt/ranges.h>
+import std.compat;
 
 namespace gms {
 

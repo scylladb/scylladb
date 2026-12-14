@@ -7,6 +7,7 @@
  */
 
 #include "utils/assert.hh"
+import utils.log;
 #include "functions.hh"
 #include "token_fct.hh"
 #include "cql3/ut_name.hh"
@@ -19,14 +20,14 @@
 #include "cql3/functions/uuid_fcts.hh"
 #include "cql3/functions/vector_similarity_fcts.hh"
 #include "cql3/functions/scoring_fcts.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "as_json_function.hh"
 #include "cql3/prepare_context.hh"
 #include "user_aggregate.hh"
 #include "cql3/expr/expression.hh"
 #include "types/json_utils.hh"
-#include "types/set.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
+import types.set;
+import types.listlike_partial_deserializing_iterator;
 
 #include "error_injection_fcts.hh"
 
@@ -230,7 +231,7 @@ functions::make_arg_spec(const sstring& receiver_ks, std::optional<const std::st
         const function& fun, size_t i) const {
     auto&& name = fmt::to_string(fun.name());
     const std::string_view receiver_cf = receiver_cf_opt.has_value() ? *receiver_cf_opt : "<unknown_col_family>";
-    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c){ return std::tolower(c); });
     return make_lw_shared<column_specification>(receiver_ks,
                                    receiver_cf,
                                    ::make_shared<column_identifier>(seastar::format("arg{:d}({})", i, name), true),

@@ -8,18 +8,16 @@
 
 
 #include <boost/test/unit_test.hpp>
-
-#include "utils/big_decimal.hh"
-#include "exceptions/exceptions.hh"
+import utils.big_decimal;
+import exceptions;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/exception_utils.hh"
 
-#include <seastar/core/future-util.hh>
 #include "transport/messages/result_message.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 BOOST_AUTO_TEST_SUITE(castas_fcts_test)
 

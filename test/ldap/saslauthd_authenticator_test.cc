@@ -9,11 +9,7 @@
 #include <cstdlib>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/net/api.hh>
-
-#include <fmt/ranges.h>
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "auth/saslauthd_authenticator.hh"
 #include "db/config.hh"
@@ -21,9 +17,9 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "auth/service.hh"
-#include <seastar/core/when_all.hh>
+import fmt;
 
 const auto sockpath = std::getenv("SASLAUTHD_MUX_PATH");
 

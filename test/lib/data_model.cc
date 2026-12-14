@@ -6,14 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
+import std.compat;
+import types.user;
 
 #include "utils/assert.hh"
 #include "test/lib/data_model.hh"
-
-#include "schema/schema_builder.hh"
-#include "types/concrete_types.hh"
-#include "mutation/collection_mutation.hh"
+import schema.schema_builder;
+import types.concrete_types;
+import mutation.collection_mutation;
 
 namespace tests::data_model {
 

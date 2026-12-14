@@ -8,41 +8,38 @@
 
 
 
+import std.compat;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/s3_fixture.hh"
 #include "utils/assert.hh"
-#include <seastar/core/sstring.hh>
-#include <fmt/ranges.h>
-#include <fmt/format.h>
 
-#include <seastar/core/future.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/test_fixture.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
 
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_distributed_keyspace.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "sstables_loader.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "replica/tablets.hh"
 #include "replica/schema_describe_helper.hh"
 #include "tasks/task_handler.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "service/storage_proxy.hh"
 #include "replica/schema_describe_helper.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 #include "test/lib/test_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/boost/database_test.hh"
+import seastarx;
 #include "service/storage_service.hh"
+import fmt;
 
 using namespace std::string_literals;
 

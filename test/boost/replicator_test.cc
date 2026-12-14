@@ -18,13 +18,9 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/defer.hh>
-#include <fmt/format.h>
-#include <fmt/std.h>
-#include <map>
-#include <optional>
+import std.compat;
 
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(replicator_test)
 

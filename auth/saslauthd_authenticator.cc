@@ -10,18 +10,12 @@
 
 #include "auth/saslauthd_authenticator.hh"
 
-#include <algorithm>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/socket_defs.hh>
-#include <seastar/util/log.hh>
-#include <system_error>
-#include "auth/config.hh"
+import std.compat;
+import auth.config;
 #include "common.hh"
 #include "cql3/query_processor.hh"
-#include "utils/log.hh"
-#include "seastarx.hh"
+import utils.log;
+import seastarx;
 
 namespace auth {
 
@@ -69,7 +63,7 @@ constexpr size_t len_size = sizeof(htons(0));
 
 char* pack(std::string_view s, char* p) {
     uint16_t size = s.size();
-    produce_be(p, size);
+    seastar::produce_be(p, size);
     memcpy(p, s.data(), size);
     return p + size;
 }

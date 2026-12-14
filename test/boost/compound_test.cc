@@ -7,17 +7,20 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-#include <fmt/ranges.h>
+import types;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import utils.errors;
 #include <seastar/testing/thread_test_case.hh>
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
-
-#include "keys/compound.hh"
-#include "keys/compound_compat.hh"
+import keys.compound;
+import keys.compound_compat;
 #include "test/boost/range_assert.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "dht/murmur3_partitioner.hh"
 
+import fmt;
 static std::vector<managed_bytes> to_bytes_vec(std::vector<sstring> values) {
     std::vector<managed_bytes> result;
     for (auto&& v : values) {

@@ -5,35 +5,25 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <exception>
-#include <string>
-#include <optional>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/iostream.hh>
-#include <fmt/core.h>
-
-#include "utils/log.hh"
+import utils.log;
 
 #include "db/object_storage_endpoint_param.hh"
 
 #include "object_storage_client.hh"
-#include "generation_type.hh"
+import sstables.generation_type;
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/gcp/object_storage.hh"
 #include "utils/s3/client.hh"
 #include "utils/s3/creds.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/lister.hh"
-#include "utils/http.hh"
+import utils.lister;
+import utils.http;
 #include "utils/object_storage_metrics.hh"
 
-#include <seastar/core/metrics.hh>
+import seastarx;
+import fmt;
+import std.compat;
 
-using namespace seastar;
 using namespace sstables;
 using namespace utils;
 

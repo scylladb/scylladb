@@ -6,12 +6,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-
-#include "utils/lister.hh"
+import utils.lister;
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "db/snapshot-ctl.hh"
@@ -19,9 +14,9 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 #include "sstables/object_storage_client.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 extern logging::logger snap_log;
 

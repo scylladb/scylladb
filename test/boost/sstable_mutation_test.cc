@@ -6,27 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/net/inet_address.hh>
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/file.hh>
 
 #include "test/boost/sstable_test.hh"
 #include "sstables/key.hh"
-#include "sstables/compressor.hh"
-#include <seastar/core/do_with.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/thread.hh>
+import sstables.compressor;
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
 #include "replica/database.hh"
-#include "mutation/timestamp.hh"
-#include "schema/schema_builder.hh"
+import clocks;
+import schema.schema_builder;
 #include "partition_slice_builder.hh"
 #include "readers/combined.hh"
 #include "replica/memtable-sstable.hh"
@@ -40,6 +33,7 @@
 #include "test/lib/log.hh"
 
 #include "readers/from_fragments.hh"
+import std.compat;
 
 using namespace sstables;
 using namespace std::chrono_literals;

@@ -5,36 +5,24 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/util.hh"
+import cql3.util;
 #include "utils/assert.hh"
-#include <chrono>
 
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/as_future.hh>
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
 #include "service_level_controller.hh"
 #include "cql3/query_processor.hh"
 #include "service/storage_service.hh"
 #include "service/topology_state_machine.hh"
-#include <seastar/core/reactor.hh>
-#include "utils/managed_string.hh"
-#include "utils/labels.hh"
+#include "utils/sorting.hh"
+import utils.managed_string;
+import utils.labels;
 #include "service/raft/raft_group0_client.hh"
+import std.compat;
 
 namespace qos {
 static logging::logger sl_logger("service_level_controller");

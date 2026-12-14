@@ -8,13 +8,10 @@
 
 #pragma once
 
-#include "seastarx.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/net/socket_defs.hh>
-#include <vector>
+import seastarx;
+import std.compat;
 #include "client_data.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 struct client_data;
 

@@ -18,18 +18,11 @@
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "db/cache_tracker.hh"
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <algorithm>
-#include <array>
-#include <limits>
-#include <map>
-#include <variant>
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/log.hh"
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/mutation_assertions.hh"
+import std.compat;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

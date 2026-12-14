@@ -6,14 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
 
 #include "replica/querier.hh"
 #include "dht/i_partitioner.hh"
-#include "reader_concurrency_semaphore.hh"
-#include "schema/schema.hh"
-#include "utils/log.hh"
-#include "utils/error_injection.hh"
+import reader_concurrency_semaphore;
+import schema;
+import utils.log;
+import utils.error_injection;
 
 namespace replica {
 

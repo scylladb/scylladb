@@ -5,43 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/log.hh"
-#include <atomic>
-#include <concepts>
-#include <cstdlib>
-#include <vector>
-#include <limits>
-#include <algorithm>
-#include <fmt/ranges.h>
-#include <seastar/core/future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/util/file.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/memory-data-source.hh>
-#include <seastar/util/memory-data-sink.hh>
-#include <expected>
-#include <iterator>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/as_future.hh>
-
-#include "utils/error_injection.hh"
-#include "utils/exceptions.hh"
-#include "utils/to_string.hh"
-#include "exceptions/exceptions.hh"
+import utils.log;
+#include <cerrno>
+import utils.error_injection;
+import utils.exceptions;
+import utils.to_string;
+import exceptions;
 #include "data_dictionary/storage_options.hh"
 #include "dht/sharder.hh"
 #include "writer.hh"
@@ -58,17 +27,15 @@
 #include "digest_checked_data_source.hh"
 #include "index_reader.hh"
 #include "downsampling.hh"
-#include <boost/algorithm/string.hpp>
-#include <boost/regex.hpp>
-#include <seastar/core/align.hh>
+#include <sys/stat.h>
 #include "mutation/range_tombstone_list.hh"
 #include "binary_search.hh"
 #include "utils/bloom_filter.hh"
 #include "utils/cached_file.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "utils/checked-file-impl.hh"
 #include "utils/memory_data_sink.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "sstables/partition_index_cache.hh"
 #include "db/large_data_handler.hh"
 #include "db/config.hh"
@@ -77,15 +44,15 @@
 #include "sstables/random_access_reader.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/partition_index_cache.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "sstables_manager.hh"
 #include "tracing/traced_file.hh"
 #include "kl/reader.hh"
 #include "mx/reader.hh"
-#include "utils/bit_cast.hh"
+import utils.managed_bytes;
 #include "utils/cached_file.hh"
-#include "tombstone_gc.hh"
-#include "reader_concurrency_semaphore.hh"
+import tombstone_gc;
+import reader_concurrency_semaphore;
 #include "readers/mutation_source.hh"
 #include "readers/reversing.hh"
 #include "readers/forwardable.hh"
@@ -95,12 +62,15 @@
 
 #include "release.hh"
 #include "utils/build_id.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "utils/io-wrappers.hh"
 
-#include <charconv>
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
+import fmt;
+import boost;
+import std.compat;
+#include <cstdlib>
 
 thread_local disk_error_signal_type sstable_read_error;
 thread_local disk_error_signal_type sstable_write_error;

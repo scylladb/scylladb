@@ -6,13 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <memory>
+import std.compat;
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
@@ -21,6 +18,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"
+import seastarx;
 
 namespace {
 

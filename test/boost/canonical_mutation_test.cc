@@ -10,14 +10,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include "db/schema_tables.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/async_utils.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/mutation_assertions.hh"
 
 #include "test/lib/scylla_test_case.hh"
-
-#include <seastar/core/thread.hh>
 
 SEASTAR_THREAD_TEST_CASE(test_conversion_back_and_forth) {
     for (auto do_make_canonical_mutation_gently : {false, true}) {

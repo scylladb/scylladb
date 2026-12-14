@@ -7,13 +7,13 @@
  */
 
 #include "raft_service_level_distributed_data_accessor.hh"
+import types.duration;
 #include "cql3/query_processor.hh"
-#include "db/consistency_level_type.hh"
-#include <seastar/core/abort_source.hh>
-#include "exceptions/exceptions.hh"
+import db.enums;
+import exceptions;
 #include "service/raft/raft_group0_client.hh"
 #include "db/system_keyspace.hh"
-#include "types/types.hh"
+import types;
 
 namespace qos {
 

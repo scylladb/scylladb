@@ -13,13 +13,13 @@
 #include "cql3/statements/truncate_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/cql_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "cql3/query_processor.hh"
 #include "service/storage_proxy.hh"
-#include <optional>
 #include "validation.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "unimplemented.hh"
+import std.compat;
 
 namespace cql3 {
 

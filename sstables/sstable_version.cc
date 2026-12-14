@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "version.hh"
+import sstables.version;
 #include "sstable_version.hh"
 #include "sstable_version_k_l.hh"
 #include "sstable_version_m.hh"

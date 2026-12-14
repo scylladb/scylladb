@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
-#include "utils/exception_container.hh"
-#include "utils/result.hh"
+import exceptions;
+import utils.result;
+import boost;
 
 namespace exceptions {
 

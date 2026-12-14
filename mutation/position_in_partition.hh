@@ -9,13 +9,14 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "types/types.hh"
-#include "keys/keys.hh"
+import utils.hashing;
+import keys.compound_compat;
+import types;
+import keys;
 #include "keys/clustering_bounds_comparator.hh"
 #include "query/query-request.hh"
 
-#include <optional>
-#include <cstdlib>
+import std.compat;
 
 inline
 lexicographical_relation relation_for_lower_bound(composite_view v) {

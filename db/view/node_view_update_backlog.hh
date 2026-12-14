@@ -9,16 +9,12 @@
 #pragma once
 
 #include "db/view/view_update_backlog.hh"
-#include "utils/error_injection.hh"
-#include "utils/updateable_value.hh"
+import utils.error_injection;
+import utils.observable;
 
-#include <seastar/core/cacheline.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/util/bool_class.hh>
+import seastarx;
 
-#include <atomic>
-#include <chrono>
+import std.compat;
 
 namespace db::view {
 

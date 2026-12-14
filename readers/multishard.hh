@@ -7,13 +7,12 @@
  */
 
 #pragma once
-
-#include "reader_concurrency_semaphore.hh"
-#include "readers/mutation_reader_fwd.hh"
+import reader_concurrency_semaphore;
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "readers/multishard_fwd.hh"
 #include "tracing/trace_state.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "locator/abstract_replication_strategy.hh"
 
 /// Reader lifecycle policy for the mulitshard combining reader.

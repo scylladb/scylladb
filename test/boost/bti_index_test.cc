@@ -13,14 +13,9 @@
 // BTI index reader operations on it, checking that the results
 // are consistent with a "reference" index on the same dataset.
 
-#include <generator>
-#include <random>
 #include <seastar/testing/thread_test_case.hh>
+import utils.errors;
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/defer.hh>
 #include "sstables/checksum_utils.hh"
 #include "sstables/compress.hh"
 #include "sstables/framed_chunk.hh"
@@ -29,7 +24,7 @@
 #include "sstables/trie/bti_index_internal.hh"
 #include "sstables/trie/bti_node_sink.hh"
 #include "sstables/trie/bti_page_footer.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/log.hh"
 #include "test/lib/nondeterministic_choice_stack.hh"
 #include "test/lib/random_utils.hh"
@@ -38,7 +33,8 @@
 #include "utils/cached_file.hh"
 #include "utils/i_filter.hh"
 #include "utils/memory_data_sink.hh"
-#include <fmt/std.h>
+import fmt;
+import std.compat;
 
 // Focused coverage for the BTI physical-payload packing primitives. These
 // are pure functions with no I/O, so a plain BOOST_AUTO_TEST_CASE suffices.

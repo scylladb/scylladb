@@ -9,10 +9,10 @@
 #pragma once
 
 #include "server.hh"
-#include "utils/utf8.hh"
-#include "utils/fragmented_temporary_buffer.hh"
-#include "utils/result.hh"
-#include "utils/chunked_string.hh"
+import utils.utf8;
+import utils.fragmented_temporary_buffer;
+import utils.result;
+import utils.chunked_string;
 
 namespace cql_transport {
 

@@ -9,19 +9,19 @@
 #include <seastar/testing/test_case.hh>
 
 #include "cql3/restrictions/statement_restrictions.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "test/lib/exception_utils.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
-#include "types/types.hh"
-#include "utils/big_decimal.hh"
-#include "utils/rjson.hh"
+import types;
+import utils.big_decimal;
+import utils.rjson;
 #include "cql3/statements/external_search/filter.hh"
 #include "replica/database.hh"
-#include "types/tuple.hh"
-#include "types/list.hh"
+import types.tuple;
+import types.list;
 
 BOOST_AUTO_TEST_SUITE(filter_test)
 

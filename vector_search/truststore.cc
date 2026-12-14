@@ -7,7 +7,8 @@
  */
 
 #include "truststore.hh"
-#include <seastar/core/smp.hh>
+import seastarx;
+import std.compat;
 
 namespace vector_search {
 

@@ -6,31 +6,23 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
-#include <exception>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include <seastar/core/rwlock.hh>
 #include "db/view/view.hh"
+import utils.exceptions;
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
-#include "locator/token_metadata_fwd.hh"
+import locator.token_metadata.fwd;
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
-#include "utils/log.hh"
-#include "replica/database_fwd.hh"
-#include <seastar/core/shard_id.hh>
+import utils.log;
+import replica.fwd;
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
-#include <memory>
-#include <seastar/core/future-util.hh>
-#include <seastar/coroutine/try_future.hh>
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/system_keyspace_sstables_registry.hh"
@@ -38,23 +30,15 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
 #include "audit/audit.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
-#include <seastar/core/seastar.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/metrics.hh>
 #include "sstables/compress.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
-#include <boost/container/static_vector.hpp>
 #include "mutation/frozen_mutation.hh"
 #include "mutation/async_utils.hh"
-#include <seastar/core/do_with.hh>
 #include "service/migration_listener.hh"
 #include "cell_locking.hh"
 #include "view_info.hh"
@@ -64,27 +48,22 @@
 #include "timeout_config.hh"
 #include "service/storage_proxy.hh"
 #include "cdc/log.hh"
-#include "db/operation_type.hh"
+import db.enums;
 #include "db/view/view_update_generator.hh"
 #include "replica/multishard_query.hh"
 
 #include "utils/human_readable.hh"
-#include "utils/error_injection.hh"
-
-#include "db/timeout_clock.hh"
+import utils.error_injection;
+import clocks;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/data_listeners.hh"
 
 #include "data_dictionary/user_types_metadata.hh"
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/util/memory_diagnostics.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/file.hh>
 
 #include "locator/abstract_replication_strategy.hh"
 #include "timeout_config.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "service/qos/service_level_controller.hh"
 
 #include "replica/data_dictionary_impl.hh"
@@ -95,14 +74,15 @@
 #include "readers/foreign.hh"
 #include "readers/evictable.hh"
 #include "readers/delegating_impl.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "service/paxos/paxos_state.hh"
 #include "tracing/trace_keyspace_helper.hh"
 
-#include <algorithm>
-#include <flat_set>
 #include "service/topology_state_machine.hh"
 #include "replica/compaction_group.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace db;
@@ -2918,97 +2898,6 @@ database::make_keyspace_config(const keyspace_metadata& ksm, system_keyspace is_
 }
 
 } // namespace replica
-
-auto fmt::formatter<db::write_type>::format(db::write_type t,
-                                            fmt::format_context& ctx) const
-        -> decltype(ctx.out()) {
-    std::string_view name;
-    switch (t) {
-    using enum db::write_type;
-    case SIMPLE:
-        name = "SIMPLE";
-        break;
-    case BATCH:
-        name = "BATCH";
-        break;
-    case UNLOGGED_BATCH:
-        name = "UNLOGGED_BATCH";
-        break;
-    case COUNTER:
-        name = "COUNTER";
-        break;
-    case BATCH_LOG:
-        name = "BATCH_LOG";
-        break;
-    case CAS:
-        name = "CAS";
-        break;
-    case VIEW:
-        name = "VIEW";
-        break;
-    }
-    return fmt::format_to(ctx.out(), "{}", name);
-}
-
-auto fmt::formatter<db::operation_type>::format(db::operation_type op_type, fmt::format_context& ctx) const -> decltype(ctx.out()) {
-    switch (op_type) {
-    case operation_type::read: return fmt::format_to(ctx.out(), "read");
-    case operation_type::write: return fmt::format_to(ctx.out(), "write");
-    }
-    abort();
-}
-
-
-static std::string_view consistency_level_to_string(db::consistency_level cl) {
-    switch (cl) {
-    using enum db::consistency_level;
-    case ANY:
-        return "ANY";
-    case ONE:
-        return "ONE";
-    case TWO:
-        return "TWO";
-    case THREE:
-        return "THREE";
-    case QUORUM:
-        return "QUORUM";
-    case ALL:
-        return "ALL";
-    case LOCAL_QUORUM:
-        return "LOCAL_QUORUM";
-    case EACH_QUORUM:
-        return "EACH_QUORUM";
-    case SERIAL:
-        return "SERIAL";
-    case LOCAL_SERIAL:
-        return "LOCAL_SERIAL";
-    case LOCAL_ONE:
-        return "LOCAL_ONE";
-    default:
-        abort();
-    }
-}
-
-std::string_view fmt::formatter<db::consistency_level>::to_string(db::consistency_level cl) {
-    return consistency_level_to_string(cl);
-}
-
-db::consistency_level db::consistency_level_from_string(std::string_view sv) {
-    static const auto string_to_cl = [] {
-        std::unordered_map<std::string_view, db::consistency_level> ret;
-        for (int i = static_cast<int>(db::consistency_level::MIN_VALUE);
-                i <= static_cast<int>(db::consistency_level::MAX_VALUE);
-                i++) {
-            auto cl = static_cast<db::consistency_level>(i);
-            ret.emplace(consistency_level_to_string(cl), cl);
-        }
-        return ret;
-    } ();
-    if (auto it = string_to_cl.find(sv); it != string_to_cl.end()) {
-        return it->second;
-    }
-    throw std::out_of_range(std::format("Expected a valid consistency level spelled in ALL CAPS, got \"{}\"", sv));
-}
 
 namespace replica {
 

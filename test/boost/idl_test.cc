@@ -9,20 +9,16 @@
 #define BOOST_TEST_MODULE core
 
 #include "utils/assert.hh"
+import boost;
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/util/variant_utils.hh>
 
-#include <fmt/ranges.h>
 
-#include <vector>
-#include <optional>
-#include <fmt/ranges.h>
 
 #include "test/lib/test_utils.hh"
-#include "bytes.hh"
-#include "bytes_ostream.hh"
-#include "serializer.hh"
+import bytes;
+import bytes_ostream;
+import serializer;
 
 // The deleted uint32_t overload must reject already-narrowed sizes.
 // Templated so the deleted call is a substitution failure, not a hard error.
@@ -174,6 +170,8 @@ struct const_template_arg_test_object {
 
 #include "idl/idl_test.dist.hh"
 #include "idl/idl_test.dist.impl.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_CASE(test_simple_compound)
 {

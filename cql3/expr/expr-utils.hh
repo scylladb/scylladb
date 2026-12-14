@@ -4,14 +4,14 @@
 #pragma once
 
 #include "expression.hh"
+import utils.containers;
 #include "cql3/expr/temporary_allocator.hh"
-
-#include "bytes.hh"
-#include "keys/keys.hh"
-#include "utils/interval.hh"
+import bytes;
+import keys;
+import utils.interval;
 #include "cql3/expr/restrictions.hh"
 #include "cql3/assignment_testable.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/statements/bound.hh"
 
 namespace cql3 {

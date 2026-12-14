@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/tagged_integer.hh"
 
 namespace raft {

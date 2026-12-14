@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <optional>
-
-#include "timestamp.hh"
+import std.compat;
+import clocks;
 
 struct mutation_source_metadata {
     std::optional<api::timestamp_type> min_timestamp;

@@ -13,8 +13,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
-
-#include "service/session.hh"
+import service.session;
 
 BOOST_AUTO_TEST_SUITE(sessions_test)
 

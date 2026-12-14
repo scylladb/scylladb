@@ -10,19 +10,18 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 
-#include <vector>
-#include <bit>
 
-#include <fmt/ranges.h>
 
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
-#include "index/secondary_index_manager.hh"
+import cql3.util;
+import index.secondary_index_manager;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/test_utils.hh"
 #include "replica/database.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(statement_restrictions_test)
 

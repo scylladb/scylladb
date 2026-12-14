@@ -9,11 +9,11 @@
  */
 
 #include "cdc/log.hh"
+import tombstone_gc_options;
 #include "index/external_index.hh"
-#include "types/types.hh"
-#include "types/user.hh"
+import types;
+import types.user;
 #include "utils/assert.hh"
-#include <seastar/core/coroutine.hh>
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/query_processor.hh"
@@ -21,17 +21,17 @@
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "exceptions/exceptions.hh"
-#include "index/secondary_index_manager.hh"
+import exceptions;
+import index.secondary_index_manager;
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "validation.hh"
-#include "db/extensions.hh"
-#include "cql3/util.hh"
+import db.extensions;
+import cql3.util;
 #include "view_info.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "db/view/view.hh"
 #include "cql3/query_processor.hh"
 #include "cdc/cdc_extension.hh"

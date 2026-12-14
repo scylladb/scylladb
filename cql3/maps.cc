@@ -12,11 +12,11 @@
 #include "maps.hh"
 #include "operation.hh"
 #include "update_parameters.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "mutation/mutation.hh"
-#include "types/map.hh"
+import types.map;
 
 namespace cql3 {
 void

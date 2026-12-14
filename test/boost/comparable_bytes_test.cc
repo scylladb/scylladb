@@ -6,32 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "test/lib/scylla_test_case.hh"
+import types.duration;
 
-#include <seastar/net/inet_address.hh>
-#include <seastar/net/ipv4_address.hh>
-#include <seastar/util/lazy.hh>
-#include <vector>
-
-#include "bytes_ostream.hh"
+import std.compat;
+import bytes_ostream;
 #include "db/marshal/type_parser.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "types/comparable_bytes.hh"
 #include "types/json_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/types.hh"
-#include "types/vector.hh"
-#include "utils/big_decimal.hh"
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/multiprecision_int.hh"
-#include "utils/UUID.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/rjson.hh"
-#include "utils/chunked_string.hh"
+import types.list;
+import types.map;
+import types.set;
+import types;
+import types.vector;
+import utils.big_decimal;
+import utils.managed_bytes;
+import utils.multiprecision_int;
+import utils.uuid;
+import utils.uuid_gen;
+import utils.rjson;
+import utils.chunked_string;
 
 BOOST_AUTO_TEST_CASE(test_comparable_bytes_opt) {
     BOOST_REQUIRE(comparable_bytes::from_data_value(data_value::make_null(int32_type)) == comparable_bytes_opt());

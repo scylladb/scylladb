@@ -6,16 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import fmt;
+import types;
+import schema;
+import keys;
+import bytes;
+import boost;
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <limits>
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <fmt/ranges.h>
-#include <unordered_set>
-
-#include "schema/schema_builder.hh"
+import std.compat;
+import schema.schema_builder;
 
 #include "locator/token_metadata.hh"
 

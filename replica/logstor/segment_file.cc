@@ -6,35 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/segment_file.hh"
-
-#include <algorithm>
-#include <charconv>
-#include <cstring>
-#include <limits>
-#include <ranges>
-#include <set>
-#include <stdexcept>
-#include <string>
-#include <system_error>
-#include <utility>
-#include <vector>
-
-#include <seastar/core/align.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/try_future.hh>
-
-#include "exceptions/exceptions.hh"
+#include <cerrno>
+import exceptions;
 #include "replica/logstor/ondisk.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
-#include "utils/lister.hh"
+import utils.disk_error_handler;
+import utils.error_injection;
+import utils.lister;
+import std.compat;
 
 namespace replica::logstor {
 

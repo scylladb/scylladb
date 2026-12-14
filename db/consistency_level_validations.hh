@@ -9,11 +9,9 @@
  */
 
 #pragma once
+import db.enums;
 
-#include <seastar/core/sstring.hh>
-#include "consistency_level_type.hh"
-
-#include "seastarx.hh"
+import seastarx;
 
 class schema;
 

@@ -9,24 +9,21 @@
 #pragma once
 
 #include "locator/tablet_types.hh"
-#include "dht/token.hh"
-#include "locator/token_metadata_fwd.hh"
-#include "service/session.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include "dht/token-sharding.hh"
-#include "dht/ring_position.hh"
+import clocks;
+import dht.token;
+import locator.token_metadata.fwd;
+import service.session;
+import dht.fwd;
+import dht.token_sharding;
+import dht.ring_position;
 #include "locator/topology.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
-#include "utils/hash.hh"
-#include "utils/UUID.hh"
+import schema.fwd;
+import utils.containers;
+import utils.hashers;
+import utils.uuid;
 #include "raft/raft_fwd.hh"
+import std.compat;
 
-#include <memory>
-#include <ranges>
-#include <seastar/util/log.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 namespace data_dictionary {
 class keyspace_metadata;

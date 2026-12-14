@@ -6,13 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 
-#include <algorithm>
-#include <ranges>
-#include <stdexcept>
 
 #include "sstables/dictionary_service.hh"
 
@@ -29,9 +23,10 @@
 #include "sstables/sstables_manager.hh"
 #include "utils/alien_worker.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/log.hh"
+import utils.log;
 
 #include "idl/sstable_dicts.dist.hh"
+import std.compat;
 
 namespace sstables {
 

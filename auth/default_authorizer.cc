@@ -16,17 +16,15 @@ extern "C" {
 #include <unistd.h>
 }
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sleep.hh>
 
 #include "auth/common.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/role_or_anonymous.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/feature_service.hh"
-#include "utils/log.hh"
+import utils.log;
 
 namespace auth {
 

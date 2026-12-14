@@ -9,9 +9,7 @@
 
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <stdexcept>
+import std.compat;
 
 #include "ent/ldap/ldap_connection.hh"
 #include "standard_role_manager.hh"

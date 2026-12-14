@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include "db/per_partition_rate_limit_options.hh"
-#include "schema/schema.hh"
-#include "serializer.hh"
+import db.enums;
+import schema;
+import serializer;
 
 namespace db {
 

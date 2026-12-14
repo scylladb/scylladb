@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "service/raft/group0_state_id_handler.hh"
+import utils.uuid_gen;
 #include "db/config.hh"
 #include "compaction/compaction_manager.hh"
 #include "gms/gossiper.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "raft/server.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group_registry.hh"

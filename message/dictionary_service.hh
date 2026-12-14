@@ -7,12 +7,12 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
+import locator.host_id;
+import seastarx;
 #include "utils/enum_option.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "dict_trainer.hh"
-#include <any>
+import std.compat;
 
 namespace db {
     class system_keyspace;

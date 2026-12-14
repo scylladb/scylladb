@@ -6,27 +6,23 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <variant>
-#include <stdexcept>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
-
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/config.hh"
-#include "serializer.hh"
-#include "serializer_impl.hh"
+import serializer;
+import serializer_impl;
 #include "sstables/sstables.hh"
 #include "cdc/cdc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "replica/database.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(extensions_test)
 

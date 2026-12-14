@@ -8,15 +8,15 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/core.h>
+import seastarx;
 
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/alloc_failure_injector.hh>
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import utils.lsa_containers;
 #include "collection_stress.hh"
 #include "bptree_validation.hh"
 #include "tree_test_key.hh"
+import fmt;
 
 struct int_compare {
     bool operator()(const int& a, const int& b) const noexcept { return a < b; }

@@ -7,11 +7,9 @@
  */
 #pragma once
 
-#include <seastar/core/lowres_clock.hh>
+import std.compat;
 
-#include <unordered_map>
-#include <list>
-
+import seastarx;
 namespace utils {
 
 // A map with the track of least recent visited entries.

@@ -8,30 +8,22 @@
 
 #pragma once
 
-#include <string_view>
-#include <memory>
-#include <optional>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/sharded.hh>
 
 #include "auth/authenticator.hh"
 #include "auth/authorizer.hh"
 #include "auth/command_desc.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/cache.hh"
 #include "auth/role_manager.hh"
 #include "auth/common.hh"
-#include "cql3/description.hh"
-#include "seastarx.hh"
+import cql3.description;
+import seastarx;
 #include "service/raft/group0_fwd.hh"
-#include "utils/observable.hh"
-#include "utils/serialized_action.hh"
+import utils.observable;
 #include "service/maintenance_mode.hh"
-#include "auth/config.hh"
+import auth.config;
+import std.compat;
 
 namespace cql3 {
 class query_processor;

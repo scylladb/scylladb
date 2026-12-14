@@ -7,7 +7,8 @@
  */
 
 #include "db/view/view_building_task_mutation_builder.hh"
-#include "keys/keys.hh"
+import utils.errors;
+import keys;
 
 namespace db {
 

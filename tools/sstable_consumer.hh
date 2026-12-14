@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
-
-#include <seastar/core/loop.hh>
+import seastarx;
 
 namespace sstables {
 class sstable;

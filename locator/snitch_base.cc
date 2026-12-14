@@ -9,7 +9,7 @@
  */
 
 #include "locator/snitch_base.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "locator/simple_snitch.hh"
 #include "locator/rack_inferring_snitch.hh"
 #include "locator/gossiping_property_file_snitch.hh"

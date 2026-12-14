@@ -20,3 +20,5 @@ Index
 [Module list and dependencies](modules.md)
 
 [Repository layout and short summary of components](repository_layout.md)
+
+[Converting Scylla code to C++20 modules](cxx-modules.md)

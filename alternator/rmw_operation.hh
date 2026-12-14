@@ -7,17 +7,16 @@
  */
 
 #pragma once
-
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/log.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "service/paxos/cas_request.hh"
 #include "service/cas_shard.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "consumed_capacity.hh"
 #include "executor.hh"
 #include "tracing/trace_state.hh"
-#include "keys/keys.hh"
+import keys;
 
 namespace alternator {
 

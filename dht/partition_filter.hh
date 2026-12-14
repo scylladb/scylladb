@@ -8,9 +8,8 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
-#include "dht/token.hh"
+import dht.fwd;
+import dht.token;
 
 namespace dht {
 

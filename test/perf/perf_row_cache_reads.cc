@@ -5,19 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
-
-#include "utils/managed_bytes.hh"
-#include "utils/logalloc.hh"
-#include "utils/UUID_gen.hh"
+import utils.managed_bytes;
+import utils.logalloc;
+import utils.uuid_gen;
 #include "db/row_cache.hh"
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/memtable.hh"
 #include "test/lib/memtable_snapshot_source.hh"
 #include "test/perf/perf.hh"
@@ -25,8 +18,8 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "replica/querier.hh"
-#include "types/types.hh"
-#include "reader_concurrency_semaphore.hh"
+import types;
+import reader_concurrency_semaphore;
 
 /// Tests read scenarios from cache.
 ///

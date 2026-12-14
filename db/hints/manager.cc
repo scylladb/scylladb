@@ -9,49 +9,32 @@
 
 #include "db/hints/manager.hh"
 
-#include <fmt/ranges.h>
 
 // Seastar features.
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/file-types.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_mutex.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/file.hh>
 
 // Boost features.
 
 // Scylla includes.
 #include "db/hints/internal/hint_logger.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/endpoint_state.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/abstract_replication_strategy.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/token_metadata.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
 #include "utils/directories.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
-#include "utils/lister.hh"
-#include "seastarx.hh"
+import utils.disk_error_handler;
+import utils.error_injection;
+import utils.lister;
+import seastarx;
 
 // STD.
-#include <algorithm>
-#include <exception>
-#include <variant>
+import fmt;
+import std.compat;
 
 namespace db::hints {
 

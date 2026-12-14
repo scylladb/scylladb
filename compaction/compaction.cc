@@ -8,37 +8,19 @@
 
 /*
  */
-
-#include <vector>
-#include <map>
-#include <functional>
-#include <utility>
-#include <assert.h>
-#include <algorithm>
-
-#include <ranges>
-
-#include <seastar/core/future-util.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
+import utils.exceptions;
 #include "compaction/exceptions.hh"
 #include "dht/i_partitioner.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/sstables.hh"
 #include "sstables/sstable_writer.hh"
 #include "sstables/progress_monitor.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction.hh"
-#include "schema/schema.hh"
+import schema;
 #include "db/system_keyspace.hh"
-#include "db_clock.hh"
+import clocks;
 #include "mutation/mutation_compactor.hh"
 #include "leveled_manifest.hh"
 #include "dht/partition_filter.hh"
@@ -48,14 +30,15 @@
 #include "mutation/mutation_source_metadata.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/chunked_vector.hh"
+import utils.error_injection;
+import utils.containers;
 #include "utils/pretty_printers.hh"
 #include "readers/multi_range.hh"
 #include "readers/compacting.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "replica/database.hh"
-#include "mutation/timestamp.hh"
+import std.compat;
+#include <cassert>
 
 
 can_gc_fn always_gc = [] (tombstone, is_shadowable) { return true; };

@@ -7,18 +7,13 @@
  */
 
 #pragma once
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/future.hh>  // IWYU pragma: keep
-#include <seastar/core/weak_ptr.hh>
-
-#include "utils/hash.hh"
-#include "schema/schema_fwd.hh"
+import utils.hashers;
+import schema.fwd;
 #include "readers/mutation_reader.hh"
 #include "utils/top_k.hh"
 #include "schema/schema_registry.hh"
+import std.compat;
 
-#include <set>
 
 class frozen_mutation;
 

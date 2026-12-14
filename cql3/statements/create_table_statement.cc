@@ -11,10 +11,8 @@
 
 #include "cql3/statements/cf_prop_defs.hh"
 #include "utils/assert.hh"
-#include <inttypes.h>
-#include <boost/regex.hpp>
+#include <cinttypes>
 
-#include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/create_table_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
@@ -24,10 +22,10 @@
 
 #include "auth/resource.hh"
 #include "auth/service.hh"
-#include "schema/schema_builder.hh"
-#include "data_dictionary/data_dictionary.hh"
+import schema.schema_builder;
+import data_dictionary;
 #include "service/raft/raft_group0_client.hh"
-#include "types/user.hh"
+import types.user;
 #include "gms/feature_service.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
@@ -37,6 +35,7 @@
 #include "db/schema_tables.hh"
 #include "replica/database.hh"
 #include "alternator/ttl_tag.hh"
+import boost;
 
 namespace cql3 {
 

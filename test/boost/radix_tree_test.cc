@@ -8,20 +8,18 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import seastarx;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <fmt/core.h>
 
 #include "radix_tree_printer.hh"
 #include "collection_stress.hh"
-#include "utils/compact-radix-tree.hh"
-#include "utils/array-search.hh"
+import utils.lsa_containers;
 
-#include <array>
-#include <numeric>
+import std.compat;
 
+import fmt;
 using namespace compact_radix_tree;
-using namespace seastar;
 
 class test_data {
     unsigned long _val;

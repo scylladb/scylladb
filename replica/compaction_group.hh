@@ -5,12 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/rwlock.hh>
-
-#include "database_fwd.hh"
+import replica.fwd;
 #include "replica/compaction_group_fwd.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "compaction/compaction_backlog_manager.hh"
@@ -22,11 +17,10 @@
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/moving_average_rate.hh"
-#include <seastar/core/lowres_clock.hh>
-#include "db/commitlog/replay_position.hh"
-#include <absl/container/flat_hash_map.h>
+import db.commitlog.replay_position;
+import abseil;
 
 #pragma once
 

@@ -7,15 +7,14 @@
  */
 
 #pragma once
+import types;
+import utils.containers;
+import utils.big_decimal;
+import schema.fwd;
+import schema;
 
-
-#include <seastar/core/shared_ptr.hh>
-#include <fmt/ostream.h>
-#include "types/types.hh"
-#include "schema/schema.hh"
-
-#include <optional>
-#include <stdexcept>
+import std.compat;
+import fmt;
 
 class mutation;
 

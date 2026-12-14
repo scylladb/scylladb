@@ -8,14 +8,15 @@
 
 #pragma once
 
-#include <string>
-#include <string_view>
-#include <optional>
-#include "types/types.hh"
-#include "schema/schema_fwd.hh"
-#include "keys/keys.hh"
-#include "utils/rjson.hh"
-#include "utils/big_decimal.hh"
+import std.compat;
+import schema;
+import replica.fwd;
+import bytes;
+import types;
+import schema.fwd;
+import keys;
+import utils.rjson;
+import utils.big_decimal;
 
 class position_in_partition;
 

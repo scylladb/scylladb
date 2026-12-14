@@ -10,18 +10,17 @@
 
 #include "cql3/functions/functions.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
-#include "index/secondary_index_manager.hh"
+import exceptions;
+import index.secondary_index_manager;
 #include "index/vector_index.hh"
-#include "schema/schema.hh"
-#include "types/types.hh"
-#include "types/vector.hh"
+import schema;
+import types;
+import types.vector;
 #include "utils/assert.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
+import cql3.util;
 
-#include <algorithm>
-#include <cmath>
+import std.compat;
 
 namespace cql3::statements::ann_search {
 

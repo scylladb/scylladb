@@ -6,16 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/on_internal_error.hh>
-
 #include "dht/fixed_shard.hh"
-#include "dht/token.hh"
-#include "schema/schema.hh"
+import utils.managed_bytes;
+import dht.token;
+import schema;
 #include "sstables/key.hh"
-#include "keys/keys.hh"
-#include "keys/compound_compat.hh"
+import keys;
+import keys.compound_compat;
 #include "utils/murmur_hash.hh"
-#include "utils/log.hh"
+import utils.log;
 
 namespace dht {
 

@@ -7,18 +7,16 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-#include "mutation/timestamp.hh"
+import types;
+import clocks;
 #include "locator/tablets.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/mutation.hh"
-#include "mutation/canonical_mutation.hh"
-#include "replica/database_fwd.hh"
+import mutation.canonical_mutation;
+import replica.fwd;
+import std.compat;
 
-#include <seastar/core/future.hh>
 
-#include <vector>
 
 
 namespace cql3 {

@@ -7,9 +7,8 @@
  */
 
 #include <seastar/testing/thread_test_case.hh>
+import utils.managed_bytes;
 
-#include <fmt/ranges.h>
-#include <ranges>
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/memory_data_sink.hh"
@@ -17,6 +16,8 @@
 #include "sstables/trie/bti_node_sink.hh"
 // For instantiation of `writer_node::recalc_sizes`.
 #include "sstables/trie/writer_node.impl.hh" // IWYU pragma: keep
+import fmt;
+import std.compat;
 
 // Calling BOOST_REQUIRE unconditionally is stupidly expensive.
 // Checking the condition first, and only calling the BOOST assertions

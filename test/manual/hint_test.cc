@@ -9,16 +9,11 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <stdlib.h>
-#include <iostream>
+#include <cstdlib>
+import std.compat;
 
 #include <seastar/testing/test_case.hh>
-
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "db/commitlog/commitlog.hh"

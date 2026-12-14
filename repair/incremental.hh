@@ -10,8 +10,7 @@
 
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set.hh"
-#include <seastar/core/shared_ptr.hh>
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 
 struct incremental_repair_meta {
     lw_shared_ptr<sstables::sstable_set> sst_set;

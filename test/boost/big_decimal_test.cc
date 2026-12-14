@@ -9,9 +9,14 @@
 #define BOOST_TEST_MODULE big_decimal
 
 #include <boost/test/unit_test.hpp>
-#include "utils/big_decimal.hh"
-#include "types/types.hh"
-#include "marshal_exception.hh"
+import seastar;
+import std.compat;
+import fmt;
+import boost;
+import bytes;
+import utils.big_decimal;
+import types;
+import utils.errors;
 
 namespace {
 

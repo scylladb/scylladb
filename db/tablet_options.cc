@@ -6,12 +6,11 @@
  */
 
 #include <cstdlib>
-
-#include "exceptions/exceptions.hh"
-#include "db/tablet_options.hh"
+#include <strings.h>
+import exceptions;
+import db.tablet_options;
 #include "gms/feature_service.hh"
-#include <seastar/core/bitops.hh>
-#include "utils/log.hh"
+import utils.log;
 
 extern logging::logger dblog;
 

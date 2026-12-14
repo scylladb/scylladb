@@ -8,15 +8,12 @@
 
 #pragma once
 
-#include <cstddef>
-#include <memory>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/temporary_buffer.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "sstables/consumer.hh"
 #include "sstables/sstable_position.hh"
+import std.compat;
 
 namespace sstables {
 

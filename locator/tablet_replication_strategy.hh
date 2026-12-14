@@ -9,10 +9,9 @@
 #pragma once
 
 #include "locator/abstract_replication_strategy.hh"
+import db.tablet_options;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
-
-#include <seastar/core/sstring.hh>
 
 namespace locator {
 

@@ -5,12 +5,10 @@
 
 #include "open_info.hh"
 
-#include <vector>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include "locator/host_id.hh"
-#include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import std.compat;
+import locator.host_id;
+import schema.fwd;
+import seastarx;
 
 namespace sstables {
 

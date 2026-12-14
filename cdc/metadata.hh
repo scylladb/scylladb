@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <map>
-
-#include "db_clock.hh"
-#include "mutation/timestamp.hh"
+import std.compat;
+import clocks;
 #include "cdc/generation.hh"
 
 namespace dht {

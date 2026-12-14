@@ -7,27 +7,24 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "bytes.hh"
-#include "cql3/description.hh"
-#include "types/types.hh"
-#include "types/tuple.hh"
+import bytes;
+import cql3.description;
+import types;
+import types.tuple;
 #include "cql3/functions/scalar_function.hh"
 #include "db/functions/aggregate_function.hh"
-#include "cql3/util.hh"
-#include "utils/big_decimal.hh"
+import cql3.util;
+import utils.big_decimal;
 #include "aggregate_fcts.hh"
 #include "user_aggregate.hh"
 #include "user_function.hh"
 #include "functions.hh"
 #include "first_function.hh"
-#include "exceptions/exceptions.hh"
-#include "utils/multiprecision_int.hh"
+import exceptions;
+import utils.multiprecision_int;
 #include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <type_traits>
-#include "utils/managed_string.hh"
+import std.compat;
+import utils.managed_string;
 
 using namespace cql3;
 using namespace functions;

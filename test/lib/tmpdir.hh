@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <filesystem>
-#include <fmt/format.h>
+import std.compat;
+import fmt;
 
 namespace fs = std::filesystem;
 

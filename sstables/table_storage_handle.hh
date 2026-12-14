@@ -8,12 +8,8 @@
 
 #pragma once
 
-#include <memory>
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_ptr.hh>
-
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 
 namespace data_dictionary {
 struct storage_options;

@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/endpoint_state.hh"
 #include "gms/gossip_digest.hh"
 #include "gms/gossip_digest_syn.hh"
@@ -17,42 +16,26 @@
 #include "gms/versioned_value.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "message/messaging_service.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "db/system_keyspace.hh"
-#include <algorithm>
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <ranges>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <chrono>
-#include "locator/host_id.hh"
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <boost/range/algorithm/partition.hpp>
-#include <utility>
+import locator.host_id;
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
-#include <seastar/core/shard_id.hh>
-#include <seastar/rpc/rpc_types.hh>
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
-#include "utils/error_injection.hh"
+import utils.exceptions;
+import utils.error_injection;
 #include "idl/gossip.dist.hh"
 #include <csignal>
 #include "build_mode.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "service/topology_state_machine.hh"
 #include "raft/raft_fwd.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace gms {
 

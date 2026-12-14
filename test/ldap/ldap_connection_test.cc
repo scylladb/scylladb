@@ -11,18 +11,12 @@
 #include <seastar/testing/thread_test_case.hh>
 
 #include <cassert>
-#include <exception>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/defer.hh>
-#include <set>
-#include <string>
+import std.compat;
 
 #include "ent/ldap/ldap_connection.hh"
 #include "test/lib/exception_utils.hh"
 #include "ldap_common.hh"
-#include "seastarx.hh"
+import seastarx;
 
 extern "C" {
 #include <ldap.h>

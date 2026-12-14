@@ -7,11 +7,11 @@
  */
 
 #pragma once
-
-#include <seastar/core/smp.hh>
-
-#include "dht/decorated_key.hh"
-#include "seastarx.hh"
+import dht.decorated_key;
+import std.compat;
+import schema.fwd;
+import replica.fwd;
+import seastarx;
 
 struct local_shard_only_tag { };
 using local_shard_only = bool_class<local_shard_only_tag>;

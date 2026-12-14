@@ -8,18 +8,15 @@
 
 #pragma once
 
-#include <memory>
-#include <string_view>
-#include <vector>
+import std.compat;
 
-#include <fmt/format.h>
+import fmt;
 
-#include <seastar/core/future.hh>
 
 #include "mutation/mutation.hh"
-#include "seastarx.hh"
-#include "mutation/timestamp.hh"
-#include "utils/chunked_vector.hh"
+import seastarx;
+import clocks;
+import utils.containers;
 
 namespace cql3 {
 class query_processor;

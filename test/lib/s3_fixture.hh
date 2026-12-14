@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <memory>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
+import seastarx;
 
 /*
     Lends a test a bucket of its own on the run's S3 server, and takes it away

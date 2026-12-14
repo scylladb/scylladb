@@ -9,17 +9,15 @@
  */
 
 #pragma once
-
-#include <optional>
-
-#include "bytes_fwd.hh"
-#include "keys/keys.hh"
+import bytes;
+import keys;
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"
 #include "mutation/position_in_partition.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "service/pager/query_plan.hh"
-#include "seastarx.hh"
+import seastarx;
+import std.compat;
 
 namespace service {
 

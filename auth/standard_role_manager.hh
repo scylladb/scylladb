@@ -12,15 +12,9 @@
 #include "auth/role_manager.hh"
 #include "auth/cache.hh"
 
-#include <string_view>
-
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sstring.hh>
-
-#include "cql3/description.hh"
-#include "seastarx.hh"
+import std.compat;
+import cql3.description;
+import seastarx;
 #include "service/raft/raft_group0_client.hh"
 
 namespace cql3 {

@@ -3,12 +3,9 @@
 
 #pragma once
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/util/std-compat.hh>
+import seastarx;
 
-#include "seastarx.hh"
-
-#include <optional>
+import std.compat;
 
 namespace service {
 

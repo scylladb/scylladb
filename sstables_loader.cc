@@ -6,18 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/map_reduce.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/shared_mutex.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/units.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/rpc/rpc.hh>
-#include <seastar/util/short_streams.hh> 
 #include "sstables_loader.hh"
 #include "db/config.hh"
 #include "dht/auto_refreshing_sharder.hh"
@@ -26,29 +14,29 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/feature_service.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "message/messaging_service.hh"
 #include "service/storage_service.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "sstables_loader_helpers.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "idl/sstables_loader.dist.hh"
 
 #include "sstables/object_storage_client.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "table_helper.hh"
 
-#include <cfloat>
-#include <algorithm>
-#include <set>
 #include "utils/assert.hh"
+import fmt;
+#include <cfloat>
+import std.compat;
 
 static logging::logger llog("sstables_loader");
 
@@ -596,8 +584,8 @@ future<> sstable_streamer::stream_sstable_mutations(streaming::plan_id ops_uuid,
         llog.info("load_and_stream: ops_uuid={}, ks={}, table={}, target_node={}, num_partitions_sent={}, num_bytes_sent={}",
                 ops_uuid, s->ks_name(), s->cf_name(), node, meta.num_partitions_sent(), meta.num_bytes_sent());
     }
-    auto partition_rate = std::fabs(duration) > FLT_EPSILON ? num_partitions_processed / duration : 0;
-    auto bytes_rate = std::fabs(duration) > FLT_EPSILON ? num_bytes_read / duration / 1024 / 1024 : 0;
+    auto partition_rate = std::fabs(duration) > std::numeric_limits<float>::epsilon() ? num_partitions_processed / duration : 0;
+    auto bytes_rate = std::fabs(duration) > std::numeric_limits<float>::epsilon() ? num_bytes_read / duration / 1024 / 1024 : 0;
     auto status = failed ? "failed" : "succeeded";
     llog.info("load_and_stream: finished ops_uuid={}, ks={}, table={}, partitions_processed={} partitions, bytes_processed={} bytes, partitions_per_second={} partitions/s, bytes_per_second={} MiB/s, duration={} s, status={}",
             ops_uuid, s->ks_name(), s->cf_name(), num_partitions_processed, num_bytes_read, partition_rate, bytes_rate, duration, status);

@@ -9,13 +9,10 @@
 #define BOOST_TEST_MODULE small_vector
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <algorithm>
-#include <functional>
-#include <sstream>
+import std.compat;
+import utils.containers;
 
-#include "utils/small_vector.hh"
-
+import fmt;
 template<typename T, size_t N>
 void check_equivalent(const utils::small_vector<T, N>& a, const std::vector<T>& b) {
     BOOST_REQUIRE_EQUAL(a.size(), b.size());

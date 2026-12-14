@@ -8,18 +8,9 @@
 
 #pragma once
 
-#include <algorithm>
-#include <bit>
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <stdexcept>
-#include <type_traits>
-
-#include <seastar/core/circular_buffer_fixed_capacity.hh>
-#include <seastar/core/lowres_clock.hh>
-
-#include "utils/rate.hh"
+import std.compat;
+import utils.histograms;
+import seastarx;
 
 namespace utils {
 

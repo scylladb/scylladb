@@ -6,14 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <strings.h> // strcasecmp()
 #include "api/api-doc/error_injection.json.hh"
 #include "api/api_init.hh"
 #include "api/utils.hh"
-#include <seastar/http/exception.hh>
-#include "utils/error_injection.hh"
-#include "utils/rjson.hh"
-#include <seastar/core/future-util.hh>
-#include <seastar/util/short_streams.hh>
+import utils.error_injection;
+import utils.rjson;
 
 namespace api {
 using namespace seastar::httpd;

@@ -11,9 +11,7 @@
 // Glue logic for writing memtables to sstables
 
 #pragma once
-
-#include "sstables/shared_sstable.hh"
-#include <seastar/core/future.hh>
+import sstables.shared_sstable;
 
 class mutation_reader;
 class reader_permit;

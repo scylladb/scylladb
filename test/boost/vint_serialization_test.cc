@@ -7,21 +7,15 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "vint-serialization.hh"
-
-#include "bytes.hh"
+import vint_serialization;
+import bytes;
 
 #include <boost/test/unit_test.hpp>
 
-#include <array>
-#include <cstdint>
-#include <random>
+import std.compat;
 
 #include <sys/mman.h>
 #include <unistd.h>
-
-using namespace seastar;
 
 namespace {
 

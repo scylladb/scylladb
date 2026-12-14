@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "streaming/stream_session.hh"
 #include "streaming/session_info.hh"
 #include "streaming/progress_info.hh"

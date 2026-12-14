@@ -11,10 +11,10 @@
 #pragma once
 
 #include "gms/gossip_digest.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/endpoint_state.hh"
-#include "utils/chunked_vector.hh"
-#include <fmt/core.h>
+import utils.containers;
+import fmt;
 
 namespace gms {
 

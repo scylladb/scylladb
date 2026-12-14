@@ -7,8 +7,8 @@
  */
 #pragma once
 
-#include <chrono>
-#include <fmt/core.h>
+import std.compat;
+import fmt;
 
 namespace raft {
 

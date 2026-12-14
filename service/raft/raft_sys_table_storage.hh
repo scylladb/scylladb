@@ -9,13 +9,10 @@
 
 #include "raft/raft.hh"
 
-#include <vector>
-#include <functional>
-
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "service/query_state.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace cql3 {
 

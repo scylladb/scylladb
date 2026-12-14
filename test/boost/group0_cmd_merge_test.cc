@@ -6,10 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+import utils.uuid_gen;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/make_random_string.hh"
 
@@ -21,14 +21,15 @@
 #include "service/raft/group0_state_machine_merger.hh"
 #include "idl/group0_state_machine.dist.hh"
 #include "idl/group0_state_machine.dist.impl.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
-#include <seastar/core/thread.hh>
+import std.compat;
+import seastarx;
 #include "replica/database.hh"
-#include <seastar/core/when_all.hh>
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(group0_cmd_merge_test)
 

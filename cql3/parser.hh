@@ -10,14 +10,10 @@
 
 #pragma once
 
-#include <optional>
-#include <type_traits>
-
-#include <seastar/util/noncopyable_function.hh>
-
-#include "cql3/dialect.hh"
+import std.compat;
+import cql3.dialect;
 #include "cql3/uninitialized.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 namespace cql3_parser {
 class CqlParser;

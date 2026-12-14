@@ -9,17 +9,11 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"
 
-#include <boost/range/algorithm/copy.hpp>
-
 #include "utils/assert.hh"
 #include "utils/reusable_buffer.hh"
-#include <seastar/core/manual_clock.hh>
 #include <seastar/testing/test_case.hh>
-#include <seastar/util/later.hh>
-#include <seastar/core/coroutine.hh>
-#include <bit>
-
-using namespace seastar;
+import std.compat;
+import boost;
 
 SEASTAR_TEST_CASE(test_get_linearized_view) {
     auto test = [] (size_t n, utils::reusable_buffer<manual_clock>& buffer) {

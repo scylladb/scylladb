@@ -9,7 +9,7 @@
  */
 
 #include "cql3/ut_name.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 
 namespace cql3 {
 

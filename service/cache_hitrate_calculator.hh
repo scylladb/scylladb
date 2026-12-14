@@ -7,14 +7,11 @@
  */
 
 #pragma once
+import replica.fwd;
+import schema.fwd;
+import utils.chunked_string;
 
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/chunked_string.hh"
-#include <seastar/core/timer.hh>
-#include <seastar/core/sharded.hh>
-
-using namespace seastar;
+import seastarx;
 
 namespace gms { class gossiper; }
 

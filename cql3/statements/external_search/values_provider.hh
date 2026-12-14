@@ -11,12 +11,10 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "cql3/values.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "vector_search/hybrid_search.hh"
 
-#include <optional>
-#include <span>
-#include <vector>
+import std.compat;
 
 class schema;
 class column_definition;

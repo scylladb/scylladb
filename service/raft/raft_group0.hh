@@ -14,8 +14,7 @@
 #include "service/raft/group0_fwd.hh"
 #include "gms/feature.hh"
 #include "raft/raft.hh"
-#include "utils/updateable_value.hh"
-#include <seastar/core/gate.hh>
+import utils.observable;
 
 namespace cql3 { class query_processor; }
 

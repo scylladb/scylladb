@@ -7,16 +7,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/thread.hh>
-#include <seastar/util/file.hh>
 
 #include "manifest.hh"
+#include <cerrno>
 #include "db/snapshot_types.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "sstables/sstables_manager.hh"
 #include "locator/tablets.hh"
-#include "utils/log.hh"
-#include "utils/rjson.hh"
+import utils.log;
+import utils.rjson;
 
 // Defined in db/snapshot-ctl.cc
 extern logging::logger snap_log;

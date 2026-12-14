@@ -23,17 +23,16 @@
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
 #include "types/json_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/user.hh"
-#include "types/concrete_types.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.user;
+import types.concrete_types;
 #include "validation.hh"
 #include "dht/i_partitioner.hh"
-#include <optional>
+import std.compat;
 
 namespace cql3 {
-
 
 namespace statements {
 

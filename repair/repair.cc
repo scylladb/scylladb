@@ -7,14 +7,16 @@
  */
 
 #include "repair.hh"
+import tombstone_gc_options;
+import utils.exceptions;
 #include "gms/gossip_address_map.hh"
 #include "node_ops/node_ops_ctl.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "repair/row_level.hh"
 
 #include "locator/network_topology_strategy.hh"
-#include "streaming/stream_reason.hh"
-#include "gms/inet_address.hh"
+import streaming.stream_reason;
+import gms.inet_address;
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"
@@ -25,41 +27,23 @@
 #include "sstables/sstables.hh"
 #include "partition_range_compat.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
-#include "utils/from_chars_exactly.hh"
+import utils.error_injection;
 
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/range/algorithm_ext.hpp>
 
-#include <fmt/ranges.h>
 
-#include <limits>
 
-#include <seastar/core/gate.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/abort_on_expiry.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 
-#include <exception>
-#include <cfloat>
-#include <atomic>
-#include <utility>
 
 #include "idl/repair.dist.hh"
 #include "idl/node_ops.dist.hh"
 #include "utils/user_provided_param.hh"
-#include "utils/labels.hh"
+import utils.labels;
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 
@@ -1014,14 +998,14 @@ sstring repair_stats::get_stats() {
     std::map<locator::host_id, float> row_from_disk_rows_per_sec;
     auto duration = std::chrono::duration_cast<std::chrono::duration<float>>(lowres_clock::now() - start_time).count();
     for (auto& x : row_from_disk_bytes) {
-        if (std::fabs(duration) > FLT_EPSILON) {
+        if (std::fabs(duration) > std::numeric_limits<float>::epsilon()) {
             row_from_disk_bytes_per_sec[x.first] = x.second / duration / 1024 / 1024;
         } else {
             row_from_disk_bytes_per_sec[x.first] = 0;
         }
     }
     for (auto& x : row_from_disk_nr) {
-        if (std::fabs(duration) > FLT_EPSILON) {
+        if (std::fabs(duration) > std::numeric_limits<float>::epsilon()) {
             row_from_disk_rows_per_sec[x.first] = x.second / duration;
         } else {
             row_from_disk_rows_per_sec[x.first] = 0;

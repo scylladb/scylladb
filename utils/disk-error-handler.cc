@@ -4,10 +4,10 @@
 
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/extensions.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/exceptions.hh"
+import db.extensions;
+import std.compat;
+import utils.disk_error_handler;
+import utils.exceptions;
 
 thread_local disk_error_signal_type commit_error;
 thread_local disk_error_signal_type general_disk_error;

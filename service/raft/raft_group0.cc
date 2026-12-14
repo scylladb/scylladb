@@ -5,11 +5,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <iterator>
-#include <source_location>
-#include <fmt/ranges.h>
 
 #include "mutation/async_utils.hh"
+import utils.uuid_gen;
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_group0.hh"
@@ -34,23 +32,15 @@
 #include "replica/database.hh"
 #include "service/topology_mutation.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
-#include <seastar/core/smp.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include <stdexcept>
 #include <csignal>
-#include <unordered_set>
 
 #include "idl/group0.dist.hh"
 #include "idl/migration_manager.dist.hh"
 #include "db/commitlog/commitlog.hh"
+import fmt;
+import std.compat;
 
 // Used to implement 'wait for any task to finish'.
 //

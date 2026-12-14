@@ -9,16 +9,14 @@
  */
 
 #include "locator/token_metadata.hh"
-#include "utils/log.hh"
+import utils.exceptions;
+import utils.log;
 #include "message/messaging_service.hh"
-#include <seastar/coroutine/maybe_yield.hh>
 #include "streaming/stream_session.hh"
 #include "streaming/prepare_message.hh"
 #include "streaming/stream_result_future.hh"
 #include "streaming/stream_manager.hh"
 #include "dht/auto_refreshing_sharder.hh"
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
 #include "streaming/stream_blob.hh"
 #include "streaming/stream_session_state.hh"
 #include "streaming/table_check.hh"
@@ -31,9 +29,9 @@
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "consumer.hh"
 #include "readers/generating.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/config.hh"
 #include "idl/streaming.dist.hh"
 

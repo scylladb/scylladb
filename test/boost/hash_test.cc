@@ -8,11 +8,10 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/future.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "test/lib/scylla_test_case.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
 SEASTAR_TEST_CASE(test_pair_hash){
     auto hash_compare = [](auto p) {

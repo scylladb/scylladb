@@ -9,10 +9,9 @@
  */
 
 #pragma once
-
-#include <cstdint>
-#include "bytes_fwd.hh"
-#include "utils/managed_bytes_fwd.hh"
+import bytes;
+import utils.managed_bytes.fwd;
+import std.compat;
 
 namespace utils {
 

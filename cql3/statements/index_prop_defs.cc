@@ -8,12 +8,12 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <set>
-#include <seastar/core/format.hh>
+import std.compat;
+import utils.errors;
 #include "index_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
 #include "index/secondary_index.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 
 static void check_system_option_specified(const index_options_map& options, const sstring& option_name) {
     if (options.count(option_name)) {

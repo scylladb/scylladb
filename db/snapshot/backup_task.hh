@@ -9,22 +9,13 @@
 
 #pragma once
 
-#include <filesystem>
-#include <exception>
-#include <vector>
-#include <unordered_map>
-#include <unordered_set>
-
-#include <seastar/core/gate.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/sharded.hh>
+import std.compat;
 
 #include "utils/upload_progress.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "tasks/task_manager.hh"
-#include "sstables/component_type.hh"
-#include "sstables/generation_type.hh"
+import sstables.component_type;
+import sstables.generation_type;
 #include "sstables/sstables_manager_subscription.hh"
 #include "db/snapshot_types.hh"
 

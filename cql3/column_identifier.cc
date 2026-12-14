@@ -5,17 +5,22 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/column_identifier.hh"
-#include "cql3/util.hh"
-#include "utils/chunked_string.hh"
+import cql3.column_identifier;
+import utils.big_decimal;
+import types;
+import std.compat;
+import seastarx;
+import schema;
+import bytes;
+import cql3.util;
+import utils.chunked_string;
 
 namespace cql3 {
 
 column_identifier::column_identifier(sstring raw_text, bool keep_case) {
     _text = std::move(raw_text);
     if (!keep_case) {
-        std::transform(_text.begin(), _text.end(), _text.begin(), ::tolower);
+        std::transform(_text.begin(), _text.end(), _text.begin(), [](unsigned char c){ return std::tolower(c); });
     }
     bytes_ = to_bytes(_text);
 }
@@ -59,7 +64,7 @@ column_identifier_raw::column_identifier_raw(sstring raw_text, bool keep_case)
     , _text{raw_text}
 {
     if (!keep_case) {
-        std::transform(_text.begin(), _text.end(), _text.begin(), ::tolower);
+        std::transform(_text.begin(), _text.end(), _text.begin(), [](unsigned char c){ return std::tolower(c); });
     }
 }
 

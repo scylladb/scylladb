@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <vector>
-#include <seastar/core/shared_ptr.hh>
-
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 #include "sstables/types.hh"
 #include "db/marshal/type_parser.hh"
 

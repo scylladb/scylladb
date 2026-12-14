@@ -8,12 +8,7 @@
 
 #pragma once
 
-#include <seastar/util/bool_class.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/core/preempt.hh>
-#include <seastar/core/thread.hh>
-
-#include "seastarx.hh"
+import seastarx;
 
 class is_preemptible_tag;
 using is_preemptible = bool_class<is_preemptible_tag>;

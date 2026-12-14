@@ -5,11 +5,14 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "atomic_cell.hh"
+import mutation.atomic_cell;
+import seastarx;
+import seastar;
+import utils.fragmented_temporary_buffer;
+import serializer;
 #include "atomic_cell_or_collection.hh"
 #include "counters.hh"
-#include "types/types.hh"
+import types;
 
 atomic_cell atomic_cell::make_dead(api::timestamp_type timestamp, gc_clock::time_point deletion_time) {
     return atomic_cell_type::make_dead(timestamp, deletion_time);

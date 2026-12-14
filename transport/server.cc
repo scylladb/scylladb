@@ -7,23 +7,19 @@
  */
 
 #include "server.hh"
+import utils.exceptions;
 #include "gms/gossiper.hh"
-
-#include "cql3/cql3_type.hh"
-#include "db/cluster_config_registry.hh"
+import cql3.cql3_type;
+import db.cluster_config_registry;
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/coroutine/try_future.hh>
-#include "types/collection.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
-#include "types/vector.hh"
-#include "dht/token-sharding.hh"
+import types.collection;
+import types.list;
+import types.set;
+import types.map;
+import types.vector;
+import dht.token_sharding;
 #include "service/migration_manager.hh"
 #include "service/storage_service.hh"
 #include "service/memory_limiter.hh"
@@ -31,59 +27,39 @@
 #include "gms/feature_service.hh"
 #include "service/qos/service_level_controller.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
-#include "db/write_type.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/net/byteorder.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/net/byteorder.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/execution_stage.hh>
+import db.enums;
 #include "utils/assert.hh"
-#include "utils/exception_container.hh"
-#include "utils/log.hh"
+import utils.result;
+import utils.log;
 #include "utils/result_try.hh"
 #include "utils/result_combinators.hh"
-#include "db/operation_type.hh"
-
-#include "enum_set.hh"
 #include "service/query_state.hh"
 #include "service/client_state.hh"
-#include "exceptions/exceptions.hh"
-#include "utils/chunked_string.hh"
+import exceptions;
+import utils.chunked_string;
 #include "client_data.hh"
 #include "cql3/query_processor.hh"
 #include "auth/authenticator.hh"
 
-#include <cassert>
-#include <string>
 
 #include <snappy-c.h>
 #include <lz4.h>
 
 #include "response.hh"
 #include "request.hh"
-
-#include "types/user.hh"
+import types.user;
 
 #include "transport/cql_protocol_extension.hh"
 #include "message/messaging_service.hh"
 #include "idl/forward_cql.dist.hh"
-#include "utils/bit_cast.hh"
-#include "utils/labels.hh"
-#include "utils/result.hh"
+import utils.managed_bytes;
+import utils.labels;
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "audit/audit.hh"
+#include <cassert>
+import std.compat;
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;
@@ -1636,7 +1612,7 @@ future<std::unique_ptr<cql_server::response>> cql_server::connection::process_st
     auto compression_opt = options.find("COMPRESSION");
     if (compression_opt != options.end()) {
          auto compression = compression_opt->second;
-         std::transform(compression.begin(), compression.end(), compression.begin(), ::tolower);
+         std::transform(compression.begin(), compression.end(), compression.begin(), [](unsigned char c){ return std::tolower(c); });
          if (compression == "lz4") {
              _compression = cql_compression::lz4;
          } else if (compression == "snappy") {

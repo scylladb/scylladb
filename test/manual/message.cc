@@ -7,15 +7,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
-#include <optional>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include <seastar/util/closeable.hh>
 #include "db/config.hh"
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"
@@ -24,12 +15,13 @@
 #include "gms/gossip_digest_ack2.hh"
 #include "gms/gossip_digest.hh"
 #include "api/api.hh"
-#include "utils/UUID.hh"
-#include "utils/log.hh"
+import utils.uuid;
+import utils.log;
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"
 #include "idl/gossip.dist.hh"
 #include "service/qos/service_level_controller.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace netw;

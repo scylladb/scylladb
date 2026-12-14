@@ -8,10 +8,8 @@
  */
 
 #pragma once
-
-#include <unordered_map>
-
-#include "replay_position.hh"
+import db.commitlog.replay_position;
+import std.compat;
 
 namespace db {
 

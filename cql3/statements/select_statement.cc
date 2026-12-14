@@ -9,6 +9,7 @@
  */
 
 #include "cql3/statements/strong_consistency/select_statement.hh"
+#include "service/raft/raft_group0_client.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/statements/select_statement.hh"
 #include "cql3/statements/external_search/external_index_select_statement.hh"
@@ -17,14 +18,12 @@
 #include "cql3/expr/expression.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "cql3/statements/raw/select_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/statements/prune_materialized_view_statement.hh"
-
-#include "exceptions/exceptions.hh"
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/exception.hh>
+#include "cql3/selection/raw_selector.hh"
+import exceptions;
 #include "index/vector_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
@@ -36,30 +35,22 @@
 #include "cql3/functions/as_json_function.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "validation.hh"
 #include "db/system_keyspace.hh"
 #include "exceptions/unrecognized_entity_exception.hh"
-#include <optional>
-#include <ranges>
-#include <variant>
-#include <seastar/core/shared_ptr.hh>
 #include "query/query-result-reader.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "query/query_result_merger.hh"
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
-#include <seastar/core/execution_stage.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "view_info.hh"
 #include "partition_slice_builder.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "db/consistency_level_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "gms/feature_service.hh"
 #include "utils/assert.hh"
 #include "utils/result_combinators.hh"
@@ -69,6 +60,7 @@
 #include "cql3/cql_config.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
+import std.compat;
 
 
 template<typename T = void>
@@ -2935,7 +2927,7 @@ std::unique_ptr<cql3::statements::raw::select_statement> build_select_statement(
     }
     // The database is talking to itself here, over a statement which was already validated when the
     // user submitted it, so the client-facing dialect limits must not be applied again.
-    return do_with_parser(out.str(), internal_dialect(), std::mem_fn(&cql3_parser::CqlParser::selectStatement));
+    return util::parse_select_statement(out.str(), internal_dialect());
 }
 
 }

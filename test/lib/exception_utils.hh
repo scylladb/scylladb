@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <functional>
-#include <source_location>
-#include <seastar/core/sstring.hh>
+import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace exception_predicate {
 

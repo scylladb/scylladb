@@ -8,43 +8,42 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <boost/algorithm/string.hpp>
-#include <seastar/core/coroutine.hh>
 #include "create_index_statement.hh"
+import schema.column_computation;
 #include "cql3/statements/external_search/external_index_select_statement.hh"
 #include "db/config.hh"
 #include "db/view/view.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "index/external_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
-#include "locator/token_metadata_fwd.hh"
+import locator.token_metadata.fwd;
 #include "prepared_statement.hh"
 #include "replica/database.hh"
-#include "types/types.hh"
+import types;
 #include "validation.hh"
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
+import schema;
+import schema.schema_builder;
 #include "request_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "index/target_parser.hh"
 #include "gms/feature_service.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/index_name.hh"
 #include "cql3/statements/index_prop_defs.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "mutation/mutation.hh"
 #include "db/schema_tables.hh"
-#include "index/secondary_index_manager.hh"
-#include "types/concrete_types.hh"
-#include "types/vector.hh"
+import types.concrete_types;
+import types.vector;
 #include "db/tags/extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "index/secondary_index.hh"
 
-#include <stdexcept>
+import boost;
+import std.compat;
 
 namespace cql3 {
 

@@ -11,11 +11,8 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/sleep.hh>
-
-#include <string_view>
-#include <utility>
+import std.compat;
+import seastarx;
 
 #include "test/lib/cql_test_env.hh"
 

@@ -11,13 +11,11 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/statements/external_search/external_function.hh"
-#include "index/secondary_index_manager.hh"
-#include "schema/schema.hh"
+import index.secondary_index_manager;
+import schema;
 #include "utils/assert.hh"
-#include "exceptions/exceptions.hh"
-#include "types/types.hh"
-
-#include <seastar/coroutine/exception.hh>
+import exceptions;
+import types;
 
 namespace cql3::statements::bm25_search {
 

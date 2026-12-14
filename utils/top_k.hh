@@ -43,20 +43,13 @@
 
 */
 
-#include <cstdio>
-#include <list>
-#include <optional>
-#include <unordered_map>
-#include <tuple>
-#include <assert.h>
+import seastarx;
+import std.compat;
 
-#include <seastar/core/shared_ptr.hh>
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace utils {
-
-using namespace seastar;
 
 template <class T, class Hash = std::hash<T>, class KeyEqual = std::equal_to<T>>
 class space_saving_top_k {

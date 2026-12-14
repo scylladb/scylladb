@@ -5,13 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/UUID.hh"
-#include "schema/schema_fwd.hh"
+import utils.uuid;
+import schema.fwd;
 #include "query/query_id.hh"
-#include "locator/host_id.hh"
-#include "tasks/types.hh"
-#include "service/session.hh"
+import locator.host_id;
+import tasks.types;
+import service.session;
 
 namespace utils {
 class UUID final {

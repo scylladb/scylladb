@@ -8,11 +8,8 @@
 
 #pragma once
 
-#include <array>
-#include <type_traits>
-#include <algorithm>
-
-#include "utils/allocation_strategy.hh"
+import std.compat;
+import utils.allocation_strategy;
 
 template<typename T, unsigned InternalSize = 0, typename SizeType = size_t>
 requires std::is_nothrow_move_constructible_v<T>

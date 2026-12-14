@@ -7,47 +7,37 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include "db/tablet_options.hh"
-#include "gms/inet_address.hh"
+import db.tablet_options;
+import gms.inet_address;
 #include "gms/feature_service.hh"
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/types.hh"
 #include "locator/snitch_base.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/sequenced_set.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "locator/network_topology_strategy.hh"
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/sstring.hh>
-#include "utils/log.hh"
+import utils.log;
 #include "gms/gossiper.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "db/view/view.hh"
-#include <ranges>
-#include <vector>
-#include <string>
-#include <map>
-#include <set>
-#include <iostream>
-#include <sstream>
-#include <compare>
-#include <ranges>
-#include <boost/algorithm/cxx11/iota.hpp>
 #include "test/lib/log.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/topology_builder.hh"
-#include <seastar/core/coroutine.hh>
 #include "db/schema_tables.hh"
 #include "db/config.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace locator;
 

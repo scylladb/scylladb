@@ -10,10 +10,8 @@
 
 #pragma once
 
-#include <cstdint>
-#include <array>
-
-#include "bytes_fwd.hh"
+import std.compat;
+import bytes;
 
 /**
  * This is a very fast, non-cryptographic hash suitable for general hash-based

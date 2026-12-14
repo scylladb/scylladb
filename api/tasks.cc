@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <atomic>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/exception.hh>
-#include <fmt/ranges.h>
 
 #include "api/api.hh"
 #include "api/data_dictionary.hh"
@@ -22,6 +18,8 @@
 #include "tasks/task_manager.hh"
 #include "replica/database.hh"
 #include "service/storage_service.hh"
+import fmt;
+import std.compat;
 
 using namespace seastar::httpd;
 

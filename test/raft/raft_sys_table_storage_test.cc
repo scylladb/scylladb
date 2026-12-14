@@ -8,14 +8,10 @@
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-#include <unordered_set>
-#include <ranges>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
 
 #include "db/config.hh"
 #include "raft/raft.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"
@@ -40,6 +36,7 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
+import std.compat;
 
 namespace raft{
 

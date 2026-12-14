@@ -9,8 +9,7 @@
  */
 
 #include "auth/sasl_challenge.hh"
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 
 namespace auth {
 

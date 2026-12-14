@@ -9,10 +9,9 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import types;
 #include "native_scalar_function.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace cql3 {
 

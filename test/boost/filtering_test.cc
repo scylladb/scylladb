@@ -8,9 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
-#include <seastar/net/inet_address.hh>
 
 #include "test/lib/eventually.hh"
 #undef SEASTAR_TESTING_MAIN
@@ -18,13 +16,12 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 #include "transport/messages/result_message.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
+import types.list;
+import types.set;
+import types.map;
 #include "replica/database.hh"
+import boost;
 
 BOOST_AUTO_TEST_SUITE(filtering_test)
 

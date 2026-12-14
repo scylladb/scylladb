@@ -7,22 +7,15 @@
  */
 
 #pragma once
-
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
+import utils.histograms;
 #include "readers/mutation_reader.hh"
 #include "sstables/progress_monitor.hh"
 #include "sstables/types_fwd.hh"
 #include "utils/file_size_stats.hh"
-#include "shared_sstable.hh"
-#include "dht/ring_position.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <type_traits>
-#include <vector>
-#include <tuple>
-
-namespace utils {
-class estimated_histogram;
-}
+import sstables.shared_sstable;
+import dht.ring_position;
+import std.compat;
 
 struct combined_reader_statistics;
 

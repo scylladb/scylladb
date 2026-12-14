@@ -8,22 +8,15 @@
 
 #pragma once
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/shared_future.hh>
-#include <set>
-#include <unordered_map>
-#include <unordered_set>
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "locator/tablet_types.hh"
 #include "raft/raft_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include <seastar/core/gate.hh>
+import dht.fwd;
 #include "db/view/view_building_state.hh"
-#include "sstables/shared_sstable.hh"
-#include "utils/UUID.hh"
+import sstables.shared_sstable;
+import utils.uuid;
 #include "service/migration_listener.hh"
+import std.compat;
 
 namespace replica {
 class database;

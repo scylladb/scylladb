@@ -8,25 +8,23 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
+import types.duration;
 
-#include <seastar/net/inet_address.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 #include "transport/messages/result_message.hh"
-#include "types/vector.hh"
-#include "utils/big_decimal.hh"
-#include "types/tuple.hh"
-#include "types/user.hh"
-#include "types/list.hh"
-#include "utils/rjson.hh"
+import types.vector;
+import utils.big_decimal;
+import types.tuple;
+import types.user;
+import types.list;
+import utils.rjson;
 #include "replica/database.hh"
+import boost;
 
 BOOST_AUTO_TEST_SUITE(json_cql_query_test)
 

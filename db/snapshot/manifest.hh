@@ -9,13 +9,9 @@
 
 #pragma once
 
-#include <filesystem>
-#include <optional>
-#include <string>
-#include <seastar/core/future.hh>
-#include <seastar/json/json_elements.hh>
-
-#include "gc_clock.hh"
+import seastarx;
+import clocks;
+import std.compat;
 
 namespace sstables {
     struct sstable_snapshot_metadata;

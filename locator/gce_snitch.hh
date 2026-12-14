@@ -9,8 +9,7 @@
 #pragma once
 
 #include "locator/production_snitch_base.hh"
-#include <seastar/http/response_parser.hh>
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 
 namespace locator {
 

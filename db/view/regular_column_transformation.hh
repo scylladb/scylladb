@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "schema/column_computation.hh"
-#include "mutation/atomic_cell.hh"
-#include "mutation/timestamp.hh"
-#include <type_traits>
+import schema.column_computation;
+import mutation.atomic_cell;
+import clocks;
+import std.compat;
 
 class row_marker;
 

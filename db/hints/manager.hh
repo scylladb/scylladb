@@ -11,10 +11,6 @@
 
 // Seastar features.
 #include "utils/assert.hh"
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 // Scylla includes.
 #include "db/commitlog/commitlog.hh"
@@ -25,14 +21,12 @@
 #include "db/hints/resource_manager.hh"
 #include "db/hints/host_filter.hh"
 #include "db/hints/sync_point.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
+import std.compat;
 
 // STD.
-#include <chrono>
-#include <span>
-#include <unordered_map>
 
 namespace utils {
 class directories;

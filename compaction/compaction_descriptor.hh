@@ -8,19 +8,16 @@
  */
 
 #pragma once
-
-#include <functional>
-#include <optional>
-#include <variant>
-#include "sstables/component_type.hh"
+import sstables.component_type;
 #include "sstables/types_fwd.hh"
 #include "sstables/sstable_set.hh"
 #include "compaction_fwd.hh"
-#include "enum_set.hh"
+import db.enums;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include "utils/chunked_vector.hh"
-#include "tombstone_gc.hh"
-#include "schema/schema_fwd.hh"
+import utils.containers;
+import tombstone_gc;
+import schema.fwd;
+import std.compat;
 
 namespace compaction {
 

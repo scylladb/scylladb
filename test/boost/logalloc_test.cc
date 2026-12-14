@@ -8,36 +8,25 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/intrusive/parent_from_member.hpp>
-#include <algorithm>
-#include <deque>
+import bytes;
+import std.compat;
 
-#include <seastar/core/chunked_fifo.hh>
-#include <seastar/core/circular_buffer.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread_cputime_clock.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/with_timeout.hh>
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/random.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
-#include "utils/managed_ref.hh"
-#include "utils/managed_bytes.hh"
+import utils.logalloc;
+import utils.lsa_containers;
+import utils.managed_bytes;
 #include "test/lib/log.hh"
+import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
-#include "utils/chunked_vector.hh"
-#include "utils/logalloc.hh"
+import utils.containers;
 #include "utils/lsa/weak_ptr.hh"
 #include "test/lib/make_random_string.hh"
 #endif
-#include "utils/log.hh"
+import utils.log;
 
 [[gnu::unused]]
 static auto x = [] {

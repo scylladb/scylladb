@@ -8,13 +8,11 @@
 
 #pragma once
 
-#include <iosfwd>
-#include <variant>
-#include <vector>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/timer.hh>
 #include "raft/raft_fwd.hh"
-#include "gms/inet_address.hh"
+import seastarx;
+import seastar;
+import gms.inet_address;
+import std.compat;
 
 namespace service {
 

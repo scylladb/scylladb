@@ -7,23 +7,22 @@
  */
 
 #include "types/json_utils.hh"
-#include "types/concrete_types.hh"
+import utils.errors;
+import types.concrete_types;
 #include "mutation/counters.hh"
-#include "types/vector.hh"
-#include "utils/rjson.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
-#include "types/user.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/chunked_string.hh"
-#include "exceptions/exceptions.hh"
-#include <limits>
-#include <utility>
-#include <boost/algorithm/string/trim_all.hpp>
-#include <boost/algorithm/string.hpp>
+import types.vector;
+import utils.rjson;
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
+import types.user;
+import types.listlike_partial_deserializing_iterator;
+import utils.managed_bytes;
+import utils.chunked_string;
+import exceptions;
+import boost;
+import std.compat;
 
 static inline bool is_control_char(char c) {
     return c >= 0 && c <= 0x1F;

@@ -8,16 +8,12 @@
 
 #pragma once
 
-#include <seastar/core/do_with.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/defer.hh>
 
 #include "data_dictionary/storage_options.hh"
 #include "db/large_data_handler.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "db/corrupt_data_handler.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "sstables/sstable_directory.hh"
 #include "compaction/compaction_manager.hh"
 

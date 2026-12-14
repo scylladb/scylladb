@@ -7,17 +7,7 @@
  */
 
 #include "db/row_cache.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/memory.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/defer.hh>
 #include "replica/memtable.hh"
-#include <boost/version.hpp>
 #include <sys/sdt.h>
 #include "read_context.hh"
 #include "real_dirty_memory_accounter.hh"
@@ -28,10 +18,12 @@
 #include "replica/partition_snapshot_reader.hh"
 #include "keys/clustering_key_filter.hh"
 #include "utils/assert.hh"
-#include "utils/updateable_value.hh"
-#include "utils/labels.hh"
-#include "utils/error_injection.hh"
-#include "utils/chunked_vector.hh"
+import utils.observable;
+import utils.labels;
+import utils.error_injection;
+import utils.containers;
+import fmt;
+import boost;
 
 namespace cache {
 

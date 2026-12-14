@@ -12,11 +12,11 @@
 #include "mutation_partition_v2.hh"
 #include "utils/assert.hh"
 #include "utils/anchorless_list.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/coroutine.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
+import boost;
 
-#include <boost/intrusive/parent_from_member.hpp>
 
 class static_row;
 

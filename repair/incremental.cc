@@ -7,9 +7,8 @@
  */
 
 #include "repair/incremental.hh"
-#include "utils/log.hh"
-#include <algorithm>
-#include <ranges>
+import utils.log;
+import std.compat;
 
 extern logging::logger rlogger;
 

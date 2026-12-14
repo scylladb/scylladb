@@ -9,21 +9,16 @@
  */
 
 #pragma once
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/progress_info.hh"
-#include "streaming/stream_reason.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-#include "utils/updateable_value.hh"
-#include "utils/serialized_action.hh"
+import streaming.stream_reason;
+import utils.observable;
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/endpoint_state.hh"
-#include "gms/application_state.hh"
-#include "service/topology_guard.hh"
+import gms.application_state;
+import service.topology_guard;
 #include "readers/mutation_reader.hh"
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/metrics_registration.hh>
 
 namespace db {
 class config;

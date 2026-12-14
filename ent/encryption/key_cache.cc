@@ -7,9 +7,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/metrics.hh>
-
+import std.compat;
 #include "key_cache.hh"
+import seastarx;
 
 struct key_cache_stats {
     uint64_t key_cache_hits = 0;

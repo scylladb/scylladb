@@ -9,24 +9,12 @@
 #include "storage.hh"
 
 #include <cerrno>
-#include <algorithm>
 #include <cctype>
-#include <boost/algorithm/string.hpp>
-#include <boost/algorithm/string/erase.hpp>
 
-#include <exception>
-#include <stdexcept>
-#include <fmt/std.h>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/util/file.hh>
-#include <seastar/util/closeable.hh>
 
 #include "db/config.hh"
-#include "db/extensions.hh"
-#include "sstables/exceptions.hh"
+import db.extensions;
+import sstables.exceptions;
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
@@ -34,15 +22,18 @@
 #include "sstables/integrity_checked_file_impl.hh"
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/lister.hh"
-#include "utils/overloaded_functor.hh"
+import utils.error_injection;
+import utils.lister;
+import utils.errors;
 #include "utils/memory_data_sink.hh"
 #include "utils/s3/client.hh"
-#include "utils/exceptions.hh"
-#include "utils/to_string.hh"
+import utils.exceptions;
+import utils.to_string;
 #include "utils/checked-file-impl.hh"
 #include "utils/io-wrappers.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace sstables {
 

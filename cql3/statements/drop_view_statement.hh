@@ -10,11 +10,8 @@
 
 #pragma once
 
-#include <seastar/core/shared_ptr.hh>
-
 #include "cql3/statements/schema_altering_statement.hh"
-
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 namespace cql3 {
 

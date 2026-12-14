@@ -12,8 +12,8 @@
 
 #include "compaction_strategy_impl.hh"
 #include "incremental_compaction_strategy.hh"
-#include "mutation/timestamp.hh"
-#include "sstables/shared_sstable.hh"
+import clocks;
+import sstables.shared_sstable;
 
 namespace compaction {
 

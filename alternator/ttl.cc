@@ -6,44 +6,33 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
-#include <cstdint>
-#include <exception>
-#include <optional>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "cdc/log.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablet_metadata_guard.hh"
-#include "utils/log.hh"
-#include "gc_clock.hh"
+import utils.log;
+import clocks;
 #include "replica/database.hh"
 #include "service/client_state.hh"
 #include "service_permit.hh"
-#include "mutation/timestamp.hh"
 #include "service/storage_proxy.hh"
 #include "service/pager/paging_state.hh"
 #include "service/pager/query_pagers.hh"
 #include "gms/feature_service.hh"
 #include "mutation/mutation.hh"
-#include "types/types.hh"
-#include "types/map.hh"
+import types;
+import types.map;
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
-#include "utils/big_decimal.hh"
+import utils.rjson;
+import utils.big_decimal;
 #include "cql3/selection/selection.hh"
 #include "cql3/values.hh"
 #include "cql3/query_options.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/controller.hh"
@@ -52,10 +41,11 @@
 #include "dht/sharder.hh"
 #include "db/config.hh"
 #include "db/tags/utils.hh"
-#include "utils/labels.hh"
-#include "utils/error_injection.hh"
+import utils.labels;
+import utils.error_injection;
 
 #include "ttl.hh"
+import std.compat;
 
 static logging::logger tlogger("alternator_ttl");
 

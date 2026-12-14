@@ -8,9 +8,8 @@
 
 #pragma once
 
+import seastarx;
 #include "utils/assert.hh"
-#include <seastar/util/closeable.hh>
-#include <seastar/core/seastar.hh>
 
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
@@ -22,10 +21,7 @@
 #include "test/lib/test_services.hh"
 #include "test/lib/random_utils.hh"
 #include "test/perf/perf.hh"
-#include <boost/accumulators/framework/accumulator_set.hpp>
-#include <boost/accumulators/framework/features.hpp>
-#include <boost/accumulators/statistics/mean.hpp>
-#include <boost/accumulators/statistics/error_of_mean.hpp>
+import boost;
 
 using namespace sstables;
 
@@ -592,7 +588,7 @@ future<> time_runs(unsigned iterations, unsigned parallelism, sharded<perf_sstab
             });
         });
     }).then([=] {
-        std::cout << format("{:.2f}", mean(*acc)) << " +- " << format("{:.2f}", error_of<tag::mean>(*acc)) << " " << unit << " / sec (";
+        std::cout << format("{:.2f}", mean_v(*acc)) << " +- " << format("{:.2f}", error_of_v<tag::mean>(*acc)) << " " << unit << " / sec (";
         // Counters are per shard, so the counts of concurrent runs on a shard
         // would include each other's work.
         if (counted && parallelism == 1) {

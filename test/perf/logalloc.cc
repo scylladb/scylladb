@@ -6,20 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
-
-#include <fmt/core.h>
-#include <random>
-
-#include "utils/allocation_strategy.hh"
-#include "utils/logalloc.hh"
-#include "utils/log.hh"
+import std.compat;
+import utils.allocation_strategy;
+import utils.logalloc;
+import utils.log;
 #include "test/perf/perf.hh"
 
+import fmt;
 class piggie {
     size_t _extra_size;
 

@@ -7,24 +7,16 @@
  */
 
 #pragma once
-
-#include <array>
-#include <limits>
-#include <optional>
-#include <span>
-#include <variant>
-
-#include <seastar/core/align.hh>
-#include <seastar/core/simple-stream.hh>
-
-#include "dht/token.hh"
-#include "dht/decorated_key.hh"
-#include "keys/keys.hh"
+import dht.token;
+import seastar;
+import dht.decorated_key;
+import keys;
 #include "replica/logstor/fixed_serializer.hh"
 #include "replica/logstor/types.hh"
-#include "serializer.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/overloaded_functor.hh"
+import serializer;
+import utils.managed_bytes;
+import utils.errors;
+import std.compat;
 
 namespace replica::logstor::ondisk {
 

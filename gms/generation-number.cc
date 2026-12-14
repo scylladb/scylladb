@@ -8,13 +8,11 @@
 
 #include "utils/assert.hh"
 #include <cassert>
-#include <chrono>
-#include <utility>
-
-#include <fmt/format.h>
+import std.compat;
 
 #include "generation-number.hh"
 
+import fmt;
 namespace gms {
 
 generation_type get_generation_number() {

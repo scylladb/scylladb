@@ -8,17 +8,10 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-#include <map>
-#include <unordered_map>
-#include <functional>
-#include <set>
-#include <unordered_set>
-#include "seastarx.hh"
+import seastarx;
 #include "db/schema_features.hh"
 #include "gms/feature.hh"
+import std.compat;
 
 namespace db {
 class system_keyspace;

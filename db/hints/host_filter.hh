@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <unordered_set>
-#include <stdexcept>
-#include <iosfwd>
-#include <string_view>
+import std.compat;
 
-#include <seastar/core/sstring.hh>
-#include "seastarx.hh"
+import seastarx;
 #include "db/hints/internal/common.hh"
 
 namespace gms {

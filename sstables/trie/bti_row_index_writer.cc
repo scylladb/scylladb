@@ -10,15 +10,14 @@
 #include "bti_index_internal.hh" // IWYU pragma: keep
 #include "trie_writer.hh"
 #include "bti_key_translation.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "bti_node_sink.hh"
 #include "bti_page_footer.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
+import std.compat;
 
-#include <array>
-#include <bit>
 
 namespace sstables::trie {
 

@@ -9,16 +9,16 @@
 #include "list_effective_service_level_statement.hh"
 #include "auth/role_manager.hh"
 #include "cql3/statements/prepared_statement.hh"
-#include <memory>
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/qos/qos_common.hh"
 #include "service/query_state.hh"
 #include "cql3/result_set.hh"
-#include "types/types.hh"
-#include "types/duration.hh"
+import types;
+import types.duration;
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/qos/service_level_controller.hh"
+import std.compat;
 
 namespace cql3 {
 

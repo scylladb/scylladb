@@ -10,38 +10,34 @@
 
 #pragma once
 
-#include <string_view>
-#include <unordered_map>
 
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_ptr.hh>
 
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/authorized_prepared_statements_cache.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/cql_statement.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/query_options.hh"
 #include "cql3/stats.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/migration_listener.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "transport/messages/result_message_base.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils/assert.hh"
-#include "utils/observable.hh"
+import utils.observable;
 #include "utils/rolling_max_tracker.hh"
 #include "service/raft/group0_fwd.hh"
-#include "types/types.hh"
-#include "db/consistency_level_type.hh"
+import types;
+import db.enums;
 #include "db/consistency_level_restriction.hh"
 #include "utils/enum_option.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "service/pager/query_plan.hh"
+import std.compat;
 
 namespace utils {
 class chunked_string;

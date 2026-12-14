@@ -9,17 +9,9 @@
 #include "api/api_init.hh"
 #include "api/api-doc/system.json.hh"
 #include "api/api-doc/metrics.json.hh"
-
-#include <rapidjson/document.h>
-#include <boost/lexical_cast.hpp>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/relabel_config.hh>
-#include <seastar/http/exception.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/short_streams.hh>
-
-#include "utils/log.hh"
+import utils.log;
+import boost;
+import rapidjson;
 
 extern logging::logger apilog;
 

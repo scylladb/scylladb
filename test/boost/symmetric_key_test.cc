@@ -7,20 +7,14 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <boost/lexical_cast.hpp>
-#include <stdint.h>
-#include <random>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/align.hh>
 
 #include <seastar/testing/test_case.hh>
 
 #include "ent/encryption/encryption.hh"
 #include "ent/encryption/symmetric_key.hh"
+import boost;
+import std.compat;
 
 using namespace encryption;
 

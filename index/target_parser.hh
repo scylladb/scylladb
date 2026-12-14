@@ -9,8 +9,9 @@
  */
 
 #pragma once
-
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
+import schema;
+import schema.fwd;
 
 namespace secondary_index {
 

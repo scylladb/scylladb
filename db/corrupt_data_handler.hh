@@ -9,8 +9,8 @@
 #pragma once
 
 #include "db/system_keyspace.hh"
-#include "utils/UUID.hh"
-#include "utils/pluggable.hh"
+import utils.uuid;
+import utils.observable;
 
 class reader_concurrency_semaphore;
 class reader_permit;

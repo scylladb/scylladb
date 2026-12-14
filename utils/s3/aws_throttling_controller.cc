@@ -6,11 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "utils/s3/aws_throttling_controller.hh"
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <chrono>
+import seastarx;
 
 namespace s3 {
 

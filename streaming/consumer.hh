@@ -9,9 +9,9 @@
 #pragma once
 
 #include "sstables/sstable_set.hh"
-#include "streaming/stream_reason.hh"
-#include "service/topology_guard.hh"
-#include <optional>
+import streaming.stream_reason;
+import service.topology_guard;
+import std.compat;
 
 namespace replica {
 class database;

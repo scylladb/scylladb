@@ -6,30 +6,27 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <limits>
 
-#include <boost/lexical_cast.hpp>
-#include <boost/range/combine.hpp>
 #include <boost/test/tools/old/interface.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include "test/lib/scylla_test_case.hh"
-
-#include "dht/token.hh"
+import dht.token;
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "dht/murmur3_partitioner.hh"
-#include "schema/schema.hh"
-#include "types/types.hh"
-#include "schema/schema_builder.hh"
+import schema;
+import types;
+import schema.schema_builder;
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/boost/total_order_check.hh"
+import fmt;
+import boost;
+import std.compat;
 
 static dht::token token_from_long(uint64_t value) {
     return dht::token(value);

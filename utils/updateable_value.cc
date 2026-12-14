@@ -5,11 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module utils.observable;
 
-
-
-#include "updateable_value.hh"
-#include <seastar/core/seastar.hh>
 
 namespace utils {
 

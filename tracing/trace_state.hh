@@ -9,17 +9,14 @@
  */
 #pragma once
 
-#include <deque>
-#include <seastar/util/lazy.hh>
-#include <seastar/core/weak_ptr.hh>
-#include <seastar/core/checked_ptr.hh>
+import std.compat;
 #include "tracing/tracing.hh"
-#include "utils/chunked_string.hh"
-#include "gms/inet_address.hh"
-#include "auth/authenticated_user.hh"
-#include "db/consistency_level_type.hh"
-#include "types/types.hh"
-#include "mutation/timestamp.hh"
+import utils.chunked_string;
+import gms.inet_address;
+import auth.authenticated_user;
+import db.enums;
+import types;
+import clocks;
 #include "inet_address_vectors.hh"
 
 namespace cql3{

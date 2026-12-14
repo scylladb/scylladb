@@ -13,10 +13,10 @@
 #include "test/lib/eventually.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/pager/paging_state.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "replica/database.hh"
 
 BOOST_AUTO_TEST_SUITE(index_with_paging_test)

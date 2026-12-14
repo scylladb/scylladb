@@ -7,32 +7,26 @@
  */
 
 #pragma once
-
-#include <seastar/core/future.hh>
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "audit/audit_info.hh"
-#include "schema/schema_builder.hh"
-#include "seastarx.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
+import schema.schema_builder;
+import seastarx;
 
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"
 #include "service_permit.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "db/config.hh"
 
 #include "alternator/error.hh"
 #include "alternator/attribute_path.hh"
 #include "alternator/stats.hh"
 #include "alternator/executor_util.hh"
-
-#include "utils/rjson.hh"
-#include "utils/updateable_value.hh"
+import utils.rjson;
+import utils.observable;
 
 #include "tracing/trace_state.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 
 
 namespace db {

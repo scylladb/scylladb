@@ -11,7 +11,7 @@
 #include "utils/assert.hh"
 #include "query/query-request.hh"
 #include "tracing/trace_state.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 

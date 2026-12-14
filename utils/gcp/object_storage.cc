@@ -11,30 +11,25 @@
 #include "gcp_credentials.hh"
 #include "object_storage_retry_strategy.hh"
 
-#include <algorithm>
-#include <numeric>
-#include <deque>
 
-#include <boost/regex.hpp>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/units.hh>
-#include <seastar/http/client.hh>
-#include <seastar/util/short_streams.hh>
+#include <sys/uio.h>
+#include <sys/stat.h>
+
+namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 
 #include "utils/rest/client.hh"
-#include "utils/exponential_backoff_retry.hh"
-#include "utils/error_injection.hh"
-#include "utils/exceptions.hh"
-#include "utils/http.hh"
+import utils.exponential_backoff_retry;
+import utils.error_injection;
+import utils.exceptions;
+import utils.http;
 #include "utils/http_client_error_processing.hh"
 #include "utils/object_storage_metrics.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/assert.hh"
+import boost;
+import std.compat;
+#include <cerrno>
 
 static logger gcp_storage("gcp_storage");
 

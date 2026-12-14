@@ -22,13 +22,13 @@
 // reads them. Joining the searches' answers themselves is vector_search::search_all(), tested
 // through the statements in test/cqlpy.
 
+import std.compat;
 #include <boost/test/unit_test.hpp>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/thread_test_case.hh>
-
-#include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_identifier;
+import cql3.column_specification;
 #include "cql3/expr/expression.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include "cql3/statements/external_search/external_function.hh"
@@ -40,16 +40,13 @@
 #include "readers/from_mutations.hh"
 #include "readers/mutation_source.hh"
 #include "replica/querier.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/types.hh"
-#include "types/vector.hh"
+import types;
+import types.vector;
 
-#include <seastar/core/shared_ptr.hh>
-
-#include <cmath>
-#include <utility>
+import seastarx;
 
 using namespace cql3;
 using namespace cql3::expr;

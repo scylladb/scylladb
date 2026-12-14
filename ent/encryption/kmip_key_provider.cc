@@ -7,14 +7,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/lexical_cast.hpp>
-#include <regex>
-
-#include "utils/UUID.hh"
-#include "utils/UUID_gen.hh"
+import std.compat;
+import utils.uuid;
+import utils.uuid_gen;
 
 #include "kmip_key_provider.hh"
 #include "kmip_host.hh"
+import boost;
 
 namespace encryption {
 

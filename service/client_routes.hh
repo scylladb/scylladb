@@ -8,15 +8,10 @@
  */
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/sharded.hh>
 
-#include <optional>
-#include <set>
-#include <vector>
-
-#include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
+import std.compat;
+import clocks;
+import utils.uuid;
 #include "service/raft/group0_fwd.hh"
 
 class mutation;

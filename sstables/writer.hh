@@ -8,17 +8,14 @@
 
 #pragma once
 
-#include <seastar/core/iostream.hh>
-#include <seastar/core/fstream.hh>
 #include "sstables/types.hh"
-#include "sstables/component_type.hh"
+import sstables.component_type;
 #include "checksum_utils.hh"
-#include "vint-serialization.hh"
-#include <seastar/core/byteorder.hh>
-#include "version.hh"
+import vint_serialization;
+import sstables.version;
 #include "mutation/counters.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include <set>
+import dht.fwd;
+import std.compat;
 
 namespace sstables {
 

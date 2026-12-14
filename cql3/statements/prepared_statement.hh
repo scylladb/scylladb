@@ -11,16 +11,11 @@
 #pragma once
 
 #include "audit/audit_info.hh"
+import bytes;
 
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/weak_ptr.hh>
-#include <seastar/core/checked_ptr.hh>
-#include <algorithm>
-#include <array>
-#include <vector>
-
-#include "exceptions/exceptions.hh"
-#include "types/types.hh"
+import std.compat;
+import exceptions;
+import types;
 
 namespace cql3 {
 

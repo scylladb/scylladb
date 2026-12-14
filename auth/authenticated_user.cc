@@ -7,8 +7,9 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
+import std;
+import seastarx;
 
 namespace auth {
 

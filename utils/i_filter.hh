@@ -9,8 +9,8 @@
  */
 #pragma once
 
-#include <memory>
-#include "bytes_fwd.hh"
+import std.compat;
+import bytes;
 
 namespace utils {
 

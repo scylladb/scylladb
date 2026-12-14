@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <concepts>
-#include <type_traits>
-#include "utils/result.hh"
+import std.compat;
+import utils.result;
 
 namespace utils {
 

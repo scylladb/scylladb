@@ -8,13 +8,10 @@
 
 #pragma once
 
-#include <filesystem>
-#include <map>
-#include <variant>
-#include <seastar/core/sstring.hh>
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 #include "utils/s3/utils/manip_s3.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace seastar {
     class abort_source;

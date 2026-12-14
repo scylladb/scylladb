@@ -5,16 +5,17 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module;
 
-#include "utils/hashers.hh"
-#include "utils/xx_hasher.hh"
-#include "utils/simple_hashers.hh"
-#include "utils/managed_bytes.hh"
-
-#define CRYPTOPP_ENABLE_NAMESPACE_WEAK 1
-#include <cryptopp/md5.h>
-#include <cryptopp/sha.h>
 #include "utils/assert.hh"
+
+module utils.hashers;
+
+import utils.hashing;
+import utils.managed_bytes;
+
+import cryptopp;
+import std.compat;
 
 static_assert(Hasher<hasher>);
 

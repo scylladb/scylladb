@@ -7,16 +7,8 @@
  */
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction.hh"
-#include "utils/exceptions.hh"
-#include <algorithm>
-#include <exception>
-#include <optional>
-#include <ranges>
-#include <utility>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/util/log.hh>
+import utils.exceptions;
+import std.compat;
 
 namespace replica::logstor {
 

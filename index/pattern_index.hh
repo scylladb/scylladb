@@ -7,14 +7,13 @@
  */
 
 #pragma once
-
-#include "schema/schema.hh"
-
-#include "data_dictionary/data_dictionary.hh"
-#include "cql3/statements/index_target.hh"
+import schema;
+import cql3.description;
+import data_dictionary;
+import cql3.statements.index_target;
 #include "index/external_index.hh"
 
-#include <vector>
+import std.compat;
 
 namespace secondary_index {
 

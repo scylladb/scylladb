@@ -8,11 +8,8 @@
 
 #pragma once
 
-#include <map>
-#include <variant>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
 #include "locator/types.hh"
+import std.compat;
 
 /// Forward declarations, lightweight pointer typedefs and replication
 /// strategy option types for locator/abstract_replication_strategy.hh.

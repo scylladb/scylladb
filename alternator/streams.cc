@@ -6,28 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <type_traits>
-#include <ranges>
-#include <generator>
-#include <boost/lexical_cast.hpp>
-#include <boost/io/ios_state.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
+#include <time.h>
+import rapidjson;
 
-#include <seastar/json/formatter.hh>
+import seastarx;
 
 #include "db/config.hh"
 
 #include "cdc/log.hh"
 #include "cdc/generation.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/metadata.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/storage_proxy.hh"
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
@@ -35,10 +31,12 @@
 #include "executor.hh"
 #include "streams.hh"
 #include "alternator/executor_util.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "utils/rjson.hh"
+import data_dictionary;
+import utils.rjson;
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
+import boost;
+import std.compat;
 
 static logging::logger slogger("alternator-streams");
 

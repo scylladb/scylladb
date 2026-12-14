@@ -5,50 +5,47 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <seastar/core/on_internal_error.hh>
-#include <map>
-#include "bytes_ostream.hh"
-#include "cql3/description.hh"
-#include "db/tablet_options.hh"
+import bytes_ostream;
+import cql3.column_specification;
+import keys.compound;
+import cql3.description;
+import db.tablet_options;
 #include "db/view/view.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/fragment_range.hh"
-#include "cql3/column_identifier.hh"
-#include "cql3/util.hh"
-#include "schema.hh"
-#include "schema_builder.hh"
+import utils.uuid_gen;
+import utils.managed_bytes;
+import cql3.column_identifier;
+import cql3.util;
+import schema;
+import schema.schema_builder;
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/marshal/type_parser.hh"
 #include "schema_registry.hh"
-#include <type_traits>
 #include "view_info.hh"
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
-#include "utils/rjson.hh"
-#include "tombstone_gc_options.hh"
+import utils.rjson;
+import tombstone_gc_options;
 #include "db/per_partition_rate_limit_extension.hh"
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"
 #include "index/target_parser.hh"
-#include "utils/hashing.hh"
-#include "utils/hashers.hh"
+import utils.hashing;
+import utils.hashers;
 #include "alternator/extract_from_attrs.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
 #include "alternator/ttl_tag.hh"
 
-#include <cmath>
-
-#include <boost/lexical_cast.hpp>
-#include "cql3/statements/index_target.hh"
+import boost;
+import std.compat;
+import cql3.statements.index_target;
 
 extern logging::logger dblog;
 
@@ -69,7 +66,7 @@ speculative_retry::to_sstring() const {
 
 speculative_retry
 speculative_retry::from_sstring(sstring str) {
-    std::transform(str.begin(), str.end(), str.begin(), ::toupper);
+    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c){ return std::toupper(c); });
 
     sstring ms("MS");
     sstring percentile("PERCENTILE");

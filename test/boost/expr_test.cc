@@ -1,42 +1,40 @@
 // Copyright (C) 2023-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
-
-#include "cql3/column_identifier.hh"
-#include "cql3/util.hh"
-#include <seastar/core/shared_ptr.hh>
-#include "types/types.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/vector.hh"
+import cql3.column_identifier;
+import cql3.util;
+import types;
+import types.list;
+import types.map;
+import types.vector;
 #include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <utility>
-#include <fmt/ranges.h>
+import std.compat;
 #include "cql3/expr/expression.hh"
-#include "utils/overloaded_functor.hh"
-#include "utils/to_string.hh"
-#include "utils/chunked_string.hh"
+import utils.errors;
+import utils.to_string;
+import utils.chunked_string;
 #include <cassert>
 #include "cql3/query_options.hh"
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/selection/selector.hh"
-#include "types/set.hh"
-#include "types/user.hh"
+import types.set;
+import types.user;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
+import utils.big_decimal;
+import utils.multiprecision_int;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
-#include "exceptions/exceptions.hh"
-#include <seastar/util/defer.hh>
-#include "schema/schema_builder.hh"
+import exceptions;
+import schema.schema_builder;
+import seastarx;
 
+import fmt;
 using namespace cql3;
 using namespace cql3::expr;
 using namespace cql3::expr::test_utils;

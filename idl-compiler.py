@@ -90,6 +90,19 @@ class Include(ASTBase):
     def __repr__(self):
         return self.__str__()
 
+class Import(ASTBase):
+    '''AST node representing a C++20 `import module;` declaration, which
+    is copied to the generated header.'''
+
+    def __init__(self, name):
+        super().__init__(name)
+
+    def __str__(self):
+        return f"<Import(name={self.name})>"
+
+    def __repr__(self):
+        return self.__str__()
+
 class BasicType(ASTBase):
     '''AST node that represents terminal grammar nodes for the non-template
     types, defined either inside or outside the IDL.
@@ -626,6 +639,9 @@ def basic_type_parse_action(tokens):
 def include_parse_action(tokens):
     return Include(name=tokens[0])
 
+def import_parse_action(tokens):
+    return Import(name=tokens[0])
+
 def template_type_parse_action(tokens):
     return TemplateType(name=tokens['template_name'], template_parameters=tokens["template_parameters"].asList())
 
@@ -759,6 +775,9 @@ def parse_file(file_name):
     include_stmt = include_kw - pp.QuotedString('"')
     include_stmt.setParseAction(include_parse_action)
 
+    import_stmt = pp.Keyword('import').suppress() - pp.Combine(identifier + pp.ZeroOrMore(pp.Literal('.') + identifier)) - semi
+    import_stmt.setParseAction(import_parse_action)
+
     enum_class = enum_lit - cls
 
     enum_init = equals - number
@@ -805,9 +824,9 @@ def parse_file(file_name):
     namespace = ns - identifier("name") - lbrace - pp.OneOrMore(content)("ns_members") - rbrace
     namespace.setParseAction(namespace_parse_action)
 
-    content <<= include_stmt | enum | class_def | rpc_verb | namespace
+    content <<= include_stmt | import_stmt | enum | class_def | rpc_verb | namespace
 
-    for varname in ("include_stmt", "enum", "class_def", "class_member", "content", "namespace", "template_def"):
+    for varname in ("include_stmt", "import_stmt", "enum", "class_def", "class_member", "content", "namespace", "template_def"):
         locals()[varname].setName(varname)
 
     rt = pp.OneOrMore(content)
@@ -1678,6 +1697,8 @@ def handle_includes(tree, hout, cout):
     for obj in tree:
         if isinstance(obj, Include):
             handle_include(obj, hout, cout)
+        elif isinstance(obj, Import):
+            fprintln(hout, f'import {obj.name};')
         else:
             pass
 
@@ -1720,7 +1741,7 @@ def handle_objects(tree, hout, cout):
             handle_objects(obj.members, hout, cout)
         elif isinstance(obj, RpcVerb):
             pass
-        elif isinstance(obj, Include):
+        elif isinstance(obj, (Include, Import)):
             pass
         else:
             print(f"Unknown type: {obj}")
@@ -1792,7 +1813,7 @@ def handle_types(tree):
             pass
         elif isinstance(obj, NamespaceDef):
             handle_types(obj.members)
-        elif isinstance(obj, Include):
+        elif isinstance(obj, (Include, Import)):
             pass
         else:
             print(f"Unknown object type: {obj}")
@@ -1846,11 +1867,11 @@ def load_file(name):
   * The object definition
   */
     """)
-    fprintln(hout, "#include \"serializer.hh\"\n")
+    fprintln(hout, "import serializer;\n")
 
     print_cw(cout)
     fprintln(cout, f"#include \"{os.path.basename(hname)}\"")
-    fprintln(cout, "#include \"serializer_impl.hh\"")
+    fprintln(cout, "import serializer_impl;")
     fprintln(cout, "#include \"serialization_visitors.hh\"")
 
     def maybe_open_namespace(printed=False):

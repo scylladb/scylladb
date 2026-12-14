@@ -7,18 +7,11 @@
  */
 
 #pragma once
-
-#include <string_view>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/core/sstring.hh>
-
-#include "types/types.hh"
+import types;
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 #include "timeout_config.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

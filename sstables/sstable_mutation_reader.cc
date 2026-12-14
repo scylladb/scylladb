@@ -9,11 +9,10 @@
 #include "sstable_mutation_reader.hh"
 
 #include "column_translation.hh"
-#include "types/concrete_types.hh"
-#include "utils/fragment_range.hh"
-#include "utils/to_string.hh"
-
-#include <boost/intrusive/list.hpp>
+import types.concrete_types;
+import utils.managed_bytes;
+import utils.to_string;
+import boost;
 
 namespace sstables {
 

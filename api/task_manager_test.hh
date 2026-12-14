@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include <seastar/core/sharded.hh>
+import seastarx;
 
 namespace tasks {
 class task_manager;

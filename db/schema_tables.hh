@@ -10,22 +10,19 @@
 #pragma once
 
 #include "cql3/functions/functions.hh"
+import utils.log;
 #include "mutation/mutation.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "schema_features.hh"
-#include "utils/hashing.hh"
-#include "utils/small_vector.hh"
+import utils.hashing;
+import utils.containers;
 #include "schema/schema_mutations.hh"
-#include "types/map.hh"
+import types.map;
 #include "query/query-result-set.hh"
-#include "db/view/base_info.hh"
+import db.view.base_info;
+import std.compat;
 
-#include <seastar/core/sharded.hh>
 
-#include <vector>
-#include <map>
-#include <stdexcept>
-#include <string_view>
 
 namespace cql3 {
 class query_processor;

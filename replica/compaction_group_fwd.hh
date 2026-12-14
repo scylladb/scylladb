@@ -12,9 +12,8 @@
 // headers (such as replica/database.hh) need not include it and everything it
 // pulls in (the compaction manager, sstable sets, etc.)
 
-#include <cstddef>
-#include <absl/container/flat_hash_map.h>
-#include <seastar/core/shared_ptr.hh>
+import abseil;
+import std.compat;
 
 namespace replica {
 

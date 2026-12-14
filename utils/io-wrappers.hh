@@ -8,11 +8,8 @@
 
 #pragma once
 
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/file.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include "seastarx.hh"
+import std.compat;
+import seastarx;
 
 /**
  * Creates a write-only file wrapping a data_sink.

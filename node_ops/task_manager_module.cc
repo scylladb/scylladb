@@ -14,9 +14,9 @@
 #include "service/topology_state_machine.hh"
 #include "tasks/task_handler.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/error_injection.hh"
-#include <variant>
-#include "utils/overloaded_functor.hh"
+import utils.error_injection;
+import utils.errors;
+import std.compat;
 
 using namespace std::chrono_literals;
 

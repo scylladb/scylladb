@@ -7,15 +7,11 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
+module exceptions;
 
-#include "exceptions.hh"
-
-#include "bytes.hh"
-#include <algorithm>
-#include <ranges>
-#include <fmt/ranges.h>
-#include <seastar/core/format.hh>
-#include <seastar/util/log.hh>
+import bytes;
+import fmt;
+import std.compat;
 
 namespace exceptions {
 

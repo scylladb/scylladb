@@ -7,16 +7,15 @@
  */
 
 #include "utils/assert.hh"
-#include "utils/on_internal_error.hh"
-#include "types/collection.hh"
-#include "types/user.hh"
-#include "types/concrete_types.hh"
+import utils.errors;
+import types.collection;
+import types.user;
+import types.concrete_types;
 #include "mutation/mutation_partition.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 #include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
-
-#include "collection_mutation.hh"
+import mutation.collection_mutation;
 
 collection_mutation::collection_mutation() : _data(managed_bytes::initialized_later{}, sizeof(uint8_t) + sizeof(int32_t)) {
     auto out = managed_bytes_mutable_view(_data);

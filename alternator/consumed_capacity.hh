@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/rjson.hh"
+import utils.rjson;
+import std.compat;
 
 namespace alternator {
 

@@ -8,7 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
+import boost;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -16,7 +16,6 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
-#include <seastar/core/future-util.hh>
 #include "test/lib/exception_utils.hh"
 
 BOOST_AUTO_TEST_SUITE(cql_query_like_test)

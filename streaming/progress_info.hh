@@ -9,9 +9,8 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
-#include <seastar/core/sstring.hh>
+import locator.host_id;
+import seastarx;
 
 namespace streaming {
 

@@ -6,12 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
-#include <seastar/net/inet_address.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -19,18 +16,19 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
-#include <seastar/core/future-util.hh>
 #include "transport/messages/result_message.hh"
-#include "types/vector.hh"
+import types.vector;
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 #include "utils/unique_view.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "schema/schema_builder.hh"
+import types.map;
+import types.list;
+import types.set;
+import schema.schema_builder;
 #include "cql3/functions/vector_similarity_fcts.hh"
-#include "types/tuple.hh"
+import types.tuple;
+import boost;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(cql_functions_test)
 

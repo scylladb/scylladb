@@ -8,12 +8,12 @@
 
 #include "lists.hh"
 #include "update_parameters.hh"
-#include "column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/list.hh"
+import types.list;
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "mutation/mutation.hh"
 
 namespace cql3 {

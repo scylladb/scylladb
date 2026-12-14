@@ -6,26 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import fmt;
 #include "utils/assert.hh"
-#include <set>
-#include <iterator>
-#include <algorithm>
 
-#include <boost/range/irange.hpp>
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/file.hh>
 
 #include "sstables/sstables.hh"
 #include "compaction/compaction_manager.hh"
-#include "sstables/compressor.hh"
+import sstables.compressor;
 #include "mutation/counters.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/boost/sstable_test.hh"
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/sstable_utils.hh"
@@ -33,19 +26,21 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "sstables/types.hh"
-#include "keys/keys.hh"
-#include "types/types.hh"
-#include "types/user.hh"
+import keys;
+import types;
+import types.user;
 #include "partition_slice_builder.hh"
-#include "schema/schema.hh"
+import schema;
 #include "encoding_stats.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/exception_utils.hh"
 #include "db/large_data_handler.hh"
 #include "db/config.hh"
 #include "readers/combined.hh"
-#include "sstables/exceptions.hh"
-#include "utils/chunked_string.hh"
+import sstables.exceptions;
+import utils.chunked_string;
+import boost;
+import std.compat;
 
 using namespace sstables;
 

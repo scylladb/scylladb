@@ -8,14 +8,7 @@
 #pragma once
 
 #include "utils/largest_k.hh"
-#include <algorithm>
-#include <concepts>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <limits>
-#include <optional>
-#include <vector>
+import std.compat;
 
 namespace replica::logstor {
 

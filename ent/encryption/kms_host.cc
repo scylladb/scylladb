@@ -6,26 +6,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
 
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/json/formatter.hh>
-#include <seastar/http/url.hh>
 
 #include <rapidxml.h>
-
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include "utils/to_string.hh"
+import clocks;
+import utils.to_string;
 
 #include "kms_host.hh"
 #include "encryption.hh"
@@ -33,17 +18,21 @@
 #include "encryption_exceptions.hh"
 #include "symmetric_key.hh"
 #include "utils.hh"
-#include "utils/exponential_backoff_retry.hh"
-#include "utils/hash.hh"
+import utils.exponential_backoff_retry;
+import utils.hashers;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/http.hh"
-#include "utils/UUID.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/rjson.hh"
-#include "marshal_exception.hh"
+import utils.http;
+import utils.uuid;
+import utils.uuid_gen;
+import utils.rjson;
+import utils.errors;
 #include "db/config.hh"
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
+
+namespace seastar::http::internal { sstring url_encode(std::string_view); }
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;
@@ -125,7 +114,7 @@ namespace kms_errors {
 
 static std::string to_lower(std::string_view s) {
     std::string tmp(s.size(), 0);
-    std::transform(s.begin(), s.end(), tmp.begin(), ::tolower);
+    std::transform(s.begin(), s.end(), tmp.begin(), [](unsigned char c){ return std::tolower(c); });
     return tmp;
 }
 

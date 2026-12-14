@@ -7,20 +7,15 @@
  */
 
 #include "auth/common.hh"
-
-#include <optional>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-
-#include "mutation/canonical_mutation.hh"
-#include "mutation/timestamp.hh"
-#include "utils/exponential_backoff_retry.hh"
+import mutation.canonical_mutation;
+import clocks;
+import utils.exponential_backoff_retry;
 #include "cql3/query_processor.hh"
 #include "service/raft/group0_state_machine.hh"
 #include "timeout_config.hh"
 #include "db/config.hh"
 #include "service/raft/raft_group0_client.hh"
+import std.compat;
 
 namespace auth {
 

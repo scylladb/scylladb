@@ -7,17 +7,13 @@
  */
 
 #pragma once
-
-#include "dht/token.hh"
-#include "gms/inet_address.hh"
-#include "locator/host_id.hh"
+import dht.token;
+import gms.inet_address;
+import locator.host_id;
 #include "node_ops/id.hh"
-#include "schema/schema_fwd.hh"
-#include "locator/host_id.hh"
+import schema.fwd;
 
-#include <seastar/core/abort_source.hh>
-
-#include <list>
+import std.compat;
 
 
 class node_ops_info {

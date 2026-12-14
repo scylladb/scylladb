@@ -8,14 +8,9 @@
 
 #pragma once
 
-#include <variant>
-#include <string>
-#include <chrono>
-
-#include <seastar/core/future.hh>
-#include <seastar/net/tls.hh>
-
-#include "utils/rjson.hh"
+import std.compat;
+import seastarx;
+import utils.rjson;
 
 namespace rest {
     class http_log_filter;

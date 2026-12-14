@@ -6,24 +6,21 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "state_machine.hh"
 #include "db/schema_tables.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_registry.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "replica/database.hh"
 #include "service/migration_manager.hh"
 #include "db/system_keyspace.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "schema/schema_registry.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
-#include "utils/latency.hh"
+import utils.histograms;
 
 using namespace std::chrono_literals;
 

@@ -7,18 +7,13 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 #pragma once
-#include <chrono>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/noncopyable_function.hh>
 #include "service/paxos/proposal.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/digest_algorithm.hh"
-#include "utils/hash.hh"
-#include "db/timeout_clock.hh"
-#include <unordered_map>
-#include "utils/UUID_gen.hh"
+import utils.hashers;
+import clocks;
+import std.compat;
+import utils.uuid_gen;
 #include "service/paxos/prepare_response.hh"
 #include "service/migration_listener.hh"
 #include "cql3/statements/prepared_statement.hh"

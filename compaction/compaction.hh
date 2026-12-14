@@ -10,14 +10,13 @@
 #pragma once
 
 #include "readers/combined_reader_stats.hh"
-#include "sstables/shared_sstable.hh"
-#include "sstables/generation_type.hh"
+import sstables.shared_sstable;
+import sstables.generation_type;
 #include "compaction/compaction_descriptor.hh"
 #include "mutation/mutation_tombstone_stats.hh"
-#include "gc_clock.hh"
-#include "utils/UUID.hh"
+import clocks;
+import utils.uuid;
 #include "compaction_group_view.hh"
-#include <seastar/core/abort_source.hh>
 #include "sstables/basic_info.hh"
 
 namespace sstables {

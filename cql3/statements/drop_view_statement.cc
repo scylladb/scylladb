@@ -8,14 +8,13 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/coroutine.hh>
 #include "cql3/statements/drop_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "view_info.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 namespace cql3 {
 

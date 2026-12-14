@@ -8,19 +8,16 @@
 
 #pragma once
 
-#include <filesystem>
-#include <map>
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "data_dictionary/storage_options.hh"
-#include "db_clock.hh"
-#include "gc_clock.hh"
-#include "reader_permit.hh"
-#include "dht/token.hh"
-#include "locator/host_id.hh"
+import clocks;
+import reader_permit;
+import dht.token;
+import locator.host_id;
 #include "locator/tablets.hh"
-#include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import schema.fwd;
+import seastarx;
 #include "sstables/open_info.hh"
 #include "sstables/sstables_registry.hh"
 

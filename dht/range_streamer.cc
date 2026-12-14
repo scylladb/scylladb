@@ -11,15 +11,13 @@
 #include "dht/range_streamer.hh"
 #include "replica/database.hh"
 #include "gms/gossiper.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "streaming/stream_plan.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sleep.hh>
 #include "utils/assert.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
+import fmt;
 
 namespace dht {
 

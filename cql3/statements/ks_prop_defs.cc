@@ -8,22 +8,20 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/format.hh>
-#include <seastar/core/sstring.hh>
 #include "utils/assert.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/request_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/feature_service.hh"
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "cql3/statements/cluster_config_props.hh"
-#include <random>
 #include "locator/tablets.hh"
+import std.compat;
 
 namespace cql3 {
 

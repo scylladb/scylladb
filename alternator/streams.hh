@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "cdc/generation.hh"
-#include <generator>
+import std.compat;
 
 namespace cdc {
     class stream_id;

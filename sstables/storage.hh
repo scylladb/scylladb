@@ -10,26 +10,20 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <filesystem>
-#include <fmt/format.h>
 
-#include <seastar/core/file.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/sstring.hh>
 
 #include "data_dictionary/storage_options.hh"
-#include "schema/schema_fwd.hh"
-#include "seastarx.hh"
-#include "sstables/shared_sstable.hh"
+import schema.fwd;
+import seastarx;
+import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/component_type.hh"
-#include "sstables/generation_type.hh"
+import sstables.component_type;
+import sstables.generation_type;
 #include "sstables/types.hh"
-#include "locator/host_id.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/small_vector.hh"
+import locator.host_id;
+import utils.disk_error_handler;
+import utils.containers;
+import std.compat;
 
 namespace data_dictionary {
 class storage_options;

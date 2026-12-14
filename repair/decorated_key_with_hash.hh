@@ -7,9 +7,9 @@
  */
 
 #pragma once
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 #include "repair/hash.hh"
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
 
 class decorated_key_with_hash {
 public:

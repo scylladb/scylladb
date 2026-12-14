@@ -8,7 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <stdint.h>
+import utils.uuid_gen;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -18,8 +18,6 @@
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
@@ -27,14 +25,15 @@
 #include "db/batchlog_manager.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "idl/frozen_schema.dist.hh"
 #include "idl/frozen_schema.dist.impl.hh"
 #include "message/messaging_service.hh"
 #include "service/storage_proxy.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

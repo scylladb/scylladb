@@ -10,11 +10,11 @@
 
 #pragma once
 
-#include <vector>
+import std.compat;
 #include "bounds_slice.hh"
 #include "cql3/expr/expression.hh"
 #include "cql3/expr/restrictions.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "cql3/prepare_context.hh"
 #include "query/query-request.hh"
 

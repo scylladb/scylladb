@@ -7,25 +7,20 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-
-#include <seastar/util/defer.hh>
-#include <seastar/core/memory.hh>
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
+import rapidjson;
+import utils.base64;
+import utils.rjson;
 #include "alternator/serialization.hh"
 #include "alternator/error.hh"
 
 #include "cdc/generation.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
-#include "schema/schema_builder.hh"
-#include "types/types.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/sleep.hh>
+import schema.schema_builder;
+import types;
 
 namespace alternator {
     const cdc::stream_id& find_parent_shard_in_previous_generation(db_clock::time_point prev_timestamp, const utils::chunked_vector<cdc::stream_id>& prev_streams, const cdc::stream_id& child);

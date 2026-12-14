@@ -9,10 +9,8 @@
 
 #pragma once
 
-#include <string>
-#include <memory>
-
-#include <seastar/core/future.hh>
+import std.compat;
+import seastarx;
 
 class tmpdir;
 

@@ -7,15 +7,14 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "utils/managed_bytes.hh"
-#include "utils/chunked_string.hh"
-#include "utils/serialization.hh"
+import utils.managed_bytes;
+import utils.hashing;
+import utils.allocation_strategy;
+import utils.chunked_string;
+import utils.uuid;
 #include "test/lib/random_utils.hh"
 #include <boost/test/unit_test.hpp>
-#include <iterator>
-#include <memory>
-#include <unordered_set>
+import std.compat;
 
 struct fragmenting_allocation_strategy : standard_allocation_strategy {
     size_t allocated_bytes = 0;

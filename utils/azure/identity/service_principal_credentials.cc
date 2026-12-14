@@ -6,18 +6,28 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+import boost;
+import bytes;
 
-#define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
-#include <jwt/jwt.hpp>
-#include <boost/regex.hpp>
+import jwt_cpp;
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/file.hh>
+// <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
+// headers include it inside their extern "C" block (which would otherwise
+// re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
+// std module).
+#include <cstdlib>
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+
+import seastarx;
+
+namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 
 #include "db/config.hh"
-#include "types/types.hh"
-#include "utils/base64.hh"
-#include "utils/hashers.hh"
+import types;
+import utils.base64;
+import utils.hashers;
 #include "utils/rest/client.hh"
 #include "exceptions.hh"
 #include "service_principal_credentials.hh"

@@ -6,17 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <unordered_set>
-
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/smp.hh>
+import std.compat;
+import bytes;
 
 #include "db/hints/sync_point.hh"
 #include "sync_point.hh"
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
-#include "utils/base64.hh"
-#include "utils/xx_hasher.hh"
+import utils.base64;
+import utils.hashers;
 
 namespace db {
 namespace hints {

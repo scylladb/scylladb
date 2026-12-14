@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/allocation_strategy.hh"
+import utils.allocation_strategy;
 
 class failure_injecting_allocation_strategy : public allocation_strategy {
     allocation_strategy& _delegate;

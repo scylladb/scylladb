@@ -8,14 +8,16 @@
 
 #pragma once
 
-#include "schema/schema.hh"
+import seastarx;
+import std.compat;
+import schema;
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"
 #include "mutation/mutation_partition_visitor.hh"
-#include "mutation/tombstone.hh"
-#include "mutation/atomic_cell.hh"
+import clocks;
+import mutation.atomic_cell;
 #include "mutation/range_tombstone.hh"
-#include "mutation/collection_mutation.hh"
+import mutation.collection_mutation;
 
 // Partition visitor which builds mutation_partition corresponding to the data its fed with.
 class partition_builder final : public mutation_partition_visitor {

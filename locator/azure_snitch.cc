@@ -8,20 +8,11 @@
  */
 
 #include "locator/azure_snitch.hh"
+import std.compat;
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/http/response_parser.hh>
-#include <seastar/http/reply.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/util/closeable.hh>
+import boost;
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <fmt/format.h>
-
-
+import fmt;
 namespace locator {
 
 const std::string azure_snitch::REGION_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "location");

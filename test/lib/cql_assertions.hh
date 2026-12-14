@@ -10,13 +10,11 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message_base.hh"
-#include "bytes.hh"
-#include <source_location>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/future.hh>
+import bytes;
+import std.compat;
 
 class columns_assertions {
     const cql3::metadata& _metadata;

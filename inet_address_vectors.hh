@@ -7,10 +7,10 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
-#include "locator/host_id.hh"
-#include "utils/small_vector.hh"
+import std.compat;
+import gms.inet_address;
+import locator.host_id;
+import utils.containers;
 
 using inet_address_vector_replica_set = utils::small_vector<gms::inet_address, 3>;
 

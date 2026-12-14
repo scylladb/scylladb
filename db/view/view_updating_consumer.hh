@@ -7,14 +7,11 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/mutation_fragment.hh"
-#include "sstables/shared_sstable.hh"
-#include "reader_permit.hh"
+import sstables.shared_sstable;
+import reader_permit;
 #include "db/view/row_locking.hh"
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/circular_buffer.hh>
 #include "mutation/mutation.hh"
 #include "mutation/mutation_rebuilder.hh"
 

@@ -10,9 +10,9 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include "seastarx.hh"
-#include <functional>
+import seastarx;
+import std.compat;
+import fmt;
 
 namespace db {
 

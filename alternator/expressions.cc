@@ -8,20 +8,16 @@
 
 #include "expressions.hh"
 #include "serialization.hh"
-#include "utils/base64.hh"
+import utils.base64;
 #include "conditions.hh"
 #include "alternator/expressionsLexer.hpp"
 #include "alternator/expressionsParser.hpp"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "error.hh"
 
-#include "seastarx.hh"
+import seastarx;
 
-#include <seastar/core/format.hh>
-#include <seastar/util/log.hh>
-
-#include <functional>
-#include <unordered_map>
+import std.compat;
 
 namespace alternator {
 

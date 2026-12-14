@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace service {
 

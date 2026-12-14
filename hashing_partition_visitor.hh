@@ -9,8 +9,8 @@
 #pragma once
 
 #include "mutation/mutation_partition_visitor.hh"
-#include "utils/hashing.hh"
-#include "schema/schema.hh"
+import utils.hashing;
+import schema;
 #include "mutation/atomic_cell_hash.hh"
 #include "mutation/position_in_partition.hh"
 

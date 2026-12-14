@@ -9,16 +9,14 @@
  */
 
 #pragma once
-
-#include <seastar/core/shared_ptr.hh>
-#include "cql3/cql3_type.hh"
-#include "data_dictionary/data_dictionary.hh"
+import cql3.cql3_type;
+import data_dictionary;
 #include "update_parameters.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/expression.hh"
 #include "cql3/expr/unset.hh"
 
-#include <optional>
+import std.compat;
 
 namespace cql3 {
 

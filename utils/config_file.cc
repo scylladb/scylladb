@@ -7,28 +7,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <unordered_map>
 
-#include <yaml-cpp/yaml.h>
 
-#include <boost/program_options.hpp>
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
 
-#include <seastar/json/json_elements.hh>
 
-#include <ranges>
 
 #include "config_file.hh"
 #include "config_file_impl.hh"
+import boost;
+import yaml_cpp;
+import std.compat;
 
 namespace bpo = boost::program_options;
 

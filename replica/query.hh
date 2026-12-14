@@ -14,16 +14,11 @@
  * Allows for bypassing storage proxy entirely when querying local (system) tables.
  */
 
-#include "seastarx.hh"
-
-#include "dht/i_partitioner_fwd.hh"
-#include "db/timeout_clock.hh"
-#include "schema/schema_fwd.hh"
+import seastarx;
+import dht.fwd;
+import clocks;
+import schema.fwd;
 #include "query/query-result.hh"
-
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
 
 class reconcilable_result;
 

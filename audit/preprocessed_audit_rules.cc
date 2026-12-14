@@ -7,9 +7,8 @@
  */
 
 #include "audit/preprocessed_audit_rules.hh"
+import std.compat;
 #include "audit/audit_rule.hh"
-
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace audit {
 

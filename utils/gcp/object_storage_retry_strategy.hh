@@ -7,8 +7,8 @@
  */
 
 #pragma once
-#include "utils/exponential_backoff_retry.hh"
-#include <seastar/http/retry_strategy.hh>
+import utils.exponential_backoff_retry;
+import seastarx;
 
 namespace utils::gcp::storage {
 

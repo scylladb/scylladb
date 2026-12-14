@@ -9,22 +9,20 @@
 
 #include "cql3/untyped_result_set.hh"
 #include "db/system_keyspace.hh"
-#include "types/list.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.tuple;
 #include "raft/raft.hh"
 #include "replica/database.hh"
-#include "utils/UUID.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/log.hh"
-
-#include "serializer.hh"
+import utils.uuid;
+import utils.uuid_gen;
+import utils.log;
+import serializer;
 #include "idl/raft_storage.dist.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/raft_storage.dist.impl.hh"
 
 #include "cql3/query_processor.hh"
 
-#include <seastar/core/coroutine.hh>
 
 namespace service::strong_consistency {
 

@@ -8,6 +8,11 @@
  */
 
 #include "db/schema_tables.hh"
+import schema.column_computation;
+import schema.caching_options;
+import db.tablet_options;
+#include "cql3/statements/property_definitions.hh"
+#include "unimplemented.hh"
 
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "service/migration_manager.hh"
@@ -18,53 +23,41 @@
 #include "system_keyspace.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/to_string.hh"
-#include <algorithm>
-#include <ranges>
-#include <seastar/coroutine/all.hh>
-#include "utils/log.hh"
+import utils.uuid_gen;
+import utils.to_string;
+import utils.log;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "mutation_query.hh"
 #include "system_keyspace.hh"
 #include "system_distributed_keyspace.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import cql3.util;
+import types.list;
+import types.set;
 #include "replica/tablets.hh"
 
 #include "db/marshal/type_parser.hh"
-#include "db/extensions.hh"
-#include "utils/hashers.hh"
+import db.extensions;
+import utils.hashers;
 
-#include <fmt/ranges.h>
 
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/on_internal_error.hh>
 
-#include <boost/algorithm/string/predicate.hpp>
 
 #include "compaction/compaction_strategy.hh"
 #include "view_info.hh"
 #include "cql_type_parser.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "replica/database.hh"
 #include "data_dictionary/user_types_metadata.hh"
 
@@ -80,13 +73,14 @@
 #include "cql3/untyped_result_set.hh"
 #include "cql3/functions/user_aggregate.hh"
 
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
 #include "cql3/expr/expression.hh"
-#include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
-#include "types/types.hh"
+import cql3.column_identifier;
+import cql3.column_specification;
+import types;
 #include "mutation/async_utils.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace db;
 using namespace std::chrono_literals;
@@ -1200,7 +1194,7 @@ shared_ptr<cql3::functions::user_aggregate> create_aggregate(replica::database& 
     if (initcond_str) {
         // In general using the default dialect is wrong, but here the database is communicating with itself,
         // not the user, so any dialect should work.
-        auto expr = cql3::util::do_with_parser(*initcond_str, cql3::dialect{}, std::mem_fn(&cql3_parser::CqlParser::term));
+        auto expr = cql3::util::parse_term(*initcond_str, cql3::dialect{});
         auto dummy_ident = ::make_shared<cql3::column_identifier>("", true);
         auto column_spec = make_lw_shared<cql3::column_specification>("", "", dummy_ident, state_type);
         auto raw = cql3::expr::evaluate(prepare_expression(expr, db.as_data_dictionary(), "", nullptr, {column_spec}), cql3::query_options::DEFAULT);
@@ -2679,7 +2673,7 @@ static schema::columns_type create_columns_from_column_rows(
 
         if (auto val = row.get<sstring>("clustering_order")) {
             auto order = *val;
-            std::transform(order.begin(), order.end(), order.begin(), ::toupper);
+            std::transform(order.begin(), order.end(), order.begin(), [](unsigned char c){ return std::toupper(c); });
             if (order == "DESC") {
                 type = reversed_type_impl::get_instance(type);
             }
@@ -3049,7 +3043,7 @@ future<std::optional<column_mapping>> get_column_mapping_if_exists(db::system_ke
         column_id position = row.get_as<int32_t>("position");
 
         auto order = row.get_as<sstring>("clustering_order");
-        std::transform(order.begin(), order.end(), order.begin(), ::toupper);
+        std::transform(order.begin(), order.end(), order.begin(), [](unsigned char c){ return std::toupper(c); });
         if (order == "DESC") {
             type = reversed_type_impl::get_instance(type);
         }

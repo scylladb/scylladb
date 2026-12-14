@@ -8,20 +8,13 @@
 
 #pragma once
 
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/condition-variable.hh>
-#include "seastarx.hh"
+import seastarx;
 
-#include <memory>
-#include <unordered_set>
 
 #include "compaction/compaction_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"
-#include "sstables/shared_sstable.hh"
-#include "gc_clock.hh"
+import sstables.shared_sstable;
+import clocks;
 
 namespace sstables { class test_env_compaction_manager; }
 

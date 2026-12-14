@@ -8,9 +8,7 @@
  */
 
 #pragma once
-
-#include "mutation/timestamp.hh"
-#include "gc_clock.hh"
+import clocks;
 #include "sstables/types.hh"
 #include "mutation/mutation_partition.hh"
 

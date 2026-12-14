@@ -6,18 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/std.h>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/closeable.hh>
 #include "init.hh"
 #include "supervisor.hh"
 #include "directories.hh"
+import std.compat;
 #include "sstables/open_info.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/lister.hh"
+import utils.disk_error_handler;
+import utils.lister;
 
+import fmt;
 namespace utils {
 
 static future<> disk_sanity(fs::path path, bool developer_mode) {

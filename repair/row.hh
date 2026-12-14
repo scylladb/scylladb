@@ -7,14 +7,13 @@
  */
 
 #pragma once
-#include <optional>
 #include "mutation/frozen_mutation.hh"
-#include <seastar/core/shared_ptr.hh>
 #include "repair/decorated_key_with_hash.hh"
 #include "repair/hash.hh"
 #include "repair/sync_boundary.hh"
+import seastarx;
+import std.compat;
 
-using namespace seastar;
 
 using is_dirty_on_master = bool_class<class is_dirty_on_master_tag>;
 class decorated_key_with_hash;

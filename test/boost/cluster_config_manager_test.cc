@@ -8,32 +8,24 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <memory>
-#include <optional>
-#include <tuple>
-#include <variant>
-#include <vector>
 
 #undef SEASTAR_TESTING_MAIN
-#include <limits>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sharded.hh>
 
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/config.hh"
 #include "cql3/query_processor.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "backlog_controller.hh"
 #include "compaction/compaction_manager.hh"
 #include "replica/database.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
+import seastarx;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(cluster_config_manager_test)
 

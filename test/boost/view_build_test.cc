@@ -7,7 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 
 #include "replica/database.hh"
 #include "db/view/node_view_update_backlog.hh"
@@ -21,9 +20,7 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
@@ -39,8 +36,8 @@
 
 #include "readers/from_mutations.hh"
 #include "readers/evictable.hh"
-#include <seastar/core/with_scheduling_group.hh>
 #include "utils/assert.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(view_build_test)
 

@@ -8,19 +8,18 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <stdexcept>
+import std.compat;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "cql3/query_processor.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/initial_cluster_config.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/cql_test_env.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 BOOST_AUTO_TEST_SUITE(initial_cluster_config_test)
 

@@ -12,13 +12,10 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <cstdint>
-#include <cstring>
-#include <random>
-#include <vector>
 
 #include <sys/mman.h>
 #include <unistd.h>
+import std.compat;
 
 namespace {
 

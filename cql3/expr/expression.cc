@@ -7,30 +7,26 @@
  */
 
 #include "expression.hh"
+import utils.log;
 
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 
-#include <seastar/core/on_internal_error.hh>
 
-#include <fmt/ostream.h>
-#include <unordered_map>
-#include <algorithm>
-#include <ranges>
 
 #include "cql3/selection/selection.hh"
-#include "cql3/util.hh"
-#include "index/secondary_index_manager.hh"
-#include "types/concrete_types.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/vector.hh"
+import cql3.util;
+import index.secondary_index_manager;
+import types.concrete_types;
+import types.list;
+import types.map;
+import types.set;
+import types.vector;
 #include "utils/like_matcher.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
+import utils.big_decimal;
+import utils.multiprecision_int;
 #include "query/query-result-reader.hh"
-#include "types/user.hh"
+import types.user;
 #include "cql3/functions/scalar_function.hh"
 #include "cql3/functions/first_function.hh"
 #include "cql3/functions/aggregate_fcts.hh"
@@ -38,6 +34,8 @@
 #include "cql3/prepare_context.hh"
 #include "cql3/query_options.hh"
 #include "cql3/expr/unset.hh"
+import fmt;
+import std.compat;
 
 namespace cql3 {
 namespace expr {

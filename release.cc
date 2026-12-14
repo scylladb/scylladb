@@ -9,11 +9,10 @@
 #include "utils/assert.hh"
 #include "version.hh"
 #include "build_mode.hh"
+import std.compat;
+import fmt;
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-
-#include <seastar/core/format.hh>
+import boost;
 
 static const char scylla_version_str[] = SCYLLA_VERSION;
 static const char scylla_release_str[] = SCYLLA_RELEASE;

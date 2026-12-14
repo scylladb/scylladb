@@ -8,15 +8,12 @@
  */
 
 #pragma once
-
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "streaming/stream_coordinator.hh"
 #include "streaming/stream_event_handler.hh"
 #include "streaming/stream_state.hh"
 #include "streaming/progress_info.hh"
-#include <vector>
+import std.compat;
 
 namespace streaming {
     using inet_address = gms::inet_address;

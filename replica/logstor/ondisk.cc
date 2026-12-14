@@ -8,17 +8,11 @@
 
 #include "replica/logstor/ondisk.hh"
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
-#include <stdexcept>
-#include <utility>
-#include <fmt/format.h>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
 
 #include "utils/crc.hh"
+import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

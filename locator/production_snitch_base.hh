@@ -11,10 +11,8 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <unordered_map>
-#include <unordered_set>
+import std.compat;
 
-#include <seastar/core/sstring.hh>
 #include "snitch_base.hh"
 
 namespace locator {

@@ -8,10 +8,7 @@
  */
 
 #include "topology_state_machine.hh"
-#include <algorithm>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include "utils/log.hh"
+import utils.log;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "replica/database.hh"
@@ -19,6 +16,7 @@
 #include "topology_mutation.hh"
 #include "raft/raft_group0_client.hh"
 #include "raft/raft_group0.hh"
+import std.compat;
 
 namespace service {
 

@@ -10,13 +10,9 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/manual_clock.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/util/later.hh>
+import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 using sleep_fn = std::function<future<>(std::chrono::milliseconds)>;
 

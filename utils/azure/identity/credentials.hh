@@ -9,13 +9,11 @@
 
 #pragma once
 
-#include <chrono>
+import std.compat;
+import utils.log;
 
-#include <seastar/core/future.hh>
-
-#include "utils/log.hh"
-
-using namespace seastar;
+import seastarx;
+import fmt;
 
 extern logger az_creds_logger;
 

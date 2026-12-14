@@ -9,9 +9,8 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/format.hh>
-#include <tuple>
+import seastarx;
+import std.compat;
 
 namespace version {
 class version {

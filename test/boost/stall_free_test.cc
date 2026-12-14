@@ -6,19 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <compare>
-#include <random>
-#include <set>
-#include <unordered_set>
-
-#include <seastar/util/later.hh>
+import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/random_utils.hh"
-
-#include "utils/stall_free.hh"
-#include "utils/small_vector.hh"
-#include "utils/chunked_vector.hh"
+import utils.stall_free;
+import utils.containers;
 #include "utils/maybe_yield.hh"
 
 SEASTAR_THREAD_TEST_CASE(test_merge1) {

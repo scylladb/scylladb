@@ -7,25 +7,13 @@
  */
 
 #pragma once
-
-#include <chrono>
-#include <memory_resource>
-#include <optional>
-#include <ranges>
-#include <algorithm>
-
-#include <boost/intrusive/list.hpp>
-#include <boost/intrusive/parent_from_member.hpp>
-
-#include <seastar/core/loop.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/gate.hh>
-
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/assert.hh"
 #include "utils/loading_shared_values.hh"
-#include "utils/chunked_vector.hh"
-#include "utils/log.hh"
+import utils.containers;
+import utils.log;
+import boost;
+import std.compat;
 
 namespace bi = boost::intrusive;
 

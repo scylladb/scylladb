@@ -8,23 +8,17 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <fmt/format.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <stdexcept>
-#include <vector>
 #include "alter_keyspace_statement.hh"
 #include "cql3/statements/property_definitions.hh"
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "prepared_statement.hh"
-#include <seastar/coroutine/exception.hh>
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "service/topology_mutation.hh"
 #include "db/system_keyspace.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
@@ -37,6 +31,8 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "cql3/untyped_result_set.hh"
+import fmt;
+import std.compat;
 
 using namespace std::string_literals;
 
@@ -63,7 +59,7 @@ static unsigned get_abs_rf_diff(const locator::replication_strategy_config_optio
 
 void cql3::statements::alter_keyspace_statement::validate(query_processor& qp, const service::client_state& state) const {
         auto tmp = _name;
-        std::transform(tmp.begin(), tmp.end(), tmp.begin(), ::tolower);
+        std::transform(tmp.begin(), tmp.end(), tmp.begin(), [](unsigned char c){ return std::tolower(c); });
         if (is_system_keyspace(tmp)) {
             throw exceptions::invalid_request_exception("Cannot alter system keyspace");
         }

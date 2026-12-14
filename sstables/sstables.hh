@@ -8,52 +8,40 @@
  */
 
 #pragma once
-
-#include "version.hh"
-#include "shared_sstable.hh"
+import sstables.version;
+import sstables.shared_sstable;
 #include "open_info.hh"
 #include "sstables_registry.hh"
-#include <seastar/core/file.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/enum.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <unordered_set>
-#include <unordered_map>
-#include <variant>
-#include "schema/schema_fwd.hh"
-#include <seastar/core/stream.hh>
+import schema.fwd;
 #include "encoding_stats.hh"
 #include "filter.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 #include "sstables/progress_monitor.hh"
-#include "db/commitlog/replay_position.hh"
-#include "component_type.hh"
-#include "sstables/exceptions.hh"
+import db.commitlog.replay_position;
+import sstables.component_type;
+import sstables.exceptions;
 #include "sstables/abstract_index_reader.hh"
 #include "column_translation.hh"
 #include "stats.hh"
-#include "utils/observable.hh"
+import utils.observable;
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
 #include "sstables/table_storage_handle.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/types.hh"
 #include "sstables/checksummed_data_source.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
-#include "utils/updateable_value.hh"
-#include "dht/decorated_key.hh"
-#include "service/session.hh"
+import dht.decorated_key;
+import service.session;
 #include "sstables/trie/bti_index.hh"
 #include "sstables/framed_chunk.hh"
 #include "utils/file_size_stats.hh"
 
-#include <seastar/util/optimized_optional.hh>
-#include <fmt/format.h>
+import fmt;
+import std.compat;
 
 class sstable_assertions;
 class cached_file;

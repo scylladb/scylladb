@@ -7,18 +7,16 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#include <unordered_map>
-#include <optional>
-#include <seastar/core/sharded.hh>
-#include "bytes.hh"
-#include "types/types.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "serializer.hh"
-#include "bytes_ostream.hh"
+import std.compat;
+import bytes;
+import types;
+import types.map;
+import types.list;
+import types.set;
+import serializer;
+import bytes_ostream;
 #include "transport/messages/result_message_base.hh"
-#include "column_specification.hh"
+import cql3.column_specification;
 #include "query/query-result.hh"
 
 #pragma once

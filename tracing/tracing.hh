@@ -8,16 +8,13 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 #pragma once
-
-#include <vector>
-#include <random>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/metrics_registration.hh>
-#include "gc_clock.hh"
-#include "gms/inet_address.hh"
-#include "utils/log.hh"
-#include "tracing/tracing_fwd.hh"
+import clocks;
+import utils.uuid;
+import seastarx;
+import gms.inet_address;
+import utils.log;
+import tracing.tracing_fwd;
+import std.compat;
 
 namespace service {
 class migration_manager;

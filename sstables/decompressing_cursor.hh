@@ -7,21 +7,13 @@
  */
 
 #pragma once
-
-#include <cstdint>
-#include <memory>
-#include <optional>
-
-#include <seastar/core/fstream.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/util/noncopyable_function.hh>
-
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/consumer.hh"
 #include "sstables/framed_chunk.hh"
 #include "sstables/sstable_position.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "tracing/trace_state.hh"
+import std.compat;
 
 class compressor;
 

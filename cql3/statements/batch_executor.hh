@@ -7,12 +7,8 @@
  */
 
 #pragma once
-
-#include "mutation/timestamp.hh"
+import clocks;
 #include "transport/messages/result_message_base.hh"
-
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
 
 namespace service {
 class query_state;

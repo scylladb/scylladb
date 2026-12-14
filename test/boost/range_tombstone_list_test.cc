@@ -9,15 +9,12 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <random>
-#include <iostream>
-#include "keys/keys.hh"
-#include "schema/schema_builder.hh"
+import std.compat;
+import keys;
+import schema.schema_builder;
 #include "mutation/range_tombstone_list.hh"
 #include "test/boost/range_tombstone_list_assertions.hh"
 #include "test/lib/log.hh"
-
-#include <seastar/util/defer.hh>
 
 static thread_local schema_ptr s = schema_builder(1, "ks", "cf")
         .with_column("pk", int32_type, column_kind::partition_key)

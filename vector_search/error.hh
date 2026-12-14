@@ -7,9 +7,8 @@
  */
 
 #pragma once
-#include <seastar/http/reply.hh>
-#include <seastar/core/sstring.hh>
-#include <fmt/format.h>
+import seastarx;
+import fmt;
 
 namespace vector_search {
 

@@ -36,8 +36,8 @@
  * | U+100000..U+10FFFF | F4         | 80..8F      | 80..BF     | 80..BF      |
  * +--------------------+------------+-------------+------------+-------------+
  */
-
-#include "utf8.hh"
+import utils.utf8;
+import std.compat;
 
 namespace utils {
 

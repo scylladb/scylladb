@@ -9,19 +9,17 @@
  */
 
 #pragma once
-
-#include <map>
-
-#include "schema/schema.hh"
+import schema;
 #include "schema/schema_registry.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
-#include "reader_permit.hh"
-#include "types/map.hh"
+import schema.schema_builder;
+import reader_permit;
+import types.map;
 #include "test/lib/key_utils.hh"
 #include "mutation/atomic_cell_or_collection.hh"
+import std.compat;
 
 // Helper for working with the following table:
 //

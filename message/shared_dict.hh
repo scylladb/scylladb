@@ -12,10 +12,9 @@
 #include <zstd.h>
 #define LZ4_STATIC_LINKING_ONLY
 #include <lz4.h>
+import utils.uuid;
 
-#include "utils/UUID.hh"
-
-#include <memory>
+import std.compat;
 
 namespace netw {
 

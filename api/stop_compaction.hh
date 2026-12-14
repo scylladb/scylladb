@@ -8,6 +8,7 @@
 
 #pragma once
 
+import std.compat;
 #include "compaction/compaction_descriptor.hh"
 
 namespace api {

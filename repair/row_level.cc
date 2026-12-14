@@ -6,16 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
-#include <fmt/ranges.h>
-#include <seastar/util/defer.hh>
 #include "dht/auto_refreshing_sharder.hh"
 #include "db/view/view_building_worker.hh"
 #include "gms/endpoint_state.hh"
 #include "repair/repair.hh"
 #include "message/messaging_service.hh"
 #include "repair/task_manager_module.hh"
-#include <seastar/coroutine/exception.hh>
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "mutation/mutation_fragment.hh"
@@ -27,39 +23,24 @@
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "utils/assert.hh"
-#include "utils/xx_hasher.hh"
-#include "utils/UUID.hh"
+import utils.hashers;
+import utils.uuid;
 #include "replica/database.hh"
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <list>
-#include <vector>
-#include <algorithm>
-#include <random>
-#include <optional>
-#include <boost/intrusive/list.hpp>
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/gossiper.hh"
 #include "repair/row_level.hh"
-#include "utils/stall_free.hh"
-#include "utils/to_string.hh"
+import utils.stall_free;
+import utils.to_string;
 #include "service/migration_manager.hh"
 #include "streaming/consumer.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/as_future.hh>
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/system_keyspace.hh"
 #include "service/storage_proxy.hh"
 #include "db/batchlog_manager.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
-#include "utils/exceptions.hh"
+import db.cluster_config_registry;
+import utils.exceptions;
 #include "idl/repair.dist.hh"
 #include "readers/empty.hh"
 #include "readers/evictable.hh"
@@ -75,11 +56,13 @@
 #include "repair/reader.hh"
 #include "repair/incremental.hh"
 #include "compaction/compaction_manager.hh"
-#include "utils/xx_hasher.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "locator/tablets.hh"
 #include "gms/feature_service.hh"
 #include "db/hints/sync_point.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

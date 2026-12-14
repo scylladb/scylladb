@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "groups_manager.hh"
 
 #include "locator/tablets.hh"
@@ -28,23 +29,18 @@
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "service/topology_state_machine.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
-#include "utils/error_injection.hh"
-#include "utils/exceptions.hh"
-#include "utils/on_internal_error.hh"
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/as_future.hh>
+import utils.error_injection;
+import utils.exceptions;
+import utils.errors;
 #include "utils/chain_abort_source.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
+import seastarx;
 #include "cql3/query_processor.hh"
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/util/defer.hh>
 
 namespace service::strong_consistency {
 

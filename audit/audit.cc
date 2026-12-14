@@ -6,13 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "audit/audit.hh"
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"
-#include "auth/authenticated_user.hh"
-#include "utils/rjson.hh"
+import auth.authenticated_user;
+import utils.rjson;
 #include "db/config.hh"
 #include "locator/token_metadata.hh"
 #include "cql3/cql_statement.hh"
@@ -25,10 +23,8 @@
 #include "../db/config.hh"
 #include "service/migration_listener.hh"
 #include "service/migration_manager.hh"
+import boost;
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
-#include <boost/algorithm/string/classification.hpp>
 
 
 namespace audit {

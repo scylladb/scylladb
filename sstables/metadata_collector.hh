@@ -11,14 +11,14 @@
 #pragma once
 
 #include "sstables/types.hh"
-#include "sstables/component_type.hh"
-#include "mutation/timestamp.hh"
+import sstables.component_type;
+import clocks;
 #include "utils/extremum_tracking.hh"
 #include "utils/murmur_hash.hh"
 #include "hyperloglog.hh"
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "mutation/position_in_partition.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 
 
 namespace sstables {

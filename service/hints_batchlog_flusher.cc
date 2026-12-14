@@ -8,19 +8,16 @@
 
 #include "service/hints_batchlog_flusher.hh"
 
-#include <algorithm>
-#include <vector>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <fmt/ranges.h>
 
 #include "gms/gossiper.hh"
 #include "locator/token_metadata.hh"
 #include "repair/repair.hh"
-#include "tasks/types.hh"
-#include "utils/log.hh"
-#include "utils/on_internal_error.hh"
+import tasks.types;
+import utils.log;
+import utils.errors;
+import fmt;
+import std.compat;
 
 namespace service {
 

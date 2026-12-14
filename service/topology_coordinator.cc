@@ -6,28 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <cassert>
-#include <chrono>
-#include <fmt/ranges.h>
 
-#include <memory>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/util/noncopyable_function.hh>
 
-#include <variant>
 
 #include "auth/service.hh"
-#include "cdc/cdc_options.hh"
+import utils.uuid_gen;
+import cdc.cdc_options;
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"
@@ -37,7 +21,7 @@
 #include "dht/boot_strapper.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/network_topology_strategy.hh"
@@ -51,8 +35,8 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "db/schema_tables.hh"
 #include "db/view/view_builder.hh"
-#include "schema/schema_builder.hh"
-#include "tombstone_gc.hh"
+import schema.schema_builder;
+import tombstone_gc;
 #include "tombstone_gc_extension.hh"
 #include "service/qos/service_level_controller.hh"
 #include "service/migration_manager.hh"
@@ -66,12 +50,12 @@
 #include "service/hints_batchlog_flusher.hh"
 #include "db/view/view_building_coordinator.hh"
 #include "topology_mutation.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
-#include "utils/overloaded_functor.hh"
-#include "utils/stall_free.hh"
-#include "utils/to_string.hh"
+import utils.error_injection;
+import utils.errors;
+import utils.stall_free;
+import utils.to_string;
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "sstables_loader.hh"
 
@@ -82,17 +66,16 @@
 #include "replica/exceptions.hh"
 #include "service/paxos/prepare_response.hh"
 #include "idl/storage_proxy.dist.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
 #include "repair/repair.hh"
 #include "idl/repair.dist.hh"
 #include "idl/sstables_loader.dist.hh"
 
 #include "service/topology_coordinator.hh"
-
-#include <ranges>
-#include <seastar/core/metrics_registration.hh>
-#include "utils/labels.hh"
+import utils.labels;
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 using token = dht::token;
 using inet_address = gms::inet_address;

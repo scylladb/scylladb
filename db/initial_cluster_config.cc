@@ -8,23 +8,17 @@
 
 #include "db/initial_cluster_config.hh"
 
-#include <algorithm>
-#include <ranges>
-#include <stdexcept>
-
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/file.hh>
-
-#include "cql3/dialect.hh"
-#include "cql3/util.hh"
+import std.compat;
+import cql3.dialect;
+import cql3.util;
 #include "cql3/query_processor.hh"
 #include "cql3/statements/alter_cluster_config_statement.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
-#include "utils/log.hh"
-#include "exceptions/exceptions.hh"
+import utils.log;
+import exceptions;
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 

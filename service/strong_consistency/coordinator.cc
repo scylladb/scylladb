@@ -7,29 +7,30 @@
  */
 
 #include "coordinator.hh"
-#include "db/consistency_level_type.hh"
-#include "exceptions/exceptions.hh"
+import utils.exceptions;
+import db.enums;
+import exceptions;
 #include "raft/raft.hh"
 #include "locator/tablets.hh"
-#include "schema/schema.hh"
+import schema;
 #include "replica/database.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/serving_set.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "gms/gossiper.hh"
 #include "utils/chain_abort_source.hh"
 #include "utils/histogram_metrics_helper.hh"
-#include "utils/abstract_formatter.hh"
+import utils.logalloc;
 #include "tracing/trace_state.hh"
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <algorithm>
+import seastarx;
+import fmt;
+import std.compat;
 
 namespace service::strong_consistency {
 

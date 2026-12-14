@@ -8,21 +8,11 @@
 
 #pragma once
 
-#include "seastarx.hh"
-#include <cstddef>
-#include <functional>
-#include <memory>
-#include <span>
-#include <variant>
-#include <vector>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include "schema/schema_fwd.hh"
+import seastarx;
+import schema.fwd;
 #include "service_permit.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
+import std.compat;
 
 namespace s3 { class client; }
 namespace service { class storage_proxy; }

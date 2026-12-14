@@ -12,11 +12,9 @@
 
 #include "cql3/statements/view_prop_defs.hh"
 #include "property_definitions.hh"
-#include <seastar/core/sstring.hh>
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
-#include <unordered_map>
-#include <optional>
+import std.compat;
 
 typedef std::unordered_map<sstring, sstring> index_options_map;
 

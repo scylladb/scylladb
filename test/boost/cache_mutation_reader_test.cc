@@ -12,9 +12,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/core/thread.hh>
-#include "schema/schema_builder.hh"
-#include "keys/keys.hh"
+import schema.schema_builder;
+import keys;
 #include "mutation/mutation_partition.hh"
 #include "mutation/partition_version.hh"
 #include "mutation/mutation.hh"
@@ -26,7 +25,7 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/test_utils.hh"
 
-#include <variant>
+import std.compat;
 
 /*
  * ===================

@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "service/raft/raft_group_registry.hh"
+import utils.log;
 #include "raft/raft.hh"
 #include "service/raft/raft_rpc.hh"
 #include "service/raft/raft_timeout.hh"
@@ -13,17 +14,13 @@
 #include "message/messaging_service.hh"
 #include "gms/gossiper.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/raft.dist.hh"
 #include "idl/raft_util.dist.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
-#include <seastar/core/shared_future.hh>
+import utils.error_injection;
+import std.compat;
 
-#include <chrono>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/sleep.hh>
 
 namespace service {
 

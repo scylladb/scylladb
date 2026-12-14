@@ -9,9 +9,8 @@
 #include <seastar/testing/perf_tests.hh>
 #include <seastar/testing/test_runner.hh>
 
-#include <random>
-
-#include "utils/big_decimal.hh"
+import std.compat;
+import utils.big_decimal;
 #include "test/lib/make_random_string.hh"
 
 struct big_decimal_test {

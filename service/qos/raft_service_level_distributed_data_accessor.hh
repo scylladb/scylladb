@@ -8,8 +8,7 @@
 
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include "seastarx.hh"
+import seastarx;
 #include "service/raft/raft_group0_client.hh"
 #include "service_level_controller.hh"
 

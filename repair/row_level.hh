@@ -8,25 +8,22 @@
 
 #pragma once
 
-#include <vector>
 #include "gms/gossip_address_map.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "node_ops/node_ops_ctl.hh"
 #include "repair/repair.hh"
 #include "repair/task_manager_module.hh"
 #include "service/tablet_operation.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "tasks/task_manager.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/rwlock.hh>
 #include "utils/user_provided_param.hh"
 #include "locator/tablet_metadata_guard.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/disk_space_monitor.hh"
+import seastarx;
+import std.compat;
 
-using namespace seastar;
 
 class row_level_repair_gossip_helper;
 

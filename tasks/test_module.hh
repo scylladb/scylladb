@@ -10,11 +10,10 @@
 
 #pragma once
 
-#include <unordered_map>
-
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
 
 #include "task_manager.hh"
+import seastarx;
 
 namespace tasks {
 

@@ -7,10 +7,10 @@
  */
 
 #include "index/index_option_utils.hh"
-#include "exceptions/exceptions.hh"
-#include <boost/algorithm/string.hpp>
-#include <fmt/ranges.h>
-#include <seastar/core/format.hh>
+import exceptions;
+import std.compat;
+import fmt;
+import boost;
 
 namespace secondary_index::util {
 

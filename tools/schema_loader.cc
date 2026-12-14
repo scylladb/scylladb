@@ -7,16 +7,10 @@
  */
 
 #include "utils/assert.hh"
-#include <algorithm>
-#include <boost/algorithm/string.hpp>
-#include <fmt/ranges.h>
-#include <seastar/core/fstream.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
 
 #include "cdc/cdc_partitioner.hh"
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/statements/create_keyspace_statement.hh"
@@ -32,7 +26,7 @@
 #include "cql3/statements/raw/delete_statement.hh"
 #include "db/cql_type_parser.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -44,16 +38,19 @@
 #include "replica/database.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"
-#include "sstables/exceptions.hh"
-#include "types/list.hh"
+import sstables.exceptions;
+import types.list;
 #include "data_dictionary/impl.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "gms/feature_service.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/local_strategy.hh"
 #include "tools/schema_loader.hh"
 #include "tools/read_mutation.hh"
 #include "view_info.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace {
 

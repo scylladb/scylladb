@@ -10,9 +10,8 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "utils/histogram.hh"
-#include <algorithm>
-#include <sstream>
+import utils.histograms;
+import std.compat;
 
 using duration = utils::time_estimated_histogram::duration;
 

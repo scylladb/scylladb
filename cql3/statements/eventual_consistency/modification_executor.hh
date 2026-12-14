@@ -12,9 +12,9 @@
 
 #include "cql3/statements/modification_spec.hh"
 #include "cql3/statements/modification_executor.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "mutation/mutation.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace cql3::statements::eventual_consistency {
 

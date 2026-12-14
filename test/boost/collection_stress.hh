@@ -8,12 +8,10 @@
 
 #pragma once
 
-#include <vector>
-#include <random>
-#include <string>
-#include <seastar/core/thread.hh>
+import std.compat;
+import utils.allocation_strategy;
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 
 struct stress_config {
     int count;

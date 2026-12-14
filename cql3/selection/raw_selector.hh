@@ -11,8 +11,8 @@
 #pragma once
 
 #include "cql3/expr/expression.hh"
-#include "cql3/column_identifier.hh"
-#include "data_dictionary/data_dictionary.hh"
+import cql3.column_identifier;
+import data_dictionary;
 
 namespace cql3 {
 

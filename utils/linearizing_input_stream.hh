@@ -8,13 +8,11 @@
 
 #pragma once
 
-#include <list>
-#include <fmt/format.h>
-#include <seastar/net/byteorder.hh>
-#include <seastar/util/backtrace.hh>
-
-#include "utils/fragment_range.hh"
-#include "utils/bit_cast.hh"
+import std.compat;
+import seastarx;
+import bytes;
+import utils.managed_bytes;
+import fmt;
 
 namespace utils {
 

@@ -8,11 +8,12 @@
 
 #include "cql3/statements/view_prop_defs.hh"
 
-#include <ranges>
 
-#include <fmt/ranges.h>
 
 #include "gms/feature_service.hh"
+import seastarx;
+import fmt;
+import std.compat;
 
 namespace cql3::statements {
 

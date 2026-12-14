@@ -8,12 +8,12 @@
 
 #pragma once
 
-#include <functional>
+import std.compat;
 
 #include "db/config.hh"
-#include "db/extensions.hh"
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
+import db.extensions;
+import schema;
+import schema.schema_builder;
 
 bool is_internal_keyspace(std::string_view name);
 

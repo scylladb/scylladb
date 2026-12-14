@@ -7,15 +7,12 @@
  */
 #pragma once
 
-#include <functional>
 
-#include <fmt/format.h>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/log.hh>
 
 #include "replica/logstor/segment_types.hh"
-#include "seastarx.hh"
+import seastarx;
+import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

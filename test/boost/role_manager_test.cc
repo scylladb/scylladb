@@ -6,10 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
-
 #include "auth/standard_role_manager.hh"
-#include "auth/config.hh"
+import auth.config;
 
 #include "service/raft/raft_group0_client.hh"
 #undef SEASTAR_TESTING_MAIN
@@ -17,6 +15,7 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/cql_test_env.hh"
 
+import fmt;
 BOOST_AUTO_TEST_SUITE(role_manager_test)
 
 auto make_manager(cql_test_env& env) {

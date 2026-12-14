@@ -7,13 +7,13 @@
  */
 
 #include "init.hh"
-#include "gms/inet_address.hh"
-#include "seastarx.hh"
+import gms.inet_address;
+import seastarx;
 #include "db/config.hh"
 
-#include <seastar/core/coroutine.hh>
 #include "sstables/sstable_compressor_factory.hh"
 #include "gms/feature_service.hh"
+import std.compat;
 
 logging::logger startlog("init");
 

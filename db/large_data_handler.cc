@@ -7,22 +7,18 @@
  */
 
 #include "utils/assert.hh"
-#include <seastar/core/format.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/on_internal_error.hh>
-#include "utils/allocation_strategy.hh"
+import utils.allocation_strategy;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/large_data_handler.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/mutation_partition.hh"
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 #include "mutation/mutation_partition_v2.hh"
 #include "mutation/atomic_cell_or_collection.hh"
-#include "mutation/collection_mutation.hh"
+import mutation.collection_mutation;
 #include "replica/exceptions.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "sstables/sstables.hh"
 #include "gms/feature_service.hh"
 #include "cql3/untyped_result_set.hh"

@@ -11,8 +11,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include "sstables/sstable_position.hh"
+import fmt;
 
-#include <fmt/format.h>
 
 using sstables::sstable_position;
 using sstables::sstable_position_offset;

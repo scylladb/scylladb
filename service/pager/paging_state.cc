@@ -7,16 +7,14 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "bytes.hh"
-#include "keys/keys.hh"
+import bytes;
+import keys;
 #include "paging_state.hh"
-#include <seastar/core/simple-stream.hh>
 #include "idl/paging_state.dist.hh"
 #include "idl/paging_state.dist.impl.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "message/messaging_service.hh"
-#include "utils/bit_cast.hh"
+import utils.managed_bytes;
 
 static bool is_valid(partition_region region) {
     switch (region) {

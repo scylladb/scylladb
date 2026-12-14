@@ -8,18 +8,11 @@
 
 #pragma once
 
-#include <cstdint>
-#include <cstddef>
-#include <chrono>
-#include <vector>
+import std.compat;
 
-#include <seastar/core/timer.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/util/bool_class.hh>
-
-#include "utils/chunked_vector.hh"
-#include "db/per_partition_rate_limit_info.hh"
+import seastarx;
+import utils.containers;
+import db.enums;
 
 // A data structure used to implement per-partition rate limiting. It accounts
 // operations and enforces limits when it is detected that the operation rate

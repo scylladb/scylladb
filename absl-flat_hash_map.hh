@@ -8,10 +8,11 @@
 
 #pragma once
 
-#include <absl/container/flat_hash_map.h>
-#include <seastar/core/sstring.hh>
+import std.compat;
+import seastarx;
+import abseil;
 
-using namespace seastar;
+using seastar::sstring;
 
 struct sstring_hash {
     using is_transparent = void;

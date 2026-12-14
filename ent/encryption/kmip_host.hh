@@ -9,21 +9,11 @@
 
 #pragma once
 
-#include <vector>
-#include <optional>
-#include <chrono>
-#include <iosfwd>
-
-#include <fmt/core.h>
-#include <fmt/ostream.h>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
-
-#include "../../bytes.hh"
+import std.compat;
+import bytes;
 
 #include "symmetric_key.hh"
+import fmt;
 
 namespace encryption {
 

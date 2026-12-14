@@ -7,10 +7,11 @@
  */
 
 #include "consumed_capacity.hh"
+import std.compat;
 #include "error.hh"
-#include "utils/rjson.hh"
-#include <fmt/format.h>
+import utils.rjson;
 
+import fmt;
 namespace alternator {
 
 /*

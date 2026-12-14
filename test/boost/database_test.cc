@@ -8,23 +8,12 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
-#include <boost/algorithm/string/erase.hpp>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/bitops.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/file.hh>
+import tombstone_gc_options;
+import utils.exceptions;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <utility>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/result_set_assertions.hh"
@@ -39,17 +28,17 @@
 
 #include "replica/database.hh"
 #include "utils/assert.hh"
-#include "utils/lister.hh"
-#include "utils/rjson.hh"
+import utils.lister;
+import utils.rjson;
 #include "partition_slice_builder.hh"
 #include "mutation/frozen_mutation.hh"
 #include "test/lib/mutation_source_test.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/consumer.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/sstable_version.hh"
 #include "db/config.hh"
 #include "db/commitlog/commitlog_replayer.hh"
@@ -67,9 +56,10 @@
 #include "test/boost/database_test.hh"
 #include "test/lib/random_schema.hh"
 #include "dht/i_partitioner.hh"
-#include <seastar/core/reactor.hh>
-#include <seastar/core/with_scheduling_group.hh>
 #include "service/qos/service_level_controller.hh"
+import boost;
+import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace sstables;

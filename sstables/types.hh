@@ -7,30 +7,20 @@
  */
 
 #pragma once
-
-#include "db_clock.hh"
+import clocks;
 #include "disk_types.hh"
-#include <seastar/core/enum.hh>
-#include <seastar/core/weak_ptr.hh>
-#include "bytes.hh"
-#include "gc_clock.hh"
-#include "locator/host_id.hh"
-#include "mutation/tombstone.hh"
-#include "utils/streaming_histogram.hh"
-#include "utils/estimated_histogram.hh"
-#include <boost/intrusive/set.hpp>
+import bytes;
+import locator.host_id;
+import utils.histograms;
 #include "sstables/key.hh"
 #include "sstables/file_writer.hh"
-#include "db/commitlog/replay_position.hh"
-#include <vector>
-#include <unordered_map>
-#include <type_traits>
-#include <concepts>
-#include <bit>
-#include "version.hh"
+import db.commitlog.replay_position;
+import sstables.version;
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
+import boost;
+import std.compat;
 
 // While the sstable code works with char, bytes_view works with int8_t
 // (signed char). Rather than change all the code, let's do a cast.

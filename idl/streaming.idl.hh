@@ -10,8 +10,7 @@
 #include "idl/token.idl.hh"
 #include "idl/uuid.idl.hh"
 #include "idl/sstables.idl.hh"
-
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/stream_blob.hh"
 
 namespace service {

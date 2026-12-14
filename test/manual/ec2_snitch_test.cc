@@ -7,11 +7,8 @@
  */
 
 
-#include <filesystem>
-#include <string>
+import std.compat;
 #include <boost/test/unit_test.hpp>
-#include <seastar/http/response_parser.hh>
-#include <seastar/net/api.hh>
 #include <seastar/testing/test_case.hh>
 #include "locator/snitch_base.hh"
 

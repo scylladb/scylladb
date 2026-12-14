@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.27)
+cmake_minimum_required(VERSION 3.28)
 
 project(scylla)
 
@@ -62,6 +62,14 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 add_compile_definitions(SEASTAR_NO_EXCEPTION_HACK)
 # Hacks needed to expose internal APIs for xxhash dependencies
 add_compile_definitions(XXH_PRIVATE_API)
+# Tell the code whether it is built against libstdc++, rather than have it
+# test __GLIBCXX__: that macro comes from the library's headers, which a C++20
+# module that imports the standard library does not see.
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(__GLIBCXX__ version SCYLLA_LIBSTDCXX)
+if(SCYLLA_LIBSTDCXX)
+  add_compile_definitions(SCYLLA_LIBSTDCXX)
+endif()
 
 # Build the bundled fmt submodule rather than relying on whatever version
 # happens to be installed on the host (matching configure.py). This must come
@@ -78,9 +86,9 @@ set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
 set(FMT_TEST OFF CACHE BOOL "" FORCE)
 set(FMT_DOC OFF CACHE BOOL "" FORCE)
 set(FMT_FUZZ OFF CACHE BOOL "" FORCE)
-# We don't consume fmt's C++20 module; building it drags in module dependency
-# scanning, which Scylla otherwise disables.
-set(FMT_MODULE OFF CACHE BOOL "" FORCE)
+# Build fmt's own C++20 module (the fmt-module target) instead of a
+# hand-written wrapper; consumers just link fmt::fmt-module and `import fmt;`.
+set(FMT_MODULE ON CACHE BOOL "" FORCE)
 add_subdirectory(fmt)
 
 # SEASTAR_TESTING_MAIN is added later (after add_subdirectory(seastar) and
@@ -150,6 +158,15 @@ if(is_multi_config)
     add_dependencies(Seastar::seastar_testing Seastar)
 else()
     set(Seastar_TESTING ON CACHE BOOL "" FORCE)
+    set(Seastar_MODULE ON CACHE BOOL "" FORCE)
+    # Consume fmt through `import fmt;`; pairs with the attach-to-global fmt
+    # module below. Seastar_IMPORT_FMT itself stays off: it only affects
+    # Seastar's install interface, and with it Seastar expects fmt::fmt-module
+    # to be the IMPORTED target of an installed fmt and sets properties on it,
+    # while the bundled fmt added above defines it as an ALIAS. The
+    # SEASTAR_IMPORT_FMT block below defines what Scylla's targets need.
+    set(Seastar_IMPORT_FMT OFF CACHE BOOL "" FORCE)
+    set(scylla_import_fmt ON)
     set(Seastar_API_LEVEL 10 CACHE STRING "" FORCE)
     set(Seastar_DEPRECATED_OSTREAM_FORMATTERS OFF CACHE BOOL "" FORCE)
     set(Seastar_APPS ON CACHE BOOL "" FORCE)
@@ -175,6 +192,12 @@ else()
     # through c-ares_ROOT.
     find_conan_c_ares()
     add_subdirectory(seastar)
+    # Seastar_MODULE: the seastar library's own compile of src/seastar.cppm
+    # emits the seastar BMI; point Scylla's targets at it, as configure.py
+    # does (see scylla_cxx_module_flags below).
+    list(APPEND scylla_cxx_module_flags
+      -fmodule-file=seastar=${CMAKE_CURRENT_BINARY_DIR}/seastar/CMakeFiles/seastar.dir/seastar.pcm)
+    list(APPEND scylla_cxx_module_dependencies seastar)
 endif()
 
 set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
@@ -288,57 +311,239 @@ file(MAKE_DIRECTORY "${scylla_gen_build_dir}")
 include(add_version_library)
 generate_scylla_version()
 
-option(Scylla_USE_PRECOMPILED_HEADER "Use precompiled header for Scylla" ON)
-add_library(scylla-precompiled-header STATIC exported_templates.cc)
-target_link_libraries(scylla-precompiled-header PRIVATE
-    absl::headers
-    absl::btree
-    absl::hash
-    absl::raw_hash_set
-    Seastar::seastar
-    libdeflate::libdeflate
-    Snappy::snappy
-    xxHash::xxhash
-    systemd
-    ZLIB::ZLIB
-    lz4::lz4_static
-    zstd::zstd_static)
-if (Scylla_USE_PRECOMPILED_HEADER)
-  set(Scylla_USE_PRECOMPILED_HEADER_USE ON)
-  find_program(DISTCC_EXEC NAMES distcc OPTIONAL)
-  if (DISTCC_EXEC)
-    if(DEFINED ENV{DISTCC_HOSTS})
-      set(Scylla_USE_PRECOMPILED_HEADER_USE OFF)
-      message(STATUS "Disabling precompiled header usage because distcc exists and DISTCC_HOSTS is set, assuming you're using distributed compilation.")
-    else()
-      file(REAL_PATH "~/.distcc/hosts" DIST_CC_HOSTS_PATH EXPAND_TILDE)
-      if (EXISTS ${DIST_CC_HOSTS_PATH})
-        set(Scylla_USE_PRECOMPILED_HEADER_USE OFF)
-        message(STATUS "Disabling precompiled header usage because distcc and ~/.distcc/hosts exists, assuming you're using distributed compilation.")
+# C++20 modules: find the libstdc++ std module source (bits/std.cc).
+# Query the compiler for its C++ include search paths and look for
+# bits/std.cc under each one.
+execute_process(
+  COMMAND ${CMAKE_CXX_COMPILER} -x c++ -E -v /dev/null
+  OUTPUT_QUIET
+  ERROR_VARIABLE _cxx_verbose_output)
+string(REGEX MATCHALL "[^\n]+" _cxx_verbose_lines "${_cxx_verbose_output}")
+set(_std_module_src "")
+set(_in_search_list FALSE)
+foreach(_line IN LISTS _cxx_verbose_lines)
+  if(_line MATCHES "#include <\\.\\.\\.> search starts here:")
+    set(_in_search_list TRUE)
+    continue()
+  endif()
+  if(_line MATCHES "End of search list\\.")
+    break()
+  endif()
+  if(NOT _in_search_list)
+    continue()
+  endif()
+  string(STRIP "${_line}" _inc_dir)
+  set(_candidate "${_inc_dir}/bits/std.cc")
+  if(EXISTS "${_candidate}")
+    get_filename_component(_std_module_src "${_candidate}" REALPATH)
+    break()
+  endif()
+endforeach()
+if(_std_module_src STREQUAL "")
+  message(FATAL_ERROR
+    "Could not find libstdc++ std module source (bits/std.cc). "
+    "Make sure libstdc++ >= 15 development headers are installed.")
+endif()
+message(STATUS "Found std module source: ${_std_module_src}")
+
+# Consume fmt via `import fmt;` (Seastar_IMPORT_FMT). Seastar keeps this off its
+# target INTERFACE so its own targets stay textual, so define it here for
+# Scylla's own targets (created below; fmt/seastar/abseil were added earlier and
+# are unaffected). fmt's macros aren't in the module, so also supply
+# SEASTAR_FMT_VERSION, derived from the bundled fmt (find_package(fmt) above
+# reports the version of the host's fmt package, not of the bundled one), and
+# FMT_ATTACH_TO_GLOBAL_MODULE, which is inert outside fmt's module; configure.py
+# gets the same three from seastar.pc.
+if(scylla_import_fmt)
+  get_target_property(_bundled_fmt_version fmt VERSION)
+  string(REPLACE "." ";" _fmt_version_components "${_bundled_fmt_version}")
+  list(GET _fmt_version_components 0 _fmt_version_major)
+  list(GET _fmt_version_components 1 _fmt_version_minor)
+  list(GET _fmt_version_components 2 _fmt_version_patch)
+  math(EXPR _fmt_version_int
+    "${_fmt_version_major} * 10000 + ${_fmt_version_minor} * 100 + ${_fmt_version_patch}")
+  add_compile_definitions(SEASTAR_IMPORT_FMT SEASTAR_FMT_VERSION=${_fmt_version_int} FMT_ATTACH_TO_GLOBAL_MODULE)
+endif()
+
+# Work around a libstdc++ bug
+# (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=129252): in C++26 mode,
+# a translation unit that both imports std and includes libstdc++'s <memory>
+# textually fails in <bits/indirect.h> ("too many template arguments for
+# alias template 'indirect'"). Wrapper modules keep most textual <memory>
+# includes away from our translation units, but Boost.Test and
+# seastar/testing are macro-based and must stay textual. Predefining the
+# feature-test macros as 0 ("not available") makes libstdc++'s <version> leave
+# std::indirect and std::polymorphic disabled, so <bits/indirect.h> declares
+# nothing and the std module doesn't export them. Scylla doesn't use either.
+# Defined here, after fmt/seastar/abseil were added, so that only Scylla's own
+# targets (including the std module) get it.
+add_compile_definitions(__cpp_lib_indirect=0 __cpp_lib_polymorphic=0)
+
+# C++20 modules: build the std module from libstdc++'s source.
+# All targets that consume 'import std;' link against this.
+# The std.compat module (re-exporting the C library names into the global
+# namespace) lives beside std.cc as std.compat.cc and imports std. A module
+# file set's files must lie under one of its base directories, hence
+# BASE_DIRS.
+get_filename_component(_std_module_dir "${_std_module_src}" DIRECTORY)
+add_library(scylla-stdmodule STATIC)
+target_sources(scylla-stdmodule
+  PUBLIC
+    FILE_SET CXX_MODULES
+    BASE_DIRS ${_std_module_dir}
+    FILES
+      ${_std_module_src}
+      ${_std_module_dir}/std.compat.cc)
+target_compile_options(scylla-stdmodule PRIVATE -Wno-reserved-module-identifier)
+set_target_properties(scylla-stdmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+list(APPEND scylla_cxx_module_targets scylla-stdmodule)
+list(APPEND scylla_cxx_module_flags
+  -fmodule-file=std=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.pcm
+  -fmodule-file=std.compat=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.compat.pcm)
+
+# C++20 modules: abseil containers module.
+# Wraps the three absl/container headers used by ScyllaDB.
+add_library(scylla-abseilmodule STATIC)
+target_sources(scylla-abseilmodule
+  PUBLIC
+    FILE_SET CXX_MODULES FILES
+      modules/abseil.cppm)
+target_link_libraries(scylla-abseilmodule PUBLIC scylla-stdmodule absl::headers)
+set_target_properties(scylla-abseilmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+list(APPEND scylla_cxx_module_targets scylla-abseilmodule)
+list(APPEND scylla_cxx_module_flags
+  -fmodule-file=abseil=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-abseilmodule.dir/abseil.pcm)
+
+# C++20 modules: wrappers for third-party libraries whose headers include
+# the standard library textually; like abseil, they keep those includes in
+# their global module fragment. modules/<name>.cppm exports <name>.
+set(scylla_wrapper_modules rapidjson jsoncpp yaml_cpp jwt_cpp cryptopp xxhash)
+foreach(name IN LISTS scylla_wrapper_modules)
+  add_library(scylla-${name}module STATIC)
+  target_sources(scylla-${name}module
+    PUBLIC
+      FILE_SET CXX_MODULES FILES
+        modules/${name}.cppm)
+  # rapidjson.cppm includes utils/rjson_config.hh.
+  target_include_directories(scylla-${name}module PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(scylla-${name}module PUBLIC scylla-stdmodule)
+  set_target_properties(scylla-${name}module PROPERTIES CXX_SCAN_FOR_MODULES ON)
+  list(APPEND scylla_wrapper_module_targets scylla-${name}module)
+  list(APPEND scylla_cxx_module_targets scylla-${name}module)
+  list(APPEND scylla_cxx_module_flags
+    -fmodule-file=${name}=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-${name}module.dir/${name}.pcm)
+endforeach()
+
+# C++20 modules: fmt formatting library module.
+# Built by fmt's own CMake (FMT_MODULE=ON above) as the fmt::fmt-module
+# target; we just consume it. Scylla disables module scanning globally, so
+# force it back on for this target (its FILE_SET CXX_MODULES needs it).
+set_target_properties(fmt-module PROPERTIES CXX_SCAN_FOR_MODULES ON)
+# Detach the module's declarations from the named 'fmt' module (traditional
+# mangling) so `import fmt;` and textual #include <fmt/...> TUs share one
+# consistent set of fmt symbols.
+target_compile_definitions(fmt-module PRIVATE FMT_ATTACH_TO_GLOBAL_MODULE)
+list(APPEND scylla_cxx_module_targets fmt-module)
+list(APPEND scylla_cxx_module_flags
+  -fmodule-file=fmt=${CMAKE_CURRENT_BINARY_DIR}/fmt/CMakeFiles/fmt-module.dir/fmt.pcm)
+
+# C++20 modules: Boost libraries module (partitioned).
+# Wraps Boost headers used by ScyllaDB, excluding Boost.Test
+# (which is macro-based and stays textual).
+add_library(scylla-boostmodule STATIC)
+target_sources(scylla-boostmodule
+  PUBLIC
+    FILE_SET CXX_MODULES FILES
+      modules/boost.cppm
+      modules/boost-algorithm.cppm
+      modules/boost-container.cppm
+      modules/boost-intrusive.cppm
+      modules/boost-range.cppm
+      modules/boost-multiprecision.cppm
+      modules/boost-regex.cppm
+      modules/boost-icl.cppm
+      modules/boost-program_options.cppm
+      modules/boost-outcome.cppm
+      modules/boost-signals2.cppm
+      modules/boost-misc.cppm)
+# Boost::regex only for compiling: every Scylla target links the module
+# libraries, and linking libboost_regex (and ICU) is left to the targets that
+# use Boost.Regex, as in configure.py, which links patchelf with the module
+# objects but without libboost_regex.
+target_link_libraries(scylla-boostmodule PUBLIC scylla-stdmodule Boost::boost $<COMPILE_ONLY:Boost::regex>)
+set_target_properties(scylla-boostmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+list(APPEND scylla_cxx_module_targets scylla-boostmodule)
+list(APPEND scylla_cxx_module_flags
+  -fmodule-file=boost=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boostmodule.dir/boost.pcm)
+foreach(part algorithm container intrusive range multiprecision regex icl program_options outcome signals2 misc)
+  list(APPEND scylla_cxx_module_flags
+    -fmodule-file=boost:${part}=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boostmodule.dir/boost-${part}.pcm)
+endforeach()
+
+# C++20 modules: Scylla's own modules, every *.cppm file outside the bundled
+# and third-party directories, by the rules of scripts/find_local_modules.py,
+# which configure.py uses. They are not listed anywhere: the CONFIGURE_DEPENDS
+# globs rerun CMake when one is added or removed. The modules form one
+# library, scanned so that CMake orders the compiles of modules that import
+# each other. Other targets are not scanned (see the comment above
+# scylla_use_cxx_modules() below), so, as for the library modules, every
+# Scylla target gets the -fmodule-file= flags of all of them and waits for
+# them to be built.
+set(scylla_local_module_excluded_dirs
+  build modules .git .claude seastar abseil fmt swagger-ui tools/cqlsh tools/python3)
+file(GLOB scylla_local_modules CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/*.cppm")
+file(GLOB _top_level_entries LIST_DIRECTORIES true RELATIVE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/*")
+foreach(_entry IN LISTS _top_level_entries)
+  if(NOT IS_DIRECTORY "${PROJECT_SOURCE_DIR}/${_entry}" OR _entry IN_LIST scylla_local_module_excluded_dirs)
+    continue()
+  endif()
+  file(GLOB_RECURSE _modules CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/${_entry}/*.cppm")
+  foreach(_module IN LISTS _modules)
+    file(RELATIVE_PATH _relative "${PROJECT_SOURCE_DIR}" "${_module}")
+    set(_excluded FALSE)
+    foreach(_excluded_dir IN LISTS scylla_local_module_excluded_dirs)
+      if(_relative MATCHES "^${_excluded_dir}/")
+        set(_excluded TRUE)
       endif()
+    endforeach()
+    if(NOT _excluded)
+      list(APPEND scylla_local_modules "${_module}")
     endif()
+  endforeach()
+endforeach()
+list(SORT scylla_local_modules)
+set(scylla_local_module_flags)
+foreach(_module IN LISTS scylla_local_modules)
+  file(STRINGS "${_module}" _declaration REGEX "^[ \t]*export[ \t]+module[ \t]+[A-Za-z0-9_.:]+[ \t]*;")
+  if(NOT _declaration)
+    message(FATAL_ERROR "${_module}: no `export module` declaration found")
   endif()
-  if (Scylla_USE_PRECOMPILED_HEADER_USE)
-    message(STATUS "Using precompiled header for Scylla - remember to add `sloppiness = pch_defines,time_macros` to ccache.conf, if you're using ccache.")
-    target_precompile_headers(scylla-precompiled-header PRIVATE "stdafx.hh")
-    target_compile_definitions(scylla-precompiled-header PRIVATE SCYLLA_USE_PRECOMPILED_HEADER)
-    # Match configure.py: -fpch-validate-input-files-content tells the compiler
-    # to check content of stdafx.hh if timestamps don't match (important for
-    # ccache/git workflows where timestamps may not be preserved).
-    # scylla-precompiled-header needs the flag on its own: the content hashes
-    # are recorded when the PCH is written, and add_compile_options() below only
-    # applies to targets created after it.
-    target_compile_options(scylla-precompiled-header PRIVATE -fpch-validate-input-files-content)
-    add_compile_options(-fpch-validate-input-files-content)
-  endif()
-else()
-  set(Scylla_USE_PRECOMPILED_HEADER_USE OFF)
+  list(GET _declaration 0 _declaration)
+  string(REGEX REPLACE "^[ \t]*export[ \t]+module[ \t]+([A-Za-z0-9_.:]+)[ \t]*;.*" "\\1" _name "${_declaration}")
+  # CMake names a partition's BMI <module>-<partition>.pcm.
+  string(REPLACE ":" "-" _bmi "${_name}")
+  list(APPEND scylla_local_module_flags
+    -fmodule-file=${_name}=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-localmodules.dir/${_bmi}.pcm)
+endforeach()
+if(scylla_local_modules)
+  add_library(scylla-localmodules STATIC)
+  target_sources(scylla-localmodules
+    PUBLIC
+      FILE_SET CXX_MODULES
+      BASE_DIRS ${PROJECT_SOURCE_DIR}
+      FILES ${scylla_local_modules})
+  set_target_properties(scylla-localmodules PROPERTIES CXX_SCAN_FOR_MODULES ON)
+  # Global module fragments include Scylla headers (utils/assert.hh).
+  # PUBLIC, so that the BMIs CMake synthesizes for importers see them too.
+  target_include_directories(scylla-localmodules PUBLIC ${PROJECT_SOURCE_DIR})
+  # Compile the modules like any Scylla source; but take Seastar's usage
+  # requirements without its module, so that CMake does not build its own
+  # BMI of the seastar module for scylla-localmodules (it imports the one
+  # in scylla_cxx_module_flags, as all Scylla code does).
+  target_link_libraries(scylla-localmodules PRIVATE $<COMPILE_ONLY:Seastar::seastar> $<COMPILE_ONLY:absl::headers>)
 endif()
 
 add_library(scylla-main STATIC)
-if (Scylla_USE_PRECOMPILED_HEADER_USE)
-  target_precompile_headers(scylla-main REUSE_FROM scylla-precompiled-header)
-endif()
 
 target_sources(scylla-main
   PRIVATE
@@ -385,7 +590,11 @@ target_link_libraries(scylla-main
     ZLIB::ZLIB
     lz4::lz4_static
     zstd::zstd_static
-    scylla-precompiled-header
+    scylla-stdmodule
+    scylla-abseilmodule
+    ${scylla_wrapper_module_targets}
+    fmt::fmt-module
+    scylla-boostmodule
 )
 
 option(Scylla_CHECK_HEADERS
@@ -533,3 +742,71 @@ endif()
 
 add_executable(patchelf
   tools/patchelf.cc)
+
+# C++20 modules: point every Scylla target at every module BMI, as
+# configure.py does, rather than letting CMake scan Scylla's sources for
+# imports. Scanning would hand each importer a BMI rebuilt by a synthetic
+# BMI-only target with --precompile, i.e. a full BMI rather than the reduced
+# BMI that the module's own one-phase compile emits, and the two do not
+# behave the same (with clang 22, std::ranges::sort() over a vector<sstring>
+# in service/storage_service.cc picks the deleted std::ranges::swap poison
+# pill with the full BMIs). So:
+# - scylla_cxx_module_targets lists the module libraries, whose objects every
+#   Scylla target links (as configure.py links them into every binary);
+# - scylla_cxx_module_flags holds the -fmodule-file=<name>=<BMI> flags of the
+#   BMIs that those targets' own compiles emit;
+# - scylla_cxx_module_dependencies lists further targets whose builds emit
+#   BMIs named in scylla_cxx_module_flags.
+# Every Scylla compile waits for all of them: sccache hashes each
+# -fmodule-file= input, so the BMIs must exist even for a translation unit
+# that imports nothing. The bundled seastar, abseil and fmt keep building as
+# before.
+add_custom_target(scylla-cxx-modules)
+add_dependencies(scylla-cxx-modules ${scylla_cxx_module_targets} ${scylla_cxx_module_dependencies})
+# Scylla's own modules import the library modules, so they are built after
+# them, and every other Scylla target is built after both. (A dependency on
+# a static library alone would not hold back the compiles of its dependents.)
+add_custom_target(scylla-local-cxx-modules)
+if(scylla_local_modules)
+  add_dependencies(scylla-local-cxx-modules scylla-localmodules)
+endif()
+function(scylla_use_cxx_modules dir)
+  get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(type ${target} TYPE)
+    if(NOT type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+      continue()
+    endif()
+    if(target IN_LIST scylla_cxx_module_targets)
+      continue()
+    endif()
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_cxx_module_flags}>")
+    add_dependencies(${target} scylla-cxx-modules)
+    if(target STREQUAL "scylla-localmodules")
+      # The local modules' own BMIs come from their own (scanned) compiles.
+      continue()
+    endif()
+    set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES ${scylla_cxx_module_targets})
+    if(scylla_local_modules)
+      set_property(TARGET ${target} APPEND PROPERTY LINK_LIBRARIES scylla-localmodules)
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${scylla_local_module_flags}>")
+      add_dependencies(${target} scylla-local-cxx-modules)
+    endif()
+  endforeach()
+  get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(subdir IN LISTS subdirs)
+    file(RELATIVE_PATH relative_subdir "${PROJECT_SOURCE_DIR}" "${subdir}")
+    if(relative_subdir MATCHES "^(seastar|abseil|fmt)(/|$)")
+      continue()
+    endif()
+    scylla_use_cxx_modules("${subdir}")
+  endforeach()
+endfunction()
+scylla_use_cxx_modules("${PROJECT_SOURCE_DIR}")
+# Linking a module library makes CMake build a synthetic BMI-only variant of
+# its modules anyway, and that compile passes clang both --precompile and -c;
+# -c then goes unused, which -Werror would turn into an error. See
+# https://gitlab.kitware.com/cmake/cmake/-/work_items/27794
+foreach(target IN LISTS scylla_cxx_module_targets)
+  target_compile_options(${target} PRIVATE -Wno-error=unused-command-line-argument)
+endforeach()

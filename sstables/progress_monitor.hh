@@ -8,10 +8,7 @@
  */
 
 #pragma once
-
-
-#include <seastar/core/shared_ptr.hh>
-#include "shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstable_position.hh"
 
 namespace sstables {

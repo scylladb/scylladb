@@ -34,22 +34,14 @@
 // level Cassandra rows, not disk blocks.
 
 #include "utils/assert.hh"
-#include "utils/div_ceil.hh"
-#include <vector>
-#include <cstdint>
-#include <iterator>
-#include <deque>
-
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/fstream.hh>
-
-#include "types/types.hh"
+import sstables.compressor;
+import utils.div_ceil;
+import types;
 #include "sstables/types.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "sstables/sstable_position.hh"
 #include "checksum_utils.hh"
+import std.compat;
 
 class reader_permit;
 

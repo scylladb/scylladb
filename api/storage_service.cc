@@ -17,20 +17,9 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "sstables/sstables_manager.hh"
-#include <optional>
-#include <stdexcept>
 #include <time.h>
-#include <algorithm>
-#include <functional>
-#include <iterator>
-#include <chrono>
-#include <boost/regex.hpp>
-#include <string>
-#include <boost/algorithm/string/trim_all.hpp>
-#include <boost/functional/hash.hpp>
-#include <fmt/ranges.h>
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/topology_state_machine.hh"
@@ -39,21 +28,15 @@
 #include "gms/gossiper.hh"
 #include "db/system_keyspace.hh"
 #include "db/snapshot_types.hh"
-#include <seastar/http/exception.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/exception.hh>
 #include "repair/row_level.hh"
 #include "locator/snitch_base.hh"
 #include "locator/tablets.hh"
 #include "column_family.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "release.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "transport/controller.hh"
@@ -62,8 +45,11 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "sstables_loader.hh"
 #include "db/view/view_builder.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "utils/user_provided_param.hh"
+import fmt;
+import boost;
+import std.compat;
 
 using namespace seastar::httpd;
 using namespace std::chrono_literals;

@@ -7,29 +7,16 @@
  */
 
 #pragma once
-
-#include <seastar/core/timer.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/core/lowres_clock.hh>
-
-#include "auth/authenticated_user.hh"
-#include "seastarx.hh"
+import auth.authenticated_user;
+import seastarx;
 #include "auth/service.hh"
-#include "cql3/description.hh"
-#include <map>
-#include <unordered_map>
+import cql3.description;
 #include "qos_common.hh"
 #include "mutation/mutation.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "qos_configuration_change_subscriber.hh"
 #include "service/raft/group0_fwd.hh"
+import std.compat;
 
 namespace db {
     class system_keyspace;

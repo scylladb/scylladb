@@ -31,16 +31,12 @@
 // can get catastrophically bad for long keys.
 
 #pragma once
-
-#include <seastar/core/thread.hh>
-#include <seastar/util/log.hh>
-#include <map>
-#include <set>
-#include "bytes.hh"
+import bytes;
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "common.hh"
 #include "writer_node.impl.hh"
+import std.compat;
 
 namespace sstables::trie {
 

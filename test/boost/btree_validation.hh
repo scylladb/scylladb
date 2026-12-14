@@ -7,13 +7,10 @@
  */
 
 #pragma once
-
-#include <stddef.h>
-#include "utils/intrusive_btree.hh"
+import utils.lsa_containers;
+import std.compat;
 
 namespace intrusive_b {
-
-class member_hook;
 
 template <typename Key, member_hook Key::* Hook, typename Compare, size_t NodeSize, size_t LinearThreshold>
 class validator {

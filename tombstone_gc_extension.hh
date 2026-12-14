@@ -7,14 +7,12 @@
 
 #pragma once
 
-#include <map>
-
-#include <seastar/core/sstring.hh>
-
-#include "bytes.hh"
-#include "schema/schema.hh"
-#include "serializer_impl.hh"
-#include "tombstone_gc_options.hh"
+import std.compat;
+import seastar;
+import bytes;
+import schema;
+import serializer_impl;
+import tombstone_gc_options;
 
 class tombstone_gc_extension : public schema_extension {
     tombstone_gc_options _tombstone_gc_options;

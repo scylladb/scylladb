@@ -9,13 +9,17 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "keys/keys.hh"
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
-#include "types/types.hh"
+import utils.big_decimal;
+import replica.fwd;
+import bytes;
+import utils.managed_bytes;
+import keys;
+import schema;
+import schema.schema_builder;
+import types;
 
 #include "idl/keys.dist.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/keys.dist.impl.hh"
 
 BOOST_AUTO_TEST_CASE(test_key_is_prefixed_by) {

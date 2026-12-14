@@ -5,32 +5,29 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <algorithm>
-
-#include <boost/range/algorithm/unique.hpp>
-
-#include <seastar/coroutine/maybe_yield.hh>
-
-#include "cql3/cql3_type.hh"
-#include "cql3/description.hh"
+import cql3.cql3_type;
+import tombstone_gc_options;
+import types.duration;
+import cql3.description;
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
-#include "types/user.hh"
-#include "types/vector.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
+import types.user;
+import types.vector;
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
-#include "utils/UUID_gen.hh"
+import utils.big_decimal;
+import utils.uuid_gen;
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
+import boost;
+import std.compat;
 
 namespace tests {
 

@@ -6,13 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/single_row_partition.hh"
-#include <seastar/core/format.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
-#include "keys/keys.hh"
+import keys;
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"
-#include "schema/schema.hh"
+import schema;
 
 namespace replica::logstor {
 

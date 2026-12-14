@@ -7,22 +7,20 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 #include "service/tablet_allocator_fwd.hh"
 #include "locator/topology.hh"
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "utils/extremum_tracking.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "utils/pretty_printers.hh"
 
-#include <absl/container/btree_set.h>
-#include <seastar/util/defer.hh>
 
-#include <functional>
-#include <optional>
-#include <vector>
+import abseil;
+import std.compat;
 
 namespace locator {
 

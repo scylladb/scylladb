@@ -13,14 +13,13 @@
 #include "auth/common.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
 #include "tracing/trace_keyspace_helper.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "replica/database.hh"
-#include "utils/overloaded_functor.hh"
-#include <seastar/core/coroutine.hh>
+import utils.errors;
 #include "service/paxos/paxos_state.hh"
 #include "service/qos/service_level_controller.hh"
 
@@ -163,7 +162,7 @@ future<> service::client_state::check_access_rules(const sstring& ks, auth::perm
     if (alteration_permissions.contains(permission)) {
         // prevent system keyspace modification
         auto name = ks;
-        std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c){ return std::tolower(c); });
         if (is_system_keyspace(name) && !alter_system_with_allowed_opts) {
             throw exceptions::unauthorized_exception(ks + " keyspace is not user-modifiable.");
         }

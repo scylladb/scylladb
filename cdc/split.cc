@@ -7,10 +7,9 @@
  */
 
 #include "mutation/mutation.hh"
-#include "schema/schema.hh"
-
-#include "types/concrete_types.hh"
-#include "types/user.hh"
+import schema;
+import types.concrete_types;
+import types.user;
 
 #include "split.hh"
 #include "log.hh"

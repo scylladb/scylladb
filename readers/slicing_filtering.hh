@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/interval.hh"
+import utils.interval;
 
 class mutation_reader;
 

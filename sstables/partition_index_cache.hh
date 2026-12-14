@@ -9,13 +9,8 @@
 #pragma once
 
 #include "index_entry.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import utils.lsa_containers;
 #include "utils/lru.hh"
 #include "utils/lsa/weak_ptr.hh"
 #include "sstables/partition_index_cache_stats.hh"

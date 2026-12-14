@@ -9,9 +9,8 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
-#include "locator/host_id.hh"
+import gms.inet_address;
+import locator.host_id;
 #include "utils/atomic_vector.hh"
 #include "service/client_routes.hh"
 

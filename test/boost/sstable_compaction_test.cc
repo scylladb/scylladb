@@ -5,38 +5,26 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <iterator>
-#include <fmt/ranges.h>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/coroutine.hh>
-
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
+import utils.uuid_gen;
+import utils.exceptions;
 #include "sstables/sstables.hh"
 #include "compaction/compaction.hh"
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_fixture.hh>
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
+import schema;
+import schema.schema_builder;
 #include "replica/database.hh"
 #include "compaction/leveled_manifest.hh"
 #include "sstables/metadata_collector.hh"
 #include "sstables/sstable_writer.hh"
-#include <memory>
 #include "test/boost/sstable_test.hh"
 #include "compaction/compaction_manager.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/s3_fixture.hh"
-#include "utils/interval.hh"
+import utils.interval;
 #include "partition_slice_builder.hh"
 #include "compaction/time_window_compaction_strategy.hh"
 #include "compaction/leveled_compaction_strategy.hh"
@@ -55,11 +43,9 @@
 #include "mutation/mutation_source_metadata.hh"
 #include "mutation/mutation_partition.hh"
 
-#include <stdio.h>
+#include <cstdio>
 #include <ftw.h>
 #include <unistd.h>
-#include <boost/icl/interval_map.hpp>
-#include <boost/lexical_cast.hpp>
 #include "test/lib/test_services.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -74,10 +60,13 @@
 #include "readers/combined.hh"
 #include "utils/assert.hh"
 #include "utils/pretty_printers.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/storage.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_version.hh"
+import fmt;
+import boost;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(sstable_compaction_test)
 

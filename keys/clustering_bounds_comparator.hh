@@ -9,10 +9,13 @@
 
 #pragma once
 
-#include <functional>
-#include "keys.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/interval.hh"
+import std.compat;
+import utils.lexicographical_compare;
+import types;
+import fmt;
+import keys;
+import schema.fwd;
+import utils.interval;
 
 /**
  * Represents the kind of bound in a range tombstone.

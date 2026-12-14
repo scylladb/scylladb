@@ -6,52 +6,34 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <exception>
-#include <functional>
-#include <string_view>
-#include <vector>
-#include <ranges>
-#include <fmt/ranges.h>
+#include <fcntl.h>
+import utils.exceptions;
 
 #include <gnutls/pkcs11.h>
-
-#include <seastar/util/closeable.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/sstring.hh>
-#include "clocks-impl.hh"
+import clocks;
 #include "db/view/view_building_worker.hh"
-#include "exceptions/exceptions.hh"
-#include "gms/inet_address.hh"
+import exceptions;
+import gms.inet_address;
 #include "auth/allow_all_authenticator.hh"
 #include "auth/allow_all_authorizer.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/signal.hh>
-#include <seastar/core/timer.hh>
-#include "locator/host_id.hh"
 #include "service/client_routes.hh"
 #include "service/client_state.hh"
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
 #include "db/view/view_building_state.hh"
 #include "tasks/task_manager.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
 #include "utils/build_id.hh"
 #include "utils/only_on_shard0.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "supervisor.hh"
 #include "timeout_config.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"
-#include <seastar/core/reactor.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sharded.hh>
 #include "transport/server.hh"
-#include <seastar/http/httpd.hh>
 #include "api/api_init.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "service/tablet_allocator.hh"
@@ -63,7 +45,7 @@
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/initial_cluster_config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -72,41 +54,35 @@
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/view/view_builder.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/runtime.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/directories.hh"
 #include "debug.hh"
 #include "auth/common.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "init.hh"
 #include "release.hh"
 #include "repair/repair.hh"
 #include "repair/row_level.hh"
 #include "vector_search/vector_store_client.hh"
 #include <cstdio>
-#include <seastar/core/file.hh>
-#include <stdexcept>
 #include <unistd.h>
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <sys/prctl.h>
 #include "tracing/tracing.hh"
 #include "audit/audit.hh"
-#include <seastar/core/prometheus.hh>
 #include "message/messaging_service.hh"
 #include "db/snapshot-ctl.hh"
 #include "cql3/query_processor.hh"
-#include <seastar/net/dns.hh>
-#include <seastar/core/io_queue.hh>
-#include <seastar/core/abort_on_ebadf.hh>
 #include <csignal>
 
 #include "db/view/view_update_generator.hh"
 #include "service/cache_hitrate_calculator.hh"
 #include "compaction/compaction_manager.hh"
 #include "sstables/sstables.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "gms/feature_service.hh"
 #include "replica/distributed_loader.hh"
 #include "sstables_loader.hh"
@@ -146,15 +122,15 @@
 #include "sstables/dictionary_service.hh"
 #include "utils/disk_space_monitor.hh"
 #include "auth/cache.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "tools/utils.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 
 
 namespace fs = std::filesystem;
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/relabel_config.hh>
+import fmt;
+import std.compat;
 
 seastar::metrics::metric_groups app_metrics;
 

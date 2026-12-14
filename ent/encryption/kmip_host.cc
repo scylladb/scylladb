@@ -9,20 +9,13 @@
 
 #ifdef HAVE_KMIP
 
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
+// <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
+// headers include it inside their extern "C" block (which would otherwise
+// re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
+// std module).
+#include <cstdlib>
 
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
 
-#include <fmt/core.h>
-#include <fmt/ostream.h>
 
 // workaround cryptsoft sdk issue:
 #define strcasestr  kmip_strcasestr
@@ -35,12 +28,12 @@
 #include "encryption_exceptions.hh"
 #include "symmetric_key.hh"
 #include "key_cache.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 #include "utils/loading_cache.hh"
-#include "utils/UUID.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/http.hh"
-#include "marshal_exception.hh"
+import utils.uuid;
+import utils.uuid_gen;
+import utils.http;
+import utils.errors;
 #include "db/config.hh"
 
 using namespace std::chrono_literals;
@@ -1192,6 +1185,8 @@ std::ostream& operator<<(std::ostream& os, const kmip_host::key_options& opts) {
 #else
 
 #include "kmip_host.hh"
+import fmt;
+import std.compat;
 
 namespace encryption {
 

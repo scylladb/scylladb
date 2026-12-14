@@ -6,18 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdint>
 
-#include <seastar/core/bitops.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/temporary_buffer.hh>
 
 #include "types.hh"
-#include "exceptions.hh"
+import utils.log;
+import sstables.exceptions;
 #include "checksum_utils.hh"
 #include "data_source_types.hh"
 #include "checksummed_data_source.hh"
+import std.compat;
 
 namespace sstables {
 

@@ -9,10 +9,8 @@
 #define BOOST_TEST_MODULE observable_test
 
 #include <boost/test/unit_test.hpp>
-#include <variant>
-#include <numeric>
-
-#include "utils/observable.hh"
+import std.compat;
+import utils.observable;
 
 using namespace utils;
 

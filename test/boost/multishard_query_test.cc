@@ -10,9 +10,9 @@
 #include "replica/multishard_query.hh"
 #include "schema/schema_registry.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "partition_slice_builder.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "query/query-result-set.hh"
 #include "mutation_query.hh"
 #include "test/lib/cql_test_env.hh"
@@ -32,10 +32,9 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 
-#include <fmt/ranges.h>
-#include <utility>
-#include <algorithm>
 #include "replica/database.hh"
+import fmt;
+import std.compat;
 
 namespace {
 

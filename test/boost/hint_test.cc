@@ -7,18 +7,17 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import bytes;
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/core/smp.hh>
-#include <fmt/ranges.h>
-#include <unordered_set>
-#include <seastar/core/simple-stream.hh>
-#include "utils/base64.hh"
-#include "utils/xx_hasher.hh"
+import std.compat;
+import utils.base64;
+import utils.hashers;
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
 
 #include "db/hints/sync_point.hh"
 
+import fmt;
 enum class encode_version {
     v1,
     v2,

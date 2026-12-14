@@ -9,9 +9,7 @@
  */
 
 #pragma once
-
-#include <seastar/core/sstring.hh>
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "snitch_base.hh"
 
 namespace locator {

@@ -10,8 +10,8 @@
 #pragma once
 
 #include "sstables/types.hh"
-#include "version.hh"
-#include "component_type.hh"
+import sstables.version;
+import sstables.component_type;
 
 namespace sstables {
 

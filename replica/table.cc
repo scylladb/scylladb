@@ -5,23 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <array>
-
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/bitops.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/defer.hh>
-
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
+import tombstone_gc_options;
+import utils.uuid_gen;
+import utils.exceptions;
+#include <cerrno>
 #include "readers/mutation_reader.hh"
 #include "replica/database.hh"
 #include "replica/data_dictionary_impl.hh"
@@ -32,7 +20,7 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/query_state.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
@@ -40,10 +28,10 @@
 #include "db/snapshot/manifest.hh"
 #include "cell_locking.hh"
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "utils/checked-file-impl.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/div_ceil.hh"
+import utils.managed_bytes;
+import utils.div_ceil;
 #include "view_info.hh"
 #include "db/data_listeners.hh"
 #include "memtable-sstable.hh"
@@ -53,11 +41,11 @@
 #include "sstables/sstable_directory.hh"
 #include "db/system_keyspace.hh"
 #include "db/snapshot_types.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "query/query-result-writer.hh"
 #include "db/view/view.hh"
 #include "db/view/view_update_generator.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/histogram_metrics_helper.hh"
 #include "mutation/mutation_source_metadata.hh"
 #include "gms/gossiper.hh"
@@ -65,14 +53,12 @@
 #include "cdc/log.hh"
 #include "db/config.hh"
 #include "db/commitlog/commitlog.hh"
-#include "utils/lister.hh"
-#include "dht/token.hh"
+import utils.lister;
+import dht.token;
 #include "dht/i_partitioner.hh"
 #include "replica/global_table_ptr.hh"
 #include "locator/tablets.hh"
 #include "locator/tablet_replication_strategy.hh"
-
-#include "utils/error_injection.hh"
 #include "readers/reversing.hh"
 #include "readers/empty.hh"
 #include "readers/multi_range.hh"
@@ -80,6 +66,7 @@
 #include "readers/compacting.hh"
 #include "replica/schema_describe_helper.hh"
 #include "repair/incremental.hh"
+import std.compat;
 
 namespace replica {
 

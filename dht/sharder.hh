@@ -7,13 +7,16 @@
  */
 
 #pragma once
+import dht.ring_position;
+import seastarx;
+import dht.token;
+import schema;
+import dht.fwd;
+import dht.token_sharding;
+import utils.interval;
+import utils.containers;
 
-#include "dht/ring_position.hh"
-#include "dht/token-sharding.hh"
-#include "utils/interval.hh"
-#include "utils/chunked_vector.hh"
-
-#include <vector>
+import std.compat;
 
 namespace dht {
 

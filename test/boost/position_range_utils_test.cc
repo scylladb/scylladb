@@ -6,16 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <ranges>
+import std.compat;
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+import fmt;
 #include "test/lib/scylla_test_case.hh"
 
 #include "mutation/position_range_utils.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 
-#include <seastar/core/smp.hh>
 
 static schema_ptr make_schema() {
     return schema_builder(this_smp_shard_count(), "ks", "cf")

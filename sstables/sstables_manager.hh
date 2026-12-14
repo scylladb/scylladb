@@ -9,33 +9,25 @@
 
 #pragma once
 
-#include <unordered_map>
+import std.compat;
 
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/metrics.hh>
 
 #include "utils/assert.hh"
-#include "utils/disk-error-handler.hh"
-#include "db_clock.hh"
+import utils.disk_error_handler;
+import clocks;
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "db/cache_tracker.hh"
 #include "db/object_storage_endpoint_param.hh"
-#include "locator/host_id.hh"
-#include "reader_concurrency_semaphore.hh"
+import locator.host_id;
+import reader_concurrency_semaphore;
 #include "utils/s3/creds.hh"
-#include <boost/intrusive/list.hpp>
-#include <boost/intrusive/set.hpp>
 #include "sstable_compressor_factory.hh"
 #include "sstables/sstables_manager_subscription.hh"
+import boost;
 
 namespace db {
 

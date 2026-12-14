@@ -7,17 +7,13 @@
  */
 
 #pragma once
-
-#include <unordered_map>
-#include <vector>
-#include <seastar/core/sstring.hh>
-
-#include "cql3/description.hh"
-#include "schema/schema.hh"
+import cql3.description;
+import schema;
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/storage_options.hh"
 #include "data_dictionary/consistency_config_options.hh"
+import std.compat;
 
 namespace gms {
 class feature_service;

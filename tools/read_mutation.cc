@@ -11,11 +11,10 @@
 #include "replica/database.hh"
 #include "partition_slice_builder.hh"
 #include "gms/feature_service.hh"
-#include "db/extensions.hh"
-#include "sstables/exceptions.hh"
+import db.extensions;
+import sstables.exceptions;
 
-#include <algorithm>
-#include <seastar/util/closeable.hh>
+import std.compat;
 
 sstable_manager_service::sstable_manager_service(const db::config& dbcfg, sstable_compressor_factory& scf)
     : corrupt_data_handler(db::corrupt_data_handler::register_metrics::no)

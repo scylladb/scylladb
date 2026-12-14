@@ -8,18 +8,13 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <boost/program_options.hpp>
-
-#include <seastar/core/sstring.hh>
-#include <seastar/json/json_elements.hh>
 #include <seastar/testing/thread_test_case.hh>
 
 #include "audit/audit.hh"
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"
 #include "db/config.hh"
-
-using namespace seastar;
+import boost;
 
 namespace bpo = boost::program_options;
 

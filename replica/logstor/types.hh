@@ -6,14 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include <cstdint>
-#include <fmt/format.h>
-#include "dht/decorated_key.hh"
+import dht.decorated_key;
+import schema.fwd;
+import dht.token;
+import bytes;
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/segment_types.hh"
-#include "bytes_ostream.hh"
-#include "mutation/timestamp.hh"
+import bytes_ostream;
+import clocks;
+import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

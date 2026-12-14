@@ -7,6 +7,8 @@
  */
 
 #include "rate_limiter.hh"
+import std.compat;
+#include <cstddef>
 
 utils::rate_limiter::rate_limiter(size_t rate)
         : _units_per_s(rate) {

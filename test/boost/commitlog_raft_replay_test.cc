@@ -6,20 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <unordered_set>
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/defer.hh>
-
-#include "clocks-impl.hh"
+import clocks;
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
@@ -28,7 +20,7 @@
 #include "test/lib/cql_assertions.hh"
 #include "replica/database.hh"
 #include "db/config.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "idl/commitlog.dist.hh"
@@ -47,10 +39,12 @@
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "service/storage_service.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+import fmt;
+import std.compat;
 
 // A seam into raft_commitlog_replay_buffer's parked records: finish_replay()
 // needs a database, a query processor and tablet metadata.

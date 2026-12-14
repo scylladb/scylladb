@@ -7,13 +7,14 @@
  */
 
 #include "cql3/statements/external_search/filter.hh"
+import exceptions;
 
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/query_options.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "types/json_utils.hh"
-#include "utils/big_decimal.hh"
+import utils.big_decimal;
 
 namespace cql3 {
 

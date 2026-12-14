@@ -11,11 +11,11 @@
 #pragma once
 
 #include "cql3/statements/raw/modification_statement.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/expression.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
-#include <vector>
+import std.compat;
 
 namespace cql3 {
 

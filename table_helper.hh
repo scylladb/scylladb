@@ -10,7 +10,7 @@
 #pragma once
 
 #include "cql3/statements/prepared_statement.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/query_state.hh"
 
 namespace service {

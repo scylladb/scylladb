@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <seastar/core/timer.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/lowres_clock.hh>
-#include "seastarx.hh"
+import seastarx;
+import std.compat;
 
 namespace utils {
 

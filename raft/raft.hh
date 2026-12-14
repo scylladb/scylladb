@@ -8,18 +8,16 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <vector>
-#include <unordered_set>
-#include <functional>
-#include <boost/container/deque.hpp>
-#include <seastar/core/future.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/abort_source.hh>
-#include "bytes_ostream.hh"
+import bytes;
+import seastarx;
+import bytes_ostream;
 #include "internal.hh"
 #include "raft/raft_fwd.hh"
 #include "logical_clock.hh"
 #include "bounded_clock.hh"
+import boost;
+import fmt;
+import std.compat;
 
 namespace raft {
 // Keeps user defined command. A user is responsible to serialize

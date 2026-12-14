@@ -9,31 +9,28 @@
  */
 
 #include "cql3/statements/cf_prop_defs.hh"
+import tombstone_gc_options;
 #include "cql3/statements/view_prop_defs.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/assert.hh"
-#include <unordered_set>
-#include <vector>
-
-#include <boost/regex.hpp>
-
-#include <seastar/core/coroutine.hh>
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/statements/create_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/util.hh"
-#include "schema/schema_builder.hh"
+import cql3.util;
+import schema.schema_builder;
 #include "service/storage_proxy.hh"
 #include "validation.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "gms/feature_service.hh"
 #include "db/view/view.hh"
 #include "service/migration_manager.hh"
 #include "replica/database.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/selection/raw_selector.hh"
+import boost;
+import std.compat;
 
 namespace cql3 {
 

@@ -8,14 +8,8 @@
 
 #pragma once
 
-#include <cassert>
-#include <random>
-#include <cmath>
-#include <span>
-#include <optional>
-#include <cstring>
-#include <limits>
 #include "utils/assert.hh"
+import std.compat;
 
 namespace utils {
 

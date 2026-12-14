@@ -9,32 +9,21 @@
 #include "db/hints/internal/hint_endpoint_manager.hh"
 
 // Seastar features.
-#include <seastar/core/do_with.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_mutex.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/coroutine/exception.hh>
 
 // Scylla includes.
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_logger.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/manager.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "replica/database.hh"
 #include "utils/assert.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
+import utils.disk_error_handler;
+import utils.error_injection;
 #include "utils/runtime.hh"
+import std.compat;
 
 // STD.
-#include <algorithm>
-#include <chrono>
-#include <exception>
-#include <utility>
-#include <vector>
 
 namespace db::hints {
 namespace internal {

@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <variant>
-
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 
 namespace service {
 

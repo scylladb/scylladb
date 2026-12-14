@@ -8,15 +8,13 @@
 
 #pragma once
 
-#include <seastar/rpc/rpc_types.hh>
-#include <vector>
-#include <memory>
-#include <span>
+import seastar;
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #define LZ4_STATIC_LINKING_ONLY
 #include <lz4.h>
+import std.compat;
 
 namespace netw {
 

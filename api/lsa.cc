@@ -8,10 +8,8 @@
 
 #include "api/api-doc/lsa.json.hh"
 #include "api/lsa.hh"
-
-#include <seastar/http/exception.hh>
-#include "utils/logalloc.hh"
-#include "utils/log.hh"
+import utils.logalloc;
+import utils.log;
 
 namespace api {
 using namespace seastar::httpd;

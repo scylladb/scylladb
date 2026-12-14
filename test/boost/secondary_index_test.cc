@@ -6,8 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
 #include "test/lib/cql_test_env.hh"
+import schema.column_computation;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
@@ -15,15 +15,15 @@
 #include <seastar/testing/test_case.hh>
 #include "transport/messages/result_message.hh"
 #include "service/pager/paging_state.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import types.map;
+import types.list;
+import types.set;
 #include "cql3/statements/select_statement.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/config.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "index/secondary_index.hh"

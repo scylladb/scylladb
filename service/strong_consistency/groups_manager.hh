@@ -15,16 +15,13 @@
 #include "service/raft/raft_group_registry.hh"
 #include "raft/bounded_clock.hh"
 #include "service/strong_consistency/table_metrics.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/noncopyable_function.hh>
 
-#include <deque>
-#include <source_location>
+import seastarx;
+import std.compat;
 
 namespace cql3 {
 class query_processor;

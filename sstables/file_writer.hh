@@ -8,16 +8,12 @@
 
 #pragma once
 
-#include <optional>
-#include <utility>
-
-#include <seastar/core/sstring.hh>
-#include <seastar/core/iostream.hh>
+import std.compat;
 
 #include "sstables/progress_monitor.hh"
-#include "sstables/component_type.hh"
-#include "bytes.hh"
-#include "seastarx.hh"
+import sstables.component_type;
+import bytes;
+import seastarx;
 
 namespace sstables {
 

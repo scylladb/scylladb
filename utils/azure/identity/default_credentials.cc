@@ -7,9 +7,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-
+#include "utils/assert.hh"
 #include "exceptions.hh"
+import std.compat;
 #include "default_credentials.hh"
 #include "azure_cli_credentials.hh"
 #include "managed_identity_credentials.hh"

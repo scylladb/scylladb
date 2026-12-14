@@ -8,16 +8,10 @@
 
 #pragma once
 
-#include <cstdint>
-#include <memory>
-#include <string>
-#include <type_traits>
-#include <variant>
-#include <vector>
+import std.compat;
 
-#include <yaml-cpp/yaml.h>
-
-#include "utils/rjson.hh"
+import yaml_cpp;
+import utils.rjson;
 
 // inspired by http://wg21.link/p2098
 template<typename T, template<typename...> class C>

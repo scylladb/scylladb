@@ -8,8 +8,7 @@
 #include "locator/util.hh"
 #include "replica/database.hh"
 #include "gms/gossiper.hh"
-#include "utils/chunked_vector.hh"
-#include <seastar/coroutine/maybe_yield.hh>
+import utils.containers;
 
 namespace locator {
 

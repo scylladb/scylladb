@@ -9,8 +9,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <boost/test/unit_test.hpp>
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/smp.hh>
 
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
@@ -21,8 +19,8 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
-#include "types/types.hh"
-#include "utils/error_injection.hh"
+import types;
+import utils.error_injection;
 #include "db/commitlog/commitlog.hh"
 
 // A schema change is committed shard by shard, shard 0 first (see schema_applier::commit()).

@@ -8,25 +8,20 @@
 
 #include "db/cluster_config_manager.hh"
 
-#include <algorithm>
-#include <utility>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/when_all.hh>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
 
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
+import seastarx;
+import fmt;
+import std.compat;
 
 namespace db {
 

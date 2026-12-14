@@ -7,22 +7,18 @@
  */
 
 #pragma once
-#include <functional>
-#include <variant>
+import std.compat;
 #include "mutation/position_in_partition.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/lsa/chunked_managed_vector.hh"
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/types.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/mx/parsers.hh"
-#include "utils/allocation_strategy.hh"
-#include "utils/managed_ref.hh"
-#include "utils/managed_bytes.hh"
+import utils.allocation_strategy;
+import utils.managed_bytes;
 #include "utils/managed_vector.hh"
 #include "dht/i_partitioner.hh"
-
-#include <seastar/core/fstream.hh>
 
 namespace sstables {
 

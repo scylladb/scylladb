@@ -7,16 +7,15 @@
  */
 
 #include "user_function.hh"
-#include "cql3/description.hh"
-#include "cql3/util.hh"
-#include "utils/log.hh"
+import exceptions;
+import cql3.description;
+import cql3.util;
+import utils.log;
 #include "lang/wasm.hh"
-#include "utils/managed_string.hh"
+import utils.managed_string;
+import std.compat;
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/thread.hh>
 
-#include <ranges>
 
 namespace cql3 {
 namespace functions {
@@ -65,13 +64,13 @@ managed_bytes_opt user_function::execute(std::span<const managed_bytes_opt> para
         [&] (failed_context& ctx) -> bytes_opt {
             throw exceptions::invalid_request_exception(format("Function {} failed to compile: {}", name(), ctx.error));
         },
-        [&] (wasm::context& ctx) -> bytes_opt {
+        [&] (std::shared_ptr<wasm::context>& ctx) -> bytes_opt {
             // FIXME: change wasm::run_script to accept fragmented buffers
             auto linear_parameters = parameters
                     | std::views::transform([] (const managed_bytes_opt& parameter) { return to_bytes_opt(parameter); })
                     | std::ranges::to<std::vector>();
             try {
-                return wasm::run_script(name(), ctx, arg_types(), linear_parameters, return_type(), _called_on_null_input).get();
+                return wasm::run_script(name(), *ctx, arg_types(), linear_parameters, return_type(), _called_on_null_input).get();
             } catch (const wasm::exception& e) {
                 throw exceptions::invalid_request_exception(format("UDF error: {}", e.what()));
             }

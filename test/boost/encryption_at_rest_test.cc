@@ -8,28 +8,12 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <stdint.h>
-#include <fstream>
-#include <random>
-#include <regex>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/http/client.hh>
-#include <seastar/http/request.hh>
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
 
-#include <fmt/ranges.h>
 
 #include "ent/encryption/azure_host.hh"
 #include "ent/encryption/encryption.hh"
@@ -48,7 +32,7 @@
 #include "test/lib/azure_kms_fixture.hh"
 #include "test/lib/gcp_kms_fixture.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/system_keyspace.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"
@@ -56,19 +40,23 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction/compaction_manager.hh"
-#include "tasks/types.hh"
+import tasks.types;
 #include "cql3/untyped_result_set.hh"
-#include "utils/error_injection.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/rjson.hh"
-#include "utils/http.hh"
+import utils.error_injection;
+import utils.uuid_gen;
+import utils.rjson;
+import utils.http;
 #include "utils/azure/identity/exceptions.hh"
 #include "utils/azure/identity/managed_identity_credentials.hh"
 #include "utils/azure/identity/service_principal_credentials.hh"
 #include "replica/database.hh"
 #include "service/client_state.hh"
+import seastarx;
 #include "cql3/query_processor.hh"
 #include "debug.hh"
+
+import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 

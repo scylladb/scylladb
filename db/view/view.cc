@@ -8,38 +8,22 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <chrono>
-#include <deque>
-#include <exception>
-#include <functional>
-#include <optional>
-#include <ranges>
-#include <stdexcept>
-#include <unordered_set>
-#include <vector>
-#include <algorithm>
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <flat_map>
 
 #include "db/config.hh"
-#include "db/view/base_info.hh"
+import schema.schema_builder;
+import db.view.base_info;
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "keys/clustering_bounds_comparator.hh"
 #include "mutation/position_range_utils.hh"
 #include "cql3/cql_config.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/untyped_result_set.hh"
@@ -57,43 +41,43 @@
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"
 #include "dht/sharder.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/feature_service.hh"
-#include "keys/keys.hh"
+import keys;
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"
-#include <seastar/core/on_internal_error.hh>
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
 #include "compaction/compaction_manager.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "view_builder.hh"
 #include "view_info.hh"
 #include "view_update_checks.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "utils/error_injection.hh"
-#include "utils/exponential_backoff_retry.hh"
-#include "utils/labels.hh"
+import types.list;
+import types.map;
+import utils.error_injection;
+import utils.exponential_backoff_retry;
+import utils.labels;
 #include "query/query-result-writer.hh"
 #include "readers/from_fragments.hh"
 #include "readers/evictable.hh"
 #include "readers/multishard.hh"
 #include "readers/filtering.hh"
 #include "delete_ghost_rows_visitor.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "cartesian_product.hh"
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"
-#include "schema/schema_builder.hh"
 #include "cql3/selection/selection.hh"
 #include "db/commitlog/commitlog.hh"
+import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 

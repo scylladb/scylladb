@@ -7,10 +7,11 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
+import seastarx;
 
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "schema/speculative_retry_initializer.hh"
 
 BOOST_AUTO_TEST_SUITE(speculative_retry_config_test)

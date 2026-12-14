@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "dht/token.hh"
+import dht.token;
 
 #include "idl/keys.idl.hh"
 

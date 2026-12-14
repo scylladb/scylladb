@@ -11,14 +11,12 @@
 
 #ifndef SCYLLA_BUILD_MODE_RELEASE
 
-#include <seastar/core/coroutine.hh>
-
 #include "task_manager_test.hh"
 #include "api/api.hh"
 #include "api/api-doc/task_manager_test.json.hh"
 #include "tasks/test_module.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 
 namespace api {
 

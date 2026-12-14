@@ -9,10 +9,9 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
+import seastarx;
 #include "streaming/stream_summary.hh"
-#include <seastar/core/shared_ptr.hh>
 
 namespace streaming {
 

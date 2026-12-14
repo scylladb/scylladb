@@ -6,21 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/date_time/gregorian/greg_date.hpp>
-#include <boost/date_time/posix_time/posix_time.hpp>
-#include <random>
-#include <ranges>
 #include "lua.hh"
+import utils.uuid;
+import utils.big_decimal;
+import types.duration;
+import clocks;
+import utils.log;
+import utils.errors;
 #include "lang/lua_scylla_types.hh"
-#include "exceptions/exceptions.hh"
-#include "types/concrete_types.hh"
+import exceptions;
+import types.concrete_types;
 #include "utils/assert.hh"
-#include "utils/utf8.hh"
+import utils.utf8;
 #include "utils/ascii.hh"
 #include "utils/date.h"
-#include <seastar/core/align.hh>
 #include <lua.hpp>
-#include "seastarx.hh"
+import seastarx;
+import boost;
+import std.compat;
 
 // Lua 5.4 added an extra parameter to lua_resume
 
@@ -38,7 +41,6 @@
 #    define LUA_505_PLUS(x...)
 #endif
 
-using namespace seastar;
 using namespace lua;
 
 static logging::logger lua_logger("lua");
@@ -457,7 +459,6 @@ static lua_slice_state load_script(const lua::runtime_config& cfg, lua::bitcode_
 }
 
 using millisecond = std::chrono::duration<double, std::milli>;
-static auto now() { return std::chrono::system_clock::now(); }
 
 static utils::multiprecision_int get_varint(lua_State* l, int index) {
     return visit_lua_number(l, index, make_visitor(
@@ -1116,14 +1117,14 @@ future<bytes_opt> lua::run_script(lua::bitcode_view bitcode, const std::vector<d
         // if it detects we are spending too much time in C.
         // The hook will be called after 1000 instructions.
         lua_sethook(l, debug_hook, LUA_MASKCALL | LUA_MASKCOUNT, 1000);
-        auto start = ::now();
+        auto start = std::chrono::system_clock::now();
         LUA_504_PLUS(int nresults;)
         switch (lua_resume(l, nullptr, nargs LUA_504_PLUS(, &nresults))) {
         case LUA_OK:
             return make_ready_future<std::optional<bytes_opt>>(convert_return(l, return_type));
         case LUA_YIELD: {
             nargs = 0;
-            elapsed += ::now() - start;
+            elapsed += std::chrono::system_clock::now() - start;
             if (elapsed > timeout) {
                 millisecond ms = elapsed;
                 throw exceptions::invalid_request_exception(format("lua execution timeout: {}ms elapsed", ms.count()));

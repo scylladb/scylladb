@@ -14,13 +14,12 @@
 #include "cql3/expr/unset.hh"
 #include "cql3/cql_statement.hh"
 #include "cql3/stats.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <string_view>
 #include "transport/messages/result_message.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "exceptions/coordinator_result.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "service/cas_shard.hh"
+import std.compat;
 
 namespace service {
     class client_state;

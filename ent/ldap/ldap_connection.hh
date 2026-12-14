@@ -9,16 +9,9 @@
 
 #pragma once
 
+import seastarx;
+import std.compat;
 #include <ldap.h>
-#include <memory>
-#include <unordered_map>
-
-#include <seastar/core/gate.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/posix.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/net/api.hh>
 
 #include "utils/sequential_producer.hh"
 
@@ -49,9 +42,7 @@ class ldap_connection {
         eof,            ///< Read encountered EOF, write should be OK.
         err             ///< IO error encountered.
     };
-#if FMT_VERSION >= 9'00'00
     friend auto format_as(status s) { return fmt::underlying(s); }
-#endif
     status _status; ///< When not OK, all \c read() and \c write() calls will immediately return without action.
     seastar::future<> _read_consumer; ///< Consumes Seastar read data.
     bool _read_in_progress; ///< Is there a Seastar read in progress?

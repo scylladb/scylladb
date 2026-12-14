@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <seastar/http/httpd.hh>
-#include "seastarx.hh"
-#include "utils/rjson.hh"
+import seastarx;
+import utils.rjson;
 
 namespace alternator {
 

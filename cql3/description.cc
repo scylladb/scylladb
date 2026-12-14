@@ -5,14 +5,13 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/description.hh"
-
-#include <seastar/core/on_internal_error.hh>
-
-#include "cql3/util.hh"
-#include "utils/log.hh"
-#include "types/types.hh"
+import cql3.description;
+import std;
+import seastarx;
+import utils.managed_bytes;
+import cql3.util;
+import utils.log;
+import types;
 
 static logging::logger dlogger{"description"};
 

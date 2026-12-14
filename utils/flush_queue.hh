@@ -9,12 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <map>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_future.hh>
+import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace utils {
 

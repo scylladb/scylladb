@@ -8,16 +8,10 @@
 
 #pragma once
 
-#include <optional>
-#include <stdexcept>
-#include <unordered_map>
-#include <unordered_set>
-#include <variant>
+import std.compat;
 
-#include <seastar/core/format.hh>
-#include <seastar/core/sstring.hh>
-
-#include "seastarx.hh"
+import seastarx;
+import fmt;
 
 namespace auth {
 

@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <vector>
-#include <string>
-#include <variant>
-
-#include <seastar/core/shared_ptr.hh>
-
-#include "utils/rjson.hh"
+import std.compat;
+import seastarx;
+import utils.rjson;
 
 /*
  * Parsed representation of expressions and their components.

@@ -9,11 +9,7 @@
 
 #pragma once
 
-#include <memory>
-
-#include <seastar/http/reply.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
 
 #include "symmetric_key.hh"
 

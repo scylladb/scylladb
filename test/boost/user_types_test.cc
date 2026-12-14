@@ -11,17 +11,16 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
-
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/user.hh"
-#include "types/list.hh"
+import types.map;
+import types.set;
+import types.user;
+import types.list;
 #include "test/lib/exception_utils.hh"
 #include "db/config.hh"
-#include "types/vector.hh"
+import types.vector;
 
-#include <fmt/ranges.h>
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(user_types_test)
 

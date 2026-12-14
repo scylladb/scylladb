@@ -7,19 +7,16 @@
  */
 
 #pragma once
+import types;
+import seastarx;
+import utils.managed_bytes;
+import types.collection;
+import bytes;
 
-#include "types/types.hh"
-#include "types/collection.hh"
-#include "bytes.hh"
-
-#include <optional>
-#include <variant>
-#include <fmt/core.h>
-
-#include <seastar/util/variant_utils.hh>
-
-#include "utils/fragmented_temporary_buffer.hh"
-#include "utils/overloaded_functor.hh"
+import std.compat;
+import utils.fragmented_temporary_buffer;
+import utils.errors;
+import fmt;
 
 namespace cql3 {
 

@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/entangled.hh"
-#include <seastar/core/shared_ptr.hh>
+import utils.logalloc;
 
 namespace lsa {
 

@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <optional>
-#include <vector>
+import std.compat;
 
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
 //
 // Fluent builder for query::partition_slice.

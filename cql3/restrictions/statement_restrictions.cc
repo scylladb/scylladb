@@ -7,17 +7,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <functional>
-#include <ranges>
-#include <stdexcept>
 
 #include "cql3/expr/expression.hh"
+import keys.compound;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "statement_restrictions.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "cartesian_product.hh"
 
 #include "cql3/cql_config.hh"
@@ -29,8 +25,10 @@
 #include "cql3/functions/token_fct.hh"
 #include "dht/i_partitioner.hh"
 #include "db/schema_tables.hh"
-#include "types/tuple.hh"
-#include "utils/overloaded_functor.hh"
+import types.tuple;
+import utils.errors;
+import boost;
+import std.compat;
 
 namespace {
 struct maybe_column_definition {

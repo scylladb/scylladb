@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <ranges>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
+import std.compat;
 #include <seastar/testing/test_case.hh>
 
 #include "service/direct_failure_detector/failure_detector.hh"

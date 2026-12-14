@@ -12,22 +12,17 @@
 
 #include "service/migration_listener.hh"
 #include "gms/endpoint_state.hh"
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/timed_out_error.hh>
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/feature.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/pluggable.hh"
-#include "utils/serialized_action.hh"
+import schema.fwd;
+import utils.observable;
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 #include "inet_address_vectors.hh"
-#include <seastar/core/sharded.hh>
-#include "db/timeout_clock.hh"
+import clocks;
+import std.compat;
 
-#include <vector>
 
 class canonical_mutation;
 namespace cql3 {

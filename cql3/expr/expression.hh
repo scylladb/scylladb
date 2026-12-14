@@ -7,19 +7,15 @@
  */
 
 #pragma once
-
-#include <fmt/core.h>
-#include <ostream>
-#include <seastar/core/shared_ptr.hh>
-#include <variant>
-#include <concepts>
-
-#include "cql3/column_identifier.hh"
-#include "cql3/cql3_type.hh"
+import cql3.column_identifier;
+import schema;
+import cql3.cql3_type;
 #include "cql3/functions/function_name.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "cql3/values.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
+import fmt;
+import std.compat;
 
 class row;
 

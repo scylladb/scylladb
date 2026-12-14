@@ -19,18 +19,14 @@
 // row_locker could release its shared-pointer to the old schema, and take
 // the new.
 
-#include <unordered_map>
-
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/future.hh>
-
-#include "db/timeout_clock.hh"
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include "dht/decorated_key.hh"
-#include "utils/estimated_histogram.hh"
-#include "utils/latency.hh"
-#include "keys/keys.hh"
+import std.compat;
+import seastarx;
+import clocks;
+import schema.fwd;
+import dht.fwd;
+import dht.decorated_key;
+import utils.histograms;
+import keys;
 
 class row_locker {
 public:

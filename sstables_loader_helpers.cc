@@ -8,11 +8,9 @@
 
 #include "sstables_loader_helpers.hh"
 
-#include <seastar/core/loop.hh>
-#include <seastar/core/smp.hh>
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"

@@ -7,17 +7,16 @@
  */
 
 #include "cql3/statements/external_search/external_function.hh"
-
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
-#include "exceptions/exceptions.hh"
-#include "schema/schema.hh"
-#include "types/types.hh"
+import exceptions;
+import schema;
+import types;
 #include "utils/assert.hh"
 
-#include <utility>
+import std.compat;
 
 namespace cql3::statements::external_search {
 

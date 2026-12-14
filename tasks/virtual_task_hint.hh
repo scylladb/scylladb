@@ -9,7 +9,7 @@
 #pragma once
 
 #include "locator/tablets.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 namespace tasks {
 
 struct virtual_task_hint {

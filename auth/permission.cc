@@ -7,12 +7,11 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
+import auth.permission;
+import seastarx;
 
-#include "auth/permission.hh"
-
-#include <boost/algorithm/string.hpp>
-
-#include <unordered_map>
+import std.compat;
+import boost;
 
 const auth::permission_set auth::permissions::ALL = auth::permission_set::of<
         auth::permission::CREATE,

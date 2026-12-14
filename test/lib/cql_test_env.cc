@@ -6,19 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <random>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
 #include <boost/test/unit_test.hpp>
 #include "gms/generation-number.hh"
 #include "db/view/view_building_worker.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/test_utils.hh"
 #include "cdc/generation_service.hh"
 #include "cdc/cdc_partitioner.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/functions/functions.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/query_options.hh"
@@ -27,13 +23,6 @@
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
 #include "cql3/cql_config.hh"
 #include "timeout_config.hh"
-#include <fmt/ranges.h>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/coroutine.hh>
 #include "service/client_routes.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
@@ -55,7 +44,7 @@
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 #include "db/view/view_building_state.hh"
@@ -95,6 +84,8 @@
 #include "transport/messages/result_message.hh"
 
 #include <sys/time.h>
+import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 
@@ -921,7 +912,7 @@ private:
             // currently giving back false always, we can't simply do this though. Thus this ugly loop.
             // Adding the stop defer before actually creating the service should be fine.
 
-            auto stop_ms_func = [this] { _ms.stop().get(); };
+            auto stop_ms_func = [this] noexcept { _ms.stop().get(); };
             using stop_type = decltype(stop_ms_func);
             std::optional<decltype(defer_verbose_shutdown("", stop_type(stop_ms_func)))> stop_ms;
 

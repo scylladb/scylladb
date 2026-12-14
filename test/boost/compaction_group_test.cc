@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/util/closeable.hh>
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_services.hh"
@@ -18,9 +14,8 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/eventually.hh"
-
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
+import schema;
+import schema.schema_builder;
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"

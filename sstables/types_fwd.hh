@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include <seastar/util/bool_class.hh>
-
-#include "utils/UUID.hh"
+import utils.uuid;
+import seastarx;
 
 namespace sstables {
 

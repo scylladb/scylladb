@@ -13,10 +13,9 @@
 #include "readers/mutation_reader.hh"
 #include "mutation/mutation_fragment.hh"
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 
-#include <iterator>
-#include <memory>
+import std.compat;
 
 namespace tracing { class trace_state_ptr; }
 

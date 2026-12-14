@@ -9,18 +9,11 @@
  */
 
 #pragma once
-
-#include <string_view>
-#include <stdexcept>
-#include <tuple>
-#include <vector>
-
-#include <seastar/core/future.hh>
-
-#include "auth/permission.hh"
+import auth.permission;
 #include "auth/resource.hh"
 #include "service/raft/group0_fwd.hh"
-#include "seastarx.hh"
+import seastarx;
+import std.compat;
 
 namespace auth {
 

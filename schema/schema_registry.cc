@@ -5,17 +5,13 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/view/base_info.hh"
+import db.view.base_info;
 #include "utils/assert.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/try_future.hh>
 
 #include "schema_registry.hh"
-#include "utils/error_injection.hh"
-#include "utils/log.hh"
-#include "utils/exceptions.hh"
+import utils.error_injection;
+import utils.log;
+import utils.exceptions;
 #include "db/schema_tables.hh"
 #include "view_info.hh"
 #include "replica/database.hh"

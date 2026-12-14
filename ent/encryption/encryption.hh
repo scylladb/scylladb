@@ -9,17 +9,10 @@
 
 #pragma once
 
-#include <map>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-
-#include <fmt/core.h>
-#include <fmt/ostream.h>
-
-#include "../../bytes.hh"
+import std.compat;
+import seastarx;
+import bytes;
+import fmt;
 
 class service_set;
 

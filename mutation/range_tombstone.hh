@@ -8,10 +8,10 @@
 
 #pragma once
 
-#include <optional>
-#include "utils/hashing.hh"
-#include "keys/keys.hh"
-#include "mutation/tombstone.hh"
+import std.compat;
+import utils.hashing;
+import keys;
+import clocks;
 #include "keys/clustering_bounds_comparator.hh"
 #include "mutation/position_in_partition.hh"
 

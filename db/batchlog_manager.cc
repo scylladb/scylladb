@@ -8,29 +8,18 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <chrono>
-#include <exception>
-#include <ranges>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/timed_out_error.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 
 #include "batchlog_manager.hh"
+import tombstone_gc_options;
 #include "batchlog.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "mutation/canonical_mutation.hh"
+import data_dictionary;
+import mutation.canonical_mutation;
 #include "service/storage_proxy.hh"
 #include "system_keyspace.hh"
 #include "utils/rate_limiter.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "utils/murmur_hash.hh"
-#include "db_clock.hh"
+import clocks;
 #include "unimplemented.hh"
 #include "idl/frozen_schema.dist.hh"
 #include "idl/frozen_schema.dist.impl.hh"
@@ -40,9 +29,10 @@
 #include "cql3/untyped_result_set_idl_utils.hh"
 #include "service_permit.hh"
 #include "cql3/query_processor.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "gms/feature_service.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 static logging::logger blogger("batchlog_manager");
 

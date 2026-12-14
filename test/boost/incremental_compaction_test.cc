@@ -5,22 +5,13 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <boost/range/iterator_range_core.hpp>
-#include <filesystem>
-#include <memory>
-#include <utility>
+import tombstone_gc_options;
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include "sstables/sstables.hh"
 #include "compaction/incremental_compaction_strategy.hh"
-#include "schema/schema.hh"
+import schema;
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
 #include "sstable_test.hh"
@@ -42,6 +33,10 @@
 #include "test/lib/test_services.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
+import seastarx;
+import fmt;
+import boost;
+import std.compat;
 
 namespace fs = std::filesystem;
 

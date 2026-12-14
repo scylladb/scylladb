@@ -7,15 +7,14 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include <functional>
-#include <optional>
-#include "readers/mutation_reader_fwd.hh"
+import schema.fwd;
+import dht.fwd;
+import std.compat;
+import readers.fwd;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 
-using namespace seastar;
+import seastarx;
 
 class mutation_reader;
 class reader_permit;

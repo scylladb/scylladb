@@ -20,19 +20,20 @@
 #include "locator/network_topology_strategy.hh"
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "db/view/view_builder.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/error_injection.hh"
+import utils.uuid_gen;
+import utils.error_injection;
 #include "test/lib/error_injection.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "test/lib/eventually.hh"
 
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
-#include <fmt/ranges.h>
+import std.compat;
+import seastarx;
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(vnodes_to_tablets_migration_test)
 

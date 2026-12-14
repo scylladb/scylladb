@@ -8,21 +8,18 @@
 
 #include "alternator/import.hh"
 
-#include <chrono>
-#include <string_view>
-#include <utility>
-#include <seastar/core/coroutine.hh>
 #include "alternator/error.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "audit/audit.hh"
-#include "db_clock.hh"
+import clocks;
 #include "service/client_state.hh"
 #include "service/storage_proxy.hh"
 #include "service_permit.hh"
 #include "tracing/trace_state.hh"
-#include "utils/UUID.hh"
-#include "utils/rjson.hh"
+import utils.uuid;
+import utils.rjson;
+import std.compat;
 
 namespace alternator {
 

@@ -9,10 +9,7 @@
  */
 
 #pragma once
-
-#include <seastar/core/shared_ptr.hh>
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "query/query-request.hh"
 #include "service/query_state.hh"
 #include "cql3/selection/selection.hh"

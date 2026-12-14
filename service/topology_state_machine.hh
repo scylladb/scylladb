@@ -9,23 +9,20 @@
 
 #pragma once
 
-#include <functional>
-#include <set>
-#include <unordered_set>
-#include <unordered_map>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/sstring.hh>
 #include "cdc/generation_id.hh"
-#include "dht/token.hh"
+import utils.containers;
+import schema.fwd;
+import dht.token;
 #include "raft/raft.hh"
-#include "utils/UUID.hh"
-#include "service/session.hh"
-#include "mutation/canonical_mutation.hh"
-#include "replica/database_fwd.hh"
-#include "locator/host_id.hh"
+import utils.uuid;
+import service.session;
+import mutation.canonical_mutation;
+import replica.fwd;
+import locator.host_id;
 #include "gms/feature_service.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "service/fencing_token.hh"
+import std.compat;
 
 namespace db {
     class system_keyspace;

@@ -7,14 +7,14 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#include <chrono>
 #include "cql3/statements/prepared_statement.hh"
 #include "tracing/trace_state.hh"
-#include "mutation/timestamp.hh"
-#include "utils/chunked_string.hh"
+import clocks;
+import utils.chunked_string;
 
 #include "cql3/values.hh"
 #include "cql3/query_options.hh"
+import std.compat;
 
 namespace tracing {
 

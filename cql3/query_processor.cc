@@ -9,35 +9,27 @@
  */
 
 #include "cql3/query_processor.hh"
-
-#include <seastar/core/metrics.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/try_future.hh>
-
-#include "auth/authenticated_user.hh"
+#include "cql3/statements/alter_keyspace_statement.hh"
+#include "cql3/statements/schema_altering_statement.hh"
+import auth.authenticated_user;
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"
 #include "service/mapreduce_service.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/strong_consistency/coordinator.hh"
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "cql3/untyped_result_set.hh"
 #include "transport/messages/result_message.hh"
 #include "db/config.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "utils/hashers.hh"
-#include "utils/error_injection.hh"
+import data_dictionary;
+import utils.hashers;
+import utils.error_injection;
 #include "service/migration_manager.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "audit/audit.hh"
 
 namespace cql3 {
@@ -920,7 +912,7 @@ query_processor::parse_statement(utils::chunked_string_view query, dialect d) {
                 }
             });
         }
-        auto statement = util::do_with_parser(query, d, std::mem_fn(&cql3_parser::CqlParser::query));
+        auto statement = util::parse_statement(query, d);
         if (!statement) {
             throw exceptions::syntax_exception("Parsing failed");
         }
@@ -938,7 +930,7 @@ query_processor::parse_statement(utils::chunked_string_view query, dialect d) {
 std::vector<std::unique_ptr<raw::parsed_statement>>
 query_processor::parse_statements(utils::chunked_string_view queries, dialect d, allow_empty empty) {
     try {
-        auto statements = util::do_with_parser(queries, d, std::mem_fn(&cql3_parser::CqlParser::queries));
+        auto statements = util::parse_statements(queries, d);
         if (statements.empty() && !empty) {
             throw exceptions::syntax_exception("no statement found");
         }

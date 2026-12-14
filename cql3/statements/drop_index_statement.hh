@@ -12,11 +12,8 @@
 
 #include "cql3/statements/schema_altering_statement.hh"
 
-#include <seastar/core/shared_ptr.hh>
-#include <optional>
-#include <memory>
-
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 
 namespace cql3 {
 

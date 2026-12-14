@@ -8,10 +8,10 @@
 
 #pragma once
 
-#include <absl/container/flat_hash_map.h>
 #include "writer_node.hh"
 #include "bti_node_type.hh"
 #include "sstables/file_writer.hh"
+import abseil;
 
 namespace sstables::trie {
 

@@ -8,10 +8,10 @@
  */
 
 #pragma once
-#include <variant>
-#include <fmt/core.h>
+import std.compat;
 #include "query/query-result.hh"
 #include "service/paxos/proposal.hh"
+import fmt;
 
 namespace service {
 

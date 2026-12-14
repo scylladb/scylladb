@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <concepts>
-#include <optional>
-#include <stdexcept>
-#include <utility>
+import std.compat;
 
 namespace cql3_parser {
 

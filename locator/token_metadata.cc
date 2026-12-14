@@ -7,24 +7,18 @@
  */
 
 #include "token_metadata.hh"
-#include <optional>
 #include "locator/snitch_base.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
-#include "utils/chunked_vector.hh"
-#include "utils/log.hh"
+import utils.containers;
+import utils.log;
 #include "partition_range_compat.hh"
-#include <unordered_map>
-#include <algorithm>
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/smp.hh>
 #include "utils/assert.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "gms/gossiper.hh"
 #include "service/topology_state_machine.hh"
+import boost;
+import std.compat;
 
 namespace locator {
 

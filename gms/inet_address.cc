@@ -7,15 +7,10 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include <boost/io/ios_state.hpp>
-#include <seastar/net/inet_address.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/future.hh>
-#include "inet_address.hh"
-
-using namespace seastar;
+import gms.inet_address;
+import std;
+import seastarx;
+import boost;
 
 static_assert(std::is_nothrow_default_constructible_v<gms::inet_address>);
 static_assert(std::is_nothrow_copy_constructible_v<gms::inet_address>);

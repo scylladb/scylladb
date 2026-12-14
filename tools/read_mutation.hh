@@ -8,23 +8,20 @@
 
 #pragma once
 
-#include <filesystem>
-#include <functional>
-#include <string_view>
-#include <optional>
+import std.compat;
 
 #include "init.hh"
 #include "db/cache_tracker.hh"
 #include "db/config.hh"
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
-#include "keys/keys.hh"
+import keys;
 #include "query/query-result-set.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
-#include "types/types.hh"
-#include "reader_permit.hh"
+import types;
+import reader_permit;
 
 future<std::filesystem::path> get_table_directory(std::filesystem::path scylla_data_path,
                                                   std::string_view keyspace_name,

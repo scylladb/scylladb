@@ -11,35 +11,27 @@
 
 #pragma once
 
-#include <variant>
-#include <seastar/core/shared_future.hh>
 #include "absl-flat_hash_map.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/client_routes.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "service/qos/service_level_controller.hh"
 #include "service/task_manager_module.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/snitch_base.hh"
 #include "locator/tablets.hh"
 #include "locator/tablet_metadata_guard.hh"
 #include "inet_address_vectors.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/core/condition-variable.hh>
 #include "dht/token_range_endpoints.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/gossip_address_map.hh"
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/gate.hh>
-#include "replica/database_fwd.hh"
-#include "streaming/stream_reason.hh"
+import replica.fwd;
+import streaming.stream_reason;
 #include "service/migration_listener.hh"
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/shared_ptr.hh>
 #include "cdc/generation_id.hh"
 #include "db/system_keyspace.hh"
 #include "raft/raft.hh"
@@ -48,12 +40,13 @@
 #include "db/view/view_building_state.hh"
 #include "service/tablet_allocator.hh"
 #include "service/tablet_operation.hh"
-#include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
+import clocks;
+import utils.uuid;
 #include "utils/user_provided_param.hh"
 #include "utils/sequenced_set.hh"
-#include "utils/serialized_action.hh"
+import utils.observable;
 #include "service/topology_coordinator.hh"
+import std.compat;
 
 class node_ops_cmd_request;
 class node_ops_cmd_response;

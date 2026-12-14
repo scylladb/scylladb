@@ -9,11 +9,10 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-#include <vector>
-#include <optional>
-#include <fmt/ostream.h>
+import types;
+import seastarx;
+import std.compat;
+import fmt;
 
 namespace db {
 namespace functions {

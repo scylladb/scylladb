@@ -14,14 +14,11 @@
 #include <boost/test/unit_test_log.hpp>
 #include <boost/test/unit_test.hpp>
 
-#include <boost/range/adaptors.hpp>
 
-#include <random>
-#include <algorithm>
-#include <array>
-#include <cmath>
 
 #include "db/heat_load_balance.hh"
+import boost;
+import std.compat;
 
 // me_first() cycles the node_hit_rate vector to have "me" as first, as we
 // expect to happen in practice on real nodes. We are worried about bugs in
@@ -154,7 +151,7 @@ static void test_hit_rates(std::vector<float> hr, unsigned CL,
         sum += count[i];
     }
     BOOST_TEST_MESSAGE(fmt::format("fraction of work sent to nodes: {}",
-        fmt::join(count | boost::adaptors::transformed([sum] (float c) { return c/sum; }), " ")));
+        fmt::join(count | boost::adaptors::transformed_v([sum] (float c) { return c/sum; }), " ")));
 
     // Check that the miss rate is similar on all nodes (that's the primary
     // goal of HWLB!)

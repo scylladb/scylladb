@@ -7,8 +7,6 @@
  */
 
 
-#include <fmt/ranges.h>
-#include <seastar/core/thread.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -17,12 +15,12 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "transport/messages/result_message.hh"
-#include "types/types.hh"
+import types;
 #include "service/storage_proxy.hh"
 #include "query_ranges_to_vnodes.hh"
-#include "schema/schema_builder.hh"
-#include "utils/error_injection.hh"
-#include <seastar/core/with_scheduling_group.hh>
+import schema.schema_builder;
+import utils.error_injection;
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(storage_proxy_test)
 

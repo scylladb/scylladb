@@ -6,22 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <filesystem>
-#include <iostream>
-#include <ranges>
-
-#include <fmt/ranges.h>
-#include "keys/compound.hh"
+import std.compat;
+import keys.compound;
 #include "db/marshal/type_parser.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "tools/utils.hh"
 #include "dht/i_partitioner.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "ent/encryption/symmetric_key.hh"
 #include "ent/encryption/local_file_provider.hh"
 
-using namespace seastar;
+import fmt;
 using namespace tools::utils;
 
 namespace bpo = boost::program_options;

@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <cstdint>
-#include <exception>
-#include <variant>
+import std.compat;
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/sstring.hh>
+import seastar;
 
 namespace replica {
 

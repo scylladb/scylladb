@@ -7,19 +7,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <array>
-#include <filesystem>
-#include <set>
-#include <unordered_set>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/coroutine/maybe_yield.hh>
+import seastarx;
 
 #include "cluster_backup.hh"
 #include "manifest.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"
 #include "data_dictionary/storage_options.hh"
@@ -27,22 +20,23 @@
 #include "db/snapshot-ctl.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "locator/token_metadata.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "repair/incremental.hh"
 #include "service/storage_proxy.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
 #include "sstables/object_storage_client.hh"
-#include "sstables/component_type.hh"
-#include "utils/error_injection.hh"
+import sstables.component_type;
+import utils.error_injection;
 #include "utils/upload_progress.hh"
 #include "utils/memory_data_sink.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 extern logging::logger snap_log;
 

@@ -6,11 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include "replica/querier.hh"
 #include "mutation_query.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/random_utils.hh"
@@ -18,17 +17,15 @@
 #include "test/lib/eventually.hh"
 #include "db/config.hh"
 
-#include <fmt/ranges.h>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
 
 #include "readers/from_mutations.hh"
 #include "readers/empty.hh"
 #include "replica/database.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(querier_cache_test)
 

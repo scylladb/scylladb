@@ -8,20 +8,18 @@
 
 #include "alternator/error.hh"
 #include "auth/common.hh"
-#include "utils/log.hh"
-#include <string>
-#include <string_view>
+import utils.log;
+import std.compat;
 #include "alternator/auth.hh"
-#include <fmt/format.h>
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
 #include "service/storage_proxy.hh"
 #include "alternator/executor.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
-#include "types/types.hh"
-#include <seastar/core/coroutine.hh>
+import types;
 
+import fmt;
 namespace alternator {
 
 static logging::logger alogger("alternator-auth");

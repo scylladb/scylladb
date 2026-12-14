@@ -14,28 +14,16 @@
 // checking permissions, constructing auxiliary table names, and more.
 
 #pragma once
-
-#include <map>
-#include <optional>
-#include <set>
-#include <string>
-#include <string_view>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-
-#include <seastar/core/future.hh>
-#include <seastar/util/noncopyable_function.hh>
-
-#include "utils/rjson.hh"
-#include "schema/schema_fwd.hh"
-#include "types/types.hh"
-#include "auth/permission.hh"
+import utils.rjson;
+import schema.fwd;
+import types;
+import auth.permission;
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 #include "exceptions/coordinator_result.hh"
+import std.compat;
 
 class index_metadata;
 

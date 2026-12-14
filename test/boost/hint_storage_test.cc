@@ -9,28 +9,19 @@
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
 
-#include <algorithm>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <memory>
-#include <set>
-#include <string>
-#include <string_view>
 
-#include <boost/program_options.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include <seastar/core/smp.hh>
 
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/manager.hh"
 #include "init.hh"
 #include "test/lib/tmpdir.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
+import fmt;
+import boost;
+import std.compat;
 
 namespace fs = std::filesystem;
 

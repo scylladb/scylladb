@@ -9,12 +9,14 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <unordered_set>
-#include <utility>
-#include "utils/UUID_gen.hh"
-#include "clocks-impl.hh"
-#include <seastar/util/defer.hh>
-#include "marshal_exception.hh"
+import utils.uuid;
+import seastar;
+import fmt;
+import bytes;
+import std.compat;
+import utils.uuid_gen;
+import clocks;
+import utils.errors;
 
 BOOST_AUTO_TEST_CASE(test_generation_of_name_based_UUID) {
     auto uuid = utils::UUID_gen::get_name_UUID("systembatchlog");

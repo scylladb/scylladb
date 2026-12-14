@@ -7,16 +7,13 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 #include "replica/cache_temperature.hh"
-#include "db/timeout_clock.hh"
-#include "dht/i_partitioner_fwd.hh"
+import clocks;
+import dht.fwd;
 
-#include <seastar/core/sharded.hh>
-
-#include "seastarx.hh"
+import seastarx;
 
 class reconcilable_result;
 

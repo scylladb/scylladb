@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <string_view>
-#include <seastar/core/sstring.hh>
+import std.compat;
+import seastarx;
 
 namespace db {
 

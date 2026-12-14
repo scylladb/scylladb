@@ -7,19 +7,20 @@
  */
 
 #include "types/comparable_bytes.hh"
-
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/on_internal_error.hh>
-
-#include "bytes_ostream.hh"
-#include "concrete_types.hh"
-#include "types/collection.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
-#include "types/types.hh"
-#include "types/vector.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/multiprecision_int.hh"
-#include "vint-serialization.hh"
+import utils.log;
+import utils.errors;
+import clocks;
+import boost;
+import types.tuple;
+import bytes_ostream;
+import types.concrete_types;
+import types.collection;
+import types.listlike_partial_deserializing_iterator;
+import types;
+import types.vector;
+import utils.managed_bytes;
+import utils.multiprecision_int;
+import vint_serialization;
 
 logging::logger cblogger("comparable_bytes");
 
@@ -531,8 +532,8 @@ std::size_t count_digits(const boost::multiprecision::cpp_int& value) {
     // So, total bits = (num of limbs - 1) * bits per limb + bits in ms limb.
     const auto& backend = value.backend();
     const auto limb_count = backend.size();
-    const auto num_bits_in_ms_limb = boost::multiprecision::bits_per_limb - std::countl_zero(backend.limbs()[limb_count - 1]);
-    const auto total_num_bits = (limb_count - 1) * boost::multiprecision::bits_per_limb + num_bits_in_ms_limb;
+    const auto num_bits_in_ms_limb = boost::multiprecision::bits_per_limb_v - std::countl_zero(backend.limbs()[limb_count - 1]);
+    const auto total_num_bits = (limb_count - 1) * boost::multiprecision::bits_per_limb_v + num_bits_in_ms_limb;
 
     // The number of digits = floor(log10(2) * total_num_bits) + 1.
     // Since total_num_bits is always positive, an explicit cast to std::size is sufficient, making floor() redundant.

@@ -7,10 +7,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <exception>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/all.hh>
-#include <seastar/coroutine/exception.hh>
 #include "service/storage_proxy.hh"
 #include "service/paxos/proposal.hh"
 #include "service/paxos/paxos_state.hh"
@@ -21,9 +17,8 @@
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
-
-#include "utils/error_injection.hh"
+import schema.schema_builder;
+import utils.error_injection;
 
 #include "db/schema_tables.hh"
 #include "service/migration_manager.hh"
@@ -35,6 +30,8 @@
 #include "service/raft/raft_group0_client.hh"
 #include "transport/messages/result_message.hh"
 #include "db/commitlog/commitlog.hh"
+
+import std.compat;
 
 using namespace std::chrono_literals;
 

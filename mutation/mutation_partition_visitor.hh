@@ -7,17 +7,16 @@
  */
 
 #pragma once
-
-#include <seastar/util/bool_class.hh>
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
+import seastarx;
+import seastar;
+import clocks;
 
 class atomic_cell_view;
 class collection_mutation_view;
 class row_marker;
 class row_tombstone;
 class range_tombstone;
-class tombstone;
 class position_in_partition_view;
 
 // When used on an entry, marks the range between this entry and the previous

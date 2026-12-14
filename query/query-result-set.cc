@@ -7,14 +7,14 @@
  */
 
 #include "query-result-set.hh"
+import utils.log;
 #include "query-result-reader.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/mutation.hh"
-#include "types/map.hh"
+import types.map;
 #include "mutation_query.hh"
 
-#include <fmt/format.h>
-
+import fmt;
 namespace query {
 
 static_assert(std::is_nothrow_move_constructible_v<non_null_data_value>);

@@ -9,10 +9,9 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/endpoint_state.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/versioned_value.hh"
 
 namespace gms {

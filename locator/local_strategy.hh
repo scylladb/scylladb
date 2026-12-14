@@ -9,8 +9,8 @@
 #pragma once
 
 #include "abstract_replication_strategy.hh"
+import std.compat;
 
-#include <optional>
 
 // forward declaration since replica/database.hh includes this file
 class keyspace;

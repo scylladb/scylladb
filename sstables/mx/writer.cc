@@ -10,25 +10,22 @@
 #include "sstables/writer.hh"
 #include "sstables/trie/bti_index.hh"
 #include "encoding_stats.hh"
-#include "schema/schema.hh"
+import schema;
 #include "mutation/mutation_fragment.hh"
-#include "vint-serialization.hh"
+import vint_serialization;
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
-#include "utils/overloaded_functor.hh"
+import utils.exceptions;
+import utils.errors;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
-#include "keys/keys.hh"
+import keys;
 
-#include <deque>
-#include <functional>
-#include <iterator>
-#include <queue>
-#include <boost/container/static_vector.hpp>
+import boost;
+import std.compat;
 
 logging::logger slogger("mc_writer");
 

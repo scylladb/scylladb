@@ -6,12 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
+import utils.uuid;
 
-#include "utils/UUID.hh"
-
-#include <seastar/core/sharded.hh>
-
-using namespace seastar;
+import seastar;
+using seastar::future;
+using seastar::abort_source;
 
 namespace seastar {
 class abort_source;

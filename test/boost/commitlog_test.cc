@@ -9,42 +9,21 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <stdlib.h>
-#include <sstream>
-#include <regex>
-#include <iostream>
-#include <unordered_map>
-#include <unordered_set>
-#include <set>
-#include <deque>
-#include <limits>
 
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/byteorder.hh>
 
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "test/lib/tmpdir.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/commitlog/commitlog_extensions.hh"
 #include "db/commitlog/rp_set.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "readers/combined.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/data_model.hh"
@@ -53,9 +32,12 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
+import utils.disk_error_handler;
 #include "idl/commitlog.dist.impl.hh"
+import seastarx;
 #include "locator/abstract_replication_strategy.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(commitlog_test)
 

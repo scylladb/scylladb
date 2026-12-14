@@ -14,26 +14,26 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "alternator/ttl_tag.hh"
 #include "compaction/compaction_strategy_impl.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "db/extensions.hh"
+import data_dictionary;
+import db.extensions;
 #include "db/tags/extension.hh"
 #include "cdc/log.hh"
 #include "cdc/cdc_extension.hh"
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
 #include "tombstone_gc_extension.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "db/per_partition_rate_limit_extension.hh"
-#include "db/per_partition_rate_limit_options.hh"
-#include "db/tablet_options.hh"
+import db.enums;
+import db.tablet_options;
 #include "utils/bloom_calculations.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "cql3/statements/cluster_config_props.hh"
-#include "gc_clock.hh"
+import clocks;
+import boost;
 
-#include <boost/algorithm/string/predicate.hpp>
 
 namespace cql3 {
 

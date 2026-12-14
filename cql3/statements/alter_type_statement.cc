@@ -6,20 +6,18 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/create_type_statement.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
 #include "prepared_statement.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "mutation/mutation.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
 

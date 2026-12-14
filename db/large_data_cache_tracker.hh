@@ -8,14 +8,13 @@
 
 #pragma once
 
-#include <cstdint>
-#include <unordered_map>
-#include "bytes.hh"
-#include "utils/managed_bytes.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/hash.hh"
-#include "utils/updateable_value.hh"
-#include "utils/small_vector.hh"
+import std.compat;
+import bytes;
+import utils.managed_bytes;
+import schema.fwd;
+import utils.hashers;
+import utils.observable;
+import utils.containers;
 
 class schema;
 class rows_entry;

@@ -6,21 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <vector>
-#include "utils/exception_container.hh"
-#include "utils/result.hh"
+import std.compat;
+import utils.result;
 #include "utils/result_combinators.hh"
 #include "utils/result_loop.hh"
 #include "utils/result_try.hh"
 
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/core/sstring.hh>
-#include <seastar/core/map_reduce.hh>
-#include <seastar/util/later.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/later.hh>
-
-using namespace seastar;
 
 class foo_exception : public std::exception {
 public:

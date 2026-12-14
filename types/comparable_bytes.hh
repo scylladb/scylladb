@@ -7,12 +7,9 @@
  */
 
 #pragma once
-
-#include <seastar/util/bool_class.hh>
-
-#include "keys/compound.hh"
+import keys.compound;
 #include "mutation/position_in_partition.hh"
-#include "utils/managed_bytes.hh"
+import utils.managed_bytes;
 
 class data_value;
 class abstract_type;

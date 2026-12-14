@@ -9,17 +9,15 @@
 #include "scoring_fcts.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/functions.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "exceptions/exceptions.hh"
-#include "schema/schema.hh"
-#include "types/tuple.hh"
-#include "types/types.hh"
-#include "utils/log.hh"
-#include <seastar/core/on_internal_error.hh>
+import data_dictionary;
+import exceptions;
+import schema;
+import types.tuple;
+import types;
+import utils.log;
 
-#include <algorithm>
+import std.compat;
 #include <cctype>
-#include <utility>
 
 namespace cql3 {
 namespace functions {

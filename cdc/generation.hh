@@ -19,15 +19,14 @@
 
 #pragma once
 
-#include <vector>
-#include <unordered_set>
-#include <seastar/util/noncopyable_function.hh>
-
-#include "replica/database_fwd.hh"
-#include "db_clock.hh"
-#include "dht/token.hh"
+import std.compat;
+import schema.fwd;
+import bytes;
+import replica.fwd;
+import clocks;
+import dht.token;
 #include "locator/token_metadata.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "cdc/generation_id.hh"
 
 namespace seastar {

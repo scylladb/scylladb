@@ -11,8 +11,10 @@
 #pragma once
 
 #include "castas_fcts.hh"
+import clocks;
+import utils.uuid;
 #include "native_scalar_function.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 namespace cql3 {
 

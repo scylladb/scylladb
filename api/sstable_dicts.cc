@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
 
 #include "api/api.hh"
 #include "api/api-doc/storage_service.json.hh"
@@ -17,7 +16,7 @@
 #include "sstable_dict_autotrainer.hh"
 #include "sstables/dictionary_service.hh"
 #include "sstables/sstables_manager.hh"
-#include "utils/log.hh"
+import utils.log;
 
 extern logging::logger apilog;
 

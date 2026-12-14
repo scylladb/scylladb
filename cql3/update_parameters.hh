@@ -9,20 +9,15 @@
  */
 
 #pragma once
-
-#include <unordered_map>
-
-#include "gc_clock.hh"
-#include "mutation/timestamp.hh"
-#include "schema/schema_fwd.hh"
-#include "mutation/atomic_cell.hh"
-#include "mutation/tombstone.hh"
-#include "exceptions/exceptions.hh"
+import clocks;
+import schema.fwd;
+import mutation.atomic_cell;
+import exceptions;
 #include "cql3/query_options.hh"
 #include "cql3/selection/selection.hh"
 #include "query/query-request.hh"
 #include "query/query-result.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
 namespace cql3 {
 

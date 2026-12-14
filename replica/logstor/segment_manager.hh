@@ -6,27 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <functional>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/queue.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/bool_class.hh>
-#include "bytes_fwd.hh"
+import bytes;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/segment_io.hh"
 #include "replica/logstor/write_buffer.hh"
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "types.hh"
-#include "utils/updateable_value.hh"
+import utils.observable;
+import std.compat;
 
 namespace replica {
 

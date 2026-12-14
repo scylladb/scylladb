@@ -7,21 +7,20 @@
  */
 
 #pragma once
-
-#include <memory>
-#include <functional>
-#include <unordered_map>
-#include "gms/inet_address.hh"
+import gms.inet_address;
+import utils.log;
+import utils.errors;
 #include "locator/token_range_splitter.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "token_metadata.hh"
 #include "utils/maybe_yield.hh"
 #include "utils/sequenced_set.hh"
-#include "utils/simple_hashers.hh"
+import utils.hashing;
 #include "locator/tablet_types.hh"
 #include "data_dictionary/consistency_config_options.hh"
 #include "locator/replication_strategy_type.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
+import std.compat;
 
 // forward declaration since replica/database.hh includes this file
 namespace replica {

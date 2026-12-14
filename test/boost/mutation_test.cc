@@ -5,30 +5,18 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include <random>
-#include <boost/range/algorithm_ext/push_back.hpp>
-#include <boost/range/combine.hpp>
-#include "compaction/compaction_garbage_collector.hh"
+import compaction.garbage_collector;
 #include "mutation_query.hh"
 #include "utils/assert.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 #include "utils/preempt.hh"
-#include "utils/xx_hasher.hh"
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <seastar/util/closeable.hh>
 
 #include "replica/database.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "keys/clustering_interval_set.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "query/query-result-set.hh"
 #include "query/query-result-reader.hh"
 #include "partition_slice_builder.hh"
@@ -51,17 +39,19 @@
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/log.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/user.hh"
+import types.map;
+import types.list;
+import types.set;
+import types.user;
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/mutation_partition.hh"
 #include "mutation/async_utils.hh"
 #include "keys/clustering_key_filter.hh"
 #include "readers/from_mutations.hh"
 #include "readers/from_fragments.hh"
-#include <seastar/core/reactor.hh>
+import fmt;
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

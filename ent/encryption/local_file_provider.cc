@@ -6,17 +6,16 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <unordered_map>
-#include <stdexcept>
-#include <regex>
+import std.compat;
+#include <cerrno>
+// <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
+// headers include it inside their extern "C" block (which would otherwise
+// re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
+// std module).
+#include <cstdlib>
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
-
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/reactor.hh>
 
 #include "local_file_provider.hh"
 #include "symmetric_key.hh"

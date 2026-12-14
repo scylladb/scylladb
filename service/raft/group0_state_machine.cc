@@ -9,22 +9,19 @@
 #include "audit/audit.hh"
 #include "auth/cache.hh"
 #include "db/schema_tables.hh"
-#include "mutation/atomic_cell.hh"
+import mutation.atomic_cell;
 #include "cql3/selection/selection.hh"
 #include "dht/i_partitioner.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "message/messaging_service.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "mutation/async_utils.hh"
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include "schema/schema_mutations.hh"
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
-#include "serializer.hh"
-#include "serializer_impl.hh"
+import serializer;
+import serializer_impl;
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"
 #include "idl/frozen_schema.dist.hh"
@@ -38,12 +35,11 @@
 #include "gms/gossiper.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
-#include "utils/to_string.hh"
-#include "utils/error_injection.hh"
-#include <optional>
+import utils.errors;
+import utils.to_string;
+import utils.error_injection;
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"
@@ -52,6 +48,7 @@
 #include "idl/migration_manager.dist.hh"
 #include "build_mode.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 namespace service {
 

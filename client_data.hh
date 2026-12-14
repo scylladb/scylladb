@@ -7,13 +7,10 @@
  */
 #pragma once
 
-#include <seastar/net/inet_address.hh>
-#include <seastar/core/sstring.hh>
-#include "seastarx.hh"
+import seastarx;
 #include "utils/loading_shared_values.hh"
 
-#include <list>
-#include <optional>
+import std.compat;
 
 enum class client_type {
     cql = 0,

@@ -8,11 +8,8 @@
 
 #pragma once
 
-#include <compare>
-#include <cstddef>
-#include <limits>
-#include <chrono>
-#include "db/timeout_clock.hh"
+import std.compat;
+import clocks;
 
 namespace db::view {
 

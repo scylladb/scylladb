@@ -8,11 +8,8 @@
 
 #pragma once
 
-#include <cstdint>
-#include <limits>
-#include <vector>
-
-#include <seastar/core/bitops.hh>
+import seastarx;
+import std.compat;
 
 namespace utils {
 

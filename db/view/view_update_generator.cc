@@ -8,13 +8,11 @@
 
 #include "db/view/view_update_backlog.hh"
 #include "db/view/node_view_update_backlog.hh"
-#include <seastar/core/timed_out_error.hh>
-#include "gms/inet_address.hh"
-#include <seastar/util/defer.hh>
+import gms.inet_address;
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "view_update_generator.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/view/view_updating_consumer.hh"
 #include "sstables/sstables.hh"
 #include "sstables/progress_monitor.hh"

@@ -9,12 +9,11 @@
 #pragma once
 
 #include "mutation_partition.hh"
+import utils.hashers;
 #include "position_in_partition.hh"
 
-#include <optional>
-#include <seastar/util/optimized_optional.hh>
-
-#include "reader_permit.hh"
+import std.compat;
+import reader_permit;
 #include "mutation_fragment_fwd.hh"
 #include "mutation/mutation_partition.hh"
 
@@ -557,7 +556,6 @@ concept StreamedMutationTranformer =
         { f(s) } -> std::same_as<schema_ptr>;
     };
 
-class xx_hasher;
 
 template<>
 struct appending_hash<mutation_fragment> {

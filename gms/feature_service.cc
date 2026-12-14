@@ -4,22 +4,18 @@
  * Copyright (C) 2020-present ScyllaDB
  */
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/smp.hh>
 #include "db/schema_features.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/system_keyspace.hh"
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
 #include "gms/gossiper.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "service/storage_service.hh"
+import boost;
 
 namespace gms {
 

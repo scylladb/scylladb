@@ -7,32 +7,22 @@
  */
 
 #pragma once
-
-#include <stdexcept>
-#include <unordered_map>
-#include <exception>
-#include <fmt/core.h>
-
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-
-#include "gms/inet_address.hh"
-#include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
+import gms.inet_address;
+import service.topology_guard;
+import streaming.stream_reason;
 #include "locator/abstract_replication_strategy.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import replica.fwd;
+import schema.fwd;
 #include "mutation/frozen_mutation.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 #include "repair/hash.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "repair/sync_boundary.hh"
-#include "tasks/types.hh"
+import tasks.types;
 #include "gms/gossip_address_map.hh"
+import seastarx;
+import fmt;
+import std.compat;
 
 struct tablets_unsupported : std::runtime_error {
     tablets_unsupported() : std::runtime_error("tablets are not supported for this operation") {}

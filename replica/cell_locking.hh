@@ -8,17 +8,19 @@
 
 #pragma once
 
-#include <exception>
-
-#include <boost/intrusive/unordered_set.hpp>
+import std.compat;
+import dht.decorated_key;
 
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import utils.containers;
 #include "mutation/mutation_partition.hh"
-#include "utils/xx_hasher.hh"
+import utils.hashers;
+import clocks;
+import utils.log;
 
-#include "db/timeout_clock.hh"
-#include "utils/log.hh"
+import boost;
+
+namespace bi = boost::intrusive;
 
 extern logging::logger cell_locker_log;
 

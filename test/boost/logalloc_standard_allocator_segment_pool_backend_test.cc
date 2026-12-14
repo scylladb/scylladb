@@ -1,6 +1,5 @@
 #ifdef SEASTAR_DEFAULT_ALLOCATOR
-
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "test/lib/scylla_test_case.hh"
 
 using namespace logalloc;
@@ -13,7 +12,7 @@ SEASTAR_TEST_CASE(test_preinit) {
 
 #else
 
-#include <iostream>
+import std.compat;
 
 int main() {
     std::cout << "this test is for debug mode only" << std::endl;

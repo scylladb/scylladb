@@ -10,13 +10,10 @@
 #include "cql3/cf_name.hh"
 #include "cql3/expr/expression.hh"
 #include "cql3/statements/view_prop_defs.hh"
+import locator.token_metadata.fwd;
+import std.compat;
 
-#include "locator/token_metadata_fwd.hh"
 
-#include <seastar/core/shared_ptr.hh>
-
-#include <utility>
-#include <vector>
 
 namespace cql3 {
 

@@ -8,22 +8,13 @@
 
 #pragma once
 
-#include <filesystem>
-#include <any>
+import std.compat;
 
-#include <boost/signals2/connection.hpp>
-#include <boost/signals2/signal_type.hpp>
-#include <boost/signals2/dummy_mutex.hpp>
+import seastarx;
+import boost;
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/util/optimized_optional.hh>
-#include <seastar/core/condition-variable.hh>
-
-#include "seastarx.hh"
-#include "utils/updateable_value.hh"
-#include "utils/phased_barrier.hh"
+namespace bi = boost::intrusive;
+import utils.observable;
 
 namespace utils {
 

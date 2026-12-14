@@ -8,12 +8,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/thread.hh>
 
 #include "auth/service.hh"
 #include "db/system_keyspace.hh"
 #include "permission_altering_statement.hh"
-#include "cql3/role_name.hh"
+import cql3.role_name;
 #include "gms/feature_service.hh"
 #include "service/client_state.hh"
 

@@ -8,22 +8,19 @@
 
 
 #include "gcp_credentials.hh"
+#include <fcntl.h>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <seastar/core/reactor.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/util/log.hh>
 
-#define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
-#include <jwt/jwt.hpp>
-
-#include "utils/overloaded_functor.hh"
-#include "utils/to_string.hh"
+namespace seastar::http::internal { sstring url_encode(std::string_view in); }
+import utils.errors;
+import utils.to_string;
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
+import fmt;
+import jwt_cpp;
+#include <time.h>
+import std.compat;
 
 static logger gcp_cred_log("gcp_credentials");
 

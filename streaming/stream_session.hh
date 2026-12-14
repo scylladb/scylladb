@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <seastar/core/sharded.hh>
 #include "message/messaging_service_fwd.hh"
 #include "streaming/stream_session_state.hh"
 #include "streaming/stream_transfer_task.hh"
@@ -18,11 +17,10 @@
 #include "streaming/stream_request.hh"
 #include "streaming/prepare_message.hh"
 #include "streaming/stream_manager.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "streaming/session_info.hh"
-#include "service/topology_guard.hh"
-#include <map>
-#include <vector>
+import service.topology_guard;
+import std.compat;
 
 namespace db {
 

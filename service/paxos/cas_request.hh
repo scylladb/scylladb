@@ -7,11 +7,10 @@
  */
 #pragma once
 
-#include <optional>
+import std.compat;
 
 #include "cdc/log.hh"
-#include "mutation/timestamp.hh"
-#include <seastar/core/sharded.hh>
+import clocks;
 
 class mutation;
 

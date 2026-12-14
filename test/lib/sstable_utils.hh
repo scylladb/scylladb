@@ -8,10 +8,9 @@
 
 #pragma once
 
-#include <optional>
 
 #include "sstables/sstables.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/index_reader.hh"
 #include "sstables/writer.hh"
 #include "compaction/compaction_manager.hh"
@@ -19,8 +18,8 @@
 #include "test/lib/test_services.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "db_clock.hh"
-#include <seastar/core/coroutine.hh>
+import clocks;
+import std.compat;
 
 using namespace sstables;
 using namespace std::chrono_literals;

@@ -8,10 +8,6 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/backtrace.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <seastar/util/closeable.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -20,11 +16,9 @@
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/key_utils.hh"
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/simple_schema.hh"
 #include "db/row_cache.hh"
-#include <seastar/core/thread.hh>
 #include "replica/memtable.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/mutation_rebuilder.hh"
@@ -39,14 +33,14 @@
 #include "test/lib/sstable_utils.hh"
 #include "utils/assert.hh"
 #include "utils/throttle.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
-#include <fmt/ranges.h>
 #include "readers/from_mutations.hh"
 #include "readers/delegating_impl.hh"
 #include "readers/empty.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include "service/raft/raft_group0_client.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 

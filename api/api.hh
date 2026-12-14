@@ -8,17 +8,13 @@
 
 #pragma once
 
-#include <seastar/json/json_elements.hh>
-#include <type_traits>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
+import std.compat;
 #include "api/api_init.hh"
 #include "api/utils.hh"
 #include "api/api-doc/utils.json.hh"
-#include "utils/histogram.hh"
-#include "utils/estimated_histogram.hh"
-#include <seastar/http/exception.hh>
-#include "seastarx.hh"
+import utils.histograms;
+import seastarx;
+import boost;
 
 namespace api {
 

@@ -9,11 +9,12 @@
 #pragma once
 
 #include "compaction/compaction.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
+import compaction.compaction_strategy_type;
+import replica.fwd;
+import schema.fwd;
 #include "tasks/task_manager.hh"
+import std.compat;
 
-#include <optional>
 
 namespace sstables {
 class sstable_directory;

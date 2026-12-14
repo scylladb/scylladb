@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include "gc_clock.hh"
-#include "readers/mutation_reader_fwd.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import clocks;
+import readers.fwd;
+import compaction.garbage_collector;
 
 namespace dht {
 class decorated_key;

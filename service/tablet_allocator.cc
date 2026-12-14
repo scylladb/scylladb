@@ -5,12 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_build_status.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
@@ -21,35 +20,24 @@
 #include "service/migration_listener.hh"
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/stall_free.hh"
-#include "utils/overloaded_functor.hh"
-#include "utils/div_ceil.hh"
+import utils.error_injection;
+import utils.stall_free;
+import utils.errors;
+import utils.div_ceil;
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "locator/abstract_replication_strategy.hh"
-#include "db/tablet_options.hh"
+import db.tablet_options;
 #include "locator/load_sketch.hh"
 #include "replica/database.hh"
 #include "gms/feature_service.hh"
-#include <algorithm>
-#include <bit>
-#include <deque>
-#include <iterator>
-#include <ranges>
-#include <utility>
-#include <fmt/ranges.h>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/generator.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <absl/container/flat_hash_map.h>
-#include <fmt/format.h>
-#include <fmt/chrono.h>
 #include "service/topology_state_machine.hh"
+import abseil;
+import fmt;
+import std.compat;
 
 using namespace locator;
 using namespace replica;

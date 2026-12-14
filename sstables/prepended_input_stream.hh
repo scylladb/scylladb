@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include "seastarx.hh"
+import seastarx;
 
 /// \brief Creates an input_stream to read from a supplied buffer first
 /// and then use a supplied data source

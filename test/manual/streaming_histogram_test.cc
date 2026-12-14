@@ -9,10 +9,8 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "utils/streaming_histogram.hh"
-#include <seastar/core/format.hh>
-#include <map>
-#include <cmath>
+import utils.histograms;
+import std.compat;
 
 BOOST_AUTO_TEST_CASE(basic_streaming_histogram_test) {
     utils::streaming_histogram hist(5);

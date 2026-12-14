@@ -7,17 +7,11 @@
  */
 
 
-#include <algorithm>
-#include <exception>
-#include <ranges>
-#include <seastar/core/abort_source.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "db/view/view_building_coordinator.hh"
+import utils.uuid_gen;
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_machine.hh"
@@ -31,8 +25,9 @@
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "utils/assert.hh"
 #include "idl/view.dist.hh"
-#include "utils/error_injection.hh"
-#include "utils/log.hh"
+import utils.error_injection;
+import utils.log;
+import std.compat;
 
 static logging::logger vbc_logger("view_building_coordinator");
 

@@ -6,11 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string_view>
-#include <boost/algorithm/string.hpp>
+import std.compat;
 #include "locator/topology.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "host_filter.hh"
+import boost;
 
 namespace db {
 namespace hints {

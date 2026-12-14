@@ -8,24 +8,12 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <concepts>
-#include <cstdint>
-#include <limits>
-#include <optional>
-#include <ranges>
-#include <type_traits>
-#include <utility>
-#include <vector>
-
-#include <boost/container/static_vector.hpp>
-
-#include <seastar/util/defer.hh>
+import std.compat;
+import boost;
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
+import seastarx;
 
 namespace utils {
 

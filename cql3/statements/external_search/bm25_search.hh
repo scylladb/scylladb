@@ -10,15 +10,12 @@
 
 #include "cql3/expr/expression.hh"
 #include "cql3/statements/external_search/values_provider.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "index/secondary_index.hh"
-#include "schema/schema.hh"
+import schema;
 #include "vector_search/vector_store_client.hh"
 
-#include <seastar/core/future.hh>
-
-#include <optional>
-#include <span>
+import std.compat;
 
 /// The parts of running a full-text search that are specific to it: which index serves it, how the
 /// query value is read, which relation on it is accepted, and how excerpts are fetched. The

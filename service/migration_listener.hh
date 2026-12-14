@@ -10,11 +10,9 @@
 
 #pragma once
 
-#include <vector>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
 #include "utils/atomic_vector.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace data_dictionary {
 class keyspace_metadata;
@@ -34,10 +32,9 @@ namespace locator {
 class tablet_metadata_change_hint;
 class tablet_map;
 }
+import clocks;
 
-#include "mutation/timestamp.hh"
-
-#include "seastarx.hh"
+import seastarx;
 
 class mutation;
 class schema;

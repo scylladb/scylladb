@@ -9,19 +9,17 @@
 #include "audit/audit_syslog_storage_helper.hh"
 
 #include <sys/socket.h>
-#include <string.h>
+#include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
 #include <syslog.h>
+#include <time.h>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/net/api.hh>
 
-#include <fmt/chrono.h>
 
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
+import fmt;
 
 namespace cql3 {
 
@@ -72,7 +70,7 @@ future<> audit_syslog_storage_helper::syslog_send_helper(temporary_buffer<char> 
 
 audit_syslog_storage_helper::audit_syslog_storage_helper(cql3::query_processor& qp, service::migration_manager&) :
     _syslog_address(syslog_address_helper(qp.db().get_config())),
-    _sender(make_unbound_datagram_channel(AF_UNIX)),
+    _sender(seastar::make_unbound_datagram_channel(AF_UNIX)),
     _semaphore(1) {
 }
 

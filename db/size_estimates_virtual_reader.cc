@@ -8,16 +8,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include "utils/assert.hh"
 
 #include "keys/clustering_bounds_comparator.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "db/system_keyspace.hh"
 #include "dht/i_partitioner.hh"
 #include "partition_range_compat.hh"
-#include "utils/interval.hh"
+import utils.interval;
 #include "mutation/mutation_fragment.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
@@ -26,9 +25,9 @@
 #include "readers/from_mutations.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
+import std.compat;
 
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace db {
 

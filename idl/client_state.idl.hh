@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/timeout_clock.hh"
+import clocks;
 #include "gms/inet_address_serializer.hh"
 
 struct timeout_config {

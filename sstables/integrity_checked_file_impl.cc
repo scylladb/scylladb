@@ -7,9 +7,9 @@
  */
 
 #include "integrity_checked_file_impl.hh"
-#include <seastar/core/do_with.hh>
-#include <seastar/core/format.hh>
-#include "bytes.hh"
+import bytes;
+import std.compat;
+#include <fcntl.h>
 
 namespace sstables {
 

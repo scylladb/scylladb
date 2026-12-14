@@ -1,13 +1,7 @@
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/pipe.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import utils.lister;
 #include "utils/checked-file-impl.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 static seastar::logger llogger("lister");
 

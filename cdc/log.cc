@@ -6,21 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <utility>
-#include <algorithm>
-#include <unordered_set>
-#include <boost/range/irange.hpp>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
 
 #include "cdc/log.hh"
+import schema.caching_options;
 #include "cdc/generation.hh"
 #include "cdc/split.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"
-#include "bytes.hh"
+import bytes;
 #include "index/external_index.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/topology.hh"
@@ -28,27 +23,29 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
+import schema;
+import schema.schema_builder;
 #include "service/migration_listener.hh"
 #include "service/storage_proxy.hh"
 #include "tombstone_gc_extension.hh"
-#include "types/tuple.hh"
+import types.tuple;
 #include "cql3/statements/select_statement.hh"
 #include "cql3/untyped_result_set.hh"
 #include "log.hh"
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/managed_bytes.hh"
-#include "types/types.hh"
-#include "types/concrete_types.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
+import utils.rjson;
+import utils.uuid_gen;
+import utils.managed_bytes;
+import types;
+import types.concrete_types;
+import types.listlike_partial_deserializing_iterator;
 #include "tracing/trace_state.hh"
 #include "stats.hh"
-#include "utils/labels.hh"
+import utils.labels;
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
+import boost;
+import std.compat;
 
 namespace std {
 
@@ -427,8 +424,8 @@ cdc::options::options(const std::map<sstring, sstring>& map) {
         auto key = p.first;
         auto val = p.second;
 
-        std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-        std::transform(val.begin(), val.end(), val.begin(), ::tolower);
+        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c){ return std::tolower(c); });
+        std::transform(val.begin(), val.end(), val.begin(), [](unsigned char c){ return std::tolower(c); });
 
         auto is_true = val == "true" || val == "1";
         auto is_false = val == "false" || val == "0";

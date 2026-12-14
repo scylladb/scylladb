@@ -6,56 +6,34 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <cctype>
-#include <chrono>
-#include <concepts>
 #include <cstdlib>
-#include <future>
-#include <limits>
-#include <iterator>
-#include <numeric>
-#include <fstream>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/lexical_cast.hpp>
-#include <boost/make_shared.hpp>
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/http/exception.hh>
-#include <seastar/http/request.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/units.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/net/inet_address.hh>
 
-#include <stdexcept>
-#include <ranges>
-#include <unordered_map>
+#include <unistd.h>
+#include <time.h>
 
 #include "api/stop_compaction.hh"
 #include "api/scrub_status.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
-#include "db_clock.hh"
-#include "utils/log.hh"
+import clocks;
+import utils.log;
 #include "release.hh"
 #include "tools/format_printers.hh"
 #include "tools/utils.hh"
 #include "utils/assert.hh"
-#include "utils/estimated_histogram.hh"
-#include "utils/http.hh"
+import utils.histograms;
+import utils.http;
 #include "utils/pretty_printers.hh"
-#include "utils/rjson.hh"
-#include "utils/UUID.hh"
+import utils.rjson;
+import utils.uuid;
 #include "locator/token_metadata.hh"
+#include <string.h> // strerror_r()
+import fmt;
+import boost;
+import std.compat;
+#include <cerrno>
+#include <cctype>
 
 namespace bpo = boost::program_options;
 
@@ -2029,7 +2007,7 @@ void restore_operation(scylla_rest_client& client, const bpo::variables_map& vm)
         }
     }
     writer.EndArray();
-    sstring sstables_body = make_sstring(output.view());
+    sstring sstables_body = seastar::make_sstring(output.view());
     
     const auto restore_res = client.post("/storage_service/restore", std::move(params),
                                          request_body{"application/json", std::move(sstables_body)});

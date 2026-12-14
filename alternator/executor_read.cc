@@ -21,35 +21,33 @@
 // ConsistentRead, ProjectionExpression, and more.
 
 #include "alternator/executor.hh"
+import data_dictionary;
 #include "alternator/executor_util.hh"
 #include "alternator/conditions.hh"
 #include "alternator/expressions.hh"
 #include "alternator/consumed_capacity.hh"
 #include "alternator/serialization.hh"
 #include "alternator/attribute_path.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
 #include "db/tags/utils.hh"
 #include "query/query-request.hh"
-#include "schema/schema.hh"
+import schema;
 #include "service/client_state.hh"
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
 #include "index/secondary_index.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
-#include "utils/error_injection.hh"
-#include "utils/base64.hh"
+import utils.errors;
+import utils.error_injection;
+import utils.base64;
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"
-#include <seastar/core/abort_on_expiry.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <boost/range/algorithm/find_end.hpp>
-#include <charconv>
-#include <stdexcept>
+import seastarx;
+import std.compat;
+import boost;
 
 using namespace std::chrono_literals;
 

@@ -7,15 +7,11 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "locator/tablets.hh"
 #include "mutation/mutation.hh"
 #include "query/query-result.hh"
-#include "utils/histogram.hh"
-#include <seastar/core/metrics.hh>
-#include <seastar/core/scheduling_specific.hh>
-#include <seastar/util/noncopyable_function.hh>
+import utils.histograms;
 
 namespace gms {
 

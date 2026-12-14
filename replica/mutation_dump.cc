@@ -6,9 +6,9 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1)
  */
 
-#include <seastar/coroutine/try_future.hh>
 
 #include "multishard_query.hh"
+import utils.uuid_gen;
 #include "mutation/json.hh"
 #include "mutation_query.hh"
 #include "partition_slice_builder.hh"
@@ -17,10 +17,10 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/mutation_dump.hh"
 #include "replica/query_state.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/schema_registry.hh"
 #include "sstables/sstables.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 
 namespace replica::mutation_dump {
 

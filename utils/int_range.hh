@@ -9,10 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "interval.hh"
-#include <seastar/core/format.hh>
+import utils.interval;
 
-#include "seastarx.hh"
+import seastarx;
 
 using int_range = interval<int>;
 

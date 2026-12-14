@@ -8,9 +8,8 @@
 
 #include <seastar/testing/perf_tests.hh>
 #include <seastar/testing/test_runner.hh>
-
-#include "schema/schema.hh"
-#include "schema/schema_builder.hh"
+import schema;
+import schema.schema_builder;
 #include "sstables/mx/types.hh"
 #include "sstables/trie/bti_key_translation.hh"
 

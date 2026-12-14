@@ -5,19 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include <stdint.h>
-#include <fmt/ranges.h>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
-
-#include "cql3/CqlParser.hpp"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/raft/raft_group0_client.hh"
 
 #undef SEASTAR_TESTING_MAIN
@@ -30,12 +18,14 @@
 #include "auth/authenticator.hh"
 #include "auth/password_authenticator.hh"
 #include "auth/service.hh"
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 
 #include "db/config.hh"
-#include "utils/chunked_string.hh"
-#include "utils/error_injection.hh"
+import utils.chunked_string;
+import utils.error_injection;
 #include "replica/database.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(auth_test)
 

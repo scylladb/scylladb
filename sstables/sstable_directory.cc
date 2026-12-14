@@ -6,29 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <type_traits>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/file.hh>
-#include <seastar/util/lazy.hh>
-#include <boost/algorithm/string.hpp>
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "compaction/compaction_manager.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "sstable_directory.hh"
 #include "utils/assert.hh"
-#include "utils/lister.hh"
-#include "utils/error_injection.hh"
-#include "utils/overloaded_functor.hh"
+import utils.lister;
+import utils.error_injection;
+import utils.errors;
 #include "utils/directories.hh"
 #include "utils/s3/client.hh"
 #include "replica/database.hh"
 #include "dht/auto_refreshing_sharder.hh"
+import fmt;
+import boost;
+import std.compat;
 
 static logging::logger dirlog("sstable_directory");
 

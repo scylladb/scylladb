@@ -7,15 +7,14 @@
  */
 
 #include "castas_fcts.hh"
-#include "utils/big_decimal.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid;
+import clocks;
+import bytes;
+import utils.big_decimal;
+import utils.uuid_gen;
 #include "cql3/functions/native_scalar_function.hh"
-#include <boost/date_time/posix_time/posix_time.hpp>
-#include <chrono>
-#include <cmath>
-#include <concepts>
-#include <limits>
-#include <type_traits>
+import boost;
+import std.compat;
 
 namespace cql3 {
 namespace functions {

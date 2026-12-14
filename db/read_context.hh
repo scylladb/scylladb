@@ -9,7 +9,8 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "schema/schema_fwd.hh"
+import utils.exceptions;
+import schema.fwd;
 #include "query/query-request.hh"
 #include "mutation/mutation_fragment.hh"
 #include "mutation/partition_version.hh"

@@ -8,11 +8,11 @@
 
 #pragma once
 
-#include <filesystem>
-#include <seastar/core/future.hh>
+import std.compat;
+import data_dictionary;
 
-#include "seastarx.hh"
-#include "schema/schema.hh"
+import seastarx;
+import schema;
 
 namespace db {
 class config;

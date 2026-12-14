@@ -7,11 +7,11 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include "cql3/column_identifier.hh"
-#include "cql3/statements/index_target.hh"
-#include "exceptions/exceptions.hh"
+import cql3.column_identifier;
+import cql3.statements.index_target;
+import exceptions;
 #include "index/external_index.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
 using namespace secondary_index;
 using namespace cql3;

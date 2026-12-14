@@ -8,14 +8,13 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/coroutine.hh>
 #include "cql3/statements/create_keyspace_statement.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "locator/tablets.hh"
 #include "prepared_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "mutation/mutation.hh"
 #include "service/migration_manager.hh"
@@ -28,8 +27,8 @@
 #include "replica/database.hh"
 #include "auth/service.hh"
 
-#include <boost/regex.hpp>
-#include <stdexcept>
+import boost;
+import std.compat;
 
 bool is_system_keyspace(std::string_view keyspace);
 
@@ -65,7 +64,7 @@ void create_keyspace_statement::validate(query_processor& qp, const service::cli
 {
     std::string name;
     name.resize(_name.length());
-    std::transform(_name.begin(), _name.end(), name.begin(), ::tolower);
+    std::transform(_name.begin(), _name.end(), name.begin(), [](unsigned char c){ return std::tolower(c); });
     if (is_system_keyspace(name)) {
         throw exceptions::invalid_request_exception("system keyspace is not user-modifiable");
     }

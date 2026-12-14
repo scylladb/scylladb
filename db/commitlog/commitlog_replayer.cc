@@ -8,29 +8,22 @@
  */
 
 #include "utils/assert.hh"
-#include <memory>
-#include <vector>
-#include <algorithm>
-#include <unordered_map>
-#include <ranges>
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
 
 #include "commitlog.hh"
 #include "commitlog_replayer.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/system_keyspace.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "commitlog_entry.hh"
 #include "validation.hh"
 #include "mutation/mutation_partition_view.hh"
-#include <seastar/core/on_internal_error.hh>
 #include "locator/tablet_replication_strategy.hh"
 #include "raft_commitlog_replay_buffer.hh"
+import std.compat;
 
 static logging::logger rlogger("commitlog_replayer");
 

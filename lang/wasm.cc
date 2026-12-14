@@ -7,18 +7,15 @@
  */
 
 #include "wasm.hh"
+import utils.log;
+import utils.errors;
 #include "wasm_instance_cache.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/defer.hh>
-#include "seastarx.hh"
+import exceptions;
+import seastarx;
 #include "rust/cxx.h"
 #include "rust/wasmtime_bindings.hh"
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include "lang/wasm_alien_thread_runner.hh"
 
 logging::logger wasm_logger("wasm");

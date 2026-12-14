@@ -9,10 +9,10 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+import seastarx;
 
 #include "utils/murmur_hash.hh"
-#include "bytes.hh"
-#include <seastar/core/format.hh>
+import bytes;
 
 static const bytes full_sequence("012345678901234567890123456789012345678901234567890123456789");
 

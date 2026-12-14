@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <cstdint>
-#include <limits>
-#include <new>
+import fmt;
 #include "common.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 // Adds expensive extra checks against use-after-free on pointers obtained from the bump_allocator.
 // Must be a macro so that it can affect whether some struct fields are defined or not.
@@ -20,7 +19,6 @@
 
 #if TRIE_SANITIZE_BUMP_ALLOCATOR
 static_assert(sstables::trie::developer_build, "TRIE_SANITIZE_BUMP_ALLOCATOR needs sstables::trie::developer_build == true");
-#include <map>
 #endif
 
 namespace sstables::trie {

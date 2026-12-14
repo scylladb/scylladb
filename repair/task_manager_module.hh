@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/semaphore.hh>
-
-#include "gc_clock.hh"
+import std.compat;
+import clocks;
 #include "repair/repair.hh"
 #include "tasks/task_manager.hh"
+import seastarx;
 
 namespace repair {
 

@@ -13,9 +13,9 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set_impl.hh"
 #include "compaction_strategy_state.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
+import std.compat;
 
-#include <ranges>
 
 namespace compaction {
 

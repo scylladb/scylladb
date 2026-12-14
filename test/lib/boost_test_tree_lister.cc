@@ -8,13 +8,11 @@
 
 #include "test/lib/boost_test_tree_lister.hh"
 
-#include <boost/algorithm/string/replace.hpp>
-#include <fmt/ranges.h>
 
-#include <flat_set>
-#include <memory>
-#include <ranges>
 #include "utils/assert.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace {
 

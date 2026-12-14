@@ -7,12 +7,13 @@
  */
 
 #include "utils/assert.hh"
+import types.user;
 #include "converting_mutation_partition_applier.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 
 #include "mutation/mutation_partition_view.hh"
 #include "mutation/mutation_partition.hh"
-#include "schema/schema.hh"
+import schema;
 
 bool
 converting_mutation_partition_applier::is_compatible(const column_definition& new_def, const abstract_type& old_type, column_kind kind) {

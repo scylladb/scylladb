@@ -9,8 +9,7 @@
 
 #pragma once
 
-#include <seastar/util/bool_class.hh>
-#include "seastarx.hh"
+import seastarx;
 
 namespace db {
 

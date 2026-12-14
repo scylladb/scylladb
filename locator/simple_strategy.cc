@@ -6,14 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "simple_strategy.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
-#include <boost/algorithm/string.hpp>
+import utils.containers;
+import boost;
+import std.compat;
 
 namespace locator {
 

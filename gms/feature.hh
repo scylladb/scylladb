@@ -8,17 +8,10 @@
 
 #pragma once
 
-#include <any>
+import std.compat;
 
-#include <boost/signals2/connection.hpp>
-#include <boost/signals2/signal_type.hpp>
-#include <boost/signals2/dummy_mutex.hpp>
-
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
-
-using namespace seastar;
+import seastarx;
+import boost;
 
 namespace bs2 = boost::signals2;
 

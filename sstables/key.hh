@@ -7,13 +7,15 @@
  */
 
 #pragma once
-#include "bytes.hh"
-#include "schema/schema_fwd.hh"
-#include <seastar/core/future.hh>
-#include "replica/database_fwd.hh"
-#include "keys/keys.hh"
-#include "keys/compound_compat.hh"
-#include "dht/token.hh"
+import bytes;
+import utils.managed_bytes.fwd;
+import utils.managed_bytes;
+import types;
+import schema.fwd;
+import replica.fwd;
+import keys;
+import keys.compound_compat;
+import dht.token;
 
 namespace sstables {
 

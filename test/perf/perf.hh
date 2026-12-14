@@ -8,26 +8,14 @@
 
 #pragma once
 
-#include <ranges>
-#include <seastar/core/format.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/weak_ptr.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/signal.hh>
-#include "seastarx.hh"
+import seastarx;
 #include "utils/extremum_tracking.hh"
-#include "utils/estimated_histogram.hh"
+import utils.histograms;
 #include <seastar/testing/linux_perf_event.hh>
-#include <seastar/util/defer.hh>
-#include "reader_permit.hh"
+import reader_permit;
 
-#include <chrono>
-#include <iosfwd>
-#include <vector>
-#include <json/json.h>
+import jsoncpp;
+import std.compat;
 
 template <typename Func>
 void time_it(Func func, int iterations = 5, int iterations_between_clock_readings = 1000) {

@@ -5,10 +5,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module bytes;
 
-#include "bytes.hh"
-#include <fmt/ostream.h>
-#include <seastar/core/format.hh>
+import fmt;
 
 static inline int8_t hex_to_int(unsigned char c) {
     switch (c) {

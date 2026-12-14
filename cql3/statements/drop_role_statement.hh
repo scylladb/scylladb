@@ -9,12 +9,9 @@
  */
 
 #pragma once
-
-#include <seastar/core/sstring.hh>
-
-#include "cql3/role_name.hh"
+import cql3.role_name;
 #include "cql3/statements/authentication_statement.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace cql3 {
 

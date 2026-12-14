@@ -8,24 +8,20 @@
 
 #pragma once
 
-#include <concepts>
-#include <cstdint>
-#include <optional>
-#include <type_traits>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/future.hh>
-#include <boost/intrusive/set.hpp>
-#include "bytes.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/fragment_range.hh"
-#include "schema/schema_fwd.hh"
-#include "sstables/shared_sstable.hh"
+import seastarx;
+import db.tablet_options;
+import data_dictionary;
+import bytes;
+import utils.managed_bytes;
+import schema.fwd;
+import sstables.shared_sstable;
 #include "sstables/types.hh"
 #include "utils/assert.hh"
-#include "utils/hash.hh"
-#include "utils/updateable_value.hh"
-#include "utils/pluggable.hh"
+import utils.hashers;
+import utils.observable;
 #include "db/large_data_cache_tracker.hh"
+import boost;
+import std.compat;
 
 namespace sstables {
 class sstable;

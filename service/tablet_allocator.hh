@@ -9,14 +9,11 @@
 #pragma once
 
 #include "locator/abstract_replication_strategy.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "tablet_allocator_fwd.hh"
-#include "locator/token_metadata_fwd.hh"
-#include <seastar/core/metrics.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/bool_class.hh>
+import locator.token_metadata.fwd;
 
 namespace db {
 class system_keyspace;

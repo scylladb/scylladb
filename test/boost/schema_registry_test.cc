@@ -7,31 +7,27 @@
  */
 
 
-#include <seastar/core/thread.hh>
 
-#include <string_view>
-#include <variant>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/lowres_clock.hh>
 #include "init.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "schema/schema_registry.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/mutation_source_test.hh"
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
-#include "types/list.hh"
+import types.list;
 #include "utils/throttle.hh"
 #include "test/lib/cql_test_env.hh"
 #include "gms/feature_service.hh"
 #include "view_info.hh"
 #include "mutation/async_utils.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(schema_registry_test)
 

@@ -8,18 +8,11 @@
 
 #pragma once
 
-#include <functional>
-#include <vector>
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
 
 #include "replica/database_config.hh"
 #include "locator/token_metadata.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/storage_options.hh"
 #include "transport/messages/result_message_base.hh"
 #include "cql3/query_options.hh"
@@ -27,8 +20,9 @@
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/statements/batch_statement.hh"
-#include "bytes.hh"
-#include "schema/schema.hh"
+import bytes;
+import schema;
+import std.compat;
 
 namespace replica {
 class database;

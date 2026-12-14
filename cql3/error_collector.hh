@@ -9,11 +9,10 @@
  */
 
 #pragma once
-
-#include "bytes.hh"
+import bytes;
 #include "cql3/error_listener.hh"
-#include "exceptions/exceptions.hh"
-#include "utils/chunked_string.hh"
+import exceptions;
+import utils.chunked_string;
 
 namespace cql3 {
 

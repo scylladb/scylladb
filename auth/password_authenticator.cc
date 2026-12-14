@@ -9,29 +9,20 @@
  */
 
 #include "auth/password_authenticator.hh"
-
-#include <random>
-#include <string_view>
-#include <optional>
-
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sleep.hh>
-#include <variant>
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 #include "auth/authentication_options.hh"
 #include "auth/common.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "auth/passwords.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "auth/roles-metadata.hh"
 #include "cql3/untyped_result_set.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "service/migration_manager.hh"
 #include "cql3/query_processor.hh"
 #include "db/system_keyspace.hh"
-#include "utils/error_injection.hh"
 #include "service/raft/raft_group_registry.hh"
+import std.compat;
 
 namespace auth {
 

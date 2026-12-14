@@ -12,15 +12,13 @@
  * in the salt and rounds= setting must contain a valid iteration count,
  * on error "*" is returned.
  */
-#include <ctype.h>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdint.h>
+#include <cctype>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+import std.compat;
 
 #include "crypt_sha512.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 /* public domain sha512 implementation based on fips180-3 */
 /* >=2^64 bits messages are not supported (about 2000 peta bytes) */

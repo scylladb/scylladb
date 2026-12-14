@@ -7,12 +7,11 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#include <seastar/core/metrics.hh>
-#include <seastar/core/coroutine.hh>
 #include "tracing/tracing.hh"
+import std.compat;
 #include "tracing/trace_state.hh"
 #include "tracing/trace_keyspace_helper.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
 namespace tracing {
 

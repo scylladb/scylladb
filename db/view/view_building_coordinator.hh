@@ -9,17 +9,15 @@
 
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/shared_mutex.hh>
-#include "seastarx.hh"
+import seastarx;
 #include "db/system_keyspace.hh"
 #include "locator/tablets.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "raft/raft.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "service/raft/raft_group0.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "service/topology_state_machine.hh"
 #include "db/view/view_building_state.hh"
 

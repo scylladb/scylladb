@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <functional>
+import std.compat;
 #include "readers/mutation_reader.hh"
-#include "dht/token.hh"
+import dht.token;
 
 namespace mutation_writer {
 

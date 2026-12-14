@@ -6,26 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/file.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/metrics.hh>
-#include <utility>
-
-#include "reader_concurrency_semaphore.hh"
+#include <sys/uio.h>
+import utils.observable;
+import reader_concurrency_semaphore;
 #include "query/query-result.hh"
 #include "readers/mutation_reader.hh"
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
-#include "schema/schema.hh"
+import utils.exceptions;
+import schema;
 #include "utils/human_readable.hh"
-#include "utils/memory_limit_reached.hh"
+import utils.logalloc;
 #include "tracing/trace_state.hh"
+import std.compat;
 
 logger rcslog("reader_concurrency_semaphore");
 

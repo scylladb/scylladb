@@ -7,11 +7,7 @@
  */
 
 #include "tools/load_system_tables.hh"
-
-#include <seastar/core/thread.hh>
-#include <seastar/util/closeable.hh>
-
-#include "utils/log.hh"
+import utils.log;
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "mutation/mutation.hh"
@@ -19,9 +15,9 @@
 #include "replica/tablets.hh"
 #include "sstables/sstables.hh"
 #include "tools/read_mutation.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/tuple.hh"
+import types.list;
+import types.map;
+import types.tuple;
 
 namespace {
 

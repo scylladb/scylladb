@@ -8,11 +8,11 @@
 
 #pragma once
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include "utils/disk-error-handler.hh"
+#include <sys/uio.h>
+import std.compat;
+import utils.disk_error_handler;
 
-#include "seastarx.hh"
+import seastarx;
 
 class checked_file_impl : public file_impl {
 public:

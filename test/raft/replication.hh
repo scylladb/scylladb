@@ -8,36 +8,23 @@
 
 #pragma once
 
-#include <memory>
-#include <random>
-#include <bit>
-#include <fmt/std.h>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/later.hh>
-#include <seastar/util/variant_utils.hh>
 #include <seastar/testing/random.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
 #include "raft/raft.hh"
 #include "raft/server.hh"
-#include "serializer.hh"
-#include "serializer_impl.hh"
+import serializer;
+import serializer_impl;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/xx_hasher.hh"
-#include "utils/to_string.hh"
+import utils.error_injection;
+import utils.hashers;
+import utils.to_string;
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"
+import seastarx;
+import fmt;
+import std.compat;
 
 // Test Raft library with declarative test definitions
 //

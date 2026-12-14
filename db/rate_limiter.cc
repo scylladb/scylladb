@@ -6,16 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cmath>
-#include <numbers>
-#include <array>
-#include <random>
-#include <variant>
-#include <chrono>
-
-#include <seastar/core/metrics.hh>
-
-#include "utils/small_vector.hh"
+import std.compat;
+import utils.containers;
 #include "utils/murmur_hash.hh"
 #include "db/rate_limiter.hh"
 

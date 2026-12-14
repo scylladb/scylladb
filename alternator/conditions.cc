@@ -6,16 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string_view>
+import std.compat;
+import utils.log;
+import bytes;
+import rapidjson;
 #include "alternator/conditions.hh"
 #include "alternator/error.hh"
-#include <unordered_map>
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "serialization.hh"
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
-#include <stdexcept>
-#include "utils/overloaded_functor.hh"
+import utils.base64;
+import utils.errors;
 
 #include "expressions.hh"
 

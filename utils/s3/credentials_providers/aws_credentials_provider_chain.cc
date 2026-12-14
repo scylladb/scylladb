@@ -7,8 +7,8 @@
  */
 
 #include "aws_credentials_provider_chain.hh"
-#include "utils/log.hh"
-#include <seastar/core/coroutine.hh>
+import std.compat;
+import utils.log;
 
 namespace aws {
 static logging::logger cpc_logger("cred_provider_chain");

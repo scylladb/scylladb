@@ -8,12 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/sstring.hh>
-#include <vector>
-#include <unordered_map>
+import std.compat;
 #include "sstables/basic_info.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 namespace db {
 

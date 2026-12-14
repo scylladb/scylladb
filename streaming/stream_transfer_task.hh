@@ -9,11 +9,9 @@
  */
 
 #pragma once
-
-#include "streaming/stream_fwd.hh"
+import streaming.fwd;
 #include "streaming/stream_task.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include <seastar/core/semaphore.hh>
+import dht.fwd;
 
 namespace streaming {
 

@@ -12,14 +12,14 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/query_options.hh"
 #include "cql3/selection/selection.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/impl.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/config.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/vector.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.vector;
 
 namespace cql3 {
 namespace expr {

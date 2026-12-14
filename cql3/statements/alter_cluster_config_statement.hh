@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include <optional>
-
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "cql3/statements/schema_altering_statement.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
+import seastarx;
 
 namespace db::cluster_config_registry {
 struct option;

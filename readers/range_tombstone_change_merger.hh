@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "mutation/tombstone.hh"
+import clocks;
 
 // Merges range tombstone changes coming from different streams (readers).
 //

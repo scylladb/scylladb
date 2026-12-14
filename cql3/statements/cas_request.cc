@@ -11,12 +11,11 @@
 #include "mutation/mutation.hh"
 #include "modification_statement.hh"
 #include "cas_request.hh"
-#include <seastar/core/sleep.hh>
 #include "cql3/result_set.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "transport/messages/result_message.hh"
-#include "types/map.hh"
+import types.map;
 #include "service/storage_proxy.hh"
 #include "cql3/query_processor.hh"
 

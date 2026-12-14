@@ -7,24 +7,19 @@
  */
 
 #pragma once
-
-#include <algorithm>
-#include <vector>
-#include <unordered_map>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/bool_class.hh>
-#include "dht/i_partitioner_fwd.hh"
-#include "dht/token.hh"
-#include "schema/schema_fwd.hh"
-#include "sstables/shared_sstable.hh"
+import dht.fwd;
+import dht.token;
+import schema.fwd;
+import sstables.shared_sstable;
 #include "tasks/task_manager.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/snapshot_types.hh"
 #include "locator/tablets.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
+import seastarx;
 #include "utils/assert.hh"
+import std.compat;
 
-using namespace seastar;
 
 namespace replica {
 class database;

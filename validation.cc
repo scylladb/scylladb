@@ -9,10 +9,11 @@
  */
 
 #include "validation.hh"
-#include "schema/schema.hh"
-#include "keys/keys.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "exceptions/exceptions.hh"
+import utils.errors;
+import schema;
+import keys;
+import data_dictionary;
+import exceptions;
 
 namespace validation {
 

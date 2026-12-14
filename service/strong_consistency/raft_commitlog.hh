@@ -8,10 +8,10 @@
 
 #pragma once
 #include "raft/raft.hh"
+import utils.log;
 #include "db/commitlog/commitlog.hh"
-#include "utils/chunked_vector.hh"
-#include <deque>
-#include <optional>
+import utils.containers;
+import std.compat;
 
 namespace service::strong_consistency {
 

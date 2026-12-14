@@ -12,12 +12,8 @@
 #include "replica/tablets.hh"
 #include "service/storage_service.hh"
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
-#include <seastar/net/inet_address.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -29,30 +25,27 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/eventually.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 #include "transport/messages/result_message.hh"
 #include "transport/messages/result_message_base.hh"
-#include "types/types.hh"
+import types;
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/vector.hh"
+import utils.big_decimal;
+import types.map;
+import types.list;
+import types.set;
+import types.vector;
 #include "db/config.hh"
-#include "db/extensions.hh"
-#include "auth/authenticated_user.hh"
+import db.extensions;
+import auth.authenticated_user;
 #include "service/client_state.hh"
 #include "cql3/cql_config.hh"
 #include "test/lib/exception_utils.hh"
 #include "service/qos/qos_common.hh"
-#include "utils/rjson.hh"
-#include "schema/schema_builder.hh"
+import utils.rjson;
+import schema.schema_builder;
 #include "service/migration_manager.hh"
-#include <boost/regex.hpp>
 #include "service/qos/qos_common.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "tombstone_gc_extension.hh"
 #include "db/tags/extension.hh"
 #include "cdc/cdc_extension.hh"
@@ -64,13 +57,16 @@
 #include "compaction/compaction_manager.hh"
 #include "service/query_state.hh"
 #include "service_permit.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
-#include <seastar/core/smp.hh>
+import seastarx;
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
+import std.compat;
+import fmt;
+import boost;
 
 
 BOOST_AUTO_TEST_SUITE(cql_query_test)

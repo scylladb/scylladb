@@ -8,11 +8,9 @@
 
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
-#include <fmt/core.h>
+import utils.lsa_containers;
 
-#include "utils/allocation_strategy.hh"
-#include "utils/intrusive-array.hh"
-
+import fmt;
 class element {
     bool _head = false;
     bool _tail = false;

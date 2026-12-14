@@ -10,14 +10,13 @@
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 
-#include <seastar/core/format.hh>
-#include <fmt/core.h>
-#include <string>
+import std.compat;
 
 #include "utils/double-decker.hh"
-#include "utils/logalloc.hh"
+import utils.logalloc;
 #include "test/lib/random_utils.hh"
 
+import fmt;
 class compound_key {
 public:
     int key;

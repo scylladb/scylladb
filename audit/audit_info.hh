@@ -8,19 +8,12 @@
 
 #pragma once
 
-#include <functional>
-#include <memory>
-#include <optional>
-#include <set>
-#include <string_view>
-#include <utility>
-#include <vector>
+import std.compat;
 
-#include <seastar/core/sstring.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "audit/audit_rule.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 
 namespace audit {
 

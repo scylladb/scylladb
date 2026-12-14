@@ -6,15 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import fmt;
+import boost;
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <unordered_map>
-#include <boost/functional/hash.hpp>
-#include <algorithm>
-#include <fmt/core.h>
-#include <fmt/ranges.h>
-#include "utils/bit_cast.hh"
+import std.compat;
+import utils.managed_bytes;
 #include "utils/reservoir_sampling.hh"
 
 BOOST_AUTO_TEST_CASE(test_reservoir_sampling_probability) {

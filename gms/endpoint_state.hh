@@ -11,9 +11,9 @@
 #pragma once
 
 #include "gms/heart_beat_state.hh"
-#include "gms/application_state.hh"
+import gms.application_state;
 #include "gms/versioned_value.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/types.hh"
 
 namespace gms {

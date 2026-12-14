@@ -9,7 +9,7 @@
 #pragma once
 
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "db/view/view.hh"
 
 namespace cql3::restrictions {

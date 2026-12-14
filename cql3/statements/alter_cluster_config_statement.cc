@@ -6,27 +6,27 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "cql3/statements/alter_cluster_config_statement.hh"
-
-#include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/schema_tables.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/keyspace_metadata.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "locator/topology.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 #include "auth/service.hh"
+import seastarx;
 
 namespace cql3 {
 

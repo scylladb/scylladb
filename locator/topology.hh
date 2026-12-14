@@ -9,24 +9,15 @@
  */
 
 #pragma once
-
-#include <boost/functional/hash.hpp>
-#include <cstddef>
-#include <functional>
-#include <unordered_set>
-#include <unordered_map>
-#include <iostream>
-#include <random>
-
-#include <seastar/core/future.hh>
-#include "enum_set.hh"
-#include <seastar/core/sstring.hh>
-#include <seastar/util/bool_class.hh>
+import db.enums;
+import utils.uuid;
 
 #include "locator/types.hh"
 #include "inet_address_vectors.hh"
+import seastarx;
+import boost;
+import std.compat;
 
-using namespace seastar;
 
 struct sort_by_proximity_topology;
 

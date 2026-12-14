@@ -7,23 +7,11 @@
  */
 #pragma once
 
-#include <algorithm>
-#include <filesystem>
-#include <map>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/format.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/coroutine/as_future.hh>
 
 #include "db/cache_tracker.hh"
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "mutation/mutation.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "readers/mutation_reader.hh"
@@ -34,8 +22,10 @@
 #include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/single_row_partition.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/updateable_value.hh"
+import schema.fwd;
+import utils.observable;
+import fmt;
+import std.compat;
 
 // What a test needs around a logstor instance to write to it and read from it: the cache it shares
 // with the row cache of a database, and a compaction group to write into. A test has neither a

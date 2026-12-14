@@ -9,40 +9,28 @@
 #include "alternator/server.hh"
 #include "audit/audit.hh"
 #include "alternator/executor_util.hh"
-#include "utils/chunked_string.hh"
-#include "gms/application_state.hh"
-#include "utils/log.hh"
-#include <fmt/ranges.h>
-#include <seastar/http/function_handlers.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/util/defer.hh>
-#include "seastarx.hh"
+import utils.chunked_string;
+import gms.application_state;
+import utils.log;
+import seastarx;
 #include "error.hh"
 #include "service/client_state.hh"
 #include "service/qos/service_level_controller.hh"
 #include "utils/assert.hh"
 #include "timeout_config.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 #include "auth.hh"
-#include <cctype>
-#include <string_view>
-#include <algorithm>
-#include <utility>
-#include <variant>
 #include "service/storage_proxy.hh"
 #include "gms/gossiper.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "utils/aws_sigv4.hh"
 #include "client_data.hh"
-#include "utils/updateable_value.hh"
-#include "utils/exceptions.hh"
+import utils.observable;
+import utils.exceptions;
 #include <zlib.h>
 #include "alternator/http_compression.hh"
+import fmt;
+import std.compat;
 
 static logging::logger slogger("alternator-server");
 
@@ -402,7 +390,7 @@ future<std::string> server::verify_signature(const request& req, const chunked_c
     for (auto& header : req._headers) {
         std::string header_str;
         header_str.resize(header.first.size());
-        std::transform(header.first.begin(), header.first.end(), header_str.begin(), ::tolower);
+        std::transform(header.first.begin(), header.first.end(), header_str.begin(), [](unsigned char c){ return std::tolower(c); });
         auto it = signed_headers_map.find(header_str);
         if (it != signed_headers_map.end()) {
             // replace multiple spaces in the header value header.second with
@@ -951,7 +939,7 @@ server::server(executor& exec, service::storage_proxy& proxy, gms::gossiper& gos
                 auto query_it  = q.find("query");
                 if (source_it == q.end() || query_it == q.end()) { continue; }
                 sstring source = source_it->second;
-                std::transform(source.begin(), source.end(), source.begin(), ::toupper);
+                std::transform(source.begin(), source.end(), source.begin(), [](unsigned char c){ return std::toupper(c); });
                 cert_pattern::source_type src;
                 if (source == "SUBJECT") {
                     src = cert_pattern::source_type::subject;

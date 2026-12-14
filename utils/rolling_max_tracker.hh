@@ -8,14 +8,9 @@
 
 #pragma once
 
-#include <algorithm>
-#include <cstddef>
-#include <cstdint>
-#include <utility>
+import std.compat;
 
-#include <seastar/core/bitops.hh>
-#include <seastar/core/circular_buffer_fixed_capacity.hh>
-
+import seastarx;
 namespace utils {
 
 /// Tracks the rolling maximum over the last `window_size` samples

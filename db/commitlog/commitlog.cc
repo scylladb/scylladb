@@ -7,60 +7,34 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <stdexcept>
-#include <string>
 #include <sys/stat.h>
 #include <malloc.h>
-#include <boost/regex.hpp>
-#include <filesystem>
-#include <deque>
-#include <unordered_map>
-#include <unordered_set>
-#include <exception>
-#include <filesystem>
-#include <concepts>
 
-#include <fmt/ranges.h>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/chunked_fifo.hh>
-#include <seastar/core/queue.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/net/byteorder.hh>
-#include <seastar/util/defer.hh>
 
-#include "seastarx.hh"
+import seastarx;
 
 #include "commitlog.hh"
 #include "rp_set.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "utils/assert.hh"
 #include "utils/crc.hh"
 #include "utils/runtime.hh"
 #include "utils/flush_queue.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "commitlog_entry.hh"
 #include "commitlog_extensions.hh"
 
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/labels.hh"
-#include "utils/error_injection.hh"
-#include "utils/exceptions.hh"
+import utils.disk_error_handler;
+import utils.labels;
+import utils.error_injection;
+import utils.exceptions;
+import fmt;
+import boost;
+import std.compat;
+#include <cerrno>
 
 static logging::logger clogger("commitlog");
 
@@ -677,22 +651,39 @@ future<> db::commitlog::segment_manager::named_file::rename(std::string_view to)
  * which the compiler really should be able to coalesque, but...
  */
 template<typename Func, typename... Args>
-struct db::commitlog::segment_manager::named_file::myawait : public seastar::internal::awaiter<true, Args...> {
-    using mybase = seastar::internal::awaiter<true, Args...>;
-    using resume_type = decltype(std::declval<mybase>().await_resume());
+struct db::commitlog::segment_manager::named_file::myawait {
+    using future_type = future<Args...>;
 
+    future_type _future;
     Func _func;
 
-    myawait(future<Args...> f, Func func)
-        : mybase(std::move(f))
+    myawait(future_type f, Func func)
+        : _future(std::move(f))
         , _func(std::move(func))
     {}
-    resume_type await_resume() {
-        if constexpr (std::is_same_v<resume_type, void>) {
-            mybase::await_resume();
-            _func();
+
+    myawait(const myawait&) = delete;
+    myawait(myawait&&) = delete;
+
+    bool await_ready() const noexcept {
+        return _future.available() && !need_preempt();
+    }
+
+    template<typename U>
+    void await_suspend(std::coroutine_handle<U> hndl) noexcept {
+        if (!_future.available()) {
+            _future.set_coroutine(hndl.promise());
         } else {
-            return _func(mybase::await_resume());
+            schedule(&hndl.promise());
+        }
+    }
+
+    decltype(auto) await_resume() {
+        if constexpr (std::is_same_v<future_type, future<>>) {
+            _future.get();
+            return _func();
+        } else {
+            return _func(_future.get());
         }
     }
 };

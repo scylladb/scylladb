@@ -18,17 +18,17 @@
 #include "test/lib/cql_test_env.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include <boost/lexical_cast.hpp>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/util/short_streams.hh>
 #include "test/lib/sstable_utils.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "schema/schema_registry.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "repair/incremental.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "db/config.hh"
+import boost;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(repair_test)
 

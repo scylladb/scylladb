@@ -9,27 +9,20 @@
  */
 
 #pragma once
-
-#include <functional>
-#include <unordered_set>
-#include <unordered_map>
-#include "gms/inet_address.hh"
-#include "dht/ring_position.hh"
-#include <optional>
-#include <memory>
-#include <boost/icl/interval.hpp>
-#include "utils/interval.hh"
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sharded.hh>
-#include "utils/chunked_vector.hh"
-#include "utils/phased_barrier.hh"
+import gms.inet_address;
+import dht.token;
+import dht.fwd;
+import dht.ring_position;
+import utils.interval;
+import utils.containers;
+import utils.observable;
 #include "service/topology_state_machine_fwd.hh"
 
 #include "locator/types.hh"
 #include "locator/topology.hh"
-#include "locator/token_metadata_fwd.hh"
+import locator.token_metadata.fwd;
+import boost;
+import std.compat;
 
 struct sort_by_proximity_topology;
 

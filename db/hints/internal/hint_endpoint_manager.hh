@@ -9,24 +9,18 @@
 #pragma once
 
 // Seastar features.
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_mutex.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 // Scylla includes.
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_sender.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/resource_manager.hh"
-#include "db/timeout_clock.hh"
-#include "enum_set.hh"
+import clocks;
+import db.enums;
+import std.compat;
 
 // STD.
-#include <cassert>
-#include <filesystem>
 
 namespace db::hints {
 

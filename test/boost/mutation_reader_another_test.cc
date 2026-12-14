@@ -7,12 +7,9 @@
  */
 
 
-#include <seastar/core/thread.hh>
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
 
-#include <fmt/ranges.h>
 
 #include "mutation/mutation.hh"
 #include "mutation/mutation_fragment.hh"
@@ -26,7 +23,7 @@
 #include "db/row_cache.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_reader_assertions.hh"
@@ -41,7 +38,7 @@
 #include "readers/forwardable.hh"
 #include "readers/compacting.hh"
 #include "readers/nonforwardable.hh"
-#include <seastar/core/reactor.hh>
+import fmt;
 
 struct mock_consumer {
     struct result {

@@ -6,12 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <unordered_map>
+import std.compat;
 #include "unimplemented.hh"
-#include <seastar/core/sstring.hh>
-#include <seastar/core/enum.hh>
-#include "utils/log.hh"
-#include "seastarx.hh"
+import utils.log;
+import seastarx;
 
 namespace unimplemented {
 

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "tasks/task_manager.hh"
 
 namespace service {

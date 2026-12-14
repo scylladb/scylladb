@@ -7,14 +7,13 @@
  */
 
 #pragma once
-
-#include "bytes_ostream.hh"
-#include "cql3/dialect.hh"
-#include "db_clock.hh"
+import bytes_ostream;
+import cql3.dialect;
+import clocks;
 #include "service/client_state.hh"
 #include "tracing/tracing.hh"
 #include "cql3/query_options.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
 namespace cql_transport {
 

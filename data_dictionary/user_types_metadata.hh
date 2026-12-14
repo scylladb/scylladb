@@ -9,10 +9,10 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <unordered_map>
-
-#include "bytes.hh"
-#include "types/user.hh"
+import types;
+import std.compat;
+import bytes;
+import types.user;
 
 namespace data_dictionary {
 

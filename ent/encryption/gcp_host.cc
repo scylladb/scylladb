@@ -6,30 +6,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
 
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/json/formatter.hh>
-#include <seastar/http/exception.hh>
 
 #include <rapidxml.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
-
-#include <boost/regex.hpp>
-
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "gcp_host.hh"
 #include "encryption.hh"
@@ -37,21 +19,25 @@
 #include "symmetric_key.hh"
 #include "key_cache.hh"
 #include "utils.hh"
-#include "utils/error_injection.hh"
-#include "utils/exceptions.hh"
-#include "utils/exponential_backoff_retry.hh"
-#include "utils/hash.hh"
+import utils.error_injection;
+import utils.exceptions;
+import utils.exponential_backoff_retry;
+import utils.hashers;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/UUID.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/rjson.hh"
+import utils.uuid;
+import utils.uuid_gen;
+import utils.rjson;
 #include "utils/gcp/gcp_credentials.hh"
-#include "utils/http.hh"
+import utils.http;
 #include "utils/http_client_error_processing.hh"
-#include "marshal_exception.hh"
+import utils.errors;
 #include "db/config.hh"
 #include "utils/assert.hh"
+import fmt;
+import boost;
+#include <cerrno>
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;

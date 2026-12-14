@@ -9,17 +9,12 @@
 
 #include "utils/assert.hh"
 #include "utils/replicator.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "gms/generation-number.hh"
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/log.hh>
-
-#include <boost/intrusive/list.hpp>
-
-#include <chrono>
-#include "locator/host_id.hh"
+import std.compat;
+import locator.host_id;
+import boost;
 
 namespace bi = boost::intrusive;
 

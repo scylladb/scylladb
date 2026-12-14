@@ -18,18 +18,15 @@
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "exceptions/exceptions.hh"
+import data_dictionary;
+import exceptions;
 #include "cql3/restrictions/statement_restrictions.hh"
-#include "index/secondary_index_manager.hh"
-#include "types/types.hh"
+import index.secondary_index_manager;
+import types;
 #include "utils/assert.hh"
-#include "utils/on_internal_error.hh"
+import utils.errors;
 
-#include <algorithm>
-#include <cmath>
-#include <ranges>
-#include <utility>
+import std.compat;
 
 namespace cql3::statements {
 

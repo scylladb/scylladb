@@ -6,15 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
-
-#include "utils/managed_bytes.hh"
-#include "utils/logalloc.hh"
-#include "utils/log.hh"
+import std.compat;
+import seastarx;
+import utils.managed_bytes;
+import utils.logalloc;
+import utils.log;
+import boost;
 
 void print_stats() {
     std::cout << "free " << memory::stats().free_memory()

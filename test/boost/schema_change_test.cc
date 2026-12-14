@@ -5,32 +5,25 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "bytes.hh"
-#include <iostream>
-#include <fmt/ranges.h>
-#include <seastar/core/thread.hh>
-#include <utility>
+import bytes;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/query_options.hh"
 #include "cql3/statements/prepared_statement.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/schema_registry.hh"
 #include "db/schema_tables.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "query/query-result-set.hh"
-#include "types/list.hh"
-#include "types/user.hh"
+import types.list;
+import types.user;
 #include "db/system_keyspace.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
@@ -40,6 +33,8 @@
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
 #include "service/migration_listener.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(schema_change_test)
 

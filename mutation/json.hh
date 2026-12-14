@@ -7,11 +7,12 @@
  */
 
 #pragma once
-
-#include "dht/decorated_key.hh"
-#include "dht/token.hh"
-#include "schema/schema.hh"
-#include "utils/rjson.hh"
+import dht.decorated_key;
+import types;
+import clocks;
+import dht.token;
+import schema;
+import utils.rjson;
 
 /*
  * Utilities for converting mutations, mutation-fragments and their parts into json.
@@ -22,7 +23,6 @@ class atomic_cell_view;
 class counter_cell_view;
 class row;
 class row_marker;
-class tombstone;
 class collection_mutation_view;
 
 namespace mutation_json {

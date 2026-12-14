@@ -5,23 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include <list>
-#include <random>
-#include <source_location>
-#include <algorithm>
-
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-
-#include <seastar/core/sleep.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
-
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -45,7 +29,7 @@
 
 #include <boost/test/unit_test.hpp>
 #include "dht/sharder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "replica/cell_locking.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set_impl.hh"
@@ -70,6 +54,8 @@
 #include "readers/evictable.hh"
 #include "readers/queue.hh"
 #include "locator/tablets.hh"
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(mutation_reader_test)
 

@@ -7,10 +7,11 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-#include "utils/updateable_value.hh"
-#include <seastar/core/future.hh>
+import types;
+import std.compat;
+import seastarx;
+import bytes;
+import utils.observable;
 
 namespace db {
 class config;

@@ -1,16 +1,13 @@
 #pragma once
-
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include "schema/schema_fwd.hh"
-#include "reader_permit.hh"
-#include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
+import schema.fwd;
+import reader_permit;
+import service.topology_guard;
+import streaming.stream_reason;
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/upgrading_consumer.hh"
-#include "./sstables/shared_sstable.hh"
+import sstables.shared_sstable;
+import seastarx;
 
-using namespace seastar;
 
 namespace db {
     class system_distributed_keyspace;

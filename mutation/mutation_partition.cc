@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "mutation_partition.hh"
 #include "db/large_data_cache_tracker.hh"
@@ -21,16 +18,15 @@
 #include "mutation_compactor.hh"
 #include "counters.hh"
 #include "db/row_cache.hh"
-#include "timestamp.hh"
+import clocks;
 #include "view_info.hh"
 #include "mutation_cleaner.hh"
-#include <seastar/core/execution_stage.hh>
-#include "types/map.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import types.map;
+import compaction.garbage_collector;
 #include "keys/clustering_key_filter.hh"
 #include "frozen_mutation_consumer.hh"
 #include "mutation_partition_view.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "utils/assert.hh"
 #include "utils/unconst.hh"
 #include "mutation/async_utils.hh"

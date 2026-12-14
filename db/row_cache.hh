@@ -8,21 +8,22 @@
 
 #pragma once
 
-#include <boost/intrusive/parent_from_member.hpp>
 
-#include <seastar/util/noncopyable_function.hh>
 
 #include "mutation/mutation_partition.hh"
-#include "utils/phased_barrier.hh"
-#include "utils/histogram.hh"
+import dht.ring_position;
+import dht.token;
+import utils.observable;
+import utils.histograms;
 #include "mutation/partition_version.hh"
 #include "utils/double-decker.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "db/cache_tracker.hh"
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"
-#include "compaction/compaction_garbage_collector.hh"
-#include "tombstone_gc.hh"
+import compaction.garbage_collector;
+import tombstone_gc;
+import boost;
 
 class row_cache;
 class cache_tracker;

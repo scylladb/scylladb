@@ -5,66 +5,55 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <algorithm>
-#include <iterator>
-#include <memory>
-#include <optional>
-#include <set>
-
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/log.hh"
-#include "cql3/column_specification.hh"
+import cql3.column_specification;
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
-#include "exceptions/exceptions.hh"
-#include <ranges>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/exception.hh>
+import exceptions;
 #include "index/vector_index.hh"
-#include "schema/schema.hh"
+import schema;
 #include "service/client_state.hh"
 #include "service/paxos/paxos_state.hh"
-#include "types/types.hh"
+import types;
 #include "cql3/query_processor.hh"
 #include "cql3/cql_statement.hh"
 #include "cql3/statements/raw/describe_statement.hh"
 #include "cql3/statements/describe_statement.hh"
 #include "cql3/statements/cluster_config_read.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <sstream>
 #include "transport/messages/result_message.hh"
 #include "transport/messages/result_message_base.hh"
 #include "service/query_state.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "service/storage_proxy.hh"
 #include "cql3/ut_name.hh"
-#include "types/map.hh"
-#include "types/list.hh"
+import types.map;
+import types.list;
 #include "cql3/functions/functions.hh"
-#include "types/user.hh"
-#include "utils/managed_string.hh"
+import types.user;
+import utils.managed_string;
 #include "view_info.hh"
 #include "validation.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
-#include "db/extensions.hh"
-#include "utils/chunked_vector.hh"
+import db.extensions;
+import utils.containers;
 #include "utils/sorting.hh"
 #include "replica/database.hh"
-#include "cql3/description.hh"
-#include "cql3/util.hh"
+import cql3.description;
+import cql3.util;
 #include "replica/schema_describe_helper.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/qos/service_level_controller.hh"
+import std.compat;
 
 static logging::logger dlogger("describe");
 

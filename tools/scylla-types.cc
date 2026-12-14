@@ -5,29 +5,23 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <algorithm>
-#include <cctype>
-#include <unordered_map>
-
-#include <seastar/core/coroutine.hh>
-
-#include <fmt/ranges.h>
-#include "keys/compound.hh"
-#include "types/tuple.hh"
+import keys.compound;
+import utils.errors;
+import types.tuple;
 #include "types/json_utils.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "db/marshal/type_parser.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "tools/utils.hh"
 #include "tools/schema_loader.hh"
 #include "db/config.hh"
 #include "dht/i_partitioner.hh"
 #include "sstables/key.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/chunked_string.hh"
+import utils.managed_bytes;
+import utils.chunked_string;
+import fmt;
+import std.compat;
 
-using namespace seastar;
 using namespace tools::utils;
 
 namespace bpo = boost::program_options;

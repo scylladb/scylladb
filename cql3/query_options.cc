@@ -10,8 +10,8 @@
 
 #include "cql3/cql_config.hh"
 #include "query_options.hh"
-#include "db/consistency_level_type.hh"
-#include "cql3/column_identifier.hh"
+import db.enums;
+import cql3.column_identifier;
 #include "service/query_state.hh"
 
 namespace cql3 {

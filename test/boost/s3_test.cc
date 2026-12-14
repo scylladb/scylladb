@@ -7,30 +7,14 @@
  */
 
 
-#include <algorithm>
-#include <unordered_set>
-#include <regex>
 #include <boost/test/unit_test.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/http/exception.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/units.hh>
-#include <seastar/core/metrics_api.hh>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 #include "utils/s3/creds.hh"
@@ -38,13 +22,16 @@
 #include "utils/s3/default_aws_retry_strategy.hh"
 #include "utils/s3/noop_throttling_controller.hh"
 #include "utils/s3/utils/manip_s3.hh"
-#include "utils/exceptions.hh"
-#include "utils/hashers.hh"
+import utils.exceptions;
+import utils.hashers;
 #include "utils/s3/credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
 #include "sstables/checksum_utils.hh"
-#include "gc_clock.hh"
+import clocks;
+import seastarx;
+import boost;
+import std.compat;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

@@ -4,14 +4,13 @@
 
 #include "utils/assert.hh"
 #include "build_id.hh"
-#include <fmt/ostream.h>
+#include <cstring>
+import seastarx;
 #include <link.h>
-#include <seastar/core/align.hh>
-#include <sstream>
+import std.compat;
 #include <cassert>
 
-using namespace seastar;
-
+import fmt;
 static const Elf64_Nhdr* get_nt_build_id(dl_phdr_info* info) {
     auto base = info->dlpi_addr;
     const auto* h = info->dlpi_phdr;

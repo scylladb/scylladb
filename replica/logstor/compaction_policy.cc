@@ -8,10 +8,7 @@
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/ondisk.hh"
-#include <algorithm>
-#include <cmath>
-#include <optional>
-#include <span>
+import std.compat;
 
 namespace replica::logstor {
 

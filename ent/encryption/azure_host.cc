@@ -7,17 +7,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <stdexcept>
 
-#include <boost/regex.hpp>
-#include <boost/algorithm/string.hpp>
 
 #include "db/config.hh"
-#include "utils/log.hh"
-#include "utils/hash.hh"
-#include "utils/http.hh"
-#include "utils/rjson.hh"
-#include "utils/base64.hh"
+import utils.log;
+import utils.hashers;
+import utils.http;
+import utils.rjson;
+import utils.base64;
 #include "utils/loading_cache.hh"
 #include "utils/rest/client.hh"
 #include "utils/azure/identity/exceptions.hh"
@@ -29,6 +26,8 @@
 #include "key_cache.hh"
 #include "utils/assert.hh"
 #include "utils/http_client_error_processing.hh"
+import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

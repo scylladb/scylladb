@@ -5,32 +5,20 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+import db.cluster_config_registry;
 
-#include "db/cluster_config_registry.hh"
 
-#include <algorithm>
-#include <array>
-#include <cctype>
-#include <limits>
-#include <string>
-#include <string_view>
-#include <type_traits>
-#include <variant>
-#include <vector>
 
-#include <fmt/format.h>
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/thread.hh>
 
 #include "gms/feature_service.hh"
-#include "types/types.hh"
-#include "utils/chunked_string.hh"
-#include "utils/log.hh"
-#include "utils/logalloc.hh"
-#include "utils/on_internal_error.hh"
-#include "utils/overloaded_functor.hh"
+import types;
+import utils.chunked_string;
+import utils.log;
+import utils.logalloc;
+import utils.errors;
+import seastarx;
+import fmt;
+import std.compat;
 
 namespace db::cluster_config_registry {
 

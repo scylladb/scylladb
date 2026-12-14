@@ -12,19 +12,19 @@
 #include "auth/resource.hh"
 #include "auth/service.hh"
 #include "cdc/log.hh"
-#include "cql3/statements/index_target.hh"
-#include "data_dictionary/data_dictionary.hh"
+import cql3.statements.index_target;
+import data_dictionary;
 #include "db/tags/utils.hh"
 #include "replica/database.hh"
-#include "schema/schema.hh"
+import schema;
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
 #include "serialization.hh"
 #include "service/storage_proxy.hh"
-#include "types/map.hh"
+import types.map;
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
-#include <fmt/format.h>
+import utils.errors;
+import fmt;
 
 namespace alternator {
 

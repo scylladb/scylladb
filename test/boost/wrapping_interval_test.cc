@@ -6,17 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import fmt;
+import types;
+import schema;
+import keys;
+import bytes;
+import boost;
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
-#include <fmt/ranges.h>
-
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "locator/token_metadata.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "test/lib/test_utils.hh"
 
 // yuck, but what can one do?  needed for BOOST_REQUIRE_EQUAL

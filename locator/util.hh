@@ -9,10 +9,10 @@
 #pragma once
 
 #include "dht/token_range_endpoints.hh"
-#include "dht/i_partitioner_fwd.hh"
+import dht.fwd;
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 namespace replica {
     class database;

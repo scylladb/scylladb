@@ -8,21 +8,15 @@
 
 #pragma once
 
-#include <string_view>
-#include <memory>
-#include <optional>
-#include <unordered_set>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/sstring.hh>
 
 #include "auth/common.hh"
 #include "auth/resource.hh"
-#include "cql3/description.hh"
-#include "seastarx.hh"
-#include "exceptions/exceptions.hh"
+import cql3.description;
+import seastarx;
+import exceptions;
 #include "service/raft/group0_fwd.hh"
+import std.compat;
 
 namespace service {
 class query_state;

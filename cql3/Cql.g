@@ -66,34 +66,31 @@ options {
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/drop_role_statement.hh"
 #include "cql3/statements/create_role_statement.hh"
-#include "cql3/statements/index_target.hh"
+import cql3.statements.index_target;
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/selection/selectable-expr.hh"
 #include "cql3/functions/scoring_fcts.hh"
-#include "cql3/dialect.hh"
+import cql3.dialect;
 #include "cql3/keyspace_element_name.hh"
 #include "cql3/constants.hh"
 #include "cql3/operation_impl.hh"
 #include "cql3/error_listener.hh"
 #include "cql3/index_name.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/cf_name.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/lists.hh"
-#include "cql3/role_name.hh"
+import cql3.role_name;
 #include "cql3/role_options.hh"
 #include "cql3/user_types.hh"
 #include "cql3/ut_name.hh"
 #include "cql3/functions/function_name.hh"
 #include "cql3/expr/expression.hh"
-#include <seastar/core/sstring.hh>
 #include "CqlLexer.hpp"
 
-#include <algorithm>
-#include <unordered_map>
-#include <map>
+import std.compat;
 }
 
 @parser::traits {
@@ -211,7 +208,7 @@ inline int max_expression_nesting = 12;
 
     sstring to_lower(std::string_view s) {
         sstring lower_s(s.size(), '\0');
-        std::transform(s.cbegin(), s.cend(), lower_s.begin(), &::tolower);
+        std::transform(s.cbegin(), s.cend(), lower_s.begin(), [](unsigned char c){ return std::tolower(c); });
         return lower_s;
     }
 
@@ -1651,11 +1648,11 @@ userOrRoleName returns [uninitialized<cql3::role_name> name]
     
 serviceLevelOrRoleName returns [sstring name]
 : t=IDENT              { $name = sstring($t.text);
-						 std::transform($name.begin(), $name.end(), $name.begin(), ::tolower); }
+						 std::transform($name.begin(), $name.end(), $name.begin(), [](unsigned char c){ return std::tolower(c); }); }
 | t=STRING_LITERAL     { $name = sstring($t.text); }
 | t=QUOTED_NAME        { $name = sstring($t.text); }
 | k=unreserved_keyword { $name = k;
-						 std::transform($name.begin(), $name.end(), $name.begin(), ::tolower);}
+						 std::transform($name.begin(), $name.end(), $name.begin(), [](unsigned char c){ return std::tolower(c); });}
 // The literal `default` will not be parsed by any of the previous
 // rules, so we need to cover it manually. Needed by CREATE SERVICE
 // LEVEL and ATTACH SERVICE LEVEL.
@@ -1771,7 +1768,7 @@ functionName returns [cql3::functions::function_name s]
     ;
 
 allowedFunctionName returns [sstring s]
-    : f=IDENT                       { $s = $f.text; std::transform(s.begin(), s.end(), s.begin(), ::tolower); }
+    : f=IDENT                       { $s = $f.text; std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){ return std::tolower(c); }); }
     | f=QUOTED_NAME                 { $s = $f.text; }
     | u=unreserved_function_keyword { $s = u; }
     | K_TOKEN                       { $s = "token"; }

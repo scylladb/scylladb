@@ -6,6 +6,7 @@ target_sources(db
     cluster_config_registry.cc
     initial_cluster_config.cc
     consistency_level.cc
+    enums.cc
     system_keyspace.cc
     virtual_table.cc
     virtual_tables.cc
@@ -67,8 +68,5 @@ target_link_libraries(db
     data_dictionary
     cql3)
 
-if (Scylla_USE_PRECOMPILED_HEADER_USE)
-  target_precompile_headers(db REUSE_FROM scylla-precompiled-header)
-endif()
 check_headers(check-headers db
   GLOB_RECURSE ${CMAKE_CURRENT_SOURCE_DIR}/*.hh)

@@ -14,34 +14,27 @@
 #include "test/lib/error_injection.hh"
 #include "test/lib/log.hh"
 #include "test/lib/sstable_utils.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
-#include "utils/overloaded_functor.hh"
-#include "schema/schema_builder.hh"
+import utils.errors;
+import schema.schema_builder;
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 
-#include <boost/lexical_cast.hpp>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/fstream.hh>
 #include <cstdio>
-#include <sstream>
-#include <unordered_set>
-#include <cryptopp/sha.h>
 #include "utils/io-wrappers.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
+import boost;
+import cryptopp;
+import std.compat;
 
 future<sstring> generate_file_hash(sstring filename) {
     auto f = co_await seastar::open_file_dma(filename, seastar::open_flags::ro);

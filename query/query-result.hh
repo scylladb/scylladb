@@ -7,15 +7,14 @@
  */
 
 #pragma once
-
-#include "bytes_ostream.hh"
+#include <sys/types.h>
+import bytes_ostream;
 #include "utils/digest_algorithm.hh"
 #include "query-request.hh"
 #include "keys/full_position.hh"
-#include <optional>
-#include <fmt/ostream.h>
-#include <seastar/util/bool_class.hh>
-#include "seastarx.hh"
+import seastarx;
+import fmt;
+import std.compat;
 
 namespace query {
 

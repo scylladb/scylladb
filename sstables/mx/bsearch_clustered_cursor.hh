@@ -11,15 +11,12 @@
 #include "sstables/index_entry.hh"
 #include "sstables/column_translation.hh"
 #include "parsers.hh"
-#include "schema/schema.hh"
+import schema;
 #include "utils/cached_file.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/on_internal_error.hh>
-
-#include <optional>
-#include <fmt/std.h>
+import std.compat;
+import fmt;
 
 namespace sstables {
 

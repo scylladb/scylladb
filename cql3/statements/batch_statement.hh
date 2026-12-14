@@ -9,9 +9,10 @@
 #pragma once
 
 #include "cql3/cql_statement.hh"
+import schema;
 #include "raw/batch_statement.hh"
-#include "mutation/timestamp.hh"
-#include "utils/log.hh"
+import clocks;
+import utils.log;
 #include "service_permit.hh"
 #include "exceptions/coordinator_result.hh"
 #include "tracing/trace_state.hh"

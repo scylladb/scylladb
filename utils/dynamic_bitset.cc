@@ -6,12 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/bitops.hh>
-#include <seastar/core/align.hh>
-#include <ranges>
+import std.compat;
 
 #include "utils/dynamic_bitset.hh"
-#include "seastarx.hh"
+import seastarx;
 
 namespace utils {
 

@@ -7,22 +7,15 @@
  */
 
 #include "utils/assert.hh"
-#include <seastar/core/sstring.hh>
-#include <fmt/ranges.h>
-#include <fmt/format.h>
 
-#include <seastar/core/future.hh>
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "db/config.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/object_storage_client.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
 #include "utils/upload_progress.hh"
@@ -35,6 +28,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/gcs_fixture.hh"
+import fmt;
 
 namespace fs = std::filesystem;
 

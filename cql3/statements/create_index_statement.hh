@@ -13,14 +13,12 @@
 #include "cql3/statements/index_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
 #include "schema_altering_statement.hh"
-#include "index_target.hh"
+import cql3.statements.index_target;
+import schema.fwd;
+import locator.token_metadata.fwd;
+import std.compat;
 
-#include "schema/schema_fwd.hh"
-#include "locator/token_metadata_fwd.hh"
 
-#include <seastar/core/shared_ptr.hh>
-
-#include <vector>
 
 
 namespace cql3 {

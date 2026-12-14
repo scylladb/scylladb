@@ -9,8 +9,8 @@
 #pragma once
 
 #include "mutation/mutation_partition_visitor.hh"
-#include "mutation/atomic_cell.hh"
-#include "schema/schema.hh" // temporary: bring in definition of `column_kind`
+import mutation.atomic_cell;
+import schema;
 
 class schema;
 class row;

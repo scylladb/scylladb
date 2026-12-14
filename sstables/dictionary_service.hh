@@ -7,25 +7,10 @@
  */
 
 #pragma once
-
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/bool_class.hh>
-
-#include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <span>
-#include <vector>
-
-#include "schema/schema_fwd.hh"
-#include "seastarx.hh"
-#include "utils/chunked_vector.hh"
+import schema.fwd;
+import seastarx;
+import utils.containers;
+import std.compat;
 
 namespace db {
 class system_keyspace;

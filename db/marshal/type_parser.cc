@@ -9,19 +9,15 @@
  */
 
 #include "db/marshal/type_parser.hh"
+import exceptions;
 
-#include "exceptions/exceptions.hh"
-
-#include <stdexcept>
-#include <string>
-#include <tuple>
-
-#include "cql3/cql3_type.hh"
-#include "types/user.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/vector.hh"
+import std.compat;
+import cql3.cql3_type;
+import types.user;
+import types.map;
+import types.list;
+import types.set;
+import types.vector;
 
 class parse_exception : public exceptions::syntax_exception {
 public:

@@ -11,22 +11,18 @@
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
 
 #include "mutation/frozen_mutation.hh"
 #include "mutation/frozen_mutation_consumer.hh"
 #include "mutation/async_utils.hh"
-#include "mutation/collection_mutation.hh"
-#include "schema/schema_builder.hh"
+import mutation.collection_mutation;
+import schema.schema_builder;
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/map.hh"
+import types.map;
 
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/memory.hh>
 #include "readers/from_mutations.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 

@@ -8,14 +8,10 @@
 
 #pragma once
 
-#include <string_view>
-#include <functional>
-#include <optional>
-#include <fmt/core.h>
+import std.compat;
 
-#include <seastar/core/sstring.hh>
-
-#include "seastarx.hh"
+import seastarx;
+import fmt;
 
 namespace auth {
 

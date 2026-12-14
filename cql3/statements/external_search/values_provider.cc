@@ -7,17 +7,13 @@
  */
 
 #include "values_provider.hh"
-
-#include <algorithm>
-#include <span>
-#include <utility>
-
-#include "keys/keys.hh"
+import keys;
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
-#include "schema/schema.hh"
-#include "types/types.hh"
+import schema;
+import types;
 #include "utils/assert.hh"
+import std.compat;
 
 namespace cql3::statements::external_search {
 

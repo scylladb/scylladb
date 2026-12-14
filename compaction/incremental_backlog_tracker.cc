@@ -4,14 +4,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <iterator>
+import std.compat;
 
 #include "incremental_backlog_tracker.hh"
 #include "compaction.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set.hh"
-#include "utils/log.hh"
+import utils.log;
 
 namespace compaction {
 

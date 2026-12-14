@@ -8,26 +8,21 @@
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
-#include <charconv>
+#include <malloc.h>
 #include <lz4.h>
 #include <zlib.h>
 #include <snappy-c.h>
-#include <seastar/util/log.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/weak_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
 #include "utils/reusable_buffer.hh"
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
-#include "utils/hashers.hh"
+import sstables.exceptions;
+import utils.hashers;
 #include "sstables/sstable_compressor_factory.hh"
-#include "compressor.hh"
-#include "exceptions/exceptions.hh"
+import sstables.compressor;
+import exceptions;
 #include "utils/config_file_impl.hh"
 #include "utils/unqualified_name.hh"
 #include "gms/feature_service.hh"
+import std.compat;
 
 // SHA256
 using dict_id = std::array<std::byte, 32>;

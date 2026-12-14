@@ -10,10 +10,9 @@
 #include "api/api-doc/service_levels.json.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/consistency_level_type.hh"
-#include <seastar/json/json_elements.hh>
+import db.enums;
 #include "transport/controller.hh"
-#include <unordered_map>
+import std.compat;
 
 
 namespace api {

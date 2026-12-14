@@ -21,14 +21,12 @@
 #include "repair/row_level.hh"
 #include "replica/compaction_group.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
-#include <boost/program_options.hpp>
-#include <filesystem>
-#include <iostream>
-#include <fmt/ranges.h>
-#include <seastar/util/defer.hh>
-#include "sstables/generation_type.hh"
+import utils.errors;
+import sstables.generation_type;
 #include "sstables/storage.hh"
+import fmt;
+import boost;
+import std.compat;
 
 static const sstring some_keyspace("ks");
 static const sstring some_column_family("cf");

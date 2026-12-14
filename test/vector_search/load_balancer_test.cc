@@ -8,9 +8,8 @@
 
 #include "vector_search/load_balancer.hh"
 #include <seastar/testing/test_case.hh>
-#include <random>
+import std.compat;
 
-using namespace seastar;
 using namespace vector_search;
 
 BOOST_AUTO_TEST_CASE(next_returns_nullptr_on_empty_container) {

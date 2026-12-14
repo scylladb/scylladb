@@ -14,9 +14,7 @@
 #include "cql3/statements/raw/parsed_statement.hh"
 #include "cql3/cf_name.hh"
 
-#include <memory>
-#include <optional>
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 namespace cql3 {
 

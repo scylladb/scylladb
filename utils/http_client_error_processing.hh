@@ -7,8 +7,8 @@
  */
 
 #pragma once
-#include <seastar/http/reply.hh>
-#include <seastar/util/bool_class.hh>
+import seastarx;
+import std.compat;
 
 namespace utils::http {
 

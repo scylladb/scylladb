@@ -7,16 +7,10 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
+module vint_serialization;
+import seastarx;
 
-#include "vint-serialization.hh"
-
-#include <bit>
-#include <seastar/core/bitops.hh>
-#include <seastar/util/std-compat.hh>
-
-#include <algorithm>
-#include <array>
-#include <limits>
+import std.compat;
 
 static_assert(-1 == ~0, "Not a twos-complement architecture");
 

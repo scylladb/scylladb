@@ -7,17 +7,19 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "UUID_gen.hh"
+import utils.uuid_gen;
+import bytes;
+import utils.uuid;
 #ifdef __linux__
 #include <net/if.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 #include <net/if_arp.h>
 #endif // __linux__
 
-#include <atomic>
-#include <stdlib.h>
-#include "utils/hashers.hh"
+import std.compat;
+#include <cstdlib>
+import utils.hashers;
 
 namespace utils {
 

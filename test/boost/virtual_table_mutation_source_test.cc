@@ -6,10 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/with_timeout.hh>
-#include <seastar/util/closeable.hh>
 #include "db/virtual_table.hh"
-#include "schema/schema.hh"
+import schema;
 
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/sstable_utils.hh"

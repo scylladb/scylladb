@@ -7,11 +7,11 @@
  */
 
 #include "cdc_partitioner.hh"
-#include "dht/token.hh"
-#include "schema/schema.hh"
+import dht.token;
+import schema;
 #include "sstables/key.hh"
 #include "cdc/generation.hh"
-#include "keys/keys.hh"
+import keys;
 
 namespace cdc {
 

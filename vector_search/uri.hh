@@ -7,8 +7,8 @@
  */
 
 #pragma once
-#include <seastar/core/sstring.hh>
-#include <cstdint>
+
+import std.compat;
 
 namespace vector_search {
 

@@ -5,20 +5,18 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
-#include "utils/log.hh"
-#include "utils/chunked_string.hh"
+import utils.base64;
+import utils.rjson;
+import utils.log;
+import utils.chunked_string;
 #include "serialization.hh"
 #include "error.hh"
-#include "types/concrete_types.hh"
+import types.concrete_types;
 #include "types/json_utils.hh"
 #include "mutation/position_in_partition.hh"
 #include "alternator/executor_util.hh"
-#include "utils/bit_cast.hh"
-#include <seastar/net/byteorder.hh>
-#include <bit>
+import utils.managed_bytes;
+import std.compat;
 
 static logging::logger slogger("alternator-serialization");
 

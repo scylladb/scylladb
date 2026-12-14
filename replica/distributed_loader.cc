@@ -7,20 +7,14 @@
  */
 
 #include "db/view/view_building_worker.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include <fmt/std.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/closeable.hh>
+import utils.error_injection;
 #include "distributed_loader.hh"
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/schema_tables.hh"
@@ -35,10 +29,11 @@
 #include "tracing/trace_keyspace_helper.hh"
 #include "db/view/view_update_checks.hh"
 #include "ent/encryption/replicated_key_provider.hh"
-#include <unordered_map>
 #include "db/view/view_builder.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
+import fmt;
+import std.compat;
 
 extern logging::logger dblog;
 

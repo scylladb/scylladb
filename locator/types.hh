@@ -9,14 +9,11 @@
  */
 
 #pragma once
+import gms.inet_address;
+import locator.host_id;
+import seastarx;
+import std.compat;
 
-#include <vector>
-#include <seastar/core/sstring.hh>
-
-#include "gms/inet_address.hh"
-#include "locator/host_id.hh"
-
-using namespace seastar;
 
 namespace locator {
 

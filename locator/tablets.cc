@@ -7,6 +7,7 @@
  */
 
 #include "locator/network_topology_strategy.hh"
+import utils.uuid_gen;
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/tablets.hh"
 #include "locator/tablet_metadata_guard.hh"
@@ -16,23 +17,17 @@
 #include "gms/gossiper.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
-#include "utils/stall_free.hh"
-#include "utils/rjson.hh"
-#include "utils/div_ceil.hh"
+import utils.stall_free;
+import utils.rjson;
+import utils.div_ceil;
 #include "gms/feature_service.hh"
-#include "utils/xx_hasher.hh"
+import utils.hashers;
 
-#include <algorithm>
+
+
+import fmt;
+import std.compat;
 #include <cstring>
-#include <flat_set>
-#include <iterator>
-#include <chrono>
-
-#include <fmt/ranges.h>
-
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <type_traits>
 
 namespace locator {
 

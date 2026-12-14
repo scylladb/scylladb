@@ -10,15 +10,13 @@
 
 #include "service/raft/raft_state_machine.hh"
 #include "mutation/frozen_mutation.hh"
-#include "mutation/timestamp.hh"
-#include <functional>
-#include <unordered_map>
-#include <variant>
+import clocks;
 #include "locator/tablets.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "utils/loading_cache.hh"
-#include "utils/estimated_histogram.hh"
-#include "utils/UUID.hh"
+import utils.histograms;
+import utils.uuid;
+import std.compat;
 
 namespace db {
 class system_keyspace;

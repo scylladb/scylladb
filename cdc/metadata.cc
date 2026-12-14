@@ -5,15 +5,15 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "dht/token-sharding.hh"
-#include "exceptions/exceptions.hh"
+import dht.token_sharding;
+import utils.log;
+import exceptions;
 
 #include "cdc/generation.hh"
-#include "utils/stall_free.hh"
+import utils.stall_free;
 #include "cdc/metadata.hh"
+import std.compat;
 
-#include <seastar/coroutine/maybe_yield.hh>
 
 extern logging::logger cdc_log;
 

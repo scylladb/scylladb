@@ -13,19 +13,16 @@
 // forward declarations of tablet_map and tablet_metadata. Widely-included
 // headers should include this instead of the heavy locator/tablets.hh,
 // which every change to the tablet implementation touches.
-
-#include "locator/host_id.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/UUID.hh"
-#include "utils/hash.hh"
-#include "utils/small_vector.hh"
+import locator.host_id;
+import schema.fwd;
+import utils.uuid;
+import utils.hashers;
+import utils.containers;
 #include "utils/tagged_integer.hh"
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/sstring.hh>
-#include "seastarx.hh"
-#include "dht/token.hh"
-#include <fmt/core.h>
-#include <utility>
+import seastarx;
+import dht.token;
+import fmt;
+import std.compat;
 
 namespace locator {
 

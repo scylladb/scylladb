@@ -5,53 +5,44 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <algorithm>
-
-#include <boost/algorithm/string.hpp>
-#include <boost/lexical_cast.hpp>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/json/json_elements.hh>
-#include <seastar/core/reactor.hh>
-
-#include "auth/authenticated_user.hh"
+import auth.authenticated_user;
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "cdc/metadata.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "db/virtual_table.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "partition_slice_builder.hh"
 #include "db/virtual_tables.hh"
 #include "db/size_estimates_virtual_reader.hh"
 #include "db/view/build_progress_virtual_reader.hh"
 #include "index/built_indexes_virtual_reader.hh"
-#include "keys/keys.hh"
+import keys;
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
 #include "mutation/frozen_mutation.hh"
 #include "transport/protocol_server.hh"
 #include "release.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/raft/raft_group_registry.hh"
 #include "service/storage_service.hh"
 #include "service/tablet_allocator.hh"
 #include "sstables/sstables.hh"
 #include "locator/load_sketch.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/types.hh"
+import types.list;
+import types.map;
+import types;
 #include "utils/build_id.hh"
-#include "utils/error_injection.hh"
-#include "utils/log.hh"
+import utils.error_injection;
+import utils.log;
 #include "replica/exceptions.hh"
 #include "service/paxos/paxos_state.hh"
 #include "idl/storage_proxy.dist.hh"
 #include "vector_search/vector_store_client.hh"
+import boost;
+import std.compat;
 
 using namespace locator;
 

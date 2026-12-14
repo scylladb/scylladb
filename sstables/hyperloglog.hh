@@ -44,15 +44,9 @@
  * @author Hideaki Ohno
  */
 
-#include <vector>
-#include <cmath>
-#include <sstream>
-#include <stdexcept>
-#include <algorithm>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/temporary_buffer.hh>
+import std.compat;
 
-#include "seastarx.hh"
+import seastarx;
 
 #if 0
 #include "murmur3.h"

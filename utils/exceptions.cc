@@ -5,16 +5,11 @@
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/format.hh>
-#include <seastar/rpc/rpc.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/backtrace.hh>
-#include <seastar/core/abort_on_ebadf.hh>
-
-#include <exception>
-#include <system_error>
-#include "utils/exceptions.hh"
-#include "exceptions/exceptions.hh"
+import std.compat;
+import seastar;
+#include <cerrno>
+import utils.exceptions;
+import exceptions;
 #include "utils/abi/eh_ia64.hh"
 
 bool check_exception(system_error_lambda_t f)
@@ -72,9 +67,12 @@ bool is_timeout_exception(std::exception_ptr e) {
     return false;
 }
 
-#if defined(OPTIMIZED_EXCEPTION_HANDLING_AVAILABLE)
+// The condition under which utils/exceptions.hh sets
+// optimized_exception_handling_available.
+#if defined(SCYLLA_LIBSTDCXX) && (defined(__x86_64__) || defined(__aarch64__))
 
-#include <typeinfo>
+static_assert(utils::internal::optimized_exception_handling_available);
+
 #include "utils/abi/eh_ia64.hh"
 
 void* utils::internal::try_catch_dynamic(std::exception_ptr& eptr, const std::type_info* catch_type) noexcept {
@@ -92,4 +90,8 @@ void* utils::internal::try_catch_dynamic(std::exception_ptr& eptr, const std::ty
     return nullptr;
 }
 
-#endif // __GLIBCXX__
+#else
+
+static_assert(!utils::internal::optimized_exception_handling_available);
+
+#endif

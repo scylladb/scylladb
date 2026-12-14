@@ -7,25 +7,24 @@
  */
 
 #include "utils/assert.hh"
-#include <iterator>
-#include <boost/regex.hpp>
-
-#include "cql3_type.hh"
-#include "cql3/CqlParser.hpp"
-#include "cql3/parser.hh"
-#include "cql3/util.hh"
-#include "exceptions/exceptions.hh"
+import cql3.dialect;
+import types.collection;
+import cql3.cql3_type;
+import cql3.util;
+import exceptions;
 #include "ut_name.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/list.hh"
-#include "types/vector.hh"
-#include "types/concrete_types.hh"
+import types.map;
+import types.set;
+import types.list;
+import types.vector;
+import types.concrete_types;
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import db.cluster_config_registry;
+import boost;
+import std.compat;
 
 namespace cql3 {
 
@@ -550,7 +549,7 @@ sstring maybe_quote(const std::string_view identifier) {
         // So we can use any of them, for example cident.
         try {
             // In general it's not a good idea to use the default dialect, but for parsing an identifier, it's okay.
-            cql3::util::do_with_parser(identifier, dialect{}, std::mem_fn(&cql3_parser::CqlParser::cident));
+            cql3::util::parse_column_identifier(identifier, dialect{});
             return sstring{identifier};
         } catch(exceptions::syntax_exception&) {
             // This alphanumeric string is not a valid identifier, so fall
@@ -558,7 +557,7 @@ sstring maybe_quote(const std::string_view identifier) {
         }
     }
     if (num_quotes == 0) {
-        return make_sstring("\"", identifier, "\"");
+        return sstring("\"") + sstring(identifier) + sstring("\"");
     }
     static const boost::regex double_quote_re("\"");
     std::string result;
@@ -575,14 +574,14 @@ static sstring quote_with(const std::string_view str) {
 
     // quote empty string
     if (str.empty()) {
-        return make_sstring(quote_str, quote_str);
+        return sstring(quote_str) + sstring(quote_str);
     }
     size_t num_quotes = 0;
     for (char c : str) {
         num_quotes += (c == C);
     }
     if (num_quotes == 0) {
-        return make_sstring(quote_str, str, quote_str);
+        return sstring(quote_str) + sstring(str) + sstring(quote_str);
     }
 
     static const std::string double_quote_str{C, C};

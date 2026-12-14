@@ -7,14 +7,14 @@
  */
 
 #include "auth/service.hh"
-#include "exceptions/exceptions.hh"
-#include "seastarx.hh"
+import exceptions;
+import seastarx;
 #include "cql3/statements/create_service_level_statement.hh"
 #include "service/qos/qos_common.hh"
 #include "service/qos/service_level_controller.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
 

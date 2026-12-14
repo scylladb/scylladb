@@ -10,10 +10,8 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include "seastarx.hh"
-
-#include <optional>
+import std.compat;
+import seastarx;
 
 namespace cql3 {
 

@@ -47,9 +47,5 @@ target_link_libraries(sstables
     tracing
     absl::headers
     ZLIB::ZLIB)
-if (Scylla_USE_PRECOMPILED_HEADER_USE)
-  target_precompile_headers(sstables REUSE_FROM scylla-precompiled-header)
-endif()
-
 check_headers(check-headers sstables
   GLOB_RECURSE ${CMAKE_CURRENT_SOURCE_DIR}/*.hh)

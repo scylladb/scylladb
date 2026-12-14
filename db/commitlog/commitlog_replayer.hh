@@ -8,14 +8,9 @@
  */
 
 #pragma once
-
-#include <functional>
-#include <memory>
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-
-#include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import schema.fwd;
+import seastarx;
+import std.compat;
 
 namespace replica {
 class database;

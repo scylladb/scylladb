@@ -7,6 +7,7 @@
  */
 
 #include "expression.hh"
+import utils.log;
 #include "expr-utils.hh"
 #include "evaluate.hh"
 #include "cql3/functions/functions.hh"
@@ -14,23 +15,23 @@
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/functions/castas_fcts.hh"
 #include "cql3/functions/scalar_function.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
-#include "types/vector.hh"
-#include "types/user.hh"
+import types.list;
+import types.set;
+import types.map;
+import types.vector;
+import types.user;
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"
-#include "utils/chunked_string.hh"
-#include "utils/hash.hh"
+import utils.chunked_string;
+import utils.hashers;
 
-#include <ranges>
 #include "gms/feature_service.hh"
+import std.compat;
 
 namespace cql3::expr {
 

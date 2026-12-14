@@ -8,10 +8,12 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <boost/regex.hpp>
-#include <stdexcept>
-#include "index_target.hh"
+import std.compat;
+import schema;
+import cql3.column_identifier;
+import cql3.statements.index_target;
 #include "index/secondary_index.hh"
+import boost;
 
 namespace cql3 {
 

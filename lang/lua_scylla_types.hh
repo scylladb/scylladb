@@ -9,7 +9,8 @@
 #pragma once
 
 #include <lua.hpp>
-#include "types/types.hh"
+import seastarx;
+import types;
 
 namespace lua {
 

@@ -9,15 +9,12 @@
 
 #pragma once
 
-#include <memory>
-#include <tuple>
-#include <iosfwd>
-#include <fmt/core.h>
-#include <fmt/ostream.h>
-
-#include "../../bytes.hh"
+import std.compat;
+import seastarx;
+import bytes;
 
 // forward declare openssl evp.
+import fmt;
 extern "C" {
 struct evp_cipher_ctx_st;
 }

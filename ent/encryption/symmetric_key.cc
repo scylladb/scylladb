@@ -6,9 +6,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <stdexcept>
-#include <regex>
-#include <algorithm>
+import std.compat;
+// <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
+// headers include it inside their extern "C" block (which would otherwise
+// re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
+// std module).
+#include <cstdlib>
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -18,11 +21,8 @@
 #   include <openssl/provider.h>
 #endif
 
-#include <seastar/core/align.hh>
-#include <seastar/core/print.hh>
-
 #include "symmetric_key.hh"
-#include "utils/hash.hh"
+import utils.hashers;
 
 namespace {
 struct openssl_env {
@@ -90,9 +90,9 @@ encryption::parse_key_spec(const sstring& alg) {
     auto mode = m[2].str();
     auto pad = m[3].str();
 
-    std::transform(type.begin(), type.end(), type.begin(), ::tolower);
-    std::transform(mode.begin(), mode.end(), mode.begin(), ::tolower);
-    std::transform(pad.begin(), pad.end(), pad.begin(), ::tolower);
+    std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c){ return std::tolower(c); });
+    std::transform(mode.begin(), mode.end(), mode.begin(), [](unsigned char c){ return std::tolower(c); });
+    std::transform(pad.begin(), pad.end(), pad.begin(), [](unsigned char c){ return std::tolower(c); });
 
     static constexpr std::string_view padding = "padding";
     if (pad.ends_with(padding)) {

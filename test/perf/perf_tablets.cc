@@ -7,22 +7,14 @@
  */
 
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
-#include <limits>
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/util/defer.hh>
 
 #include "locator/tablets.hh"
 #include "replica/tablet_mutation_builder.hh"
 #include "replica/tablets.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "service/storage_proxy.hh"
 #include "service/raft/group0_state_machine.hh"
 #include "service/raft/raft_group0_client.hh"
@@ -35,6 +27,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/topology_builder.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 using namespace locator;
 using namespace replica;

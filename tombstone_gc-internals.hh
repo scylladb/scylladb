@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 #pragma once
-
-#include "tombstone_gc.hh"
-#include <boost/icl/interval_map.hpp>
+import tombstone_gc;
+import seastarx;
+import db.commitlog.replay_position;
+import boost;
+import dht.token;
+import utils.interval;
+import clocks;
+import std.compat;
 
 /**
  * Holds a repair history entry for a given token range.

@@ -9,16 +9,11 @@
 
 #include "absl-flat_hash_map.hh"
 #include "audit/audit_rule.hh"
-#include "seastarx.hh"
-#include "utils/hash.hh"
-#include <boost/dynamic_bitset.hpp>
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
+import seastarx;
+import utils.hashers;
 
-#include <string_view>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
+import std.compat;
+import boost;
 
 namespace audit {
 

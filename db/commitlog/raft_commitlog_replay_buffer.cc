@@ -11,26 +11,22 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/config.hh"
-#include "db/timeout_clock.hh"
+import clocks;
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_registry.hh"
 #include "db/system_keyspace.hh"
 #include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/groups_manager.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/commitlog.dist.hh"
 #include "idl/commitlog.dist.impl.hh"
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
+import std.compat;
 
-#include <algorithm>
-#include <unordered_map>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace db {
 

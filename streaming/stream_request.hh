@@ -9,11 +9,11 @@
  */
 
 #pragma once
-
-#include <seastar/core/sstring.hh>
-#include "utils/interval.hh"
+import utils.interval;
+import utils.big_decimal;
+import fmt;
 #include "partition_range_compat.hh"
-#include <vector>
+import std.compat;
 
 namespace streaming {
 

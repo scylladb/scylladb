@@ -11,17 +11,13 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include "schema/schema_builder.hh"
-#include <seastar/util/closeable.hh>
+import schema.schema_builder;
 #include "service/migration_manager.hh"
 
-#include <fmt/ranges.h>
-#include <seastar/core/thread.hh>
-#include <seastar/core/preempt.hh>
 #include "replica/memtable.hh"
 #include "mutation/position_range_utils.hh"
 #include "test/lib/cql_test_env.hh"
@@ -38,13 +34,14 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/sstable_utils.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "db/commitlog/commitlog.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/make_random_string.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/config.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(memtable_test)
 

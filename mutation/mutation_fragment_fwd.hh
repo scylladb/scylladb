@@ -7,9 +7,8 @@
  */
 
 #pragma once
-#include <seastar/util/optimized_optional.hh>
 
-using namespace seastar;
+import seastarx;
 
 class mutation_fragment;
 class mutation_fragment_v2;

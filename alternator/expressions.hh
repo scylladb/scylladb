@@ -8,17 +8,11 @@
 
 #pragma once
 
-#include <string>
-#include <stdexcept>
-#include <vector>
-#include <unordered_set>
-#include <string_view>
-
-#include <seastar/util/noncopyable_function.hh>
+import std.compat;
 
 #include "expressions_types.hh"
-#include "utils/rjson.hh"
-#include "utils/updateable_value.hh"
+import utils.rjson;
+import utils.observable;
 #include "stats.hh"
 
 namespace alternator {

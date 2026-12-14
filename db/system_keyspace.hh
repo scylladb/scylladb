@@ -9,32 +9,25 @@
 
 #pragma once
 
-#include <cstdint>
-#include <optional>
-#include <unordered_map>
-#include <utility>
-#include <vector>
 #include "db/view/view_build_status.hh"
-#include "gms/inet_address.hh"
+import tasks.types;
+import gms.inet_address;
 #include "gms/generation-number.hh"
 #include "gms/loaded_endpoint_state.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/UUID.hh"
+import schema.fwd;
+import utils.uuid;
 #include "query/query-result-set.hh"
-#include "db_clock.hh"
+import clocks;
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
 #include "cdc/generation_id.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "virtual_tables.hh"
 #include "auth_version.hh"
 #include "db/view/view_building_state.hh"
 #include "service/topology_state_machine_fwd.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
+import std.compat;
 
 class canonical_mutation;
 

@@ -6,12 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/thread.hh>
-#include <seastar/util/memory-data-source.hh>
 #include "test/lib/scylla_test_case.hh"
+import utils.result;
+import utils.managed_bytes;
+import bytes_ostream;
+import boost;
 
 #include "utils/assert.hh"
-#include "utils/fragmented_temporary_buffer.hh"
+import utils.fragmented_temporary_buffer;
 
 #include "test/lib/random_utils.hh"
 

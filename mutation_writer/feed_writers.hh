@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <seastar/coroutine/as_future.hh>
+import std.compat;
 
 #include "readers/queue.hh"
 

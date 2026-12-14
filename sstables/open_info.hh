@@ -9,17 +9,12 @@
 
 #pragma once
 
-#include <expected>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/sharded.hh>
-#include <vector>
-#include "sstables/version.hh"
-#include "sstables/component_type.hh"
+import std.compat;
+import sstables.version;
+import sstables.component_type;
 #include "sstables/shareable_components.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/types.hh"
-#include <seastar/core/shared_ptr.hh>
 
 namespace sstables {
 

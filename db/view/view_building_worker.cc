@@ -6,30 +6,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <ranges>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/semaphore.hh>
-#include <stdexcept>
-#include <unordered_set>
-#include <utility>
 
 #include "db/view/view_building_worker.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "db/view/view_consumer.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/raft/raft_group0.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "idl/view.dist.hh"
 #include "sstables/sstables.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
 #include "locator/tablets.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

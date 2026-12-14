@@ -8,18 +8,17 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
 #include "transport/messages/result_message.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
-#include "bytes.hh"
+import utils.to_string;
+import bytes;
 #include "cql3/query_result_printer.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
+import fmt;
 
 static inline void fail(std::string_view msg, std::source_location loc) {
     throw std::runtime_error(std::format("assertion at {}:{} failed: {}", loc.file_name(), loc.line(), msg));

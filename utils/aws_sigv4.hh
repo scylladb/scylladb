@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <map>
-#include <seastar/core/lowres_clock.hh>
+import seastarx;
+import std.compat;
 
 // The declared below get_signature() method makes the Signature string for AWS
 // authenticated requests as described in [1]. It can be used in two ways.

@@ -6,11 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
 
 #include "sstables/random_access_reader.hh"
-#include "utils/disk-error-handler.hh"
-#include "utils/log.hh"
+import utils.disk_error_handler;
+import utils.log;
+import std.compat;
 
 namespace sstables {
 

@@ -7,27 +7,20 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include <functional>
-#include <map>
-#include <optional>
-#include <ranges>
-#include <seastar/core/shared_ptr.hh>
-#include <string_view>
-#include <unordered_map>
-#include <unordered_set>
-
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
+import utils.managed_string;
+import cql3.description;
 #include "index/secondary_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
 
 #include "cql3/expr/expression.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "index/target_parser.hh"
-#include "schema/schema.hh"
+import schema;
 #include "utils/histogram_metrics_helper.hh"
+import std.compat;
 
 seastar::metrics::label idx{"idx"};
 seastar::metrics::label ks{"ks"};
@@ -248,7 +241,7 @@ static const custom_class_map::value_type* find_custom_class(const sstring& clas
     };
 
     sstring lower_class_name = class_name;
-    std::transform(lower_class_name.begin(), lower_class_name.end(), lower_class_name.begin(), ::tolower);
+    std::transform(lower_class_name.begin(), lower_class_name.end(), lower_class_name.begin(), [](unsigned char c){ return std::tolower(c); });
 
     auto class_it = classes.find(lower_class_name);
     if (class_it == classes.end()) {

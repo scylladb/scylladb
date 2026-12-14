@@ -8,24 +8,18 @@
 
 #include "ldap_role_manager.hh"
 
-#include <boost/algorithm/string/replace.hpp>
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 #include <ldap.h>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/coroutine.hh>
-#include <vector>
 
 #include "common.hh"
-#include "auth/config.hh"
-#include "exceptions/exceptions.hh"
-#include "seastarx.hh"
+import auth.config;
+import exceptions;
+import seastarx;
 #include "service/raft/raft_group0_client.hh"
 #include "db/config.hh"
-#include "utils/exponential_backoff_retry.hh"
+import utils.exponential_backoff_retry;
+import fmt;
+import boost;
+import std.compat;
 
 namespace {
 

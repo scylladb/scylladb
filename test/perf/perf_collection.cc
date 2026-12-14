@@ -6,12 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/app-template.hh>
-#include <seastar/core/thread.hh>
-#include <algorithm>
-#include <vector>
-#include <random>
-#include <fmt/core.h>
 #include "perf.hh"
 
 using per_key_t = int64_t;
@@ -30,16 +24,13 @@ struct perf_key_tri_compare {
 };
 
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import utils.lsa_containers;
 
-using namespace seastar;
 
 /* On node size 32 and less linear search works better */
 using test_bplus_tree = bplus::tree<per_key_t, unsigned long, perf_key_compare, 4, bplus::key_search::linear>;
 
 static_assert(bplus::SimpleLessCompare<int64_t, perf_key_compare>);
-
-#include "utils/intrusive_btree.hh"
 
 class perf_intrusive_key {
     per_key_t _k;
@@ -86,8 +77,6 @@ void scan_collection(Col& c, int batch) {
         }
     }
 }
-
-#include "utils/bptree.hh"
 
 class bptree_tester : public collection_tester {
     /* On node size 32 (this test) linear search works better */
@@ -136,8 +125,8 @@ public:
     }
     virtual ~bptree_tester() { clear(); }
 };
-
-#include "utils/compact-radix-tree.hh"
+import boost;
+import std.compat;
 
 class radix_tester : public collection_tester {
 public:

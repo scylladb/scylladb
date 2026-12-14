@@ -9,23 +9,14 @@
  */
 
 #pragma once
-
-#include <string_view>
-#include <optional>
-#include <stdexcept>
-#include <tuple>
-#include <vector>
-#include <unordered_set>
-
-#include <fmt/core.h>
-#include <seastar/core/sstring.hh>
-
-#include "auth/permission.hh"
+import auth.permission;
 #include "cql3/functions/function.hh"
-#include "seastarx.hh"
-#include "utils/hash.hh"
-#include "utils/small_vector.hh"
-#include "cql3/cql3_type.hh"
+import seastarx;
+import utils.hashers;
+import utils.containers;
+import cql3.cql3_type;
+import fmt;
+import std.compat;
 
 namespace auth {
 

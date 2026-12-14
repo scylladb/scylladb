@@ -7,11 +7,11 @@
  */
 #pragma once
 
-#include <utility>
-#include <seastar/core/shard_id.hh>
-#include "schema/schema.hh"
+import std.compat;
+import seastarx;
+import schema;
 #include "locator/abstract_replication_strategy.hh"
-#include "dht/token.hh"
+import dht.token;
 
 namespace service {
 // A helper class for the storage_proxy::cas API.

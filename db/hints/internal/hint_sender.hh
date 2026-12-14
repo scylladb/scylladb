@@ -9,31 +9,19 @@
 #pragma once
 
 // Seastar features.
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/shared_mutex.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
 
 // Scylla includes.
-#include "db/commitlog/replay_position.hh"
+import db.commitlog.replay_position;
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema.hh"
-#include "utils/fragmented_temporary_buffer.hh"
-#include "enum_set.hh"
-#include "gc_clock.hh"
+import schema;
+import utils.fragmented_temporary_buffer;
+import db.enums;
+import clocks;
+import std.compat;
 
 // STD.
-#include <list>
-#include <map>
-#include <optional>
-#include <set>
-#include <unordered_map>
 
 namespace service {
 class storage_proxy;

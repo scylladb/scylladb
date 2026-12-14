@@ -8,9 +8,9 @@
 
 #pragma once
 
+import std.compat;
 #include "utils/s3/throttling_controller.hh"
-
-#include <seastar/core/future.hh>
+import seastarx;
 
 namespace s3 {
 

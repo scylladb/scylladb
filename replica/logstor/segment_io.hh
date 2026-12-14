@@ -8,18 +8,11 @@
 
 #pragma once
 
-#include <functional>
-#include <iterator>
-#include <optional>
-#include <span>
-#include <type_traits>
-#include <vector>
 
-#include <seastar/core/fstream.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
 
 #include "replica/logstor/ondisk.hh"
+import seastarx;
+import std.compat;
 
 namespace replica::logstor {
 

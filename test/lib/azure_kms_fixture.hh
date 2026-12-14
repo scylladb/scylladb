@@ -9,10 +9,9 @@
 
 #pragma once
 
-#include <string>
-#include <memory>
+import std.compat;
 
-#include <seastar/core/future.hh>
+import seastarx;
 
 /*
     Simple Azure KMS mock/real provider.

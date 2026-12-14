@@ -11,8 +11,7 @@
 #pragma once
 
 #include "streaming/stream_state.hh"
-#include <seastar/core/sstring.hh>
-#include <exception>
+import std.compat;
 
 namespace streaming {
 

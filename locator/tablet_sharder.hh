@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
-#include <fmt/std.h>
+import fmt;
 
 namespace locator {
 

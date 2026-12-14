@@ -10,23 +10,20 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <concepts>
 
 #include "cql3/result_set.hh"
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_options.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 
 #include "transport/messages/result_message_base.hh"
 #include "transport/event.hh"
 #include "exceptions/coordinator_result.hh"
-#include "locator/host_id.hh"
-#include "types/types.hh"
+import locator.host_id;
+import types;
+import std.compat;
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
 
 namespace cql_transport {
 

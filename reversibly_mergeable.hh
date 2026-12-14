@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/allocation_strategy.hh"
+import utils.allocation_strategy;
 
 //
 // ~~ Definitions ~~

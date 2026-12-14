@@ -7,14 +7,15 @@
  */
 
 #include "db/view/view_building_worker.hh"
+#include "gms/feature_service.hh"
 #include "db/config.hh"
 #include "message/messaging_service.hh"
 #include "streaming/stream_blob.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "streaming/stream_plan.hh"
 #include "utils/pretty_printers.hh"
-#include "utils/error_injection.hh"
-#include "locator/host_id.hh"
+import utils.error_injection;
+import locator.host_id;
 #include "replica/database.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "sstables/sstables.hh"
@@ -23,26 +24,15 @@
 #include "sstables/open_info.hh"
 #include "dht/auto_refreshing_sharder.hh"
 #include "sstables/sstable_version.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/types.hh"
 #include "idl/streaming.dist.hh"
-#include "service/topology_guard.hh"
-#include "gms/feature_service.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/all.hh>
-#include <vector>
-#include <cfloat>
-#include <filesystem>
-#include <array>
-#include <fmt/ranges.h>
+import service.topology_guard;
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/labels.hh"
+import utils.labels;
+import fmt;
+import std.compat;
 
 namespace streaming {
 

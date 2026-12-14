@@ -20,14 +20,13 @@
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
 #include "transport/cql_protocol_extension.hh"
-#include "utils/error_injection.hh"
-#include "utils/result.hh"
+import utils.error_injection;
+import utils.result;
 #include "utils/unique_view.hh"
 #include "transport/messages/result_message.hh"
+import std.compat;
 
-#include <ranges>
 
-#include <seastar/coroutine/exception.hh>
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;

@@ -9,23 +9,25 @@
 
 #pragma once
 
-#include <memory>
-#include <optional>
-#include <fmt/ostream.h>
 
 #include "db/functions/function_name.hh"
+import schema.fwd;
+import schema;
+import replica.fwd;
+import dht.fwd;
+import clocks;
 #include "db/functions/function.hh"
 #include "db/functions/aggregate_function.hh"
-#include "db/consistency_level_type.hh"
-#include "keys/keys.hh"
-#include "dht/ring_position.hh"
-#include "enum_set.hh"
-#include "utils/interval.hh"
-#include "tracing/tracing_fwd.hh"
-#include "utils/small_vector.hh"
-#include "db/per_partition_rate_limit_info.hh"
+import db.enums;
+import keys;
+import dht.ring_position;
+import utils.interval;
+import tracing.tracing_fwd;
+import utils.containers;
 #include "query_id.hh"
-#include "bytes.hh"
+import bytes;
+import fmt;
+import std.compat;
 
 using cql_protocol_version_type = uint8_t;
 

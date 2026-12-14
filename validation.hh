@@ -9,11 +9,10 @@
  */
 
 #pragma once
+import schema.fwd;
+import std.compat;
 
-#include <seastar/core/sstring.hh>
-#include "schema/schema_fwd.hh"
-
-using namespace seastar;
+import seastarx;
 
 class partition_key_view;
 

@@ -6,22 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
 
 #include "sstables/checksum_utils.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "sstables/sstables.hh"
 #include "sstables/key.hh"
 #include "sstables/open_info.hh"
-#include "sstables/version.hh"
+import sstables.version;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_schema.hh"
@@ -30,20 +21,20 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-#include "schema/schema.hh"
-#include "sstables/compressor.hh"
+import schema;
+import sstables.compressor;
 #include "replica/database.hh"
 #include "test/boost/sstable_test.hh"
 #include "test/lib/tmpdir.hh"
 #include "partition_slice_builder.hh"
 #include "sstables/sstable_mutation_reader.hh"
 #include "sstables/binary_search.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/consumer.hh"
+import boost;
 
-#include <boost/range/combine.hpp>
 
 using namespace sstables;
 

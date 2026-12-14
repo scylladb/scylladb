@@ -6,27 +6,31 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string_view>
 #include "test/lib/scylla_test_case.hh"
-#include <seastar/net/inet_address.hh>
-#include "utils/UUID_gen.hh"
-#include <seastar/net/ip.hh>
-#include <boost/multiprecision/cpp_int.hpp>
-#include "types/types.hh"
-#include "types/tuple.hh"
-#include "keys/compound.hh"
+import utils.uuid;
+import utils.errors;
+import exceptions;
+import clocks;
+import types.duration;
+import utils.allocation_strategy;
+import utils.uuid_gen;
+import types;
+import types.tuple;
+import keys.compound;
 #include "db/marshal/type_parser.hh"
-#include "cql3/cql3_type.hh"
-#include "utils/big_decimal.hh"
-#include "utils/chunked_string.hh"
-#include "utils/managed_bytes.hh"
+import cql3.cql3_type;
+import utils.big_decimal;
+import utils.chunked_string;
+import utils.managed_bytes;
 #include "types/json_utils.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/vector.hh"
+import types.map;
+import types.list;
+import types.set;
+import types.vector;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
+import boost;
+import std.compat;
 
 using namespace std::literals::chrono_literals;
 using namespace std::literals::string_view_literals;

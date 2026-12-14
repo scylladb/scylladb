@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "readers/mutation_reader.hh"
-#include "dht/i_partitioner_fwd.hh"
-#include "utils/phased_barrier.hh"
+import dht.fwd;
+import utils.observable;
 
 namespace mutation_writer {
 

@@ -8,14 +8,13 @@
 
 #pragma once
 
-#include <unordered_set>
-#include <limits>
-#include <memory>
-#include "sstables/shared_sstable.hh"
-#include "mutation/timestamp.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/log.hh"
-#include "utils/rate.hh"
+import std.compat;
+import seastarx;
+import sstables.shared_sstable;
+import clocks;
+import schema.fwd;
+import utils.log;
+import utils.histograms;
 
 namespace sstables {
 class sstable_set;

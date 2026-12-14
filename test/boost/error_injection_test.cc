@@ -7,20 +7,18 @@
  */
 
 #include <seastar/testing/on_internal_error.hh>
+import utils.exceptions;
 #include "test/lib/cql_test_env.hh"
-#include <seastar/core/manual_clock.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include "utils/error_injection.hh"
-#include "db/timeout_clock.hh"
+import utils.error_injection;
+import clocks;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
-#include "types/list.hh"
-#include "utils/log.hh"
-#include <chrono>
-#include <seastar/core/when_all.hh>
+import types.list;
+import utils.log;
 #include "utils/assert.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(error_injection_test)
 

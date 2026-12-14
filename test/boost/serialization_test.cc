@@ -9,18 +9,16 @@
 
 #define BOOST_TEST_MODULE test-serialization
 #include <boost/test/unit_test.hpp>
-
-#include <iostream>
-#include <assert.h>
-#include <sstream>
-#include <initializer_list>
-
-#include "utils/serialization.hh"
-#include "types/types.hh"
-#include "gms/inet_address.hh"
+import bytes_ostream;
+import bytes;
+import utils.uuid;
+import types;
+import gms.inet_address;
 #include "gms/inet_address_serializer.hh"
 #include "test/lib/test_utils.hh"
-#include "serializer_impl.hh"
+import serializer_impl;
+import std.compat;
+#include <cassert>
 
 void show(std::stringstream &ss) {
 	char c;

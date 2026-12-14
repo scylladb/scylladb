@@ -6,60 +6,42 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/format.h>
-#include <exception>
-#include <algorithm>
-#include <cctype>
-#include <initializer_list>
-#include <memory>
-#include <ranges>
-#include <span>
-#include <stdexcept>
+#include <time.h> // strptime
+#include <sys/stat.h>
+#include <sys/uio.h>
+import seastarx;
 #if __has_include(<rapidxml.h>)
 #include <rapidxml.h>
 #else
 #include <rapidxml/rapidxml.hpp>
 #endif
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/pipe.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/units.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/http/request.hh>
-#include <seastar/http/url.hh>
-#include <seastar/http/exception.hh>
-#include <boost/algorithm/string/replace.hpp>
+
+namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "default_aws_retry_strategy.hh"
 #include "utils/s3/aws_throttling_controller.hh"
 #include "utils/s3/noop_throttling_controller.hh"
 #include "db/config.hh"
-#include "utils/exceptions.hh"
+import utils.exceptions;
 #include "utils/assert.hh"
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 #include "utils/s3/credentials_providers/environment_aws_credentials_provider.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
-#include "utils/div_ceil.hh"
-#include "utils/error_injection.hh"
-#include "utils/http.hh"
+import utils.div_ceil;
+import utils.error_injection;
+import utils.http;
 #include "utils/memory_data_sink.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 #include "utils/aws_sigv4.hh"
-#include "utils/hashers.hh"
-#include "utils/base64.hh"
-#include "db_clock.hh"
-#include "utils/log.hh"
+import utils.hashers;
+import utils.base64;
+import clocks;
+import utils.log;
+import fmt;
+import boost;
+import std.compat;
+#include <cerrno>
 
 using namespace std::chrono_literals;
 using namespace aws;
@@ -391,7 +373,7 @@ void client::group_client::register_metrics(std::string class_name, std::string 
         auto method = static_cast<httpd::operation_type>(i);
         auto method_name = httpd::type2str(method);
         auto lower_method_name = method_name;
-        std::ranges::transform(method_name, lower_method_name.begin(), ::tolower);
+        std::ranges::transform(method_name, lower_method_name.begin(), [](unsigned char c){ return std::tolower(c); });
         auto ml = method_label(method_name);
         defs.emplace_back(sm::make_counter(format("total_{}_requests", lower_method_name),
                 [this, method] { return http.get_stats()[method].ops; },
@@ -749,7 +731,7 @@ future<object_info> client::get_object_info(sstring object_name, seastar::abort_
         for (const auto& [name, value] : rep._headers) {
             if (has_object_metadata_header_prefix(name)) {
                 auto key = name.substr(object_metadata_header_prefix.size());
-                std::ranges::transform(key, key.begin(), ::tolower);
+                std::ranges::transform(key, key.begin(), [](unsigned char c){ return std::tolower(c); });
                 info.metadata.emplace(std::move(key), value);
             }
         }

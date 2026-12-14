@@ -8,11 +8,7 @@
 
 #include "replica/logstor/record_value.hh"
 
-#include <algorithm>
-#include <optional>
 
-#include <boost/variant/apply_visitor.hpp>
-#include <boost/variant/static_visitor.hpp>
 
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/frozen_mutation.hh"
@@ -21,10 +17,12 @@
 #include "mutation/mutation_partition_view.hh"
 #include "partition_builder.hh"
 #include "replica/logstor/single_row_partition.hh"
-#include "schema/schema.hh"
-#include "serializer_impl.hh"
+import schema;
+import serializer_impl;
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
+import boost;
+import std.compat;
 
 namespace replica::logstor {
 

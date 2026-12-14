@@ -8,21 +8,16 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/erase.hpp>
-#include <boost/algorithm/string/classification.hpp>
-
-#include <fmt/ranges.h>
-
-#include <seastar/core/coroutine.hh>
+import fmt;
 
 #include "dht/boot_strapper.hh"
 #include "dht/range_streamer.hh"
 #include "gms/gossiper.hh"
-#include "utils/log.hh"
+import utils.log;
 #include "db/config.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "locator/abstract_replication_strategy.hh"
+import boost;
 
 static logging::logger blogger("boot_strapper");
 

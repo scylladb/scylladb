@@ -8,29 +8,25 @@
 
 /*
  */
-
-#include <vector>
-#include <chrono>
-#include <fmt/ranges.h>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/on_internal_error.hh>
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstables.hh"
 #include "compaction_strategy.hh"
 #include "compaction_strategy_impl.hh"
 #include "compaction_strategy_state.hh"
 #include "cql3/statements/property_definitions.hh"
-#include "schema/schema.hh"
+import schema;
 #include "leveled_compaction_strategy.hh"
 #include "time_window_compaction_strategy.hh"
 #include "backlog_controller.hh"
 #include "compaction_backlog_manager.hh"
 #include "leveled_manifest.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 #include "incremental_compaction_strategy.hh"
 #include "incremental_backlog_tracker.hh"
 #include "sstables/sstable_set_impl.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
+import fmt;
+import std.compat;
 
 namespace compaction {
 

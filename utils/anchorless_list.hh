@@ -7,8 +7,9 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
-#include <iterator>
+import std.compat;
 
 template<typename T>
 class anchorless_list_base_hook {

@@ -5,22 +5,18 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+import clocks;
 
-#include "db/timeout_clock.hh"
-
-#include <seastar/util/closeable.hh>
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include "utils/hashers.hh"
-#include "utils/xx_hasher.hh"
-#include "utils/simple_hashers.hh"
-#include "gc_clock.hh"
+import utils.hashers;
+import utils.hashing;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"
-#include "schema/schema_builder.hh"
-#include "types/map.hh"
-#include "mutation/collection_mutation.hh"
-#include "reader_concurrency_semaphore.hh"
+import schema.schema_builder;
+import types.map;
+import mutation.collection_mutation;
+import reader_concurrency_semaphore;
 #include "tracing/trace_state.hh"
 
 bytes text_part1("sanity");

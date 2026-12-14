@@ -6,22 +6,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/util/memory-data-source.hh>
 #include "partition_reversing_data_source.hh"
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/compress.hh"
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/consumer.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/processing_result_generator.hh"
 #include "sstables/reversing_source_cursor.hh"
 #include "sstables/sstable_position.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstables.hh"
 #include "sstables/types.hh"
-#include "utils/to_string.hh"
+import utils.to_string;
 
 namespace sstables {
 

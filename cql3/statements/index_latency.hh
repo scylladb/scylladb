@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "replica/database.hh"
 
-#include <seastar/core/lowres_clock.hh>
+import seastarx;
 
 namespace cql3::statements {
 

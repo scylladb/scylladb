@@ -7,9 +7,9 @@
  */
 
 #include "test/lib/tmpdir.hh"
-#include "utils/UUID.hh"
-
-#include <seastar/util/alloc_failure_injector.hh>
+import seastarx;
+import utils.uuid;
+import std.compat;
 
 // This is not really noexcept. But it is used only from the
 // destructor and move assignment operators which have to be

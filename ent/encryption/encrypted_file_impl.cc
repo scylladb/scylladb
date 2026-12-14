@@ -8,21 +8,17 @@
  */
 
 #include <fcntl.h>
-#include <fmt/format.h>
-#include <seastar/core/align.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/iostream.hh>
 
 #include "symmetric_key.hh"
 #include "encryption.hh"
-#include "utils/serialization.hh"
+import utils.uuid;
 #include "encrypted_file_impl.hh"
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 namespace encryption {
 
-using namespace seastar;
 
 static inline bool is_aligned(size_t n, size_t a) {
     return (n & (a - 1)) == 0;

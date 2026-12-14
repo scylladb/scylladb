@@ -9,20 +9,15 @@
 #pragma once
 
 #include "snapshot_types.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
-#include "db/consistency_level_type.hh"
-#include "locator/host_id.hh"
-#include "dht/token.hh"
+import schema.fwd;
+import utils.containers;
+import db.enums;
+import locator.host_id;
+import dht.token;
 #include "sstables/types.hh"
+import std.compat;
 
-#include <seastar/core/future.hh>
-#include <chrono>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/bool_class.hh>
 
-#include <optional>
-#include <unordered_map>
 
 namespace cql3 {
 class query_processor;

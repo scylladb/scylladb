@@ -6,18 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <filesystem>
+import std.compat;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-
-#include "utils/lister.hh"
+import utils.lister;
 #include "test/lib/tmpdir.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/error_injection.hh"
 #include "sstable_test.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 
 using namespace sstables;
 namespace fs = std::filesystem;

@@ -12,7 +12,7 @@
 #include "service/client_state.hh"
 #include "auth/resource.hh"
 #include "cql3/query_processor.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "db/cql_type_parser.hh"
 
 uint32_t cql3::statements::authorization_statement::get_bound_terms() const {

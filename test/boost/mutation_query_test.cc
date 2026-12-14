@@ -8,7 +8,6 @@
 
 
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 
 #include <boost/test/unit_test.hpp>
 #include "query/query-result-set.hh"
@@ -24,14 +23,13 @@
 
 #include "replica/querier.hh"
 #include "mutation_query.hh"
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "partition_slice_builder.hh"
 #include "readers/from_mutations.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/frozen_mutation_consumer.hh"
 #include "readers/mutation_source.hh"
+import fmt;
 
 using namespace std::literals::chrono_literals;
 

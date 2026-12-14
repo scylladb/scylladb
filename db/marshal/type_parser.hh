@@ -9,10 +9,10 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-
-#include <seastar/core/sstring.hh>
+import seastarx;
+import std.compat;
+import bytes;
+import types;
 
 namespace db {
 

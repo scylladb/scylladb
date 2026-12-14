@@ -7,39 +7,28 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <boost/range/algorithm.hpp>
-#include <boost/functional/hash.hpp>
-#include <boost/icl/interval_map.hpp>
-#include <fmt/ranges.h>
-#include <ranges>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "system_keyspace.hh"
+import schema.caching_options;
 #include "gms/gossiper.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablets.hh"
 #include "partition_slice_builder.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "system_keyspace_view_types.hh"
-#include "schema/schema_builder.hh"
-#include "mutation/timestamp.hh"
+import schema.schema_builder;
+import clocks;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/hashers.hh"
-#include "utils/log.hh"
-#include <seastar/core/enum.hh>
-#include "gms/inet_address.hh"
+import utils.error_injection;
+import utils.hashers;
+import utils.log;
+import gms.inet_address;
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"
-#include "db/timeout_clock.hh"
 #include "sstables/sstables.hh"
 #include "db/schema_tables.hh"
 #include "gms/generation-number.hh"
@@ -50,20 +39,22 @@
 #include "idl/frozen_mutation.dist.hh"
 #include "idl/frozen_mutation.dist.impl.hh"
 #include "service/topology_state_machine.hh"
-#include "sstables/generation_type.hh"
+import sstables.generation_type;
 #include "cdc/generation.hh"
 #include "replica/tablets.hh"
 #include "replica/query.hh"
-#include "types/types.hh"
+import types;
 #include "service/raft/raft_group0_client.hh"
 #include "message/shared_dict.hh"
 #include "replica/database.hh"
 #include "db/compaction_history_entry.hh"
 #include "db/commitlog/commitlog.hh"
 #include "mutation/async_utils.hh"
-#include "utils/chunked_string.hh"
+import utils.chunked_string;
 
-#include <unordered_map>
+import fmt;
+import boost;
+import std.compat;
 
 using days = std::chrono::duration<int, std::ratio<24 * 3600>>;
 

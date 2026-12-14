@@ -5,13 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
-#include "utils/UUID_gen.hh"
-#include <seastar/core/app-template.hh>
-#include <seastar/core/reactor.hh>
+import schema.schema_builder;
+import utils.uuid_gen;
+import std.compat;
+import seastarx;
 #include "test/perf/perf.hh"
 
 // Builds a partition with rows [first_row, first_row + rows), all columns set.

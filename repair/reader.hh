@@ -3,10 +3,10 @@
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/evictable.hh"
 #include "dht/sharder.hh"
-#include "reader_permit.hh"
-#include "utils/phased_barrier.hh"
+import reader_permit;
+import utils.observable;
 #include "readers/mutation_fragment_v1_stream.hh"
-#include <fmt/core.h>
+import fmt;
 
 struct incremental_repair_meta;
 

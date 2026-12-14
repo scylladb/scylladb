@@ -9,9 +9,13 @@
 
 #pragma once
 
-#include <vector>
-#include "utils/interval.hh"
-#include "dht/ring_position.hh"
+import std.compat;
+import schema;
+import dht.token;
+import dht.fwd;
+import utils.containers;
+import utils.interval;
+import dht.ring_position;
 
 namespace compat {
 

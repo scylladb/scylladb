@@ -6,12 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <set>
+import std.compat;
+import sstables.compressor;
+import compaction.compaction_strategy_type;
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/mutation_source_test.hh"
 #include "readers/mutation_source.hh"
 #include "mutation/counters.hh"
@@ -22,20 +22,20 @@
 #include "mutation_query.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "test/lib/random_utils.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "test/lib/make_random_string.hh"
 #include "test/lib/data_model.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/user.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include <seastar/util/closeable.hh>
+import types.user;
+import types.map;
+import types.list;
+import types.set;
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 
+import fmt;
 // partitions must be sorted by decorated key
 static void require_no_token_duplicates(const utils::chunked_vector<mutation>& partitions) {
     std::optional<dht::token> last_token;

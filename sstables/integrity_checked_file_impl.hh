@@ -8,10 +8,11 @@
 
 #pragma once
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include "utils/log.hh"
-#include "seastarx.hh"
+import std.compat;
+#include <sys/uio.h>
+#include <sys/stat.h>
+import utils.log;
+import seastarx;
 
 namespace sstables {
 

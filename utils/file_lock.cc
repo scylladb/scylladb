@@ -8,8 +8,7 @@
 
 
 #include "utils/assert.hh"
-#include <seastar/core/seastar.hh>
-#include <seastar/core/posix.hh>
+#include <cerrno>
 #include <unistd.h>
 #include <fcntl.h>
 

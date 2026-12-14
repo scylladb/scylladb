@@ -8,19 +8,15 @@
 #pragma once
 
 #include "raft/raft.hh"
-#include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
-#include "utils/chunked_vector.hh"
+import clocks;
+import utils.uuid;
+import utils.containers;
 
-#include <optional>
-#include <vector>
-#include <deque>
-#include <functional>
 
-#include <seastar/core/future.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "raft_commitlog.hh"
+import std.compat;
 
 namespace cql3 {
 

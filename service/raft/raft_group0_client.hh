@@ -10,20 +10,14 @@
 
 #pragma once
 
-#include <memory>
-#include <optional>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/coroutine/generator.hh>
 
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
-#include "utils/UUID.hh"
-#include "mutation/timestamp.hh"
-#include "gc_clock.hh"
+import utils.uuid;
+import clocks;
 #include "service/raft/group0_state_machine.hh"
 #include "service/maintenance_mode.hh"
+import std.compat;
 
 class mutation;
 

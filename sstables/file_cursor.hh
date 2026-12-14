@@ -8,23 +8,13 @@
 
 #pragma once
 
-#include <algorithm>
-#include <cstdint>
-#include <cstring>
-#include <optional>
-#include <string_view>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/deleter.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "utils/assert.hh"
-#include "reader_permit.hh"
-#include "sstables/exceptions.hh"
+import reader_permit;
+import sstables.exceptions;
+import std.compat;
 
 namespace sstables {
 

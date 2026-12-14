@@ -7,12 +7,11 @@
  */
 
 #include "vector_similarity_fcts.hh"
-#include "types/types.hh"
-#include "types/vector.hh"
-#include "exceptions/exceptions.hh"
-#include <bit>
-#include <span>
-#include <seastar/core/byteorder.hh>
+import bytes;
+import types;
+import types.vector;
+import exceptions;
+import std.compat;
 
 namespace cql3 {
 namespace functions {

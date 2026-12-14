@@ -269,37 +269,17 @@
 // functions are on the path, then add a test here for the ones that look expensive - a method on
 // `logstor_bench` and a name in `test_kinds`.
 
-#include <charconv>
-#include <filesystem>
-#include <ranges>
-#include <variant>
-#include <vector>
 
-#include <fmt/ranges.h>
-#include <json/json.h>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/testing/test_runner.hh>
-#include <seastar/util/closeable.hh>
 
 #include "dht/i_partitioner.hh"
-#include "keys/keys.hh"
+import keys;
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition_serializer.hh"
 #include "partition_slice_builder.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/record_value.hh"
@@ -308,20 +288,22 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "replica/logstor/write_buffer.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/perf/perf.hh"
-#include "types/types.hh"
-#include "utils/logalloc.hh"
+import types;
+import utils.logalloc;
 
 // The record size report measures the column mapping a record value carries through the serializer
 // the value is written with.
-#include "serializer_impl.hh"
+import serializer_impl;
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
-#include <seastar/core/seastar.hh>
+import fmt;
+import jsoncpp;
+import std.compat;
 
 using namespace replica::logstor;
 

@@ -14,8 +14,8 @@
 
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation_partition_view.hh"
-#include "serializer.hh"
-#include "serializer_impl.hh"
+import serializer;
+import serializer_impl;
 #include "idl/frozen_mutation.dist.hh"
 #include "idl/frozen_mutation.dist.impl.hh"
 

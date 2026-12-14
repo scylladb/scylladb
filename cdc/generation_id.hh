@@ -8,10 +8,10 @@
 
 #pragma once
 
-#include <variant>
-
-#include "db_clock.hh"
-#include "utils/UUID.hh"
+import std.compat;
+import fmt;
+import clocks;
+import utils.uuid;
 
 namespace cdc {
 

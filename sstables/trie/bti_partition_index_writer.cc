@@ -10,11 +10,11 @@
 #include "bti_index_internal.hh"
 #include "trie_writer.hh"
 #include "bti_key_translation.hh"
-#include "utils/div_ceil.hh"
+import utils.div_ceil;
 #include "bti_node_sink.hh"
 #include "bti_page_footer.hh"
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
 #include "utils/i_filter.hh"

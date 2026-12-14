@@ -11,7 +11,7 @@
 #include "cql3/statements/modification_spec.hh"
 #include "cql3/statements/modification_executor.hh"
 #include "mutation/mutation.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 
 namespace cql3::statements::strong_consistency {
 

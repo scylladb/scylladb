@@ -7,14 +7,7 @@
  */
 
 #pragma once
-
-#include <chrono>
-#include <stdexcept>
-#include <fmt/format.h>
-#include <seastar/core/future.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include "utils/error_injection.hh"
+import utils.error_injection;
 
 // Waits until enter_count for the named injection reaches the given threshold.
 // A replacement for busy-loop polling in unit tests. Throws if the threshold

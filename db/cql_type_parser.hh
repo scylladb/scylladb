@@ -9,13 +9,10 @@
 
 #pragma once
 
-#include <string_view>
-#include <vector>
-#include <seastar/core/sstring.hh>
+import std.compat;
+import types;
 
-#include "types/types.hh"
-
-#include "seastarx.hh"
+import seastarx;
 
 class types_metadata;
 

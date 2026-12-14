@@ -7,10 +7,13 @@
  */
 
 #pragma once
-
-#include "atomic_cell.hh"
-#include "collection_mutation.hh"
-#include "schema/schema.hh"
+import mutation.atomic_cell;
+import std.compat;
+import fmt;
+import bytes;
+import utils.managed_bytes;
+import mutation.collection_mutation;
+import schema;
 
 // A variant type that can hold either an atomic_cell, or a serialized collection.
 // Which type is stored is determined by the schema.

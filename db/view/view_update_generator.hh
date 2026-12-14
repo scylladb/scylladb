@@ -7,22 +7,14 @@
  */
 
 #pragma once
+import sstables.shared_sstable;
+import std.compat;
+import clocks;
+import utils.containers;
+import schema.fwd;
 
-#include "sstables/shared_sstable.hh"
-#include "db/timeout_clock.hh"
-#include "utils/chunked_vector.hh"
-#include "schema/schema_fwd.hh"
-#include "gc_clock.hh"
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/gate.hh>
-
-using namespace seastar;
+import seastarx;
+#include <sys/types.h> // ssize_t
 
 struct frozen_mutation_and_schema;
 class mutation;

@@ -6,13 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <unordered_set>
-#include <fmt/format.h>
-
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/pipe.hh>
+import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
@@ -22,9 +16,10 @@
 #include "test/lib/test_utils.hh"
 
 #include "utils/assert.hh"
-#include "utils/lister.hh"
-#include "utils/error_injection.hh"
+import utils.lister;
+import utils.error_injection;
 
+import fmt;
 class expected_exception : public std::exception {
 public:
     virtual const char* what() const noexcept override {

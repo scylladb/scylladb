@@ -7,10 +7,11 @@
  */
 
 #include "cql3/statements/sl_prop_defs.hh"
-#include "types/duration.hh"
-#include "types/concrete_types.hh"
-#include "utils/chunked_string.hh"
-#include <boost/algorithm/string/predicate.hpp>
+import types;
+import types.duration;
+import types.concrete_types;
+import utils.chunked_string;
+import boost;
 
 namespace cql3 {
 

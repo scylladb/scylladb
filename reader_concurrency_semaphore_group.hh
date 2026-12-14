@@ -7,12 +7,11 @@
  */
 
 #pragma once
-
-#include <unordered_map>
-#include <optional>
-#include "reader_concurrency_semaphore.hh"
-#include "utils/serialized_action.hh"
+import reader_concurrency_semaphore;
+import seastarx;
+import utils.observable;
 #include "utils/assert.hh"
+import std.compat;
 
 // The reader_concurrency_semaphore_group is a group of semaphores that shares a common pool of memory.
 // The total memory is divided based on the shared_pool_fraction parameter:
@@ -36,7 +35,7 @@ class reader_concurrency_semaphore_group {
 
     struct weighted_reader_concurrency_semaphore {
         size_t weight;
-        ssize_t memory_share;
+        std::ptrdiff_t memory_share;
         reader_concurrency_semaphore sem;
         weighted_reader_concurrency_semaphore(size_t shares, int count, sstring name, size_t max_queue_length,
                 utils::updateable_value<uint32_t> serialize_limit_multiplier,

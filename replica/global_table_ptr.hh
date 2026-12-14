@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_ptr.hh>
-#include "schema/schema_fwd.hh"
+import schema.fwd;
+import std.compat;
+import seastarx;
 
 namespace replica {
 class database;

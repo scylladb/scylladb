@@ -8,10 +8,9 @@
 
 #pragma once
 
-#include <span>
-#include "types/types.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
+import std.compat;
+import bytes;
+import types;
 #include "db/functions/function_name.hh"
 #include "rust/wasmtime_bindings.hh"
 #include "lang/wasm_instance_cache.hh"

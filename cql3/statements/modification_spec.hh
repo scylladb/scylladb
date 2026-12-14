@@ -7,16 +7,11 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
+import bytes;
+import dht.fwd;
 #include "query/query-request.hh"
 
-#include <seastar/core/sstring.hh>
-
-#include <optional>
-#include <unordered_map>
-#include <vector>
+import std.compat;
 
 namespace cql3 {
 class query_options;

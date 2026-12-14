@@ -7,12 +7,10 @@
  */
 
 #pragma once
-
-#include "data_dictionary/data_dictionary.hh"
-#include "schema/schema.hh"
+import data_dictionary;
+import schema;
 #include "replica/global_table_ptr.hh"
-#include <seastar/core/sstring.hh>
-#include <optional>
+import std.compat;
 
 namespace replica {
 

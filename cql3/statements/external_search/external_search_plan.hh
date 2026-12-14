@@ -14,11 +14,10 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "cql3/statements/select_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "index/secondary_index.hh"
 
-#include <optional>
-#include <vector>
+import std.compat;
 
 namespace cql3::restrictions {
 class select_restrictions;

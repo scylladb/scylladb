@@ -9,12 +9,10 @@
 
 #pragma once
 
-#include <memory>
+import std.compat;
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
 
-#include "seastarx.hh"
+import seastarx;
 
 namespace utils {
 class directories;

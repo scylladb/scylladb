@@ -9,24 +9,18 @@
 #pragma once
 
 #include "message/messaging_service_fwd.hh"
-#include <cstdint>
-#include <vector>
-#include <list>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include "utils/UUID.hh"
+import db.tablet_options;
+import utils.uuid;
 #include "dht/i_partitioner.hh"
-#include "bytes.hh"
-#include "replica/database_fwd.hh"
-#include "locator/host_id.hh"
-#include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
+import bytes;
+import replica.fwd;
+import locator.host_id;
+import service.topology_guard;
+import streaming.stream_reason;
 #include "sstables/open_info.hh"
+import fmt;
+import std.compat;
 
-#include <fmt/core.h>
-#include <fmt/ostream.h>
 
 namespace seastar::metrics {
 class metric_groups;

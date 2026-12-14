@@ -7,11 +7,10 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "mutation/frozen_mutation.hh"
-#include "bytes_ostream.hh"
-#include "db/view/base_info.hh"
+import bytes_ostream;
+import db.view.base_info;
 
 namespace db {
 class schema_ctxt;

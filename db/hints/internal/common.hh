@@ -9,13 +9,13 @@
 #pragma once
 
 // Seastar features.
-#include <seastar/util/bool_class.hh>
 
 // Scylla includes.
-#include "locator/host_id.hh"
+import locator.host_id;
+import seastar;
+import std.compat;
 
 // STD.
-#include <cstdint>
 
 namespace db::hints {
 namespace internal {

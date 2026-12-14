@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
-#include <fmt/ranges.h>
+import std.compat;
+import seastarx;
 
 #include "storage_manager.hh"
 #include "api/api.hh"
@@ -17,8 +16,9 @@
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
-#include "utils/lister.hh"
-#include "utils/UUID.hh"
+import utils.lister;
+import utils.uuid;
+import fmt;
 
 extern logging::logger apilog;
 

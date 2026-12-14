@@ -8,13 +8,13 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <cstdint>
 #include "types/json_utils.hh"
 #include "utils/assert.hh"
-#include "utils/hashers.hh"
-#include "utils/rjson.hh"
+import utils.hashers;
+import utils.rjson;
 #include "cql3/result_set.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_identifier;
+import std.compat;
 
 namespace cql3 {
 

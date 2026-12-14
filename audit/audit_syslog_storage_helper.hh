@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include <seastar/net/api.hh>
+import seastarx;
 
 #include "audit/audit.hh"
 #include "storage_helper.hh"

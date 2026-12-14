@@ -15,15 +15,12 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "validation.hh"
 #include "db/consistency_level_validations.hh"
-#include <optional>
-#include <seastar/core/shared_ptr.hh>
 #include "transport/messages/result_message.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "replica/database.hh"
-#include <seastar/core/execution_stage.hh>
 #include "cql3/query_processor.hh"
 #include "service/storage_proxy.hh"
 #include "cql3/statements/strong_consistency/modification_executor.hh"
@@ -31,6 +28,7 @@
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
 #include "cql3/operation.hh"
 #include "service/raft/raft_group0_client.hh"
+import std.compat;
 
 bool is_internal_keyspace(std::string_view name);
 

@@ -8,12 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/bitops.hh>
-#include <seastar/core/byteorder.hh>
 
-#include <algorithm>
-#include <bit>
-#include <cstdint>
+import seastar;
+import std.compat;
 
 namespace utils {
 

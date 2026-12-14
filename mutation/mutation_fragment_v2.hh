@@ -11,11 +11,8 @@
 #include "mutation_fragment.hh"
 #include "position_in_partition.hh"
 
-#include <fmt/core.h>
-#include <optional>
-#include <seastar/util/optimized_optional.hh>
-
-#include "reader_permit.hh"
+import std.compat;
+import reader_permit;
 
 // Mutation fragment which represents a range tombstone boundary.
 //
@@ -25,6 +22,7 @@
 //
 // Note, a range_tombstone_change with an empty tombstone() ends the range tombstone.
 // An empty tombstone naturally does not cover any timestamp.
+import fmt;
 class range_tombstone_change {
     position_in_partition _pos;
     ::tombstone _tomb;

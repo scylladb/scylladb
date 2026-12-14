@@ -9,14 +9,12 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "streaming/stream_summary.hh"
 #include "streaming/stream_session_state.hh"
 #include "streaming/progress_info.hh"
-#include <vector>
-#include <map>
-#include "locator/host_id.hh"
+import std.compat;
+import locator.host_id;
 
 namespace streaming {
 

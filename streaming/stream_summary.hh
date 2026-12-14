@@ -9,9 +9,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
-#include <fmt/core.h>
+import schema.fwd;
+import fmt;
 
 namespace streaming {
 

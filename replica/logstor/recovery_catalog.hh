@@ -6,11 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include <seastar/core/sstring.hh>
-
-#include "dht/token.hh"
-#include "schema/schema_fwd.hh"
+import dht.token;
+import schema.fwd;
 
 namespace replica::logstor {
 

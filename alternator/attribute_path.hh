@@ -8,15 +8,9 @@
 
 #pragma once
 
-#include <map>
-#include <memory>
-#include <optional>
-#include <string>
-#include <unordered_map>
-#include <variant>
-
-#include "utils/rjson.hh"
-#include "utils/overloaded_functor.hh"
+import std.compat;
+import utils.rjson;
+import utils.errors;
 #include "alternator/error.hh"
 #include "alternator/expressions_types.hh"
 

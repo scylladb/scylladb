@@ -6,19 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/sleep.hh>
 #include "dict_trainer.hh"
 #include "utils/alien_worker.hh"
 #include "shared_dict.hh"
-#include "utils/hashers.hh"
+import utils.hashers;
 #include "raft/raft.hh"
 #include <zdict.h>
 #include "utils/assert.hh"
 
-using namespace seastar;
 
 
 namespace netw {

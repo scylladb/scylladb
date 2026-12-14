@@ -11,9 +11,9 @@
 #include "mutation/partition_version.hh"
 #include "db/row_cache.hh"
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
-#include <algorithm>
-#include <fmt/core.h>
+import utils.containers;
+import fmt;
+import std.compat;
 
 class partition_snapshot_row_cursor;
 

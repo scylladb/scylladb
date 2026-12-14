@@ -5,17 +5,14 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <fmt/ranges.h>
-#include <seastar/coroutine/maybe_yield.hh>
-
-#include "types/types.hh"
-#include "types/tuple.hh"
-#include "types/list.hh"
-#include "types/map.hh"
+import types;
+import schema.caching_options;
+import types.tuple;
+import types.list;
+import types.map;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/stats.hh"
@@ -24,11 +21,12 @@
 #include "replica/tablets.hh"
 #include "replica/tablet_mutation_builder.hh"
 #include "sstables/sstable_set.hh"
-#include "dht/token.hh"
+import dht.token;
 #include "mutation/async_utils.hh"
 #include "compaction/compaction_manager.hh"
 #include "dht/fixed_shard.hh"
 #include "replica/compaction_group.hh"
+import fmt;
 
 namespace replica {
 

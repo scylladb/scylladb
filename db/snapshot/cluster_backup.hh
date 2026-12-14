@@ -9,15 +9,13 @@
 
 #pragma once
 
-#include <set>
-#include <string>
-#include <unordered_set>
-#include <seastar/core/future.hh>
+import seastarx;
 
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
+import schema.fwd;
+import utils.containers;
+import std.compat;
 
 namespace db {
 class snapshot_ctl;

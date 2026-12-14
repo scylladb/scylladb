@@ -7,26 +7,23 @@
  */
 
 #undef SEASTAR_TESTING_MAIN
-#include <seastar/util/closeable.hh>
 #include <seastar/testing/test_case.hh>
 
-#include <algorithm>
-#include <map>
-#include <set>
 
 #include "dht/i_partitioner.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/types.hh"
-#include "schema/schema.hh"
+import types;
+import schema;
 #include "replica/database.hh"
 #include "locator/tablets.hh"
 #include "readers/mutation_reader.hh"
 #include "mutation/mutation.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
 #include "test/lib/sstable_utils.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(table_streaming_reader_test)
 

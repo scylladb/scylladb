@@ -6,26 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/logstor.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/metrics.hh>
-#include "keys/keys.hh"
+import keys;
 #include "mutation/frozen_mutation.hh"
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/exceptions.hh"
-#include "utils/managed_bytes.hh"
-#include <random>
+import utils.managed_bytes;
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Warray-bounds"
-#include <xxhash.h>
-#pragma GCC diagnostic pop
+import xxhash;
+import seastarx;
+import std.compat;
 
 namespace replica::logstor {
 

@@ -7,10 +7,10 @@
  */
 
 #include "expressions.hh"
-#include "utils/log.hh"
+import utils.log;
 
 #include "utils/lru_string_map.hh"
-#include <variant>
+import std.compat;
 
 static logging::logger logger_("parsed-expression-cache");
 

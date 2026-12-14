@@ -9,10 +9,9 @@
 
 #pragma once
 
-#include <unordered_map>
-#include <seastar/core/sstring.hh>
-#include "seastarx.hh"
-#include "db/consistency_level_type.hh"
+import seastarx;
+import db.enums;
+import std.compat;
 
 namespace db {
 

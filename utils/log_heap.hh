@@ -8,11 +8,11 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
-#include <boost/intrusive/list.hpp>
-#include <limits>
-#include <seastar/core/bitops.hh>
-#include "seastarx.hh"
+import std.compat;
+import seastarx;
+import boost;
 
 namespace bi = boost::intrusive;
 

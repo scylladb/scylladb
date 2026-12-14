@@ -8,16 +8,14 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 #pragma once
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "dht/token.hh"
-#include <unordered_set>
-#include <unordered_map>
-#include "streaming/stream_reason.hh"
-#include "service/topology_guard.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/core/abort_source.hh>
+import dht.token;
+import std.compat;
+import replica.fwd;
+import streaming.stream_reason;
+import service.topology_guard;
 
 namespace streaming { class stream_manager; }
 namespace gms { class gossiper; }

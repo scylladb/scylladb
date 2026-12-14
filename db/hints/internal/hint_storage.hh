@@ -13,9 +13,9 @@
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/hints/internal/common.hh"
 #include "utils/loading_shared_values.hh"
+import std.compat;
 
 // STD.
-#include <filesystem>
 
 /// This file is supposed to gather meta information about data structures
 /// and types related to storing hints.

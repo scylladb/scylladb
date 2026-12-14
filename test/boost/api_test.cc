@@ -6,14 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/memory.hh>
 
 #include "api/storage_service.hh"
 #include "api/api-doc/storage_service.json.hh"
 #include "test/lib/log.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/rjson.hh"
+import utils.rjson;
 
 namespace ss = httpd::storage_service_json;
 

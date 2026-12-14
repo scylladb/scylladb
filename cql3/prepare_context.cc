@@ -8,12 +8,14 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/on_internal_error.hh>
+import std.compat;
+import utils.log;
+import seastarx;
 
 #include "cql3/prepare_context.hh"
-#include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
-#include "exceptions/exceptions.hh"
+import cql3.column_identifier;
+import cql3.column_specification;
+import exceptions;
 
 namespace cql3 {
 

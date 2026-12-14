@@ -7,11 +7,10 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
-#include <seastar/core/future.hh>
+import schema.fwd;
 #include "mutation/mutation_fragment_fwd.hh"
 
-using namespace seastar;
+import seastarx;
 
 class mutation_reader;
 class reader_permit;

@@ -7,23 +7,13 @@
  */
 
 #pragma once
+import utils.log;
 
-#include "utils/log.hh"
-
-#include "seastarx.hh"
-#include "utils/updateable_value.hh"
+import seastarx;
+import utils.observable;
 #include "utils/scoped_item_list.hh"
 
-#include <cstdint>
-
-#include <seastar/core/file-types.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/scheduling.hh>
+import std.compat;
 
 namespace generic_server {
 

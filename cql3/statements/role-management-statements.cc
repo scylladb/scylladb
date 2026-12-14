@@ -7,18 +7,12 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include <algorithm>
-#include <cctype>
-
-#include <seastar/core/when_all.hh>
-
-#include "types/map.hh"
+import types.map;
 #include "auth/authentication_options.hh"
 #include "auth/service.hh"
 #include "auth/role_manager.hh"
-#include "cql3/column_specification.hh"
-#include "cql3/column_identifier.hh"
+import cql3.column_specification;
+import cql3.column_identifier;
 #include "db/system_keyspace.hh"
 #include "cql3/statements/alter_role_statement.hh"
 #include "cql3/statements/create_role_statement.hh"
@@ -27,13 +21,14 @@
 #include "cql3/statements/list_roles_statement.hh"
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/request_validations.hh"
-#include "exceptions/exceptions.hh"
+import exceptions;
 #include "service/storage_proxy.hh"
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/query_state.hh"
+import boost;
+import std.compat;
 
-#include <boost/algorithm/string.hpp>
 
 namespace cql3 {
 

@@ -8,14 +8,11 @@
 
 #pragma once
 
-#include <set>
-#include <vector>
-#include <seastar/core/future.hh>
-#include <seastar/util/bool_class.hh>
+import std.compat;
 #include "utils/file_lock.hh"
-#include "utils/lister.hh"
+import utils.lister;
 
-using namespace seastar;
+import seastarx;
 
 namespace db {
 class config;

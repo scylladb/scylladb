@@ -8,18 +8,12 @@
 
 #pragma once
 
-#include <array>
-#include <cstdint>
-#include <optional>
-#include <string_view>
 
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
 
-#include "seastarx.hh"
+import seastarx;
 #include "sstables/checksum_utils.hh"
-#include "sstables/version.hh"
+import sstables.version;
+import std.compat;
 
 class compressor;
 

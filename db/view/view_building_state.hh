@@ -9,15 +9,14 @@
 
 #pragma once
 
-#include <ranges>
-#include <seastar/core/condition-variable.hh>
 #include "db/view/view_build_status.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablet_types.hh"
-#include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
-#include <fmt/base.h>
-#include "schema/schema_fwd.hh"
+import clocks;
+import utils.uuid;
+import schema.fwd;
+import fmt;
+import std.compat;
 
 namespace db {
 

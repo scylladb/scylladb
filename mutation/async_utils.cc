@@ -6,13 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-
 #include "mutation/async_utils.hh"
 #include "mutation/mutation_partition_view.hh"
 #include "mutation/partition_version.hh"
 #include "partition_builder.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_serializer.hh"
 #include "idl/mutation.dist.impl.hh"

@@ -5,21 +5,21 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cdc/cdc_options.hh"
-#include "cql3/statements/index_target.hh"
-#include "cql3/util.hh"
-#include "exceptions/exceptions.hh"
+import cdc.cdc_options;
+import rapidjson;
+import cql3.statements.index_target;
+import cql3.util;
+import exceptions;
 #include "index/external_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
-#include "types/types.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/rjson.hh"
+import types;
+import utils.uuid_gen;
+import utils.rjson;
 
-#include <boost/algorithm/string.hpp>
-#include <ranges>
+import std.compat;
+import boost;
 
 namespace secondary_index {
 

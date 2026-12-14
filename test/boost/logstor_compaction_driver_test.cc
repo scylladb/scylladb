@@ -10,27 +10,13 @@
 #undef SEASTAR_TESTING_MAIN
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/compaction_driver.hh"
+import std.compat;
 
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cstdlib>
-#include <deque>
-#include <functional>
-#include <memory>
-#include <new>
-#include <optional>
-#include <set>
-#include <utility>
-#include <vector>
 
 using namespace replica::logstor;
 using namespace std::chrono_literals;

@@ -7,8 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <deque>
-#include <seastar/util/defer.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -18,19 +16,20 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"
 #include "mutation/mutation.hh"
-#include "mutation/atomic_cell.hh"
-#include "mutation/collection_mutation.hh"
-#include "schema/schema_builder.hh"
-#include "exceptions/exceptions.hh"
-#include "types/set.hh"
+import mutation.atomic_cell;
+import mutation.collection_mutation;
+import schema.schema_builder;
+import exceptions;
+import types.set;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/sstable_utils.hh"
 #include "compaction/compaction_group_view.hh"
-#include "tasks/types.hh"
-#include "utils/error_injection.hh"
+import tasks.types;
+import utils.error_injection;
+import std.compat;
 
 using sstables::large_data_record;
 using sstables::large_data_type;

@@ -18,10 +18,10 @@
 
 #include "dht/i_partitioner.hh"
 #include "mutation/mutation_fragment.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "readers/forwardable.hh"
 #include "readers/mutation_reader.hh"
-#include "readers/mutation_reader_fwd.hh"
+import readers.fwd;
 #include "replica/database.hh"
 
 class enormous_table_reader final : public mutation_reader::impl {

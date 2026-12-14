@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
-#include <memory>
+import bytes;
+import std.compat;
 
 /// Implements <code>text LIKE pattern</code>.
 ///

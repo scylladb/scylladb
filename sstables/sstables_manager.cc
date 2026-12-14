@@ -5,34 +5,23 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <algorithm>
-#include <cctype>
-#include <compare>
-#include <numeric>
-#include <optional>
-#include <ranges>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-#include "utils/log.hh"
-#include "utils/error_injection.hh"
+import utils.log;
+import utils.error_injection;
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_registry.hh"
 #include "sstables/partition_index_cache.hh"
 #include "sstables/sstables.hh"
 #include "object_storage_client.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
 #include "utils/assert.hh"
-#include "utils/http.hh"
-#include "exceptions/exceptions.hh"
+import utils.http;
+import exceptions;
+import std.compat;
 
 namespace sstables {
 
@@ -985,7 +974,7 @@ void sstables_manager::validate_new_keyspace_storage_options(const data_dictiona
             }
             // It's non-system keyspace
             // The endpoint must be configured and have the same storage type the keyspace declares
-            auto requested_type = so.type | std::views::transform(&tolower) | std::ranges::to<std::string>();
+            auto requested_type = so.type | std::views::transform([](unsigned char c){ return std::tolower(c); }) | std::ranges::to<std::string>();
             if (!is_known_endpoint(so.endpoint, requested_type)) {
                 throw exceptions::configuration_exception(format("Endpoint {} not configured as {}", so.endpoint, so.type));
             }

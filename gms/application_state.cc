@@ -6,11 +6,10 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
+import gms.application_state;
 
-#include "gms/application_state.hh"
-#include <seastar/core/sstring.hh>
-#include <fmt/ostream.h>
-
+import std.compat;
+import fmt;
 namespace gms {
 
 static constexpr std::string_view application_state_name(application_state state) {

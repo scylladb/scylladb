@@ -7,18 +7,15 @@
  */
 
 #pragma once
-
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include "dht/i_partitioner_fwd.hh"
-#include "dht/token.hh"
-#include "sstables/generation_type.hh"
-#include "sstables/shared_sstable.hh"
+import dht.fwd;
+import dht.token;
+import sstables.generation_type;
+import sstables.shared_sstable;
 #include "sstables/types.hh"
-#include "sstables/version.hh"
-#include "utils/log.hh"
+import sstables.version;
+import utils.log;
+import std.compat;
 
-#include <vector>
 
 namespace replica {
 class table;

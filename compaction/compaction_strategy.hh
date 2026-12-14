@@ -7,11 +7,11 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
-#include "sstables/shared_sstable.hh"
-#include "exceptions/exceptions.hh"
-#include "compaction_strategy_type.hh"
+import schema.fwd;
+import utils.log;
+import sstables.shared_sstable;
+import exceptions;
+import compaction.compaction_strategy_type;
 #include "compaction_group_view.hh"
 #include "strategy_control.hh"
 

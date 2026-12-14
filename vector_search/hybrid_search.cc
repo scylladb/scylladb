@@ -7,21 +7,13 @@
  */
 
 #include "vector_search/hybrid_search.hh"
-
-#include "keys/keys.hh"
-#include "schema/schema.hh"
+import bytes;
+import keys;
+import schema;
 #include "utils/chain_abort_source.hh"
-#include "utils/overloaded_functor.hh"
+import utils.errors;
 
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-
-#include <cmath>
-#include <map>
-#include <optional>
-#include <ranges>
-#include <span>
+import std.compat;
 
 namespace vector_search {
 

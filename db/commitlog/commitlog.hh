@@ -8,20 +8,15 @@
  */
 
 #pragma once
-
-#include <memory>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/simple-stream.hh>
-#include "replay_position.hh"
+import db.commitlog.replay_position;
 #include "commitlog_entry.hh"
-#include "db/timeout_clock.hh"
-#include "gc_clock.hh"
-#include "utils/fragmented_temporary_buffer.hh"
+import clocks;
+import utils.fragmented_temporary_buffer;
 
 namespace seastar { class file; }
 
-#include "seastarx.hh"
+import seastarx;
+import std.compat;
 
 class commitlog_mutation_entry_writer;
 class commitlog_raft_batch_writer;

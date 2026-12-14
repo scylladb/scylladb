@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-#include "gc_clock.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "utils/extremum_tracking.hh"
 
 // Stores statistics on all the updates done to a memtable

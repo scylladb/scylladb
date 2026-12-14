@@ -9,13 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <atomic>
-#include <vector>
-#include <optional>
-#include <seastar/core/future.hh>
-#include <seastar/core/smp.hh>
+import std.compat;
 
-using namespace seastar;
+import seastarx;
 
 namespace utils {
 

@@ -9,26 +9,8 @@
 #include "utils/gcp/object_storage.hh"
 #include "utils/gcp/gcp_credentials.hh"
 
-#include <ranges>
-#include <map>
-#include <sstream>
-#include <unordered_set>
-#include <filesystem>
 #include <boost/test/unit_test.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
 
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/with_timeout.hh>
-#include <seastar/http/client.hh>
-#include <seastar/http/reply.hh>
-#include <seastar/http/request.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/log.hh>
 
 #include "ent/encryption/symmetric_key.hh"
 #include "ent/encryption/encrypted_file_impl.hh"
@@ -42,16 +24,17 @@
 #include "sstables/object_storage_client.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/io-wrappers.hh"
-#include "utils/http.hh"
-#include "utils/error_injection.hh"
-#include "utils/rjson.hh"
-#include "utils/exceptions.hh"
+import utils.http;
+import utils.error_injection;
+import utils.rjson;
+import utils.exceptions;
 
-#include <seastar/core/metrics_api.hh>
-#include <seastar/util/defer.hh>
+import seastarx;
 #include <seastar/testing/test_fixture.hh>
+import boost;
+import std.compat;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

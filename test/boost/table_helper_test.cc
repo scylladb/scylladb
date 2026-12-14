@@ -10,9 +10,6 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <vector>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
@@ -20,13 +17,14 @@
 #include "table_helper.hh"
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "service/client_state.hh"
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
-#include "types/types.hh"
-#include "utils/error_injection.hh"
+import types;
+import utils.error_injection;
 #include "test/lib/error_injection.hh"
+import std.compat;
 
 // Regression test for use-after-free in table_helper::insert() when the
 // prepared_statements_cache entry is invalidated (e.g. DROP TABLE) while a

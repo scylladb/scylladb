@@ -9,15 +9,13 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "utils/exception_container.hh"
-#include "utils/fragmented_temporary_buffer.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/result.hh"
-#include <seastar/core/timer.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/reactor.hh>
-#include <bit>
-#include <concepts>
+import seastarx;
+import seastar;
+import bytes;
+import utils.result;
+import utils.fragmented_temporary_buffer;
+import utils.managed_bytes;
+import std.compat;
 
 namespace utils {
 

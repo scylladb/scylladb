@@ -9,9 +9,9 @@
 #pragma once
 
 #include "cql3/statements/function_statement.hh"
-#include "cql3/cql3_type.hh"
+import cql3.cql3_type;
 #include "cql3/expr/expression.hh"
-#include <optional>
+import std.compat;
 
 namespace cql3 {
 

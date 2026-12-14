@@ -8,10 +8,10 @@
 
 #pragma once
 
-#include <vector>
+import std.compat;
 #include "mutation/mutation.hh"
-#include "schema/schema_fwd.hh"
-#include "mutation/canonical_mutation.hh"
+import schema.fwd;
+import mutation.canonical_mutation;
 
 // Commutative representation of table schema
 // Equality ignores tombstones.

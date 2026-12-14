@@ -8,15 +8,16 @@
  */
 
 #pragma once
-
-#include <seastar/core/sstring.hh>
-#include "keys/keys.hh"
-#include <functional>
-#include <memory>
-#include <utility>
-#include "dht/token.hh"
-#include "dht/token-sharding.hh"
-#include "dht/decorated_key.hh"
+import keys;
+import utils.big_decimal;
+import seastarx;
+import schema;
+import dht.fwd;
+import utils.containers;
+import std.compat;
+import dht.token;
+import dht.token_sharding;
+import dht.decorated_key;
 #include "utils/maybe_yield.hh"
 
 namespace dht {

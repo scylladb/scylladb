@@ -9,9 +9,8 @@
 
 #pragma once
 
-#include <seastar/core/sharded.hh>
-#include <map>
-#include "schema/schema_fwd.hh"
+import std.compat;
+import schema.fwd;
 
 namespace replica {
 class database;

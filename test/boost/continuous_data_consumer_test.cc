@@ -5,25 +5,19 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "vint-serialization.hh"
+import vint_serialization;
 #include "sstables/consumer.hh"
-
-#include "bytes.hh"
+import bytes;
 #include "test/lib/limiting_data_source.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/random_utils.hh"
-#include "schema/schema.hh"
+import schema;
 #include "sstables/processing_result_generator.hh"
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/memory-data-source.hh>
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <random>
+import std.compat;
 
 namespace {
 

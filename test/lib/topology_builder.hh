@@ -10,20 +10,21 @@
 #pragma once
 
 #include "cql_test_env.hh"
+import utils.uuid_gen;
 #include "locator/topology.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "service/topology_mutation.hh"
 #include "service/topology_state_machine.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/tablet_allocator_fwd.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "locator/tablets.hh"
 #include "test/lib/log.hh"
 #include "version.hh"
 
-#include <atomic>
 #include "replica/database.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 struct shared_load_stats {
     locator::load_stats stats;

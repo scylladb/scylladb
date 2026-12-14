@@ -7,19 +7,9 @@
  */
 
 #pragma once
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/file.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/util/log.hh>
-#include <chrono>
-#include <optional>
-#include <cmath>
-
-#include "utils/updateable_value.hh"
-#include "seastarx.hh"
+import std.compat;
+import utils.observable;
+import seastarx;
 #include "backlog_controller_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"
 

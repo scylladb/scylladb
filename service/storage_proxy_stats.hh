@@ -7,11 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/estimated_histogram.hh"
-#include "utils/histogram.hh"
-#include <seastar/core/metrics.hh>
-#include "locator/host_id.hh"
+import utils.histograms;
+import locator.host_id;
 
 namespace locator { class topology; }
 

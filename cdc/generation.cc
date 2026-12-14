@@ -6,30 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <type_traits>
-#include <random>
-#include <unordered_set>
-#include <algorithm>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-
-#include "keys/keys.hh"
+import std.compat;
+import keys;
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
-#include "dht/token-sharding.hh"
+import dht.token_sharding;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
-#include "schema/schema_builder.hh"
-#include "types/set.hh"
+import schema.schema_builder;
+import types.set;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/stall_free.hh"
-#include "utils/to_string.hh"
+import utils.error_injection;
+import utils.uuid_gen;
+import utils.stall_free;
+import utils.to_string;
 
 #include "cdc/generation.hh"
-#include "cdc/cdc_options.hh"
+import cdc.cdc_options;
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "gms/feature_service.hh"

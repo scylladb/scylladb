@@ -7,25 +7,16 @@
  */
 
 #pragma once
-
-#include <cstdint>
-#include <list>
-#include <ranges>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include "db_clock.hh"
-#include "utils/log.hh"
-#include "locator/host_id.hh"
-#include "locator/token_metadata_fwd.hh"
-#include "schema/schema_fwd.hh"
-#include "tasks/types.hh"
-#include "utils/chunked_vector.hh"
-#include "utils/serialized_action.hh"
-#include "utils/updateable_value.hh"
+import clocks;
+import seastarx;
+import utils.log;
+import locator.host_id;
+import locator.token_metadata.fwd;
+import schema.fwd;
+import tasks.types;
+import utils.containers;
+import utils.observable;
+import std.compat;
 
 namespace repair {
 class task_manager_module;

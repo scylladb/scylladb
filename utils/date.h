@@ -28,27 +28,10 @@
 // been invented (that would involve another several millennia of evolution).
 // We did not mean to shout.
 
-#include <algorithm>
-#include <cctype>
-#include <chrono>
 #if !(__cplusplus >= 201402)
 #  include <cmath>
 #endif
-#include <cstdint>
-#include <cstdlib>
-#include <ctime>
-#include <ios>
-#include <istream>
-#include <iterator>
-#include <limits>
-#include <locale>
-#include <ostream>
-#include <ratio>
-#include <sstream>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <type_traits>
+import std.compat;
 
 namespace date
 {
@@ -980,6 +963,10 @@ trunc(const std::chrono::duration<Rep, Period>& d)
 #  if defined(_MSC_FULL_VER) && _MSC_FULL_VER >= 190023918
 #    define HAS_CHRONO_ROUNDING 1
 #  elif defined(__cpp_lib_chrono) && __cplusplus > 201402 && __cpp_lib_chrono >= 201510
+#    define HAS_CHRONO_ROUNDING 1
+// Scylla: C++17 has chrono rounding; test the language version too, since
+// __cpp_lib_chrono is not defined where the library is imported as a module.
+#  elif __cplusplus >= 201703
 #    define HAS_CHRONO_ROUNDING 1
 #  elif defined(_LIBCPP_VERSION) && __cplusplus > 201402 && _LIBCPP_VERSION >= 3800
 #    define HAS_CHRONO_ROUNDING 1

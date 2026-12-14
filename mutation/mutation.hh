@@ -9,19 +9,16 @@
 #pragma once
 
 #include "mutation_partition.hh"
-#include "keys/keys.hh"
-#include "schema/schema_fwd.hh"
+import keys;
+import schema.fwd;
 #include "utils/assert.hh"
-#include "utils/hashing.hh"
+import utils.hashing;
 #include "mutation_fragment_v2.hh"
 #include "mutation_consumer.hh"
 #include "range_tombstone_change_generator.hh"
 #include "mutation/mutation_consumer_concepts.hh"
 #include "utils/preempt.hh"
-
-#include <seastar/util/later.hh>
-#include <seastar/util/optimized_optional.hh>
-#include "utils/hash.hh"
+import utils.hashers;
 
 struct mutation_consume_cookie {
     using crs_iterator_type = mutation_partition::rows_type::iterator;

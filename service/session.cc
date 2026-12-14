@@ -5,11 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "service/session.hh"
-#include "utils/log.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/timer.hh>
+import service.session;
+import seastarx;
+import fmt;
+import std.compat;
+import utils.log;
 
 namespace service {
 

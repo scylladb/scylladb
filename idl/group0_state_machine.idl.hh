@@ -8,7 +8,7 @@
 
 #include "raft/raft.hh"
 #include "gms/inet_address_serializer.hh"
-#include "utils/chunked_vector.hh"
+import utils.containers;
 
 #include "idl/frozen_schema.idl.hh"
 #include "idl/uuid.idl.hh"

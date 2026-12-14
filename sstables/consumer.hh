@@ -7,22 +7,16 @@
  */
 
 #pragma once
-
-#include "vint-serialization.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/util/noncopyable_function.hh>
+import vint_serialization;
+import seastarx;
 #include "sstables/progress_monitor.hh"
-#include <seastar/core/byteorder.hh>
-#include <seastar/util/variant_utils.hh>
-#include <seastar/net/byteorder.hh>
-#include "bytes.hh"
-#include "reader_permit.hh"
-#include "utils/fragmented_temporary_buffer.hh"
-#include "utils/small_vector.hh"
-#include "exceptions.hh"
+import bytes;
+import reader_permit;
+import utils.fragmented_temporary_buffer;
+import utils.containers;
+import sstables.exceptions;
+import std.compat;
 
-#include <variant>
 
 template<typename T, ContiguousSharedBuffer Buffer>
 inline T consume_be(Buffer& p) {

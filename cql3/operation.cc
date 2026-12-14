@@ -5,7 +5,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#include <utility>
+import std.compat;
 
 #include "operation.hh"
 #include "operation_impl.hh"
@@ -15,12 +15,12 @@
 #include "user_types.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/tuple.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/user.hh"
-#include "types/types.hh"
+import types.tuple;
+import types.map;
+import types.list;
+import types.set;
+import types.user;
+import types;
 
 namespace cql3 {
 

@@ -7,9 +7,9 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
-#include <cstdint>
+import gms.inet_address;
+import seastarx;
+import std.compat;
 
 namespace netw {
 

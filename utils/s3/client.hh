@@ -7,29 +7,16 @@
  */
 
 #pragma once
-
-#include <seastar/core/file.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/queue.hh>
-#include <seastar/core/units.hh>
-#include <seastar/http/client.hh>
-#include <filesystem>
-#include <initializer_list>
-#include <span>
-#include <stdexcept>
-#include <utility>
-#include <unordered_map>
-#include "utils/lister.hh"
+import utils.lister;
 #include "utils/object_storage_metrics.hh"
 #include "utils/s3/creds.hh"
 #include "credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/client_fwd.hh"
 #include "utils/s3/throttling_controller.hh"
+import seastarx;
+import fmt;
+import std.compat;
 
-using namespace seastar;
 class memory_data_sink_buffers;
 
 namespace s3 {

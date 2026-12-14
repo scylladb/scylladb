@@ -8,20 +8,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <algorithm>
-#include <random>
-#include <ranges>
-#include <set>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include "auth/resource.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "schema/schema_registry.hh"
 #include "service/migration_manager.hh"
-#include <seastar/core/on_internal_error.hh>
 #include "service/storage_proxy.hh"
 #include "service/raft/group0_state_machine.hh"
 
@@ -29,23 +20,23 @@
 #include "message/messaging_service.hh"
 #include "gms/feature_service.hh"
 #include "db/view/view_building_state.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "gms/gossiper.hh"
 #include "view_info.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"
 #include "locator/tablets.hh"
 #include "replica/query.hh"
 #include "sstables/sstables.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
-#include "types/user.hh"
+import types.user;
 #include "db/system_keyspace.hh"
 #include "cql3/functions/user_aggregate.hh"
 #include "cql3/functions/user_function.hh"
@@ -53,6 +44,7 @@
 #include "unimplemented.hh"
 #include "idl/migration_manager.dist.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 namespace service {
 

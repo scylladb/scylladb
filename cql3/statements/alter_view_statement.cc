@@ -8,8 +8,8 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <seastar/core/coroutine.hh>
 #include "cql3/statements/alter_view_statement.hh"
+import tombstone_gc_options;
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
@@ -17,7 +17,7 @@
 #include "service/storage_proxy.hh"
 #include "validation.hh"
 #include "view_info.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
 

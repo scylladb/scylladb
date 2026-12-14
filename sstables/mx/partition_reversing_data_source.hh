@@ -7,12 +7,10 @@
  */
 
 #pragma once
-
-#include <seastar/core/iostream.hh>
-#include "reader_permit.hh"
+import reader_permit;
 #include "sstables/index_reader.hh"
 #include "sstables/sstable_position.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 
 namespace tracing { class trace_state_ptr; }
 

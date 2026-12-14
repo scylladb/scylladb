@@ -18,15 +18,15 @@
 #include "cql3/query_options.hh"
 #include "cql3/statements/cas_request.hh"
 #include "cql3/statements/modification_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "db/consistency_level_validations.hh"
 #include "db/large_data_handler.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
-#include "utils/error_injection.hh"
-#include "utils/result.hh"
+import utils.error_injection;
+import utils.result;
+import boost;
 
-#include <boost/lexical_cast.hpp>
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;

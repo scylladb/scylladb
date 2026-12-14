@@ -7,11 +7,11 @@
  */
 #pragma once
 
-#include <optional>
-#include "dht/decorated_key.hh"
+import std.compat;
+import dht.decorated_key;
 #include "mutation/mutation_partition.hh"
-#include "mutation/tombstone.hh"
-#include "schema/schema_fwd.hh"
+import clocks;
+import schema.fwd;
 
 class mutation;
 

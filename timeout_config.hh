@@ -8,9 +8,9 @@
  */
 
 #pragma once
-
-#include "db/timeout_clock.hh"
-#include "utils/updateable_value.hh"
+import clocks;
+import utils.observable;
+import std.compat;
 
 namespace db { class config; }
 

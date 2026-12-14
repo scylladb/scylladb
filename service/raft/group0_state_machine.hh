@@ -6,21 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include <seastar/core/gate.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <unordered_map>
-
-#include "data_dictionary/data_dictionary.hh"
-#include "keys/keys.hh"
+import data_dictionary;
+import keys;
 #include "raft/raft.hh"
 #include "service/raft/group0_state_id_handler.hh"
-#include "mutation/canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "mutation/mutation.hh"
 #include "service/raft/raft_state_machine.hh"
 #include "gms/feature.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 
 namespace gms {
 class feature_service;

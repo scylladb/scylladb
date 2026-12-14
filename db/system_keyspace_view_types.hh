@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <seastar/core/sstring.hh>
-#include <utility>
-#include <optional>
-#include "dht/token.hh"
-#include "seastarx.hh"
+import std.compat;
+import dht.token;
+import seastarx;
 
 namespace dht {
 

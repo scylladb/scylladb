@@ -5,22 +5,16 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "utils/UUID.hh"
+import utils.uuid;
+import tombstone_gc_options;
 #include <boost/test/tools/old/interface.hpp>
-#include <seastar/core/shard_id.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <source_location>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/random_utils.hh"
 #include "service/topology_mutation.hh"
 #include "service/storage_service.hh"
 #include "db/system_keyspace.hh"
-#include "mutation/atomic_cell.hh"
-#include <fmt/ranges.h>
+import mutation.atomic_cell;
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"
@@ -33,10 +27,10 @@
 #include "test/lib/topology_builder.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
-#include "cql3/util.hh"
+import cql3.util;
 #include "db/schema_tables.hh"
-#include "schema/schema_builder.hh"
-#include "tombstone_gc.hh"
+import schema.schema_builder;
+import tombstone_gc;
 
 #include "replica/compaction_group.hh"
 #include "test/boost/sstable_test.hh"
@@ -50,9 +44,9 @@
 #include "locator/tablet_sharder.hh"
 #include "locator/load_sketch.hh"
 #include "locator/snitch_base.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/error_injection.hh"
-#include "utils/to_string.hh"
+import utils.uuid_gen;
+import utils.error_injection;
+import utils.to_string;
 #include "service/topology_coordinator.hh"
 #include "service/topology_state_machine.hh"
 #include "service/migration_manager.hh"
@@ -60,12 +54,13 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "gms/gossiper.hh"
 
-#include <boost/regex.hpp>
-#include <atomic>
 #include "utils/assert.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "transport/messages/result_message.hh"
+import fmt;
+import boost;
+import std.compat;
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

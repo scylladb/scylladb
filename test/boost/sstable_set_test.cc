@@ -9,16 +9,12 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/metrics_api.hh>
 
-#include <fmt/ranges.h>
 #include "db/config.hh"
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "sstables/sstable_set_impl.hh"
-#include "sstables/shared_sstable.hh"
+import sstables.shared_sstable;
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
 #include "sstable_test.hh"
@@ -27,9 +23,10 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/sstable_utils.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "readers/from_mutations.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(sstable_set_test)
 

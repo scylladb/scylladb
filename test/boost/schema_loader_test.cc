@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/util/short_streams.hh>
 
 #include "test/lib/log.hh"
 #include "test/lib/scylla_test_case.hh"
@@ -16,11 +15,11 @@
 #include "test/lib/mutation_reader_assertions.hh"
 
 #include "db/config.hh"
-#include "index/secondary_index_manager.hh"
+import index.secondary_index_manager;
 #include "sstables/sstable_writer.hh"
 #include "readers/from_mutations.hh"
 #include "tools/schema_loader.hh"
-#include "types/list.hh"
+import types.list;
 #include "view_info.hh"
 
 SEASTAR_THREAD_TEST_CASE(test_empty) {

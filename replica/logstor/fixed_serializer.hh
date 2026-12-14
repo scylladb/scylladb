@@ -7,14 +7,9 @@
  */
 
 #pragma once
-
-#include <array>
-#include <concepts>
-#include <functional>
-#include <type_traits>
-#include <utility>
-
-#include "serializer.hh"
+import serializer;
+import utils.uuid;
+import std.compat;
 
 namespace replica::logstor::ondisk {
 

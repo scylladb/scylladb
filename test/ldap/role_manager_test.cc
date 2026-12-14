@@ -7,29 +7,25 @@
  */
 
 #include "auth/common.hh"
-#include "auth/config.hh"
+import auth.config;
 #include "auth/standard_role_manager.hh"
 #include "auth/ldap_role_manager.hh"
 #include "auth/password_authenticator.hh"
 #include "db/config.hh"
-
-#include <fmt/format.h>
-#include <fmt/ranges.h>
-#include "utils/to_string.hh"
+import utils.to_string;
 #include <seastar/testing/test_case.hh>
 
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
-#include <set>
 
 #include "ldap_common.hh"
 #include "service/migration_manager.hh"
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message.hh"
-#include "types/types.hh"
+import types;
 #include "auth/service.hh"
-#include <seastar/core/when_all.hh>
+import fmt;
 
 auto make_manager(cql_test_env& env) {
     auto stop_role_manager = [] (auth::standard_role_manager* m) {

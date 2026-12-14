@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include <map>
+import std.compat;
+import bytes;
 
 #include "query/query-result-set.hh"
 

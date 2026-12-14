@@ -6,22 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <filesystem>
-#include <set>
-#include <fmt/chrono.h>
-#include <fmt/ostream.h>
-#include <fmt/ranges.h>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/units.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
 
 #include "init.hh"
+import utils.uuid_gen;
 #include "compaction/compaction.hh"
 #include "compaction/compaction_strategy.hh"
 #include "compaction/compaction_strategy_state.hh"
 #include "compaction/time_window_compaction_strategy.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 #include "cql3/statements/raw/parsed_statement.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/statements/modification_statement.hh"
@@ -29,18 +21,18 @@
 #include "cql3/query_result_printer.hh"
 #include "cdc/cdc_partitioner.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"
-#include "keys/keys.hh"
-#include "reader_concurrency_semaphore.hh"
+import keys;
+import reader_concurrency_semaphore;
 #include "readers/combined.hh"
 #include "readers/filtering.hh"
 #include "readers/generating.hh"
 #include "readers/multi_range.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 #include "sstables/index_reader.hh"
@@ -65,15 +57,16 @@
 #include "tools/scylla-sstable/scylla-sstable.hh"
 #include "tools/scylla-sstable/scylla-sstable-layout.hh"
 #include "tools/utils.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include "dht/token-sharding.hh"
-#include "utils/overloaded_functor.hh"
+import dht.token_sharding;
+import utils.errors;
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
-#include "sstables/exceptions.hh"
+import sstables.exceptions;
+import fmt;
+import std.compat;
 
-using namespace seastar;
 using namespace sstables;
 
 using json_writer = mutation_json::json_writer;

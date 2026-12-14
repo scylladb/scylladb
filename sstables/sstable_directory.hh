@@ -8,24 +8,18 @@
 
 #pragma once
 
-#include <filesystem>
-#include <seastar/core/file.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/semaphore.hh>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
-#include <functional>
-#include "seastarx.hh"
-#include "sstables/shared_sstable.hh"            // sstables::shared_sstable
+import std.compat;
+import schema;
+import seastarx;
+import sstables.shared_sstable;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/version.hh"                   // sstable versions
+import sstables.version;
 #include "data_dictionary/storage_options.hh"
 #include "sstables/open_info.hh"                 // for entry_descriptor and foreign_sstable_open_info, chunked_vector wants to know if they are move constructible
-#include "utils/chunked_vector.hh"
-#include "utils/phased_barrier.hh"
-#include "utils/disk-error-handler.hh"
-#include "sstables/generation_type.hh"
+import utils.containers;
+import utils.observable;
+import utils.disk_error_handler;
+import sstables.generation_type;
 #include "sstables/sstables_registry.hh"
 #include "sstables/object_storage_client.hh"
 

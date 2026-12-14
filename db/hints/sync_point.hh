@@ -8,13 +8,11 @@
 
 #pragma once
 
-#include <cstdint>
-#include <unordered_map>
-#include <vector>
-#include <seastar/core/sstring.hh>
-#include "gms/inet_address.hh"
-#include "db/commitlog/replay_position.hh"
-#include "locator/host_id.hh"
+import std.compat;
+import seastarx;
+import gms.inet_address;
+import db.commitlog.replay_position;
+import locator.host_id;
 
 namespace db {
 namespace hints {

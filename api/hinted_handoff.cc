@@ -6,13 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <vector>
+import std.compat;
 
 #include "hinted_handoff.hh"
 #include "api/api.hh"
 #include "api/api-doc/hinted_handoff.json.hh"
-
-#include "gms/inet_address.hh"
+import gms.inet_address;
 #include "service/storage_proxy.hh"
 #include "gms/gossiper.hh"
 #include "db/hints/sync_point.hh"

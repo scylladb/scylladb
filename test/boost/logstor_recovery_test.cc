@@ -8,31 +8,19 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <algorithm>
-#include <array>
-#include <numeric>
-#include <optional>
-#include <random>
-#include <stdexcept>
-#include <span>
-#include <tuple>
-#include <vector>
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shard_id.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/segment_manager.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/tmpdir.hh"
+import std.compat;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

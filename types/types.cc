@@ -5,57 +5,41 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include <boost/lexical_cast.hpp>
-#include <algorithm>
-#include "cql3/cql3_type.hh"
-#include "cql3/description.hh"
+import cql3.cql3_type;
+import utils.log;
+import types.duration;
+import mutation.collection_mutation;
+import cql3.description;
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
-#include "cql3/util.hh"
-#include "concrete_types.hh"
-#include <exception>
-#include <iterator>
-#include <seastar/core/format.hh>
-#include <seastar/core/shared_ptr.hh>
-#include "types/types.hh"
+import cql3.util;
+import types.concrete_types;
+import types;
 #include "utils/assert.hh"
-#include "utils/serialization.hh"
-#include "vint-serialization.hh"
-#include <cmath>
-#include <chrono>
-#include <sstream>
-#include <string>
-#include <boost/regex.hpp>
-#include <concepts>
+import utils.uuid;
+import vint_serialization;
 #include <ctime>
 #include <cstdlib>
-#include <fmt/chrono.h>
-#include <boost/date_time/posix_time/posix_time.hpp>
-#include <boost/date_time/c_local_time_adjustor.hpp>
-#include <boost/locale/encoding_utf.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
-#include <seastar/net/inet_address.hh>
-#include <type_traits>
-#include <unordered_set>
-#include "utils/big_decimal.hh"
+#include <netinet/in.h>
+import utils.big_decimal;
 #include "utils/date.h"
-#include "utils/utf8.hh"
+import utils.utf8;
 #include "utils/ascii.hh"
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/managed_string.hh"
-#include "utils/chunked_string.hh"
-
-#include "types/user.hh"
-#include "types/tuple.hh"
-#include "types/vector.hh"
-#include "types/collection.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
+import utils.managed_bytes;
+import utils.managed_string;
+import utils.chunked_string;
+import types.user;
+import types.tuple;
+import types.vector;
+import types.collection;
+import types.map;
+import types.list;
+import types.set;
+import types.listlike_partial_deserializing_iterator;
+import fmt;
+import boost;
+import std.compat;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);
@@ -275,7 +259,7 @@ int64_t timestamp_from_string(std::string_view s) {
     try {
         std::string str;
         str.resize(s.size());
-        std::transform(s.begin(), s.end(), str.begin(), ::tolower);
+        std::transform(s.begin(), s.end(), str.begin(), [](unsigned char c){ return std::tolower(c); });
         if (str == "now") {
             return db_clock::now().time_since_epoch().count();
         }
@@ -2360,6 +2344,10 @@ template data_value collection_type_impl::deserialize_impl<>(fragmented_temporar
 template data_value collection_type_impl::deserialize_impl<>(single_fragmented_view) const;
 template data_value collection_type_impl::deserialize_impl<>(managed_bytes_view) const;
 
+data_value collection_type_impl::deserialize_value(bytes_view v) const {
+    return deserialize_impl(single_fragmented_view(v));
+}
+
 template int read_collection_size(ser::buffer_view<bytes_ostream::fragment_iterator>& in);
 template ser::buffer_view<bytes_ostream::fragment_iterator> read_collection_value_nonnull(ser::buffer_view<bytes_ostream::fragment_iterator>& in);
 
@@ -3086,7 +3074,7 @@ struct from_string_visitor {
     managed_bytes operator()(const boolean_type_impl& t) {
         return s.with_linearized([&](std::string_view sv) {
             sstring s_lower(sv.begin(), sv.end());
-            std::transform(s_lower.begin(), s_lower.end(), s_lower.begin(), ::tolower);
+            std::transform(s_lower.begin(), s_lower.end(), s_lower.begin(), [](unsigned char c){ return std::tolower(c); });
             bool v;
             if (sv.empty() || s_lower == "false") {
                 v = false;

@@ -11,17 +11,17 @@
 
 #include "cql3/untyped_result_set.hh"
 #include "replica/database.hh"
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
+import schema.schema_builder;
 #include "timeout_config.hh"
-#include "types/types.hh"
-#include "types/tuple.hh"
-#include "types/set.hh"
+import types;
+import types.tuple;
+import types.set;
 #include "cdc/generation.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/description.hh"
-#include "cql3/dialect.hh"
+import cql3.description;
+import cql3.dialect;
 #include "cql3/statements/create_keyspace_statement.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "data_dictionary/storage_options.hh"
@@ -29,21 +29,13 @@
 #include "replica/schema_describe_helper.hh"
 
 #include "service/migration_manager.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "view_info.hh"
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 
-#include <algorithm>
-#include <optional>
-#include <vector>
 #include "service/raft/raft_group0_client.hh"
 #include "locator/tablets.hh"
+import std.compat;
 
 static logging::logger dlogger("system_distributed_keyspace");
 extern logging::logger cdc_log;

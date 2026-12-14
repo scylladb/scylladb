@@ -11,8 +11,8 @@
 #pragma once
 
 #include "streaming/session_info.hh"
-#include "streaming/stream_fwd.hh"
-#include <vector>
+import streaming.fwd;
+import std.compat;
 
 namespace streaming {
 

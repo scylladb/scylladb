@@ -7,16 +7,15 @@
  */
 
 #pragma once
-
-#include "gc_clock.hh"
-#include "locator/token_metadata_fwd.hh"
+import clocks;
+import locator.token_metadata.fwd;
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "readers/mutation_reader.hh"
 #include "mutation/frozen_mutation.hh"
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 #include "locator/abstract_replication_strategy.hh"
-#include "db/view/base_info.hh"
+import db.view.base_info;
 
 class frozen_mutation_and_schema;
 

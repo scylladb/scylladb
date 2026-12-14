@@ -5,19 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "duration.hh"
-
-#include <boost/lexical_cast.hpp>
-#include <seastar/core/format.hh>
+import types.duration;
+import seastar;
 
 #include <cctype>
-#include <optional>
-#include <limits>
-#include <boost/regex.hpp>
-#include <sstream>
-#include <string>
-#include <unordered_map>
+import std.compat;
+import boost;
 
 namespace {
 

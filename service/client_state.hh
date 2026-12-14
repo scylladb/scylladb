@@ -11,16 +11,18 @@
 #pragma once
 
 #include "auth/command_desc.hh"
-#include "exceptions/exceptions.hh"
+import utils.errors;
+import exceptions;
 #include "timeout_config.hh"
-#include "mutation/timestamp.hh"
-#include "replica/database_fwd.hh"
-#include "auth/authenticated_user.hh"
+import clocks;
+import replica.fwd;
+import auth.authenticated_user;
 #include "auth/authenticator.hh"
-#include "auth/permission.hh"
+import auth.permission;
 #include "client_data.hh"
 
 #include "transport/cql_protocol_extension.hh"
+#include <netinet/in.h>
 #include "service/qos/qos_common.hh"
 
 namespace auth {

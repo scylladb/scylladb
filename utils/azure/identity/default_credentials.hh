@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "enum_set.hh"
+import db.enums;
 #include "credentials.hh"
 
 namespace azure {

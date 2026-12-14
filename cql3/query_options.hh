@@ -9,19 +9,17 @@
  */
 
 #pragma once
-
-#include <concepts>
-#include <initializer_list>
-#include "mutation/timestamp.hh"
-#include "bytes.hh"
-#include "db/consistency_level_type.hh"
-#include "db/timeout_clock.hh"
+import clocks;
+import exceptions;
+import bytes;
+import db.enums;
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
-#include "utils/result.hh"
-#include "utils/small_vector.hh"
+import utils.result;
+import utils.containers;
 #include "service/storage_proxy_fwd.hh"
 #include "locator/tablet_types.hh"
+import std.compat;
 
 namespace service {
 class query_state;

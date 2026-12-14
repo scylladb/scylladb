@@ -8,13 +8,9 @@
 
 #pragma once
 
-#include <random>
-#include <stdexcept>
+import std.compat;
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
-
-#include "seastarx.hh"
+import seastarx;
 
 namespace auth::passwords {
 

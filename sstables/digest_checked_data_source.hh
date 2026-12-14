@@ -8,8 +8,8 @@
  
 #pragma once
 
-#include "seastarx.hh"
-#include <seastar/core/iostream.hh>
+import std.compat;
+import seastarx;
 
 namespace sstables {
 

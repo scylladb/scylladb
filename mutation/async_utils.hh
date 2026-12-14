@@ -10,7 +10,7 @@
 
 #include "mutation_partition.hh"
 #include "mutation.hh"
-#include "canonical_mutation.hh"
+import mutation.canonical_mutation;
 #include "frozen_mutation.hh"
 
 //

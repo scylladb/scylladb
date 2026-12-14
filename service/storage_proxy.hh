@@ -10,38 +10,33 @@
 
 #pragma once
 
-#include <variant>
 #include "cdc/log.hh"
 #include "inet_address_vectors.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "message/messaging_service_fwd.hh"
-#include <seastar/core/sharded.hh>
-#include <seastar/core/execution_stage.hh>
-#include <seastar/core/scheduling_specific.hh>
-#include "db/write_type.hh"
+import db.enums;
 #include "db/commitlog/commitlog_types.hh"
 #include "db/hints/directory_initializer.hh"
 #include "db/view/node_view_update_backlog.hh"
 #include "tracing/trace_state.hh"
-#include <seastar/rpc/rpc_types.hh>
 #include "storage_proxy_stats.hh"
 #include "service_permit.hh"
 #include "query/query-result.hh"
 #include "cdc/stats.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/hints/host_filter.hh"
-#include "utils/phased_barrier.hh"
-#include "utils/small_vector.hh"
+import utils.observable;
+import utils.containers;
 #include "service/endpoint_lifecycle_subscriber.hh"
-#include <seastar/core/chunked_fifo.hh>
 #include "exceptions/coordinator_result.hh"
 #include "replica/exceptions.hh"
-#include "locator/host_id.hh"
+import locator.host_id;
 #include "dht/token_range_endpoints.hh"
 #include "service/cas_shard.hh"
 #include "timeout_config.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "service/fencing_token.hh"
+import std.compat;
 
 class reconcilable_result;
 class frozen_mutation_and_schema;

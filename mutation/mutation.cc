@@ -6,21 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/util/closeable.hh>
 
 #include "mutation.hh"
 #include "query/query-result-writer.hh"
 #include "mutation_rebuilder.hh"
 #include "mutation/json.hh"
-#include "types/collection.hh"
-#include "types/tuple.hh"
+import types.collection;
+import types.tuple;
 #include "dht/i_partitioner.hh"
-#include "reader_concurrency_semaphore.hh"
+import reader_concurrency_semaphore;
 #include "readers/from_mutations.hh"
 #include "tracing/trace_state.hh"
-#include "tombstone_gc.hh"
+import tombstone_gc;
 
 logging::logger mlog("mutation");
 

@@ -7,15 +7,12 @@
  */
 #pragma once
 
-#include <algorithm>
-#include <concepts>
-#include <optional>
-#include <type_traits>
-#include <boost/container/deque.hpp>
-#include <seastar/util/defer.hh>
+import std.compat;
+import boost;
 
 #include "utils/assert.hh"
 #include "raft/raft.hh"
+import seastarx;
 
 namespace raft {
 

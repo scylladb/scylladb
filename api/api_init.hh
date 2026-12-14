@@ -6,18 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include <seastar/http/httpd.hh>
-#include <seastar/core/future.hh>
-
-#include <functional>
-
-#include "data_dictionary/data_dictionary.hh"
+import data_dictionary;
 
 #include "gms/gossip_address_map.hh"
-#include "replica/database_fwd.hh"
+import replica.fwd;
 #include "tasks/task_manager.hh"
-#include "seastarx.hh"
+import seastarx;
+import std.compat;
 
 using request = http::request;
 using reply = http::reply;

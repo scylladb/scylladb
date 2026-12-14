@@ -6,33 +6,15 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <map>
-#include <unordered_map>
-#include <tuple>
-#include <stdexcept>
-#include <regex>
-#include <algorithm>
-#include <ios>
 
-#include <string.h>
+#include <cstring>
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/md5.h>
 #include <openssl/sha.h>
 #include <openssl/hmac.h>
-
-#include <seastar/core/seastar.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/metrics.hh>
-
-#include <fmt/ranges.h>
-#include <fmt/ostream.h>
-#include <fmt/std.h>
-#include "utils/to_string.hh"
+import utils.to_string;
 
 #include "encryption.hh"
 #include "symmetric_key.hh"
@@ -46,24 +28,27 @@
 #include "gcp_host.hh"
 #include "azure_key_provider.hh"
 #include "azure_host.hh"
-#include "bytes.hh"
+import bytes;
 #include "utils/unqualified_name.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/system_keyspace.hh"
-#include "serializer.hh"
-#include "serializer_impl.hh"
-#include "schema/schema.hh"
+import serializer;
+import serializer_impl;
+import schema;
 #include "sstables/sstables.hh"
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "db/commitlog/commitlog_extensions.hh"
 #include "encrypted_file_impl.hh"
 #include "encryption_config.hh"
-#include "utils/UUID_gen.hh"
+import utils.uuid_gen;
 #include "init.hh"
 #include "key_cache.hh"
+import seastarx;
 #include "utils/assert.hh"
+import fmt;
+import std.compat;
 
 static seastar::logger logg{"encryption"};
 

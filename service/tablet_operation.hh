@@ -2,11 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 #pragma once
-
-#include <cstdint>
-#include <optional>
-#include <variant>
-#include "gc_clock.hh"
+import clocks;
+import std.compat;
 
 namespace service {
 

@@ -8,18 +8,14 @@
 
 #pragma once
 
-#include <cstdint>
-#include <filesystem>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/future.hh>
-#include "seastarx.hh"
-#include <unordered_set>
-#include "utils/small_vector.hh"
-#include "utils/updateable_value.hh"
-#include "enum_set.hh"
+#include <sys/types.h> // dev_t
+import std.compat;
+import seastarx;
+import utils.containers;
+import utils.observable;
+import db.enums;
 #include "db/hints/internal/common.hh"
-#include "gms/inet_address.hh"
+import gms.inet_address;
 
 // Usually we don't define namespace aliases in our headers
 // but this one is already entrenched.

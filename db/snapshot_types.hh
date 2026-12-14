@@ -7,21 +7,14 @@
  */
 
 #pragma once
-
-#include <string_view>
-
-#include <fmt/format.h>
-
-#include "schema/schema_fwd.hh"
-#include "dht/token.hh"
-#include "locator/host_id.hh"
+import schema.fwd;
+import dht.token;
+import locator.host_id;
 #include "sstables/types.hh"
-#include "utils/UUID.hh"
-
-namespace utils {
-template <typename, size_t>
-class chunked_vector;
-}
+import utils.uuid;
+import fmt;
+import std.compat;
+import utils.containers;
 
 namespace db {
 

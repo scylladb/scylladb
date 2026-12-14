@@ -14,17 +14,12 @@
 
 #pragma once
 
-#include <vector>
-
-#include <seastar/core/future.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
+import std.compat;
 
 #include "cql3/untyped_result_set.hh"
-#include "mutation/timestamp.hh"
+import clocks;
 #include "tracing/trace_state.hh"
-#include "utils/UUID.hh"
+import utils.uuid;
 
 class schema;
 using schema_ptr = seastar::lw_shared_ptr<const schema>;

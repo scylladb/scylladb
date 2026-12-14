@@ -7,22 +7,9 @@
  */
 
 #pragma once
-
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/rwlock.hh>
-#include "sstables/shared_sstable.hh"
-#include "utils/exponential_backoff_retry.hh"
-#include "utils/updateable_value.hh"
-#include "utils/serialized_action.hh"
-#include <vector>
-#include <functional>
+import sstables.shared_sstable;
+import utils.exponential_backoff_retry;
+import utils.observable;
 #include "compaction.hh"
 #include "compaction_backlog_manager.hh"
 #include "compaction/compaction_descriptor.hh"
@@ -30,12 +17,12 @@
 #include "compaction_state.hh"
 #include "strategy_control.hh"
 #include "backlog_controller.hh"
-#include "seastarx.hh"
+import seastarx;
 #include "compaction/exceptions.hh"
-#include "tombstone_gc.hh"
-#include "utils/pluggable.hh"
+import tombstone_gc;
 #include "compaction/compaction_reenabler.hh"
 #include "utils/disk_space_monitor.hh"
+import std.compat;
 
 namespace db {
 class compaction_history_entry;

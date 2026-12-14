@@ -9,7 +9,8 @@
 
 #pragma once
 
-#include "utils/rjson.hh"
+import std.compat;
+import utils.rjson;
 #include "credentials.hh"
 
 namespace azure {

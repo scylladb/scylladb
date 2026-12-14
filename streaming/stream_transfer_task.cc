@@ -7,35 +7,32 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "utils/log.hh"
-#include "streaming/stream_fwd.hh"
+import utils.log;
+import streaming.fwd;
 #include "streaming/stream_detail.hh"
 #include "streaming/stream_transfer_task.hh"
 #include "streaming/stream_session.hh"
 #include "streaming/stream_manager.hh"
-#include "streaming/stream_reason.hh"
+import streaming.stream_reason;
 #include "streaming/stream_mutation_fragments_cmd.hh"
-#include "service/topology_guard.hh"
+import service.topology_guard;
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
 #include "message/messaging_service.hh"
-#include "utils/interval.hh"
+import utils.interval;
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_set.hpp>
-#include <fmt/ranges.h>
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "streaming/table_check.hh"
 #include "gms/feature_service.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "idl/streaming.dist.hh"
-#include <seastar/coroutine/maybe_yield.hh>
+import fmt;
+import boost;
 
 namespace streaming {
 

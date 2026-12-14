@@ -8,10 +8,11 @@
 
 #define BOOST_TEST_MODULE sstable-generation
 
-#include <string>
 #include <boost/test/unit_test.hpp>
-
-#include "sstables/generation_type.hh"
+import utils.uuid;
+import fmt;
+import sstables.generation_type;
+import std.compat;
 
 using namespace std::literals;
 

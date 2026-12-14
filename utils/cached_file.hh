@@ -8,23 +8,20 @@
 
 #pragma once
 
-#include "reader_permit.hh"
+#include <sys/uio.h>
+import reader_permit;
 #include "utils/assert.hh"
-#include "utils/div_ceil.hh"
-#include "utils/bptree.hh"
-#include "utils/logalloc.hh"
+import utils.div_ceil;
+import utils.lsa_containers;
+import utils.logalloc;
 #include "utils/lru.hh"
-#include "utils/error_injection.hh"
+import utils.error_injection;
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"
 
-#include <functional>
-#include <span>
-#include <seastar/core/file.hh>
-#include <seastar/core/layered_file.hh>
-#include <seastar/coroutine/maybe_yield.hh>
+import seastarx;
+import std.compat;
 
-using namespace seastar;
 
 /// \brief A read-through cache of a file.
 ///

@@ -5,14 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "tombstone_gc_options.hh"
-#include "exceptions/exceptions.hh"
-#include <boost/lexical_cast.hpp>
-#include <seastar/core/sstring.hh>
-#include <map>
-#include "utils/rjson.hh"
+import tombstone_gc_options;
+import seastarx;
+import exceptions;
+import std.compat;
+import utils.rjson;
+import boost;
 
 tombstone_gc_options::tombstone_gc_options(const std::map<seastar::sstring, seastar::sstring>& map) {
     for (const auto& x : map) {

@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-#include <seastar/util/program-options.hh>
-
-#include "schema/schema_fwd.hh"
+import schema.fwd;
 #include "tools/sstable_consumer.hh"
 
 class reader_permit;

@@ -5,38 +5,33 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/consistency_level_type.hh"
+import db.enums;
 #include "utils/assert.hh"
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
-#include <json/json.h>
-#include <fmt/ranges.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/perf/perf.hh"
-#include <seastar/core/app-template.hh>
 #include <seastar/testing/test_runner.hh>
 #include "test/lib/random_utils.hh"
 #include "db/config.hh"
 
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
-#include "types/map.hh"
+import schema.schema_builder;
+import types.map;
 #include "service/storage_proxy.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import db.extensions;
 #include "db/tags/extension.hh"
 #include "gms/gossiper.hh"
 #include "audit/audit.hh"
 #include "audit/audit_rule.hh"
-#include "keys/keys.hh"
+import keys;
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
-#include <seastar/core/sleep.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/loop.hh>
-#include <ranges>
+import seastarx;
+import fmt;
+import boost;
+import jsoncpp;
+import std.compat;
 
 static const sstring table_name = "cf";
 

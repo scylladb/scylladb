@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <string>
-#include <memory>
-
-#include <seastar/core/future.hh>
+import std.compat;
 
 #include "utils/gcp/object_storage.hh"
 

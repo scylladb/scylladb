@@ -8,13 +8,10 @@
 
 #pragma once
 
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
 #include "compress.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/updateable_value.hh"
-#include <span>
+import schema.fwd;
+import utils.observable;
+import std.compat;
 
 namespace db {
 class config;

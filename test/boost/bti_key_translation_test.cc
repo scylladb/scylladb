@@ -9,24 +9,24 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/util/defer.hh>
-#include "schema/schema_builder.hh"
+import dht.token;
+import types.collection;
+import schema.schema_builder;
 #include "sstables/trie/bti_key_translation.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/nondeterministic_choice_stack.hh"
+import std.compat;
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
-#include <generator>
-#include "marshal_exception.hh"
-#include "exceptions/exceptions.hh"
-#include <fstream>
+import utils.errors;
+import exceptions;
 #include "db/marshal/type_parser.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
-#include "utils/rjson.hh"
+import types.list;
+import types.map;
+import types.set;
+import types.tuple;
+import utils.rjson;
  
 static std::vector<std::byte> linearize(comparable_bytes_iterator auto&& it) {
     auto result = std::vector<std::byte>(); 
