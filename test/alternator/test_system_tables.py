@@ -45,26 +45,37 @@ def test_page_break_over_range_tombstone_asan(scylla_only, dynamodb, rest_api, c
         cql.execute(f'delete from system.scylla_table_schema_history where cf_id = eee7eb26-a372-4eb4-aeaa-{s} and schema_version = eee7eb26-a372-4eb4-aeaa-{c};')
 
     qualified_name = f"{internal_prefix}system.scylla_table_schema_history"
-    pos = None
-    args = {}
+
+    # Read the table with Scan or Query (read), and return the schema
+    # versions of the rows in our partition, and whether a page ended on a
+    # range tombstone - a LastEvaluatedKey with a region and weight.
+    def read_schema_versions(read, **kwargs):
+        items_found = []
+        ended_on_range_tombstone = False
+        args = {}
+        while True:
+            response = read(TableName=qualified_name, Limit=10, **kwargs, **args)
+            pos = response.get('LastEvaluatedKey', None)
+            for i in response['Items']:
+                if i['cf_id'] == 'eee7eb26-a372-4eb4-aeaa-72f224cf0000':
+                    items_found.append(i['schema_version'])
+            if not pos:
+                return items_found, ended_on_range_tombstone
+            ended_on_range_tombstone |= ':scylla:paging:region' in pos
+            args['ExclusiveStartKey'] = pos
 
     # update tombstone page limit to be smaller than tombstone count between two values.
     # this will force scan to break page over range tombstone
     # should return 1 item on first iteration and break over tombstone
     # then resume and return second one.
     with scylla_config_temporary(dynamodb, 'query_tombstone_page_limit', str(count - 2)):
-        items_found = []
-        while True:
-            response = client.scan(TableName=qualified_name, Limit=10, **args)
-            pos = response.get('LastEvaluatedKey', None)
-            for i in response['Items']:
-                if i['cf_id'] == 'eee7eb26-a372-4eb4-aeaa-72f224cf0000':
-                    items_found.append(i['schema_version'])
-            if not pos:
-                break
-            args['ExclusiveStartKey'] = pos
-
-    assert items_found == [ 'eee7eb26-a372-4eb4-aeaa-82f224cf0000', 'eee7eb26-a372-4eb4-aeaa-82f224cf0019' ]
+        expected = [ 'eee7eb26-a372-4eb4-aeaa-82f224cf0000', 'eee7eb26-a372-4eb4-aeaa-82f224cf0019' ]
+        assert read_schema_versions(client.scan) == (expected, True)
+        # A Query checks that its ExclusiveStartKey is in the queried
+        # partition - check that it also accepts a LastEvaluatedKey with a
+        # region and weight (#26988).
+        assert read_schema_versions(client.query, KeyConditionExpression='cf_id = :cf_id',
+            ExpressionAttributeValues={':cf_id': 'eee7eb26-a372-4eb4-aeaa-72f224cf0000'}) == (expected, True)
 
 # Test that fetching key columns from system tables works
 def test_fetch_from_system_tables(scylla_only, dynamodb, rest_api):
