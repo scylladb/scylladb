@@ -197,9 +197,9 @@ async def test_maintenance_mode_without_tablet_metadata_keeps_the_commitlog(mana
     """
     A node in maintenance mode starts even if its tablet metadata fails to load, so that a broken
     system.tablets can be fixed. Such a start loads no table of a tablet keyspace, so the commitlog
-    replay skips their writes. Check that it keeps the segments that hold them, so that the next
-    normal start replays them, and that a table without tablets is still replayed in the
-    maintenance run.
+    replay skips their writes, and every raft batch. Check that it keeps the segments that hold
+    them, so that the next normal start replays them, for a table and a strongly consistent table,
+    and that a table without tablets is still replayed in the maintenance run.
     """
     # The rows stay in the commitlog only: the limit is big enough that nothing is flushed
     # before the crash, and batch mode writes a row to disk before the write is acknowledged.
@@ -208,7 +208,8 @@ async def test_maintenance_mode_without_tablet_metadata_keeps_the_commitlog(mana
 
     tables = []
     for options in ["AND tablets = {'enabled': false}",
-                    "AND tablets = {'initial': 1}"]:
+                    "AND tablets = {'initial': 1}",
+                    "AND tablets = {'initial': 1} AND consistency = 'global'"]:
         ks = await create_new_test_keyspace(cql,
                 f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} {options}")
         table = f"{ks}.test"

@@ -2366,21 +2366,19 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // the memtable when the second pass re-applies it, and the two
             // squash into the same rows.  A flush forced by memory pressure in
             // between would cost an extra sstable, not correctness.
-            if (auto* cl = db.local().commitlog(); cl != nullptr) {
-                auto paths = cl->get_segments_to_replay().get();
-                if (!paths.empty()) {
-                    checkpoint(stop_signal, "replaying commit log for the system tables");
-                    std::unordered_set<table_id> system_tables;
-                    db.local().get_tables_metadata().for_each_table([&] (table_id id, lw_shared_ptr<replica::table> t) {
-                        if (is_system_keyspace(t->schema()->ks_name())) {
-                            system_tables.insert(id);
-                        }
-                    });
-                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, nullptr,
-                            [tables = std::move(system_tables)] (table_id id) { return tables.contains(id); },
-                            "system tables").get();
-                    rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
-                }
+            auto system_table_paths = db.local().commitlog()->get_segments_to_replay().get();
+            if (!system_table_paths.empty()) {
+                checkpoint(stop_signal, "replaying commit log for the system tables");
+                std::unordered_set<table_id> system_tables;
+                db.local().get_tables_metadata().for_each_table([&] (table_id id, lw_shared_ptr<replica::table> t) {
+                    if (is_system_keyspace(t->schema()->ks_name())) {
+                        system_tables.insert(id);
+                    }
+                });
+                auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, nullptr,
+                        [tables = std::move(system_tables)] (table_id id) { return tables.contains(id); },
+                        "system tables").get();
+                rp.recover(system_table_paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
             }
 
             // A keyspace on object storage needs its endpoint to open its sstables, and the
@@ -2415,53 +2413,51 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // groups_manager::start(). A foreign_ptr destroys each map on its own shard,
             // which detaches the references nobody took (see rp_holder).
             std::vector<foreign_ptr<std::unique_ptr<service::strong_consistency::recovered_raft_logs>>> recovered_raft_logs;
-            if (cl != nullptr) {
-                auto paths = cl->get_segments_to_replay().get();
-                if (!paths.empty()) {
-                    checkpoint(stop_signal, "replaying commit log");
+            auto paths = cl->get_segments_to_replay().get();
+            if (!paths.empty()) {
+                checkpoint(stop_signal, "replaying commit log");
 
-                    // Built here, once tablet metadata is loaded: it decides which raft
-                    // groups this node hosts.
-                    sharded<service::strong_consistency::raft_replay_consumer> raft_replay_consumer;
-                    raft_replay_consumer.start(std::ref(db), std::ref(qp), std::ref(sys_ks)).get();
-                    auto stop_raft_replay_consumer = deferred_stop(raft_replay_consumer);
+                // Built here, once tablet metadata is loaded: it decides which raft
+                // groups this node hosts.
+                sharded<service::strong_consistency::raft_replay_consumer> raft_replay_consumer;
+                raft_replay_consumer.start(std::ref(db), std::ref(qp), std::ref(sys_ks)).get();
+                auto stop_raft_replay_consumer = deferred_stop(raft_replay_consumer);
 
-                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, &raft_replay_consumer).get();
-                    rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
+                auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, &raft_replay_consumer).get();
+                rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
 
-                    // Persist each group's recovered descriptor and rewrite its
-                    // uncommitted tail to the new commitlog. The committed entries were
-                    // applied to memtables as replay read them. Must run after replay and
-                    // before the memtable flush and the deletion of the old segments: the
-                    // applied mutations still need flushing, and the rewritten tail makes
-                    // the old segments expendable.
-                    supervisor::notify("finalizing raft replay");
-                    recovered_raft_logs = raft_replay_consumer.map([] (service::strong_consistency::raft_replay_consumer& consumer) {
-                        return consumer.finalize().then([] (service::strong_consistency::recovered_raft_logs logs) {
-                            return make_foreign(std::make_unique<service::strong_consistency::recovered_raft_logs>(std::move(logs)));
-                        });
+                // Persist each group's recovered descriptor and rewrite its
+                // uncommitted tail to the new commitlog. The committed entries were
+                // applied to memtables as replay read them. Must run after replay and
+                // before the memtable flush and the deletion of the old segments: the
+                // applied mutations still need flushing, and the rewritten tail makes
+                // the old segments expendable.
+                supervisor::notify("finalizing raft replay");
+                recovered_raft_logs = raft_replay_consumer.map([] (service::strong_consistency::raft_replay_consumer& consumer) {
+                    return consumer.finalize().then([] (service::strong_consistency::recovered_raft_logs logs) {
+                        return make_foreign(std::make_unique<service::strong_consistency::recovered_raft_logs>(std::move(logs)));
+                    });
+                }).get();
+
+                startlog.info("replaying commit log - flushing memtables");
+                db.invoke_on_all(&replica::database::flush_all_memtables).get();
+
+                if (!tablet_metadata_loaded) {
+                    // Without tablet metadata, no table of a tablet keyspace is
+                    // loaded, and replay cannot tell which raft groups this shard
+                    // hosts, so it skipped their writes and raft batches. Leave the
+                    // segments to the next boot. Until they are deleted, the
+                    // commitlog keeps every segment of this run too, and does not
+                    // hold itself to its disk limit.
+                    startlog.warn("Keeping the replayed commit log segments, since the tablet metadata failed to load. "
+                            "Writes to tablet tables not flushed before this start are not visible until a later start replays them");
+                } else {
+                    supervisor::notify("replaying commit log - removing old commitlog segments");
+
+                    auto groups = db::commitlog::split_segments_for_delete(std::move(paths), this_smp_shard_count());
+                    db.invoke_on_all([&groups](auto& db) {
+                        return db.commitlog()->delete_segments(std::move(groups[this_shard_id()]));
                     }).get();
-
-                    startlog.info("replaying commit log - flushing memtables");
-                    db.invoke_on_all(&replica::database::flush_all_memtables).get();
-
-                    if (!tablet_metadata_loaded) {
-                        // Without tablet metadata, no table of a tablet keyspace is
-                        // loaded, and replay cannot tell which raft groups this shard
-                        // hosts, so it skipped their writes and raft batches. Leave the
-                        // segments to the next boot. Until they are deleted, the
-                        // commitlog keeps every segment of this run too, and does not
-                        // hold itself to its disk limit.
-                        startlog.warn("Keeping the replayed commit log segments, since the tablet metadata failed to load. "
-                                "Writes to tablet tables not flushed before this start are not visible until a later start replays them");
-                    } else {
-                        supervisor::notify("replaying commit log - removing old commitlog segments");
-
-                        auto groups = db::commitlog::split_segments_for_delete(std::move(paths), this_smp_shard_count());
-                        db.invoke_on_all([&groups](auto& db) {
-                            return db.commitlog()->delete_segments(std::move(groups[this_shard_id()]));
-                        }).get();
-                    }
                 }
             }
 
