@@ -82,6 +82,8 @@ public:
 
     virtual future<> grant_permissions_to_creator(const service::client_state&, service::group0_batch&) const override;
 
+    virtual bool depends_on_user_type(std::string_view ks_name, std::string_view type_name) const override;
+
     schema_ptr get_cf_meta_data(const data_dictionary::database) const;
 
     class raw_statement;

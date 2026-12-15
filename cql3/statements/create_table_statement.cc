@@ -234,6 +234,17 @@ future<> create_table_statement::grant_permissions_to_creator(const service::cli
     }
 }
 
+bool create_table_statement::depends_on_user_type(std::string_view ks_name, std::string_view type_name) const {
+    const sstring ks(ks_name);
+    const bytes name = to_bytes(type_name);
+    auto uses_type = [&] (const data_type& type) {
+        return type->references_user_type(ks, name);
+    };
+    return std::ranges::any_of(_partition_key_types, uses_type)
+            || std::ranges::any_of(_clustering_key_types, uses_type)
+            || std::ranges::any_of(_columns | std::views::values, uses_type);
+}
+
 create_table_statement::raw_statement::raw_statement(cf_name name, bool if_not_exists)
     : cf_statement{std::move(name)}
     , _if_not_exists{if_not_exists}

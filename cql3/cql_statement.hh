@@ -124,6 +124,12 @@ public:
 
     virtual bool depends_on(std::string_view ks_name, std::optional<std::string_view> cf_name) const = 0;
 
+    // Whether the statement uses the user type itself, not through a table.
+    // Such a statement is dropped from the prepared cache when the type changes.
+    virtual bool depends_on_user_type(std::string_view ks_name, std::string_view type_name) const {
+        return false;
+    }
+
     // The plan this statement scans, to be checked against the one a paging state
     // pins. Disengaged for statements that are never paged. See #18992.
     virtual std::optional<service::pager::query_plan> query_plan_for_paging() const {
