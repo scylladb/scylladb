@@ -11,10 +11,15 @@
 #include "readers/filtering.hh"
 #include "utils/error_injection.hh"
 
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/smp.hh>
 
+#include <queue>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 extern logging::logger dblog;
 
@@ -53,8 +58,9 @@ toppartitions_item_key::operator sstring() const {
 }
 
 toppartitions_data_listener::toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters,
-        std::unordered_set<sstring> keyspace_filters)
-        : _db(db), _keyspace_filters(std::move(keyspace_filters)), _include_all(table_filters.empty() && _keyspace_filters.empty()) {
+        std::unordered_set<sstring> keyspace_filters, size_t capacity)
+        : _db(db), _keyspace_filters(std::move(keyspace_filters)), _include_all(table_filters.empty() && _keyspace_filters.empty())
+        , _top_k_read(capacity), _top_k_write(capacity) {
     // A table missing now matches nothing, as does one created later under the same name.
     for (auto& [ks, cf] : table_filters) {
         if (_db.has_schema(ks, cf)) {
@@ -120,23 +126,13 @@ void toppartitions_data_listener::on_write(const schema_ptr& s, const frozen_mut
     }
 }
 
-toppartitions_data_listener::global_top_k_results
-toppartitions_data_listener::globalize(top_k::results&& r) {
+future<toppartitions_data_listener::global_top_k_results>
+toppartitions_data_listener::globalize(top_k::results r) {
     toppartitions_data_listener::global_top_k_results n;
     n.reserve(r.size());
     for (auto&& e : r) {
         n.emplace_back(global_top_k_result{toppartitions_global_item_key(std::move(e.item)), e.count, e.error});
-    }
-    return n;
-}
-
-future<toppartitions_data_listener::top_k::results>
-toppartitions_data_listener::localize(const global_top_k_results& r) {
-    toppartitions_data_listener::top_k::results n;
-    n.reserve(r.size());
-    for (auto&& e : r) {
-        auto s = co_await e.item.schema.get(db::no_timeout);
-        n.emplace_back(top_k::results::value_type{toppartitions_item_key(s, e.item.key), e.count, e.error});
+        co_await coroutine::maybe_yield();
     }
     co_return n;
 }
@@ -145,12 +141,22 @@ toppartitions_query::toppartitions_query(sharded<replica::database>& xdb, std::u
         std::unordered_set<sstring>&& keyspace_filters, std::chrono::milliseconds duration, size_t list_size, size_t capacity)
         : _xdb(xdb), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters)), _duration(duration), _list_size(list_size), _capacity(capacity),
           _query(std::make_unique<sharded<toppartitions_data_listener>>()) {
+    // Each shard's samplers are sized by capacity, and a zero-capacity one asserts on its first key.
+    // The REST API and EXECUTE COMMAND reject 0 with their own errors before getting here.
+    if (capacity == 0) {
+        throw std::invalid_argument("toppartitions capacity must be positive");
+    }
     dblog.debug("toppartitions_query on {} column families and {} keyspaces", !_table_filters.empty() ? std::to_string(_table_filters.size()) : "all",
                 !_keyspace_filters.empty() ? std::to_string(_keyspace_filters.size()) : "all");
 }
 
 future<> toppartitions_query::scatter() {
-    return _query->start(std::ref(_xdb), _table_filters, _keyspace_filters);
+    // start() can fail before it sets up its own cleanup, leaving instances that ~sharded() asserts on.
+    auto f = co_await coroutine::as_future(_query->start(std::ref(_xdb), _table_filters, _keyspace_filters, _capacity));
+    if (f.failed()) {
+        co_await _query->stop();
+        co_await coroutine::return_exception_ptr(f.get_exception());
+    }
 }
 
 thread_local semaphore toppartitions_query::_run_slots{toppartitions_query::max_concurrent_runs};
@@ -165,6 +171,43 @@ future<toppartitions_query::run_slot> toppartitions_query::try_reserve_run() {
 }
 
 using top_t = toppartitions_data_listener::global_top_k_results;
+using shard_tops = std::vector<foreign_ptr<std::unique_ptr<std::tuple<top_t, top_t>>>>;
+
+// Merges the per-shard lists std::get<Kind> of `tops`, each in descending count order, into `into`.
+// Taking entries in descending count order across all lists puts each new key at the low end of
+// `into` in O(1), where appending in any other order walks `into`'s count buckets on every insert.
+// Once `into` is full, a key not yet in it is skipped rather than evicting one: its count
+// is at most the lowest one kept, so it could only rank by adding up counts from several
+// shards, which happens only when a partition moved between shards during the window.
+// Entries are read where their shard left them and only the kept ones are stored here, so this
+// shard holds at most `into`'s capacity of keys, not every shard's.
+template <size_t Kind>
+static future<> merge_by_count(toppartitions_data_listener::top_k& into, const shard_tops& tops) {
+    auto list = [&] (size_t i) -> const top_t& { return std::get<Kind>(*tops[i]); };
+    // (count of the list's next entry, list index)
+    std::priority_queue<std::pair<unsigned, size_t>> next;
+    std::vector<size_t> pos(tops.size(), 0);
+    for (size_t i = 0; i < tops.size(); ++i) {
+        if (!list(i).empty()) {
+            next.emplace(list(i)[0].count, i);
+        }
+    }
+    while (!next.empty()) {
+        auto i = next.top().second;
+        next.pop();
+        auto& r = list(i)[pos[i]];
+        // Localized here, rather than in a map_reduce reducer, since it may have to wait for
+        // this shard to catch up with the schema of the other shards.
+        toppartitions_item_key key(co_await r.item.schema.get(db::no_timeout), r.item.key);
+        if (into.size() < into.capacity() || into.contains(key)) {
+            into.append(std::move(key), r.count, r.error);
+        }
+        if (++pos[i] < list(i).size()) {
+            next.emplace(list(i)[pos[i]].count, i);
+        }
+        co_await coroutine::maybe_yield();
+    }
+}
 
 future<> toppartitions_query::stop() noexcept {
     return _query->stop();
@@ -173,22 +216,24 @@ future<> toppartitions_query::stop() noexcept {
 future<toppartitions_query::results> toppartitions_query::gather(unsigned res_size) {
     dblog.debug("toppartitions_query::gather");
 
-    auto map = [res_size] (toppartitions_data_listener& listener) {
+    auto map = [res_size] (toppartitions_data_listener& listener) -> future<foreign_ptr<std::unique_ptr<std::tuple<top_t, top_t>>>> {
         dblog.trace("toppartitions_query::map_reduce with listener {}", fmt::ptr(&listener));
-        top_t rd = toppartitions_data_listener::globalize(listener._top_k_read.top(res_size));
-        top_t wr = toppartitions_data_listener::globalize(listener._top_k_write.top(res_size));
-        return make_foreign(std::make_unique<std::tuple<top_t, top_t>>(std::move(rd), std::move(wr)));
+        // End the window on this shard: stop sampling new operations and take both samplers at
+        // the same moment. Readers started earlier keep appending to the listener, now into fresh
+        // samplers, so these can be read with yields.
+        listener._db.data_listeners().uninstall(&listener);
+        auto rd_k = std::exchange(listener._top_k_read, toppartitions_data_listener::top_k(listener._top_k_read.capacity()));
+        auto wr_k = std::exchange(listener._top_k_write, toppartitions_data_listener::top_k(listener._top_k_write.capacity()));
+        top_t rd = co_await toppartitions_data_listener::globalize(co_await rd_k.top_gently(res_size));
+        top_t wr = co_await toppartitions_data_listener::globalize(co_await wr_k.top_gently(res_size));
+        co_return make_foreign(std::make_unique<std::tuple<top_t, top_t>>(std::move(rd), std::move(wr)));
     };
     results res{res_size};
     std::exception_ptr ex;
     try {
-        // Localize on this shard rather than in a map_reduce reducer, since it may have to wait
-        // for this shard to catch up with the schema of the other shards.
-        auto shard_results = co_await _query->map(map);
-        for (auto& rd_wr : shard_results) {
-            res.read.append(co_await toppartitions_data_listener::localize(std::get<0>(*rd_wr)));
-            res.write.append(co_await toppartitions_data_listener::localize(std::get<1>(*rd_wr)));
-        }
+        auto tops = co_await _query->map(map);
+        co_await merge_by_count<0>(res.read, tops);
+        co_await merge_by_count<1>(res.write, tops);
     } catch (...) {
         ex = std::current_exception();
         dblog.error("toppartitions_query::gather: {}", ex);

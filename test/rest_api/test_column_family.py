@@ -10,7 +10,7 @@ import threading
 import time
 
 from ..cqlpy.util import new_test_table, new_test_keyspace
-from test.rest_api.rest_util import scylla_inject_error
+from test.rest_api.rest_util import scylla_inject_error, ThreadWrapper
 
 def do_test_column_family_attribute_api_table(cql, this_dc, rest_api, api_name):
     ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
@@ -262,3 +262,27 @@ def test_toppartitions_stops_listeners_on_failure(cql, this_dc, rest_api, inject
             # The node survived, and a new run works.
             resp = rest_api.send("GET", "storage_service/toppartitions", params)
             resp.raise_for_status()
+
+# Each shard's samplers are sized by capacity, and a zero-capacity sampler asserts on the
+# first key it samples, so capacity=0 is rejected; the writes during the run would crash
+# the node otherwise. One above the maximum (10000) is clamped rather than rejected, as
+# capacity used to be ignored.
+@pytest.mark.parametrize("capacity,status", [("0", 400), ("100000", 200)])
+@pytest.mark.parametrize("path", ["column_family/toppartitions/{ks}:{cf}", "storage_service/toppartitions"])
+def test_toppartitions_capacity_bounds(cql, this_dc, rest_api, path, capacity, status):
+    ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
+    with new_test_keyspace(cql, ksdef) as ks:
+        with new_test_table(cql, ks, "pk int PRIMARY KEY") as t:
+            cf = t.split('.')[1]
+            params = {"duration": "100", "capacity": capacity, "table_filters": f"{ks}:{cf}"}
+            run = ThreadWrapper(target=lambda: rest_api.send("GET", path.format(ks=ks, cf=cf), params))
+            run.start()
+            insert = cql.prepare(f"INSERT INTO {t} (pk) VALUES (?)")
+            pk = 0
+            while run.is_alive():
+                cql.execute(insert, [pk])
+                pk += 1
+            resp = run.join()
+            assert resp.status_code == status
+            if status == 400:
+                assert "capacity must be positive" in resp.text
