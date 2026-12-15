@@ -159,7 +159,6 @@ def test_runner_sweep_hook_runs_the_cluster_plugin_sweep(pytester: pytest.Pytest
 HARNESS_CONFTEST = textwrap.dedent("""\
     import logging
     import pathlib
-    from types import SimpleNamespace
 
     import pytest
 
@@ -176,10 +175,21 @@ HARNESS_CONFTEST = textwrap.dedent("""\
         parser.addoption("--coverage", action="store_true")
         parser.addoption("--extra-scylla-cmdline-options", default="")
 
+    # A module can name its suite and build mode, in SUITE and BUILD_MODE.
+    SUITES = {}
+
+    class Suite:
+        cfg = {}
+
+    @pytest.hookimpl(wrapper=True)
     def pytest_collection_modifyitems(items):
         for item in items:
-            item.stash[BUILD_MODE] = "dev"
-            item.parent.stash[TEST_SUITE] = SimpleNamespace(cfg={})
+            item.stash[BUILD_MODE] = getattr(item.module, "BUILD_MODE", "dev")
+            item.stash[TEST_SUITE] = item.parent.stash[TEST_SUITE] = SUITES.setdefault(getattr(item.module, "SUITE", "suite"), Suite())
+        # The tests run in the order they are written in, so that a module chooses which test follows which.
+        written = list(items)
+        yield
+        items[:] = written
 
     @pytest.fixture(scope="module")
     def build_mode():
@@ -244,20 +254,22 @@ def run_with_stub_clusters(
     monkeypatch: pytest.MonkeyPatch,
     *options: str,
     exit_status: int | None = None,
+    stub: type = LogWritingCluster,
     **modules: str,
 ) -> tuple[pytest.RunResult, list[str], pathlib.Path]:
     """Run the modules against the harness with the options; return the result, the cluster events and the failed_test dir.
 
-    Every server ends with exit_status when recycled, or with SIGKILL's if it is None.
+    The clusters are the stub's.  Every server ends with exit_status when recycled, or with SIGKILL's if it is None.
     """
     events = []
-    monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
+    monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(stub, events, exit_status))
     pytester.makeconftest(HARNESS_CONFTEST)
     pytester.makeini(
         "[pytest]\n"
         "addopts = -p no:sugar -p no:xdist\n"
         "asyncio_mode = auto\n"
         "asyncio_default_fixture_loop_scope = session\n"
+        "markers = use_cluster\n"
     )
     pytester.makepyfile(**modules)
     tmpdir = pytester.path / "testlog"
