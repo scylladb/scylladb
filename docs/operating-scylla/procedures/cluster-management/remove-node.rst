@@ -37,6 +37,12 @@ Removing a Running Node
        If a keyspace uses tablets and contains a Materialized View or Secondary Index, or if the `rf_rack_valid_keyspaces` option is set,
        the invariant is enforced for the keyspace, and the node removal will be rejected if it would violate the invariant.
 
+   .. note::
+
+       Before removing the last node of a rack, remove the rack from the ``audit`` and ``system_traces`` keyspaces
+       if they use tablets and replicate to it. Otherwise the removal fails. See
+       :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
 #. Run the ``nodetool netstats`` command to monitor the progress of the token reallocation.
 #. Run the ``nodetool status`` command to verify that the node has been removed.
 
@@ -65,6 +71,19 @@ command (see `Removing a Running Node`_) to remove it.
 
 If all attempts to restore the node have failed and the node is **permanently down**, you can remove the node by running the ``nodetool removenode``
 command providing the Host ID of the node you are removing. See :doc:`nodetool removenode </operating-scylla/nodetool-commands/removenode>` for details.
+
+.. note::
+
+    If the node is the last node of its rack, and the ``audit`` or ``system_traces`` keyspace uses tablets and
+    replicates to the rack, remove the rack from the keyspace before running ``nodetool removenode``:
+
+    #. Mark the node as permanently down with :doc:`nodetool excludenode </operating-scylla/nodetool-commands/excludenode>`.
+       Until then, an ``ALTER KEYSPACE`` of the keyspace waits for the node.
+    #. If the rack is the only rack of its data center which the keyspace replicates to, add a rack with live nodes
+       to the keyspace first. The records which only the dead rack held are lost.
+    #. Remove the rack from the keyspace with ``ALTER KEYSPACE``.
+
+    See :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
 
 .. warning::
     * Using ``nodetool removenode`` is a fallback procedure that should only be used when a node is permanently down and cannot
