@@ -8,6 +8,7 @@ import _pytest
 import allure
 import pytest
 from test import TEST_RUNNER
+from test.cluster_specs import SharedNode, use_cluster
 from test.pylib.report_plugin import ReportPlugin
 from test.pylib.skip_reason_plugin import SkipReasonPlugin
 from test.pylib.skip_types import SkipType
@@ -34,6 +35,9 @@ if TEST_RUNNER == "runpy":
         return None
 else:
     pytest_plugins.append("test.pylib.runner")
+
+    # The tests of a suite share a server: see docs/dev/testing.md.
+    pytestmark = use_cluster(SharedNode)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
