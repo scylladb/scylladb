@@ -304,6 +304,9 @@ public:
         // The last token of the tablet. Commitlog cleanup records are kept per
         // token range of a table, and the tablet's record covers this token.
         dht::token last_token;
+        // Set for a child of a resize to its parent, whose tablet and last token the
+        // child is hosted with.
+        std::optional<raft::group_id> parent;
     };
 
 private:
@@ -314,7 +317,8 @@ private:
     replica::database& _db;
     cql3::query_processor& _qp;
     // The raft groups this shard hosts, by hosts_raft_group(), from the tablet
-    // metadata as of the construction; replay changes no tablet.
+    // metadata as of the construction; replay changes no tablet. The children of a
+    // resize are hosted where their parent is.
     const std::unordered_map<raft::group_id, hosted_group> _hosted_groups;
     std::unordered_map<raft::group_id, group_state> _groups;
     uint64_t _total_entries = 0;

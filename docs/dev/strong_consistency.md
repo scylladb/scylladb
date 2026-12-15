@@ -755,7 +755,8 @@ which groups the shard hosts.
 
 Raft replay is a single pass. Nothing is collected and sorted afterwards: each batch is
 processed as it is read. This bounds what is buffered to a group's uncommitted entries,
-plus the committed ones that no batch header has reported yet.
+plus the committed ones that no batch header has reported yet. A child of a resize is the
+exception, because it keeps all its entries buffered until the end of the pass.
 
 ```
 // commitlog_replayer::impl::process(), one commitlog entry at a time
@@ -899,6 +900,37 @@ The checks and rules, one by one:
 - **A crash during startup converges.** Until the replayed segments are deleted, the next
   replay reads the same segments, followed by the new row and the rewritten batch. That
   batch only replaces the buffered entries with identical ones.
+
+A child of a resize must not apply anything on a replica before its parent has applied
+`end_resize` there (see "Tablet split"), and replay follows the same rule. The shard which
+hosts the parent hosts its children too, and checks their batches against the parent's
+cleanup record. A child's entries wait for the end of the pass, because the parent's
+`end_resize` may be in a later segment, or may be applied only in `finalize()`, at or
+below the parent's row index. So `finalize()` first applies the entries of the other groups
+up to their `S`, and then reads `end_resize` from each parent's row:
+
+- If the row records `end_resize`, the child is finalized like any other group.
+- Otherwise the child's `S` is its row's index. The child's entries above it, committed or
+  not, are rewritten as its log. Raft commits them again after the start, and the child
+  applies them once its parent applies `end_resize`.
+
+The parent's row and the parent's writes are in different tables, which are flushed
+separately. So after a crash, the row can record `end_resize` while the writes of some of the
+parent's entries before `end_resize` are lost. If those entries are above the parent's `S`,
+replay leaves them in the parent's log, and the parent applies them again only after the
+start, when the child has already applied its entries. A linearizable read which sees an
+entry of the child still sees their writes, because it runs the read barrier of the parent
+before the one of the child.
+
+A child held back this way restarts with the commit index of its row, which is below the
+headers of its batches before the restart. Its later batches therefore carry lower commit
+indexes, and the header check keeps the highest commit index of a child instead of
+requiring the indexes to grow.
+
+Replay can also hold back a child whose parent applied `end_resize` shortly before the
+restart, because the marker's cell may have been only in a memtable, and the parent usually
+writes no later batch whose header declares `end_resize` committed. That is safe, because
+the parent applies `end_resize` again after the restart, and that lets the child apply.
 
 ### Strictness
 
