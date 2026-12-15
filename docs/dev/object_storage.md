@@ -481,6 +481,8 @@ sstables/{sstable_id}/refs/nodes/{host_id}/{generation}
 
 The reference object body is empty. Its name is the metadata: `{host_id}` identifies the node and `{generation}` is that node's local SSTable generation name for the shared SSTable.
 
+The reference object can carry a `repaired-at` attribute, the `repaired_at` of the SSTable on that node. When it is present, it overrides the `repaired_at` in `Statistics.db`: loading the SSTable reads the attribute of this node's reference along with the other metadata. Updating the attribute rewrites only this empty object, so the `sstable_id` and the component objects stay the same. A clone carries the attribute to the reference it creates. So on object storage, the `repaired_at` in `Statistics.db` can be stale.
+
 The `sstable_id` identifies the shared object-storage SSTable data. The local `generation` identifies a node-local SSTable entry in `system.sstables`. A newly created SSTable normally has an `sstable_id` derived from its generation. After tablet migration or reference sharing, multiple local SSTable entries can have different generations while pointing at the same object-storage data via the same `sstable_id`.
 
 Object-storage SSTable lifecycle:
