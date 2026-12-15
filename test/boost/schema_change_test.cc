@@ -1261,7 +1261,7 @@ SEASTAR_TEST_CASE(test_schema_load_clamps_too_big_ttl_properties) {
 // smallest table count at which an absl hash map of all tables needs more
 // than 128 KiB.
 #ifndef SEASTAR_DEFAULT_ALLOCATOR // large allocations are counted only by the seastar allocator
-SEASTAR_TEST_CASE(test_create_table_with_many_tables_has_no_large_allocation, *boost::unit_test::expected_failures(1)) {
+SEASTAR_TEST_CASE(test_create_table_with_many_tables_has_no_large_allocation) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
         // The load balancer runs on shard 0 and has large allocations of its own.
         // The schema change runs on each shard, so count the allocations on shard 1.

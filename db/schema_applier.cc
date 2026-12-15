@@ -935,26 +935,30 @@ public:
     };
 
     virtual future<> for_each_table_schema_gently(std::function<future<>(table_id, schema_ptr)> f) const override {
-        flat_hash_map<table_id, schema_ptr> table_schemas;
-
-        auto ff = [&table_schemas](table_id id, lw_shared_ptr<replica::table> t) -> future<> {
-            table_schemas.insert_or_assign(id, t->schema());
-            co_return;
+        // Do not copy all tables: the copy needs memory in proportion to the number of tables.
+        // Keep only the pending changes. A null schema marks a dropped table.
+        struct pending_schema {
+            table_id id;
+            size_t order;
+            schema_ptr schema;
         };
-        co_await _db.local().get_tables_metadata().for_each_table_gently(ff);
+        utils::chunked_vector<pending_schema> pending_schemas;
 
-        auto include_pending_changes = [&table_schemas](schema_diff_per_shard d) -> future<> {
+        auto add = [&pending_schemas] (table_id id, schema_ptr schema) {
+            pending_schemas.push_back({id, pending_schemas.size(), std::move(schema)});
+        };
+        auto include_pending_changes = [&add] (const schema_diff_per_shard& d) -> future<> {
             for (auto& schema : d.dropped) {
                 co_await coroutine::maybe_yield();
-                table_schemas.erase(schema->id());
+                add(schema->id(), nullptr);
             }
             for (auto& change : d.altered) {
                 co_await coroutine::maybe_yield();
-                table_schemas.insert_or_assign(change.new_schema->id(), change.new_schema);
+                add(change.new_schema->id(), change.new_schema);
             }
             for (auto& schema : d.created) {
                 co_await coroutine::maybe_yield();
-                table_schemas.insert_or_assign(schema->id(), schema);
+                add(schema->id(), schema);
             }
         };
         auto& tables_and_views = _sa._affected_tables_and_views.tables_and_views.local();
@@ -962,8 +966,24 @@ public:
         co_await include_pending_changes(tables_and_views.cdc);
         co_await include_pending_changes(tables_and_views.views);
 
-        for (auto& [id, schema] : table_schemas) {
-            co_await f(id, schema);
+        // Sort in place by id, with the last change of a table first, and keep only that change.
+        // std::ranges::stable_sort is not used, because it allocates a contiguous buffer.
+        std::ranges::sort(pending_schemas, [] (const pending_schema& a, const pending_schema& b) {
+            return a.id != b.id ? a.id < b.id : a.order > b.order;
+        });
+        auto duplicates = std::ranges::unique(pending_schemas, std::ranges::equal_to(), &pending_schema::id);
+        pending_schemas.resize(pending_schemas.size() - duplicates.size());
+
+        co_await _db.local().get_tables_metadata().for_each_table_gently([&] (table_id id, lw_shared_ptr<replica::table> t) -> future<> {
+            if (!std::ranges::binary_search(pending_schemas, id, std::less<>(), &pending_schema::id)) {
+                co_await f(id, t->schema());
+            }
+        });
+
+        for (auto& pending : pending_schemas) {
+            if (pending.schema) {
+                co_await f(pending.id, pending.schema);
+            }
         }
     };
 };
