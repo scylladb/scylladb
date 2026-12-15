@@ -280,6 +280,133 @@ SEASTAR_FIXTURE_TEST_CASE(compaction_manager_basic_gcs_test, gcs_fixture, *tests
                                    });
 }
 
+// maybe_wait_for_sstable_count_reduction() submits the table for compaction only if it waits,
+// and it returns as soon as the job is taken, so a started compaction tells it waited.
+static bool compaction_started(const compaction::compaction_manager& cm) {
+    const auto& stats = cm.get_stats();
+    return stats.pending_tasks + stats.active_tasks + stats.completed_tasks > 0;
+}
+
+// LCS pushes L1 into L2 while L2 is less than fan-out times larger, so the strategy's next job
+// is the only L1 sstable and the 40 L2 sstables it overlaps, each a run of its own: 41 runs,
+// above the threshold of maybe_wait_for_sstable_count_reduction(), while L0 is empty.
+static table_for_tests make_lcs_table_with_fragmented_l2(test_env& env) {
+    auto builder = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family)
+                .with_column("p1", utf8_type, column_kind::partition_key)
+                .with_column("c1", utf8_type, column_kind::clustering_key)
+                .with_column("r1", int32_type);
+    builder.set_compaction_strategy(compaction::compaction_strategy_type::leveled);
+    auto s = builder.build();
+    auto cf = env.make_table_for_tests(s);
+    auto close_cf = deferred_stop(cf);
+    auto sst_gen = env.make_sst_factory(s);
+
+    const column_definition& r1_col = *s->get_column_definition("r1");
+    auto c_key = clustering_key::from_exploded(*s, {to_bytes("abc")});
+    auto make_mutation = [&] (const dht::decorated_key& key) {
+        mutation m(s, key);
+        m.set_clustered_cell(c_key, r1_col, make_atomic_cell(int32_type, int32_type->decompose(1)));
+        return m;
+    };
+
+    utils::chunked_vector<mutation> all;
+    for (const auto& key : tests::generate_partition_keys(40, s)) {
+        auto sst = make_sstable_containing(sst_gen, {make_mutation(key)}).get();
+        sst->set_sstable_level(2);
+        column_family_test(cf).add_sstable(sst).get();
+        all.push_back(make_mutation(key));
+    }
+    auto wide = make_sstable_containing(sst_gen, std::move(all)).get();
+    wide->set_sstable_level(1);
+    column_family_test(cf).add_sstable(wide).get();
+
+    close_cf.cancel();
+    return cf;
+}
+
+// A memtable flush waits for compaction only if the next job compacts flushed sstables.
+// Otherwise, with LCS, a flush could block on a job of higher levels, and writes with it.
+// Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-7228
+SEASTAR_TEST_CASE(sstable_count_reduction_wait_skips_job_without_filtered_sstables_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto cf = make_lcs_table_with_fragmented_l2(env);
+        auto close_cf = deferred_stop(cf);
+        auto& cm = cf->get_compaction_manager();
+
+        cm.maybe_wait_for_sstable_count_reduction(cf.as_compaction_group_view(),
+                [] (const sstables::shared_sstable&) { return false; }).get();
+
+        BOOST_REQUIRE(!compaction_started(cm));
+    });
+}
+
+SEASTAR_TEST_CASE(sstable_count_reduction_wait_waits_for_job_with_filtered_sstables_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto cf = make_lcs_table_with_fragmented_l2(env);
+        auto close_cf = deferred_stop(cf);
+        auto& cm = cf->get_compaction_manager();
+
+        // The L1 sstable stands in for a flushed one in the job.
+        cm.maybe_wait_for_sstable_count_reduction(cf.as_compaction_group_view(),
+                [] (const sstables::shared_sstable& sst) { return sst->get_sstable_level() == 1; }).get();
+
+        BOOST_REQUIRE(compaction_started(cm));
+    });
+}
+
+// ICS and TWCS cap a job at max_threshold runs, which is never above the threshold of
+// maybe_wait_for_sstable_count_reduction(), so a flush doesn't wait on them even when every
+// sstable of the job was flushed. 40 overlapping runs of similar size make a capped job.
+// Refs https://scylladb.atlassian.net/browse/SCYLLADB-7228
+static void test_sstable_count_reduction_wait_with_capped_jobs(test_env& env, compaction::compaction_strategy_type type) {
+    auto builder = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family)
+                .with_column("p1", utf8_type, column_kind::partition_key)
+                .with_column("c1", utf8_type, column_kind::clustering_key)
+                .with_column("r1", int32_type);
+    builder.set_compaction_strategy(type);
+    auto s = builder.build();
+    auto cf = env.make_table_for_tests(s);
+    auto close_cf = deferred_stop(cf);
+    auto sst_gen = env.make_sst_factory(s);
+    auto& cm = cf->get_compaction_manager();
+
+    auto c_key = clustering_key::from_exploded(*s, {to_bytes("abc")});
+    // A current timestamp places the data of TWCS in the current window.
+    auto make_mutation = [&] (const dht::decorated_key& key) {
+        mutation m(s, key);
+        m.set_clustered_cell(c_key, bytes("r1"), data_value(int32_t(1)), api::new_timestamp());
+        return m;
+    };
+    const auto keys = tests::generate_partition_keys(41, s);
+    for (size_t i = 1; i < keys.size(); i++) {
+        // The first key is in every sstable, so that the sstables overlap and ICS compacts them
+        // instead of splicing their runs.
+        auto sst = make_sstable_containing(sst_gen, {make_mutation(keys[0]), make_mutation(keys[i])}).get();
+        column_family_test(cf).add_sstable(sst).get();
+    }
+
+    auto desc = cf->get_compaction_strategy().get_sstables_for_compaction(cf.as_compaction_group_view(), cm.get_strategy_control()).get();
+    BOOST_REQUIRE(!desc.sstables.empty());
+    BOOST_REQUIRE_LE(desc.sstables.size(), 32);
+
+    cm.maybe_wait_for_sstable_count_reduction(cf.as_compaction_group_view(),
+            [] (const sstables::shared_sstable&) { return true; }).get();
+
+    BOOST_REQUIRE(!compaction_started(cm));
+}
+
+SEASTAR_TEST_CASE(sstable_count_reduction_wait_skips_capped_ics_job_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        test_sstable_count_reduction_wait_with_capped_jobs(env, compaction::compaction_strategy_type::incremental);
+    });
+}
+
+SEASTAR_TEST_CASE(sstable_count_reduction_wait_skips_capped_twcs_job_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        test_sstable_count_reduction_wait_with_capped_jobs(env, compaction::compaction_strategy_type::time_window);
+    });
+}
+
 // A compaction which fails with a storage_io_error.
 class storage_io_error_compaction_task : public compaction::compaction_task_executor {
     gate::holder _hold;

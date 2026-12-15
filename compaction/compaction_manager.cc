@@ -2201,7 +2201,8 @@ bool compaction_manager::can_perform_regular_compaction(compaction_group_view& t
     return can_proceed(&t) && !t.is_auto_compaction_disabled_by_user();
 }
 
-future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_group_view& t) {
+future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_group_view& t,
+        std::function<bool(const sstables::shared_sstable&)> filter) {
     auto schema = t.schema();
     if (!can_perform_regular_compaction(t)) {
         cmlog.trace("maybe_wait_for_sstable_count_reduction in {}: cannot perform regular compaction", t);
@@ -2212,6 +2213,10 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
         auto desc = co_await cs.get_sstables_for_compaction(t, get_strategy_control());
         if (desc.splice) {
             // A splice reduces the number of runs right away, and that of sstables not at all.
+            co_return 0;
+        }
+        if (std::ranges::none_of(desc.sstables, filter)) {
+            // Waiting for this job wouldn't keep the caller's sstables from accumulating.
             co_return 0;
         }
         co_return std::ranges::size(desc.sstables
