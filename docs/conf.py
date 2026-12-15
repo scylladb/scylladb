@@ -67,6 +67,7 @@ extensions = [
     "scylladb_swagger",
     "scylladb_metrics",
     "scylladb_llms_confdir",
+    "scylladb_release_notes",
 ]
 
 # The suffix(es) of source filenames.
