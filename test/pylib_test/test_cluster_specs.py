@@ -4,9 +4,10 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""Tests for which server a test asks for under test.py, none under a run script, and for when SharedNode's server serves the next test."""
+"""Tests for which server a test asks for under test.py, when SharedNode's server serves the next test, and what SharedNode puts back between test files."""
 
 import signal
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -21,10 +22,11 @@ UNDER_TEST_PY = TEST_RUNNER != "runpy"
 
 
 class StubServer:
-    """Stands in for the server of a cluster and for its CQL session: answers with its keyspaces."""
+    """Stands in for the server of a cluster and for its CQL session: answers from its keyspaces, and records what else it is asked to execute."""
 
     def __init__(self) -> None:
         self.keyspaces = {"system", "system_schema"}
+        self.executed: list[str] = []
         self.control_connection = self
 
         # The server's process, and whether it answers.
@@ -34,8 +36,12 @@ class StubServer:
     def execute(self, query: str) -> list[SimpleNamespace]:
         if self.silent:
             raise TimeoutError(query)
-        assert query == "SELECT keyspace_name FROM system_schema.keyspaces"
-        return [SimpleNamespace(keyspace_name=keyspace) for keyspace in self.keyspaces]
+        if query == "SELECT keyspace_name FROM system_schema.keyspaces":
+            return [SimpleNamespace(keyspace_name=keyspace) for keyspace in self.keyspaces]
+        self.executed.append(query)
+        if query.startswith("DROP KEYSPACE "):
+            self.keyspaces.remove(query.removeprefix("DROP KEYSPACE ").strip('"'))
+        return []
 
     # The cluster's part.
     @property
@@ -116,3 +122,51 @@ async def test_shared_server_serves_the_next_test_while_it_runs(shared: tuple[Sh
     server.silent = silent
 
     assert await spec.reusable_after_test(server, failed=failed) is reusable
+
+
+async def test_recycle_drops_the_keyspaces_that_tests_left(shared: tuple[SharedNode, StubServer]) -> None:
+    """recycle() drops the keyspaces that the server did not have after its setup, and warns with their names."""
+
+    spec, server = shared
+    server.keyspaces |= {"test_1", "Test_2"}
+
+    with pytest.warns(UserWarning, match=r"^The test must drop the keyspaces it creates: left behind \['Test_2', 'test_1'\]$"):
+        await spec.recycle(server)
+
+    assert server.executed == ['DROP KEYSPACE "Test_2"', 'DROP KEYSPACE "test_1"']
+    assert server.keyspaces == {"system", "system_schema"}
+
+
+async def test_recycle_of_an_unchanged_server_does_nothing(shared: tuple[SharedNode, StubServer]) -> None:
+    """The twin of the test above: nothing to drop and no warning."""
+
+    spec, server = shared
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        await spec.recycle(server)
+
+    assert server.executed == []
+
+
+async def test_recycle_fails_when_the_server_has_a_new_system_keyspace(shared: tuple[SharedNode, StubServer]) -> None:
+    """recycle() drops no system keyspace, the server's or a test's: it raises on a new one, which stops the server."""
+
+    spec, server = shared
+    server.keyspaces |= {"system_traces", "test_1"}
+
+    with pytest.raises(RuntimeError, match=r"^The server that the tests share has new system keyspaces \['system_traces'\]$"):
+        await spec.recycle(server)
+
+    assert server.executed == []
+    assert server.keyspaces == {"system", "system_schema", "system_traces", "test_1"}
+
+
+async def test_recycle_fails_when_a_keyspace_of_the_server_is_gone(shared: tuple[SharedNode, StubServer]) -> None:
+    """recycle() cannot put back a keyspace that the server had after its setup: it raises, which stops the server."""
+
+    spec, server = shared
+    server.keyspaces.remove("system_schema")
+
+    with pytest.raises(RuntimeError, match=r"^The tests dropped the keyspaces \['system_schema'\] of the server they share$"):
+        await spec.recycle(server)

@@ -6,6 +6,7 @@
 
 """ClusterSpecs that tests of any suite can ask for with use_cluster()."""
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 from test.pylib.cluster_spec import ClusterSpec, use_cluster
@@ -37,18 +38,23 @@ class OneNode(ClusterSpec):
 class SharedNode(OneNode):
     """One server shared by the tests of a suite that ask for it.
 
-    test/conftest.py asks for it.  The server serves the tests after a failed one too,
+    test/conftest.py asks for it.  After each test file, recycle() drops the keyspaces that
+    the tests left behind, or raises.  The server serves the tests after a failed one too,
     while it runs and answers.
     """
     scope = "session"
 
     cql: Session
 
+    # What the server has after its setup.
+    keyspaces: set[str]
+
     async def setup(self, cluster: ScyllaCluster) -> None:
         await super().setup(cluster)
 
         # The session that the server keeps for as long as it runs.
         self.cql = next(iter(cluster.running.values())).control_connection
+        self.keyspaces = self.read_keyspaces()
 
     def read_keyspaces(self) -> set[str]:
         return {row.keyspace_name for row in self.cql.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
@@ -63,6 +69,21 @@ class SharedNode(OneNode):
             except Exception:
                 return False
         return True
+
+    async def recycle(self, cluster: ScyllaCluster) -> None:
+        keyspaces = self.read_keyspaces()
+        if dropped := sorted(self.keyspaces - keyspaces):
+            raise RuntimeError(f"The tests dropped the keyspaces {dropped} of the server they share")
+
+        left = sorted(keyspaces - self.keyspaces)
+
+        # A system keyspace is the server's: recycle() drops none.
+        if system := [keyspace for keyspace in left if keyspace.startswith("system")]:
+            raise RuntimeError(f"The server that the tests share has new system keyspaces {system}")
+        if left:
+            for keyspace in left:
+                self.cql.execute(f'DROP KEYSPACE "{keyspace}"')
+            warnings.warn(f"The test must drop the keyspaces it creates: left behind {left}")
 
 
 class OwnNode(OneNode):
