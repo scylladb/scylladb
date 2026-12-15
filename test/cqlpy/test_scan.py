@@ -243,9 +243,20 @@ def do_test_scan_stops_on_short_read(cql, keyspace, table_extra=""):
         stmt = cql.prepare(f"INSERT INTO {table} (p, v) VALUES (?, ?)")
         execute_concurrent_with_args(cql, stmt, [(p, value) for p in range(nrows)], concurrency=100)
 
+        # Count only the reads of the scheduling group which serves the scan.
+        # The server reads on its own in other groups: for example, every
+        # minute the batchlog replay does 512 reads, as many as the scan.
         def replica_reads():
             metrics = ScyllaMetrics.query(cql)
-            return sum(metrics.get(f'scylla_storage_proxy_coordinator_reads_{where}_node') or 0 for where in ('local', 'remote'))
+            reads = 0
+            for where in ('local', 'remote'):
+                name = f'scylla_storage_proxy_coordinator_reads_{where}_node'
+                # get() skips a series which has a label that is not given,
+                # so give all the values of the other labels.
+                labels = {'scheduling_group_name': 'sl:default'}
+                labels |= {label: metrics.label_values(name, label) for label in ('op_type', 'datacenter')}
+                reads += metrics.get(name, labels) or 0
+            return reads
 
         reads_before = replica_reads()
         rs = cql.execute(SimpleStatement(f"SELECT * FROM {table}", fetch_size=1000), host=coordinator)
