@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException  # type: ignore # pylint: disable=no-name-in-module
 
+from test import TOP_SRC_DIR
 from test.cluster.util import reconnect_driver, wait_for_config_map_value, wait_for_config_map_value_on_hosts, \
     CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -793,6 +794,55 @@ async def test_initial_cluster_config_is_applied_by_the_node_that_creates_the_cl
     cql, _ = await manager.get_ready_cql([first, second])
     assert await get_config_entry(cql, first, name) == ("cluster_config", "400")
     assert await first_log.grep(r"The initial cluster config of this node \[CLUSTER: tablets_per_shard_goal = 500\] differs")
+
+
+@pytest.mark.asyncio
+async def test_shipped_initial_cluster_config_enables_tablets_and_enforces_rack_lists(manager: ScyllaClusterManager) -> None:
+    """A cluster created with the initial cluster config that is installed with Scylla creates
+    keyspaces with tablets and enforces rack lists for them, whatever its scylla.yaml sets. The
+    keyspaces Scylla creates for itself do not violate that: the node restarts, and another node
+    joins and applies the same values. A keyspace that uses tablets has one replica in a rack, so
+    its replication factor cannot exceed the number of racks; a keyspace without tablets is not
+    restricted."""
+    shipped = TOP_SRC_DIR / "conf" / "initial-cluster-config.cql"
+    config = {"initial_cluster_config_file": str(shipped), "tablets_mode_for_new_keyspaces": "disabled",
+              "rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
+    first = await manager.server_add(config=config, property_file={"dc": "dc1", "rack": "rack1"})
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([first])
+    expected = {"tablets_mode_for_new_keyspaces": "enabled", "enforce_rack_list": "true", "rf_rack_valid_keyspaces": "true"}
+
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    stored = dict(rows[0].configs)
+    assert {name: stored.get(name) for name in expected} == expected
+    # system.config prints a mode as a JSON string.
+    reported = expected | {"tablets_mode_for_new_keyspaces": '"enabled"'}
+    for name, value in reported.items():
+        await wait_for_config_entry(cql, {first: ("cluster_config", value)}, name)
+
+    def replication(rf: int) -> str:
+        return f"replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}}"
+
+    await cql.run_async(f"CREATE KEYSPACE ks_tablets WITH {replication(1)}")
+    await cql.run_async("CREATE TABLE ks_tablets.t1 (pk int PRIMARY KEY)")
+    # The keyspace uses tablets, and its numeric replication factor was turned into a rack list.
+    described = (await cql.run_async("DESCRIBE KEYSPACE ks_tablets"))[0].create_statement
+    assert "rack1" in described, described
+
+    # The startup checks of enforce_rack_list and rf_rack_valid_keyspaces pass.
+    await manager.server_restart(first.server_id)
+    second = await manager.server_add(config=config, property_file={"dc": "dc1", "rack": "rack1"})
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([first, second])
+    for name, value in reported.items():
+        await wait_for_config_entry(cql, {first: ("cluster_config", value), second: ("cluster_config", value)}, name)
+
+    # Two nodes in one rack: a keyspace that uses tablets cannot have two replicas.
+    for host in cql.cluster.metadata.all_hosts():
+        suffix = host.address.replace('.', '_')
+        with pytest.raises(ConfigurationException, match=r"Replication factor 2 exceeds the number of racks \(1\)"):
+            await cql.run_async(f"CREATE KEYSPACE ks_tablets_{suffix} WITH {replication(2)}", host=host)
+        await cql.run_async(f"CREATE KEYSPACE ks_vnodes_{suffix} WITH {replication(2)} AND tablets = {{'enabled': false}}", host=host)
 
 
 @pytest.mark.asyncio

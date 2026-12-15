@@ -186,6 +186,16 @@ configuration rows late, or skips them, still executes them first. ``tablets_mod
 is not one of them: the ``CREATE KEYSPACE`` statements of a dump always say whether the keyspace
 uses tablets.
 
+The row holds only stored values. A cluster created with the installed
+``initial-cluster-config.cql`` enforces rack lists (see :ref:`cql-cluster-config-initial`), so a
+schema that was dumped from a cluster which stores no value for these options, and holds a keyspace
+that uses tablets with a numeric replication factor, is not restored to it as it is: the replication
+factor is turned into a rack list, or rejected if it exceeds the number of racks. To keep it, set
+both options on the target to what the source cluster's ``scylla.yaml`` had first, for example
+``ALTER CLUSTER WITH enforce_rack_list = false`` and
+``ALTER CLUSTER WITH rf_rack_valid_keyspaces = false``: either one turns a numeric replication
+factor into a rack list.
+
 ``DESCRIBE KEYSPACE ... WITH INTERNALS`` and ``DESCRIBE TABLE ... WITH INTERNALS`` also emit only
 stored values, without comments, but as properties of the ``CREATE`` statements.
 
@@ -426,7 +436,9 @@ node's own value on every node it applies to:
        and ``'enabled'``, which set what a keyspace gets when ``CREATE KEYSPACE`` does not say,
        and ``'enforced'``, which also rejects a keyspace created with
        ``tablets = {'enabled': false}``. Without a stored value, each node uses its
-       ``scylla.yaml`` value when it coordinates a ``CREATE KEYSPACE`` statement.
+       ``scylla.yaml`` value when it coordinates a ``CREATE KEYSPACE`` statement. A new
+       cluster created with the installed ``initial-cluster-config.cql`` starts with
+       ``enabled``, see :ref:`cql-cluster-config-initial`.
    * - ``enforce_rack_list``
      - boolean
      - ``CLUSTER``
@@ -440,14 +452,18 @@ node's own value on every node it applies to:
        which a keyspace violates.
        Setting it to ``true`` is rejected while a keyspace that uses tablets has a numeric
        replication factor, because a node does not start in that state. Without a stored value,
-       each node uses its ``scylla.yaml`` value (default ``false``).
+       each node uses its ``scylla.yaml`` value (default ``false``). A new cluster created with
+       the installed ``initial-cluster-config.cql`` starts with ``true``, see
+       :ref:`cql-cluster-config-initial`.
    * - ``rf_rack_valid_keyspaces``
      - boolean
      - ``CLUSTER``
      - Deprecated, use ``enforce_rack_list`` instead. Require every keyspace that uses tablets
        to be :term:`RF-rack-valid <RF-rack-valid keyspace>`. Setting it to ``true`` is rejected
        while a keyspace is not, because a node does not start in that state. Without a stored
-       value, each node uses its ``scylla.yaml`` value (default ``false``).
+       value, each node uses its ``scylla.yaml`` value (default ``false``). A new cluster
+       created with the installed ``initial-cluster-config.cql`` starts with ``true``, see
+       :ref:`cql-cluster-config-initial`.
    * - ``object_storage_endpoints``
      - text
      - ``CLUSTER``

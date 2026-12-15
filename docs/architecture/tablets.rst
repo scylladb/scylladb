@@ -191,6 +191,13 @@ value of every node, see :ref:`cql-cluster-config-yaml-options`:
 
     ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enforced';
 
+A new cluster created with the installed ``initial-cluster-config.cql`` starts with
+``tablets_mode_for_new_keyspaces`` set to ``enabled``, and with ``enforce_rack_list`` and
+``rf_rack_valid_keyspaces`` (see :ref:`below <keyspace-rf-rack-valid-to-enforce-rack-list>`) set to ``true``,
+see :ref:`cql-cluster-config-initial`. In such a cluster a keyspace that uses tablets has one replica in a rack,
+so the replication factor of a datacenter cannot exceed its number of racks: define a rack for each replica
+before creating keyspaces. A keyspace created with ``tablets = {'enabled': false}`` is not restricted.
+
 Note: The recommended ``NetworkTopologyStrategy`` for keyspaces
 remains *required* even if tablets are disabled.
 
