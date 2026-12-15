@@ -1006,7 +1006,9 @@ select_statement::execute_without_checking_exception_message_non_aggregate_unpag
             throwing_assert(cmd->partition_limit == query::max_partitions);
             query::result_merger merger(cmd->get_row_limit() * prs.size(), query::max_partitions);
             return utils::result_map_reduce(prs.begin(), prs.end(), [this, &qp, &state, &options, cmd, timeout, cas_shard = std::move(cas_shard)] (auto& pr) {
-                dht::partition_range_vector prange { pr };
+                // Not `{ pr }`: an initializer_list would copy the range twice, key included.
+                dht::partition_range_vector prange;
+                prange.push_back(std::move(pr));
                 auto command = ::make_lw_shared<query::read_command>(*cmd);
                 return qp.proxy().query_result(_query_schema,
                         command,
