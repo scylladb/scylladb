@@ -154,6 +154,10 @@ future<> toppartitions_query::scatter() {
 
 using top_t = toppartitions_data_listener::global_top_k_results;
 
+future<> toppartitions_query::stop() noexcept {
+    return _query->stop();
+}
+
 future<toppartitions_query::results> toppartitions_query::gather(unsigned res_size) {
     dblog.debug("toppartitions_query::gather");
 

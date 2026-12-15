@@ -66,6 +66,7 @@
 #include "db/view/view_builder.hh"
 #include "utils/rjson.hh"
 #include "utils/user_provided_param.hh"
+#include "utils/error_injection.hh"
 
 using namespace seastar::httpd;
 using namespace std::chrono_literals;
@@ -172,8 +173,28 @@ static future<> write_toppartitions(output_stream<char> out, toppartitions_list 
 
 seastar::future<json::json_return_type> run_toppartitions_query(db::toppartitions_query& q, bool legacy_request) {
     co_await q.scatter();
-    co_await sleep(q.duration());
-    auto topk_results = co_await q.gather(q.capacity());
+    // Only gather() removes the listeners, so it runs whatever happens to the window, and the
+    // listeners are stopped even if gather() fails: destroying the query with them installed asserts.
+    // futurize_invoke(): an allocation failure before either returns its future must not skip gather().
+    auto f = co_await coroutine::as_future(futurize_invoke([&] {
+        utils::get_local_injector().inject("toppartitions_window_fail", [] { throw std::bad_alloc(); });
+        return sleep(q.duration());
+    }));
+    auto g = co_await coroutine::as_future(futurize_invoke([&] {
+        utils::get_local_injector().inject("toppartitions_gather_fail", [] { throw std::bad_alloc(); });
+        return q.gather(q.capacity());
+    }));
+    if (g.failed()) {
+        f.ignore_ready_future();
+        // Report gather()'s error, not one from stopping.
+        auto s = co_await coroutine::as_future(q.stop());
+        s.ignore_ready_future();
+        co_return coroutine::exception(g.get_exception());
+    }
+    if (f.failed()) {
+        co_return coroutine::exception(f.get_exception());
+    }
+    auto topk_results = g.get();
     apilog.debug("toppartitions query: processing results");
     auto read = co_await topk_results.read.top_gently(q.list_size());
     auto write = co_await topk_results.write.top_gently(q.list_size());
