@@ -481,7 +481,7 @@ sstables/{sstable_id}/refs/nodes/{host_id}/{generation}
 
 The reference object body is empty. Its name is the metadata: `{host_id}` identifies the node and `{generation}` is that node's local SSTable generation name for the shared SSTable.
 
-The reference object can carry a `repaired-at` attribute, the `repaired_at` of the SSTable on that node. When it is present, it overrides the `repaired_at` in `Statistics.db`: loading the SSTable reads the attribute of this node's reference along with the other metadata. Updating the attribute rewrites only this empty object, so the `sstable_id` and the component objects stay the same. A clone carries the attribute to the reference it creates. So on object storage, the `repaired_at` in `Statistics.db` can be stale.
+The reference object can carry a `repaired-at` attribute, the `repaired_at` of the SSTable on that node. When it is present, it overrides the `repaired_at` in `Statistics.db`: loading the SSTable reads the attribute of this node's reference along with the other metadata. Updating the attribute rewrites only this empty object, so the `sstable_id` and the component objects stay the same. Once the `OBJECT_STORAGE_REPAIRED_AT_IN_REF` cluster feature is enabled, incremental repair and tablet merge update `repaired_at` this way instead of rewriting `Statistics.db`. A clone carries the attribute to the reference it creates. So on object storage, the `repaired_at` in `Statistics.db` can be stale.
 
 The `sstable_id` identifies the shared object-storage SSTable data. The local `generation` identifies a node-local SSTable entry in `system.sstables`. A newly created SSTable normally has an `sstable_id` derived from its generation. After tablet migration or reference sharing, multiple local SSTable entries can have different generations while pointing at the same object-storage data via the same `sstable_id`.
 
@@ -501,6 +501,8 @@ The restore does not download the components to the node. The components stay in
 
 - **Share.** If the backup is in the unified layout, in the location of the table, the components are already where the table needs them. The restore copies nothing. The restore creates only the `system.sstables` entry and the node reference `refs/nodes/{host_id}/{generation}`. Sharing needs the `SSTABLE_REFERENCE_SHARING` cluster feature.
 - **Copy.** In all other cases, the object storage copies the components into the location of the table. The copy gets a new `sstable_id`, because the `sstable_id` is the prefix of the object names, and two replicas which restore the same backup SSTable must not write the same objects. `Scylla.db` contains the `sstable_id`, so the restore writes `Scylla.db` again instead of copying it.
+
+A restored SSTable is unrepaired: once the `OBJECT_STORAGE_REPAIRED_AT_IN_REF` cluster feature is enabled, the restore writes the node reference with `repaired-at` 0. The backup SSTable is opened without the reference of its source node, so its `Statistics.db` can hold a stale value. Before the feature is enabled, the restored SSTable keeps the `repaired_at` of its `Statistics.db`, because a node that does not know the attribute would load that value anyway.
 
 An object storage can copy an object only inside one endpoint. So the backup and the table must use the same endpoint. The restore rejects a backup location on another endpoint before it starts.
 

@@ -209,11 +209,14 @@ future<> test_persist_repaired_at(test_env_config cfg) {
             BOOST_REQUIRE_EQUAL(clone->get_stats_metadata().repaired_at, 42);
         }
 
-        // A restore opens the backup sstable without its reference (42), so the restored one keeps Statistics (7).
-        auto desc = env.make_storage(schema)->clone_from(*sst, env.new_generation(), {}).get();
-        auto restored = env.manager().make_sstable(schema, env.manager().attach_table_storage(*schema, env.get_storage_options()), desc.generation, desc.sid, sstable_state::normal, desc.version, desc.format);
-        restored->load(schema->get_sharder()).get();
-        BOOST_REQUIRE_EQUAL(restored->get_stats_metadata().repaired_at, 7);
+        // A restore opens the backup sstable without its reference (42): the restored one keeps
+        // Statistics (7), or is unrepaired if the restore resets it.
+        for (bool reset : {false, true}) {
+            auto desc = env.make_storage(schema)->clone_from(*sst, env.new_generation(), {.reset_repaired_at = reset}).get();
+            auto restored = env.manager().make_sstable(schema, env.manager().attach_table_storage(*schema, env.get_storage_options()), desc.generation, desc.sid, sstable_state::normal, desc.version, desc.format);
+            restored->load(schema->get_sharder()).get();
+            BOOST_REQUIRE_EQUAL(restored->get_stats_metadata().repaired_at, reset ? 0 : 7);
+        }
 
         // An sstable marked for deletion is left alone.
         auto doomed = env.reusable_sst(sst).get();
