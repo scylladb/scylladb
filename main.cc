@@ -1859,13 +1859,20 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             }).get();
 
             checkpoint(stop_signal, "loading tablet metadata");
+            // Only maintenance mode starts without it, so that a broken system.tablets
+            // can be fixed.
+            bool tablet_metadata_loaded = true;
             try {
+                utils::get_local_injector().inject("fail_loading_tablet_metadata", [] {
+                    throw std::runtime_error("fail_loading_tablet_metadata injection");
+                });
                 ss.local().load_tablet_metadata({}).get();
             } catch (...) {
                 if (!cfg->maintenance_mode()) {
                     throw;
                 }
                 startlog.error("Failed to load tablet metadata (ignoring due to maintenance mode): {}", std::current_exception());
+                tablet_metadata_loaded = false;
             }
 
             // We do not support tablet re-sharding yet, see https://github.com/scylladb/scylladb/issues/16739.
@@ -1910,17 +1917,30 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
                     startlog.info("replaying commit log - flushing memtables");
                     db.invoke_on_all(&replica::database::flush_all_memtables).get();
-                    startlog.info("replaying commit log - removing old commitlog segments");
-                    //FIXME: discarded future
-                    (void)cl->delete_segments(std::move(paths));
+
+                    if (!tablet_metadata_loaded) {
+                        // Without tablet metadata, no table of a tablet keyspace is
+                        // loaded, so replay skipped their writes. Leave the segments to
+                        // the next boot.
+                        startlog.warn("Keeping the replayed commit log segments, since the tablet metadata failed to load. "
+                                "Writes to tablet tables not flushed before this start are not visible until a later start replays them");
+                    } else {
+                        startlog.info("replaying commit log - removing old commitlog segments");
+                        //FIXME: discarded future
+                        (void)cl->delete_segments(std::move(paths));
+                    }
                 }
             }
 
             // Once stuff is replayed, we can empty RP:s from truncation records. 
             // This ensures we can't mis-mash older records with a newer crashed run.
             // I.e: never keep replay_positions alive across a restart cycle.
-            sys_ks.local().drop_truncation_rp_records().get();
-            sys_ks.local().drop_all_commitlog_cleanup_records().get();
+            // Segments kept for the next boot still need them: they keep its replay
+            // from applying again the writes of a truncated table or a cleaned up tablet.
+            if (tablet_metadata_loaded) {
+                sys_ks.local().drop_truncation_rp_records().get();
+                sys_ks.local().drop_all_commitlog_cleanup_records().get();
+            }
 
             checkpoint(stop_signal, "cloning tablets in intra-node migration");
             ss.local().clone_tablets_in_intranode_migration().get();
