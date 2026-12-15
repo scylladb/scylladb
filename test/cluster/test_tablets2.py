@@ -22,6 +22,7 @@ import time
 import random
 import os
 import glob
+import shutil
 from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
@@ -3084,3 +3085,60 @@ async def test_tablet_balancing_disabling_revokes_resize(manager: ScyllaClusterM
     await manager.api.enable_tablet_balancing(server.ip_addr)
     await manager.api.quiesce_topology(server.ip_addr)
     assert await get_tablet_count(manager, server, ks, 'test') == 2
+
+
+# Reproducer for SCYLLADB-6760: load-and-stream held one token metadata version
+# for the whole load, so the topology barrier of a tablet migration waited until
+# the load ended. While load-and-stream waits before a batch, it must hold no version.
+@pytest.mark.xfail(reason="SCYLLADB-6760", raises=TimeoutError)
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_tablet_migration_during_load_and_stream(manager: ScyllaClusterManager):
+    servers = [await manager.server_add(cmdline=['--smp', '1']) for _ in range(2)]
+    await manager.api.disable_tablet_balancing(servers[0].ip_addr)
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int) WITH tablets = {{'min_tablet_count': 4}};")
+        keys = range(100)
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k});") for k in keys])
+
+        # Copy the sstables of all nodes to the upload directory of the first node.
+        snap_name = unique_name("snap_")
+        upload_dir = None
+        for server in servers:
+            await manager.api.flush_keyspace(server.ip_addr, ks)
+            await manager.api.take_snapshot(server.ip_addr, ks, snap_name)
+            workdir = await manager.server_get_workdir(server.server_id)
+            table_dir = glob.glob(os.path.join(workdir, "data", ks, "test-*"))[0]
+            if upload_dir is None:
+                upload_dir = os.path.join(table_dir, "upload")
+                os.makedirs(upload_dir, exist_ok=True)
+            snapshot_dir = os.path.join(table_dir, "snapshots", snap_name)
+            for name in os.listdir(snapshot_dir):
+                if name not in ("manifest.json", "schema.cql"):
+                    shutil.copy2(os.path.join(snapshot_dir, name), os.path.join(upload_dir, name))
+
+        await cql.run_async(f"TRUNCATE TABLE {ks}.test")
+
+        injection = "load_and_stream_before_streaming_batch"
+        await manager.api.enable_injection(servers[0].ip_addr, injection, one_shot=True)
+        load_task = asyncio.create_task(manager.api.load_new_sstables(servers[0].ip_addr, ks, "test", load_and_stream=True))
+        await manager.api.wait_for_injection_enter(servers[0].ip_addr, injection)
+
+        try:
+            # The migration must not wait for the paused load-and-stream. The timeout must end
+            # before the 60 s wait of the injection, which ends the pause on its own.
+            src_host = await manager.get_host_id(servers[0].server_id)
+            dst_host = await manager.get_host_id(servers[1].server_id)
+            replicas = await get_all_tablet_replicas(manager, servers[0], ks, "test")
+            tablet = next(r for r in replicas if r.replicas[0][0] == src_host)
+            await asyncio.wait_for(manager.api.move_tablet(servers[0].ip_addr, ks, "test", src_host, tablet.replicas[0][1],
+                                                           dst_host, 0, tablet.last_token), timeout=45)
+        finally:
+            await manager.api.message_injection(servers[0].ip_addr, injection)
+
+        await load_task
+        rows = await cql.run_async(f"SELECT * FROM {ks}.test BYPASS CACHE;")
+        assert sorted(r.pk for r in rows) == list(keys)
+        for r in rows:
+            assert r.c == r.pk
