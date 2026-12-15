@@ -46,7 +46,10 @@
 #include "utils/s3/credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
+#include "db/object_storage_endpoint_param.hh"
 #include "sstables/checksum_utils.hh"
+#include "sstables/object_storage_client.hh"
+#include "sstables/storage.hh"
 #include "gc_clock.hh"
 
 using namespace std::string_view_literals;
@@ -533,7 +536,7 @@ public:
 // An S3 endpoint that takes the parts of a multipart upload, copies a piece into it, and
 // completes it. But it does not complete a DELETE: of an aborted upload, or of a copied
 // piece. It refuses the first `refused_deletes` DELETEs with a 503, which the client
-// retries. It does not answer the other DELETEs.
+// retries. It does not answer the other DELETEs. It does not answer a GET.
 class stalling_s3_server : public httpd::handler_base {
     using http_method = httpd::operation_type;
 
@@ -568,11 +571,11 @@ class stalling_s3_server : public httpd::handler_base {
             rep->write_body("xml", copy_part_reply);
         } else if (method == http_method::PUT) {
             rep->add_header(header_etag, part_etag);
-        } else if (method == http_method::DELETE) {
+        } else if (method == http_method::DELETE || method == http_method::GET) {
             if (!_request_arrived.available()) {
                 _request_arrived.set_value();
             }
-            if (++_deletes <= _refused_deletes) {
+            if (method == http_method::DELETE && ++_deletes <= _refused_deletes) {
                 rep->set_status(http::reply::status_type::service_unavailable);
                 co_return rep;
             }
@@ -712,6 +715,31 @@ SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_unresponsive_piece_delete) {
     BOOST_REQUIRE(!server.request_timed_out());
 }
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+// An abort must stop the listing of the references of an SSTable, also if the endpoint does not
+// answer it. The caller gets the exception of its abort source.
+SEASTAR_THREAD_TEST_CASE(test_reference_listing_aborted_in_request) {
+    stalling_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    seastar::semaphore memory(1);
+    auto client = sstables::make_object_storage_client(db::object_storage_endpoint_param::s3_storage{
+        .endpoint = fmt::format("http://{}:{}", stalling_s3_server::address, server.port()),
+        .region = "local",
+        .legacy_format = false,
+    }, memory, [] { return shared_ptr<sstables::object_storage_client>(); });
+    auto close_client = defer([&client] () noexcept { client->close().get(); });
+
+    seastar::abort_source as;
+    auto listing = sstables::list_object_storage_references(*client, stalling_s3_server::bucket_name, "test-prefix", sstables::sstable_id(utils::make_random_uuid()), &as);
+    BOOST_CHECK_NO_THROW(server.request_arrived().get());
+    as.request_abort_ex(upload_cancelled_marker{});
+    BOOST_REQUIRE_THROW(listing.get(), upload_cancelled_marker);
+    BOOST_REQUIRE(!server.request_timed_out());
+}
 
 // A zero-byte component is not hypothetical. BTI's Rows.db is empty for an
 // sstable holding only small partitions, and sstables/mx/writer.cc papers over
