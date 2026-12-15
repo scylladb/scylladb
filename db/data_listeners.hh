@@ -100,8 +100,12 @@ class toppartitions_data_listener : public data_listener, public weakly_referenc
     friend class toppartitions_query;
 
     replica::database& _db;
-    std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> _table_filters;
+    // Resolved once, so the read and write paths do not build a name tuple per operation.
+    std::unordered_set<table_id> _table_filters;
     std::unordered_set<sstring> _keyspace_filters;
+    bool _include_all;
+
+    bool includes(const schema& s) const;
 
 public:
     using top_k = utils::space_saving_top_k<toppartitions_item_key, toppartitions_item_key::hash, toppartitions_item_key::comp>;
