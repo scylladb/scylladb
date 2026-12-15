@@ -285,6 +285,10 @@ UDFs can be overloaded, so that multiple UDFs with different argument types can 
 
 When calling a user-defined function, arguments can be literals or terms. Prepared statement placeholders can be used, too.
 
+Currently, a user-defined function can only be called in the selection clause of a ``SELECT`` statement.
+Calling it elsewhere, for example in a ``WHERE`` clause, in the values of an ``INSERT`` or ``UPDATE``,
+or in the ``IF`` condition of a lightweight transaction, fails with an error.
+
 CREATE FUNCTION statement
 `````````````````````````
 

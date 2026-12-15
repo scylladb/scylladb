@@ -233,10 +233,7 @@ def test_types_with_and_without_nulls(cql, test_keyspace):
                     assertRows(execute(cql, table, f"SELECT {fun_name}({type_def.column_name}) FROM %s WHERE key = 1"), row("called"))
                     assertRows(execute(cql, table, f"SELECT {fun_name}({type_def.column_name}) FROM %s WHERE key = 2"), row(None))
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 @pytest.mark.xfail(reason="Issue #13855")
 @pytest.mark.xfail(reason="Issue #13860")
 @pytest.mark.xfail(reason="Issue #13866")
@@ -273,10 +270,7 @@ def test_function_with_frozen_set_type(cql, test_keyspace):
 
             assertInvalidMessage(cql, "", "cannot be frozen", f"DROP FUNCTION {test_keyspace}.{ret_name}(frozen<set<int>>)")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 @pytest.mark.xfail(reason="Issue #13855")
 @pytest.mark.xfail(reason="Issue #13860")
 @pytest.mark.xfail(reason="Issue #13866")
@@ -313,10 +307,7 @@ def test_function_with_frozen_list_type(cql, test_keyspace):
 
             assertInvalidMessage(cql, "", "cannot be frozen", f"DROP FUNCTION {test_keyspace}.{ret_name}(frozen<list<int>>)")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 @pytest.mark.xfail(reason="Issue #13855")
 @pytest.mark.xfail(reason="Issue #13860")
 @pytest.mark.xfail(reason="Issue #13866")
@@ -353,10 +344,7 @@ def test_function_with_frozen_map_type(cql, test_keyspace):
 
             assertInvalidMessage(cql, "", "cannot be frozen", f"DROP FUNCTION {test_keyspace}.{ret_name}(frozen<map<int, int>>)")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def test_function_with_frozen_tuple_type(cql, test_keyspace):
     with create_table(cql, test_keyspace, "(a int PRIMARY KEY, b frozen<tuple<int, int>>)") as table:
         with new_secondary_index(cql, table, "b"):
@@ -397,10 +385,7 @@ def test_function_with_frozen_tuple_type(cql, test_keyspace):
             finally:
                 cql.execute(f"DROP FUNCTION IF EXISTS {test_keyspace}.{fun_name}")
 
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def test_function_with_frozen_udt_type(cql, test_keyspace):
     with create_type(cql, test_keyspace, "(f int)") as type:
         with create_table(cql, test_keyspace, f"(a int PRIMARY KEY, b frozen<{type}>)") as table:

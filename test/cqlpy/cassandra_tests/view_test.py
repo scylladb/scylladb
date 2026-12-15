@@ -390,10 +390,7 @@ def testemptyBaseTableNameTest(cql, test_keyspace):
 # names, like "FUN", in the where_clause it stores for a view, so it later
 # calls the wrong function) and #13746 (a user-defined function in a WHERE
 # clause can't be executed - here, every write to the base table fails).
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testFunctionInWhereClause(cql, test_keyspace):
     # The Java test runs "USE keyspace" so that the views can call the
     # functions it creates in this keyspace without the keyspace name. We
