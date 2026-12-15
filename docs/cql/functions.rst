@@ -288,6 +288,8 @@ When calling a user-defined function, arguments can be literals or terms. Prepar
 Currently, a user-defined function can only be called in the selection clause of a ``SELECT`` statement.
 Calling it elsewhere, for example in a ``WHERE`` clause, in the values of an ``INSERT`` or ``UPDATE``,
 or in the ``IF`` condition of a lightweight transaction, fails with an error.
+For the same reason, a materialized view whose ``WHERE`` clause calls a user-defined function
+cannot be created.
 
 CREATE FUNCTION statement
 `````````````````````````
