@@ -112,6 +112,21 @@ public:
     }
 };
 
+// The slow implementation of try_catch, which throws and catches. Used only
+// when the standard library doesn't have std::exception_ptr_cast, which today
+// means libc++. The function is part of C++26, so libc++ will have to
+// implement it, and this fallback is to be removed when it does.
+template<typename T>
+inline T* fallback_try_catch(std::exception_ptr& eptr) noexcept {
+    try {
+        std::rethrow_exception(eptr);
+    } catch (T& t) {
+        return &t;
+    } catch (...) {
+    }
+    return nullptr;
+}
+
 } // utils::internal
 
 /// If the exception_ptr holds an exception which would match on a `catch (T&)`
@@ -135,14 +150,7 @@ inline T* try_catch(std::exception_ptr& eptr) noexcept {
         return ex ? const_cast<T*>(std::addressof(*ex)) : nullptr;
     }
 #else
-    // Without std::exception_ptr_cast (e.g. libc++) we have to throw.
-    try {
-        std::rethrow_exception(eptr);
-    } catch (T& t) {
-        return &t;
-    } catch (...) {
-    }
-    return nullptr;
+    return utils::internal::fallback_try_catch<T>(eptr);
 #endif
 }
 
