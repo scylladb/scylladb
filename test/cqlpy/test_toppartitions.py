@@ -112,6 +112,40 @@ def test_toppartitions_capacity_above_default(scylla_only, cql, test_keyspace):
         assert len(writes) == 1000
 
 
+# Each sampler holds at most this many bytes of partition keys per shard
+# (toppartitions_query::max_sampler_key_bytes), whatever the capacity.
+MAX_SAMPLER_KEY_BYTES = 2 << 20
+
+
+# With large keys, the key byte budget, not the capacity, bounds what a sampler tracks, in
+# both EXECUTE COMMAND toppartitions and the REST API, and a hot key still ranks first.
+def test_toppartitions_large_keys_bounded_by_bytes(scylla_only, cql, test_keyspace):
+    if not nodetool.has_rest_api(cql):
+        skip_env("REST API not available")
+    key_size = 8192
+    hot = b"\xff" * key_size
+    max_keys = MAX_SAMPLER_KEY_BYTES // key_size
+    with util.new_test_table(cql, test_keyspace, "pk blob PRIMARY KEY, v int") as table:
+        keyspace, cf = table.split('.')
+        insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        # 1000 distinct keys, 8 MB, per pass: about twice the budget of each of the two shards.
+        keys = [(pk.to_bytes(4, "big") * (key_size // 4), 0) for pk in range(1000)]
+        def traffic(cql, tables, done):
+            while not done():
+                execute_concurrent_with_args(cql, insert, [(hot, 0)] * 300 + keys)
+        with concurrent.futures.ThreadPoolExecutor(1) as ex:
+            rest = ex.submit(rest_toppartitions, cql, keyspace, cf, duration_ms=1000, capacity=1024, list_size=1024)
+            _, writes = cql_toppartitions(cql, keyspace, cf, duration=1000, traffic=traffic, capacity=1024, list_size=1024)
+            traffic(cql, [table], rest.done)
+            rest_result = rest.result()
+        assert_ranked(writes)
+        assert len(writes) <= max_keys
+        assert writes[0].partition_key == hot.hex()
+        assert rest_result['write_cardinality'] <= max_keys
+        assert len(rest_result['write']) <= max_keys
+        assert rest_result['write'][0]['partition'] == hot.hex()
+
+
 # With more keys than capacity on each shard, merging the shards' lists fills the result,
 # and the hot key must still rank first.
 def test_toppartitions_small_capacity_keeps_hot_key(scylla_only, cql, test_keyspace):

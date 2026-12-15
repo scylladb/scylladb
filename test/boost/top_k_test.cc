@@ -14,6 +14,8 @@
 #include <vector>
 #include <algorithm>
 #include <optional>
+#include <random>
+#include <unordered_map>
 
 //---------------------------------------------------------------------------------------------
 
@@ -251,5 +253,87 @@ BOOST_AUTO_TEST_CASE(test_top_k_stores_each_item_once) {
     BOOST_REQUIRE_EQUAL(top.size(), 8u);
     for (auto& r : top.top(8)) {
         BOOST_REQUIRE(top.contains(r.item));
+    }
+}
+
+//---------------------------------------------------------------------------------------------
+
+// Each item weighs its own value.
+struct value_weight {
+    size_t operator()(unsigned v) const { return v; }
+};
+
+BOOST_AUTO_TEST_CASE(test_top_k_max_weight) {
+    utils::space_saving_top_k<unsigned, std::hash<unsigned>, std::equal_to<unsigned>, value_weight> top(100, 10);
+    top.append(1, 5);
+    top.append(2, 3);
+    top.append(3, 1);
+    BOOST_REQUIRE_EQUAL(top.weight(), 6);
+    BOOST_REQUIRE(top.fits(4));
+    BOOST_REQUIRE(!top.fits(5));
+
+    // 8 fits only once both 3 (count 1) and 2 (count 3) are evicted; it inherits the higher count.
+    BOOST_REQUIRE_EQUAL(top.append_return_dropped(8, 1), 2u);
+    BOOST_REQUIRE_EQUAL(top.weight(), 9);
+    auto res = top.top(10);
+    BOOST_REQUIRE_EQUAL(res.size(), 2);
+    BOOST_REQUIRE_EQUAL(res[0].item, 1u);
+    BOOST_REQUIRE_EQUAL(res[0].count, 5u);
+    BOOST_REQUIRE_EQUAL(res[1].item, 8u);
+    BOOST_REQUIRE_EQUAL(res[1].count, 4u);
+    BOOST_REQUIRE_EQUAL(res[1].error, 3u);
+
+    // An item heavier than the limit is not tracked, and evicts nothing.
+    BOOST_REQUIRE(!top.append(11));
+    BOOST_REQUIRE_EQUAL(top.size(), 2);
+    BOOST_REQUIRE_EQUAL(top.weight(), 9);
+
+    // Appending to a tracked item does not change the weight.
+    top.append(8);
+    BOOST_REQUIRE_EQUAL(top.weight(), 9);
+    BOOST_REQUIRE_EQUAL(top.top(1)[0].count, 5u);
+}
+
+// Evicting several keys can free more weight than the new key needs. A key admitted later
+// without evicting must still start at the highest count evicted so far, or a key that was
+// evicted with a real count would come back undercounted.
+BOOST_AUTO_TEST_CASE(test_top_k_max_weight_readmitted_key) {
+    utils::space_saving_top_k<unsigned, std::hash<unsigned>, std::equal_to<unsigned>, value_weight> top(100, 10);
+    top.append(1, 3);
+    top.append(8, 4);
+    top.append(9);
+    top.append(1);
+    for (auto& r : top.top(10)) {
+        if (r.item == 1) {
+            BOOST_REQUIRE_GE(r.count, 4u);
+            BOOST_REQUIRE_LE(r.count - r.error, 4u);
+        }
+    }
+}
+
+// With mixed weights, every tracked count stays within [true count, true count + error], and
+// every untracked key's true count is at most the lowest tracked count.
+BOOST_AUTO_TEST_CASE(test_top_k_max_weight_bounds) {
+    std::mt19937 rng(1234);
+    utils::space_saving_top_k<unsigned, std::hash<unsigned>, std::equal_to<unsigned>, value_weight> top(8, 30);
+    std::unordered_map<unsigned, unsigned> exact;
+    for (int i = 0; i < 2000; ++i) {
+        // Small items are frequent, so heavy ones get evicted for light ones and the other way round.
+        unsigned item = std::uniform_int_distribution<unsigned>(1, 3)(rng) == 1
+                ? std::uniform_int_distribution<unsigned>(10, 20)(rng)
+                : std::uniform_int_distribution<unsigned>(1, 4)(rng);
+        top.append(item);
+        ++exact[item];
+        auto res = top.top(100);
+        unsigned min_count = res.empty() ? 0 : res.back().count;
+        for (auto& r : res) {
+            BOOST_REQUIRE_GE(r.count, exact[r.item]);
+            BOOST_REQUIRE_LE(r.count - r.error, exact[r.item]);
+        }
+        for (auto& [k, c] : exact) {
+            if (!top.contains(k)) {
+                BOOST_REQUIRE_LE(c, min_count);
+            }
+        }
     }
 }

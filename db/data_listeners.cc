@@ -60,7 +60,8 @@ toppartitions_item_key::operator sstring() const {
 toppartitions_data_listener::toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters,
         std::unordered_set<sstring> keyspace_filters, size_t capacity)
         : _db(db), _keyspace_filters(std::move(keyspace_filters)), _include_all(table_filters.empty() && _keyspace_filters.empty())
-        , _top_k_read(capacity), _top_k_write(capacity) {
+        , _top_k_read(capacity, toppartitions_query::max_sampler_key_bytes)
+        , _top_k_write(capacity, toppartitions_query::max_sampler_key_bytes) {
     // A table missing now matches nothing, as does one created later under the same name.
     for (auto& [ks, cf] : table_filters) {
         if (_db.has_schema(ks, cf)) {
@@ -176,17 +177,19 @@ using shard_tops = std::vector<foreign_ptr<std::unique_ptr<std::tuple<top_t, top
 // Merges the per-shard lists std::get<Kind> of `tops`, each in descending count order, into `into`.
 // Taking entries in descending count order across all lists puts each new key at the low end of
 // `into` in O(1), where appending in any other order walks `into`'s count buckets on every insert.
-// Once `into` is full, a key not yet in it is skipped rather than evicting one: its count
-// is at most the lowest one kept, so it could only rank by adding up counts from several
-// shards, which happens only when a partition moved between shards during the window.
+// Once a key does not fit in `into` (by capacity or key bytes), it and every later key not yet
+// in `into` are skipped rather than evicting one: their counts are at most the lowest one kept,
+// so they could only rank by adding up counts from several shards, which happens only when a
+// partition moved between shards during the window.
 // Entries are read where their shard left them and only the kept ones are stored here, so this
-// shard holds at most `into`'s capacity of keys, not every shard's.
+// shard holds at most `into`'s capacity and key bytes, not every shard's.
 template <size_t Kind>
 static future<> merge_by_count(toppartitions_data_listener::top_k& into, const shard_tops& tops) {
     auto list = [&] (size_t i) -> const top_t& { return std::get<Kind>(*tops[i]); };
     // (count of the list's next entry, list index)
     std::priority_queue<std::pair<unsigned, size_t>> next;
     std::vector<size_t> pos(tops.size(), 0);
+    bool full = false;
     for (size_t i = 0; i < tops.size(); ++i) {
         if (!list(i).empty()) {
             next.emplace(list(i)[0].count, i);
@@ -199,7 +202,10 @@ static future<> merge_by_count(toppartitions_data_listener::top_k& into, const s
         // Localized here, rather than in a map_reduce reducer, since it may have to wait for
         // this shard to catch up with the schema of the other shards.
         toppartitions_item_key key(co_await r.item.schema.get(db::no_timeout), r.item.key);
-        if (into.size() < into.capacity() || into.contains(key)) {
+        bool held = into.contains(key);
+        // Later keys, with lower counts, must not take the place of one that did not fit.
+        full = full || (!held && !into.fits(key));
+        if (held || !full) {
             into.append(std::move(key), r.count, r.error);
         }
         if (++pos[i] < list(i).size()) {
@@ -222,8 +228,8 @@ future<toppartitions_query::results> toppartitions_query::gather(unsigned res_si
         // the same moment. Readers started earlier keep appending to the listener, now into fresh
         // samplers, so these can be read with yields.
         listener._db.data_listeners().uninstall(&listener);
-        auto rd_k = std::exchange(listener._top_k_read, toppartitions_data_listener::top_k(listener._top_k_read.capacity()));
-        auto wr_k = std::exchange(listener._top_k_write, toppartitions_data_listener::top_k(listener._top_k_write.capacity()));
+        auto rd_k = std::exchange(listener._top_k_read, toppartitions_data_listener::top_k(listener._top_k_read.capacity(), max_sampler_key_bytes));
+        auto wr_k = std::exchange(listener._top_k_write, toppartitions_data_listener::top_k(listener._top_k_write.capacity(), max_sampler_key_bytes));
         top_t rd = co_await toppartitions_data_listener::globalize(co_await rd_k.top_gently(res_size));
         top_t wr = co_await toppartitions_data_listener::globalize(co_await wr_k.top_gently(res_size));
         co_return make_foreign(std::make_unique<std::tuple<top_t, top_t>>(std::move(rd), std::move(wr)));

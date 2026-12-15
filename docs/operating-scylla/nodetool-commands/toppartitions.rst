@@ -22,7 +22,7 @@ ks-filters  List of keyspaces
 ----------  -----------------------------------
 cf-filters  List of Tables (Column Families)
 ----------  -----------------------------------
-capacity    The capacity of the sampler; higher values increase accuracy at the cost of memory (default 256 keys, at most 10000; larger values are reduced to 10000).
+capacity    The capacity of the sampler; higher values increase accuracy at the cost of memory (default 256 keys, at most 10000; larger values are reduced to 10000). Each shard also holds at most 2 MiB of partition keys per sampler, so with large keys fewer partitions are tracked (a lower cardinality and larger margins of error). A partition key larger than 2 MiB (possible only with a compound key) is not sampled.
 ----------  -----------------------------------
 size        The number of top partitions to list (default 10); must be smaller than capacity.
 ----------  -----------------------------------
