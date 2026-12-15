@@ -26,7 +26,8 @@ namespace cql3 {
 
 namespace statements {
 
-seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement::create(query_processor& qp, db::functions::function* old) const {
+seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement::create(query_processor& qp,
+        const std::vector<data_type>& arg_types, db::functions::function* old) const {
     if (!qp.proxy().features().user_defined_aggregates) {
         throw exceptions::invalid_request_exception("Cluster does not support user-defined aggregates, upgrade the whole cluster in order to use UDA");
     }
@@ -37,7 +38,7 @@ seastar::future<shared_ptr<db::functions::function>> create_aggregate_statement:
 
     auto&& db = qp.db();
     std::vector<data_type> acc_types{state_type};
-    acc_types.insert(acc_types.end(), _arg_types.begin(), _arg_types.end());
+    acc_types.insert(acc_types.end(), arg_types.begin(), arg_types.end());
     auto state_func = dynamic_pointer_cast<functions::scalar_function>(functions::instance().find(functions::function_name{_name.keyspace, _sfunc}, acc_types));
     if (!state_func) {
         auto acc_type_names = acc_types | std::views::transform([] (auto&& t) { return t->cql3_type_name(); });
@@ -102,7 +103,7 @@ create_aggregate_statement::prepare_schema_mutations(query_processor& qp, const 
     auto aggregate = dynamic_pointer_cast<functions::user_aggregate>(co_await validate_while_executing(qp));
     if (aggregate) {
         m = co_await service::prepare_new_aggregate_announcement(qp.proxy(), aggregate, ts);
-        ret = create_schema_change(*aggregate, change_type());
+        ret = create_schema_change(*aggregate, change_type(*aggregate));
     }
 
     co_return std::make_tuple(std::move(ret), std::move(m), std::vector<sstring>());
@@ -111,8 +112,7 @@ create_aggregate_statement::prepare_schema_mutations(query_processor& qp, const 
 seastar::future<> create_aggregate_statement::check_access(query_processor &qp, const service::client_state &state) const {
     co_await create_function_statement_base::check_access(qp, state);
     auto&& ks = _name.has_keyspace() ? _name.keyspace : state.get_keyspace();
-    create_arg_types(qp);
-    std::vector<data_type> sfunc_args = _arg_types;
+    std::vector<data_type> sfunc_args = prepare_arg_types(qp);
     data_type stype = prepare_type(qp, *_stype);
     sfunc_args.insert(sfunc_args.begin(), stype);
     co_await state.has_function_access(ks, auth::encode_signature(_sfunc,sfunc_args), auth::permission::EXECUTE);

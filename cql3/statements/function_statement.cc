@@ -26,8 +26,7 @@ future<> create_function_statement_base::check_access(query_processor& qp, const
     // type in a missing keyspace would fail with a less clear error.
     validate_keyspace_exists(qp);
     if (_or_replace) {
-        create_arg_types(qp);
-        sstring encoded_signature = auth::encode_signature(_name.name, _arg_types);
+        sstring encoded_signature = auth::encode_signature(_name.name, prepare_arg_types(qp));
 
         co_await state.has_function_access(_name.keyspace, encoded_signature, auth::permission::ALTER);
     }
@@ -35,10 +34,10 @@ future<> create_function_statement_base::check_access(query_processor& qp, const
 
 future<> drop_function_statement_base::check_access(query_processor& qp, const service::client_state& state) const
 {
-    create_arg_types(qp);
+    auto arg_types = prepare_arg_types(qp);
     shared_ptr<functions::function> func;
     if (_args_present) {
-        func = functions::instance().find(_name, _arg_types);
+        func = functions::instance().find(_name, arg_types);
         if (!func) {
             return make_ready_future<>();
         }
@@ -100,16 +99,17 @@ data_type function_statement::prepare_type(query_processor& qp, cql3_type::raw& 
     return prepared;
 }
 
-void function_statement::create_arg_types(query_processor& qp) const {
+std::vector<data_type> function_statement::prepare_arg_types(query_processor& qp) const {
     if (!qp.proxy().features().user_defined_functions) {
         throw exceptions::invalid_request_exception("User defined functions are disabled. Set enable_user_defined_functions and experimental_features:udf to enable them");
     }
 
-    if (_arg_types.empty()) {
-        for (const auto& arg_type : _raw_arg_types) {
-            _arg_types.push_back(prepare_type(qp, *arg_type));
-        }
+    std::vector<data_type> arg_types;
+    arg_types.reserve(_raw_arg_types.size());
+    for (const auto& arg_type : _raw_arg_types) {
+        arg_types.push_back(prepare_type(qp, *arg_type));
     }
+    return arg_types;
 }
 
 void function_statement::prepare_keyspace(const service::client_state& state) {
@@ -139,24 +139,24 @@ void create_function_statement_base::validate_keyspace_exists(query_processor& q
     }
 }
 
-cql_transport::event::schema_change::change_type create_function_statement_base::change_type() const {
-    // This is the same lookup that validate_while_executing() did (after
-    // preparing _arg_types) to decide whether the statement replaces an
-    // existing function. Both lookups find the same thing, because the
+cql_transport::event::schema_change::change_type create_function_statement_base::change_type(const functions::function& func) const {
+    // This is the same lookup, with the same argument types, that
+    // validate_while_executing() did to decide whether the statement replaces
+    // an existing function. Both lookups find the same thing, because the
     // functions only change when schema changes are applied, which the
     // group0 guard held by the statement prevents until the statement's own
     // change is applied.
-    return functions::instance().find(_name, _arg_types)
+    return functions::instance().find(_name, func.arg_types())
             ? cql_transport::event::schema_change::change_type::UPDATED
             : cql_transport::event::schema_change::change_type::CREATED;
 }
 
 seastar::future<shared_ptr<functions::function>> create_function_statement_base::validate_while_executing(query_processor& qp) const {
     validate_keyspace_exists(qp);
-    create_arg_types(qp);
-    auto old = functions::instance().find(_name, _arg_types);
+    auto arg_types = prepare_arg_types(qp);
+    auto old = functions::instance().find(_name, arg_types);
     if (!old || _or_replace) {
-        co_return co_await create(qp, old.get());
+        co_return co_await create(qp, arg_types, old.get());
     }
     if (!_if_not_exists) {
         throw exceptions::invalid_request_exception(format("The function '{}' already exists", old));
@@ -169,12 +169,12 @@ drop_function_statement_base::drop_function_statement_base(functions::function_n
     : function_statement(std::move(name), std::move(arg_types)), _args_present(args_present), _if_exists(if_exists) {}
 
 seastar::future<shared_ptr<db::functions::function>> drop_function_statement_base::validate_while_executing(query_processor& qp) const {
-    create_arg_types(qp);
+    auto arg_types = prepare_arg_types(qp);
     shared_ptr<functions::function> func;
     if (_args_present) {
-        func = functions::instance().find(_name, _arg_types);
+        func = functions::instance().find(_name, arg_types);
         if (!func && !_if_exists) {
-            throw exceptions::invalid_request_exception(seastar::format("User function {}({}) doesn't exist", _name, _arg_types));
+            throw exceptions::invalid_request_exception(seastar::format("User function {}({}) doesn't exist", _name, arg_types));
         }
     } else {
         auto funcs = functions::instance().find(_name);

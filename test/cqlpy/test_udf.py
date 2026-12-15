@@ -187,3 +187,34 @@ def test_udf_overload(cql, test_keyspace, has_java_udf):
         finally:
             for arg in ['int', 'text', 'ascii']:
                 cql.execute(f'DROP FUNCTION IF EXISTS {fun}({arg})')
+
+# A prepared CREATE FUNCTION can run again after a user type it takes was
+# dropped. It must then fail with InvalidRequest, as an unprepared CREATE
+# FUNCTION does, and not create a function with a type that doesn't exist.
+# Reproduces SCYLLADB-6583.
+def test_prepared_create_function_after_type_dropped(cql, test_keyspace, scylla_only):
+    fun = f"{test_keyspace}.{unique_name()}"
+    with new_type(cql, test_keyspace, "(a int)") as typ:
+        create_function = cql.prepare(f"CREATE FUNCTION {fun}(u {typ}) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 1'")
+        cql.execute(create_function)
+        cql.execute(f"DROP FUNCTION {fun}")
+    with pytest.raises(InvalidRequest, match=f"Unknown type {typ}"):
+        cql.execute(create_function)
+
+# A prepared DROP FUNCTION that failed because a type didn't exist must not
+# drop another overload when it runs again.
+# Reproduces SCYLLADB-7583.
+def test_prepared_drop_function_after_missing_type_created(cql, test_keyspace, scylla_only):
+    fun = unique_name()
+    typ = unique_name()
+    body = "CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 1'"
+    with new_function(cql, test_keyspace, f"(a int) {body}", name=fun, args="int"):
+        drop_function = cql.prepare(f"DROP FUNCTION {test_keyspace}.{fun}(int, {test_keyspace}.{typ})")
+        with pytest.raises(InvalidRequest, match="Unknown type"):
+            cql.execute(drop_function)
+        with new_type(cql, test_keyspace, "(a int)", typ):
+            cql.execute(f"CREATE FUNCTION {test_keyspace}.{fun}(a int, u {test_keyspace}.{typ}) {body}")
+            cql.execute(drop_function)
+            overloads = list(cql.execute("SELECT argument_types FROM system_schema.functions "
+                                         f"WHERE keyspace_name = '{test_keyspace}' AND function_name = '{fun}'"))
+            assert overloads == [(['int'],)]
