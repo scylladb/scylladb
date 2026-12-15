@@ -11,6 +11,7 @@
 #############################################################################
 
 from .util import unique_name, unique_key_int, new_test_table, config_value_context
+from test.cluster_specs import ClockNode, use_cluster
 from test.pylib.skip_types import skip_env
 from cassandra.protocol import InvalidRequest
 from cassandra.query import BoundStatement
@@ -271,6 +272,9 @@ def test_rewrite_multiple_cells_using_same_timestamp(cql, table1):
 # is undone. We need different partitions after the jump because Paxos
 # rightly never uses a timestamp lower than an earlier one on the same
 # partition.
+# Under test.py, the test runs on the server of the tests that take the
+# clock fixture: see pytest_itemcollected() in conftest.py.
+@use_cluster(ClockNode)
 def test_clocks_offset_undo(scylla_only, cql, test_keyspace):
     offset = cql.execute("SELECT value FROM system.config WHERE name = 'test_clocks_offset_seconds'").one()
     if offset is None:
