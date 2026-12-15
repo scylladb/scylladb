@@ -1005,11 +1005,12 @@ static future<> collect_lister_entries(abstract_lister& lister, Container& entri
     }
 }
 
-future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid) {
+future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid,
+        seastar::abort_source* as) {
     object_storage_reference_names refs;
     try {
         auto refs_prefix = fmt::format("{}/{}/refs/", prefix, sid);
-        auto lister = client.make_object_lister(std::move(bucket), refs_prefix, [] (const std::filesystem::path&, const directory_entry&) { return true; });
+        auto lister = client.make_object_lister(std::move(bucket), refs_prefix, [] (const std::filesystem::path&, const directory_entry&) { return true; }, as);
         co_await with_closeable(std::move(lister), [&refs] (abstract_lister& lister) {
             return collect_lister_entries(lister, refs);
         });

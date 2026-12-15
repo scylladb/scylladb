@@ -216,7 +216,9 @@ public:
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
-future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid);
+// An abort of `as` stops the listing.
+future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid,
+        seastar::abort_source* as = nullptr);
 
 // The bucket prefix the given location resolves to.
 sstring object_storage_prefix(const std::optional<sstring>& location);
