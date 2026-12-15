@@ -172,10 +172,20 @@ static future<> write_toppartitions(output_stream<char> out, toppartitions_list 
 }
 
 seastar::future<json::json_return_type> run_toppartitions_query(db::toppartitions_query& q, bool legacy_request) {
+    // Shares the node-wide limit with EXECUTE COMMAND toppartitions.
+    auto slot = co_await db::toppartitions_query::try_reserve_run(db::toppartitions_query::run_priority::rest_api);
+    if (!slot) {
+        co_return coroutine::exception(std::make_exception_ptr(httpd::base_exception(
+                fmt::format("Too many concurrent toppartitions runs on this node (max {}), try again later",
+                        db::toppartitions_query::run_limit(db::toppartitions_query::run_priority::rest_api)),
+                http::reply::status_type::service_unavailable)));
+    }
     co_await q.scatter();
     // Only gather() removes the listeners, so it runs whatever happens to the window, and the
     // listeners are stopped even if gather() fails: destroying the query with them installed asserts.
     // futurize_invoke(): an allocation failure before either returns its future must not skip gather().
+    // FIXME (SCYLLADB-7258): not abortable, unlike EXECUTE COMMAND: a run holds its slot and delays shutdown for up to
+    // its duration (at most 1 hour). Needs an abort source for node shutdown passed to the API handlers.
     auto f = co_await coroutine::as_future(futurize_invoke([&] {
         utils::get_local_injector().inject("toppartitions_window_fail", [] { throw std::bad_alloc(); });
         return sleep(q.duration());
@@ -198,7 +208,8 @@ seastar::future<json::json_return_type> run_toppartitions_query(db::toppartition
     apilog.debug("toppartitions query: processing results");
     auto read = co_await topk_results.read.top_gently(q.list_size());
     auto write = co_await topk_results.write.top_gently(q.list_size());
-    co_return json::json_return_type(json::json_return_type::body_writer_type([read = std::move(read), write = std::move(write),
+    // The slot is released only once the response is sent, so the results it holds stay bounded.
+    co_return json::json_return_type(json::json_return_type::body_writer_type([slot = std::move(slot), read = std::move(read), write = std::move(write),
             read_cardinality = topk_results.read.size(), write_cardinality = topk_results.write.size(), legacy_request] (output_stream<char>&& out) mutable {
         return write_toppartitions(std::move(out), std::move(read), std::move(write), read_cardinality, write_cardinality, legacy_request);
     }));

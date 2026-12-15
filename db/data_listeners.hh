@@ -167,13 +167,20 @@ public:
     // A single-component key of the largest size (64 KiB) fits. A compound key can be larger;
     // one larger than this is not sampled.
     static_assert(max_sampler_key_bytes >= std::numeric_limits<uint16_t>::max());
+    // Bounds how long a REST run holds its slot; a longer duration is reduced to it.
+    // EXECUTE COMMAND toppartitions rejects a duration above its own, lower limit.
+    static constexpr std::chrono::milliseconds max_duration = std::chrono::hours(1);
     // Each run installs listeners on every shard, so the bound is node-wide.
     static constexpr size_t max_concurrent_runs = 4;
 
     // Released when destroyed, on shard 0, whatever happens to the run. Null when no slot was free.
     using run_slot = foreign_ptr<std::unique_ptr<semaphore_units<>>>;
-    // Never waits, so a run in a starved service level cannot hold up a waiting one.
-    static future<run_slot> try_reserve_run();
+    // The REST API (and so nodetool) can take all slots but one, which is left for superuser CQL
+    // runs. Never waits, so a run in a starved service level cannot hold up a waiting one.
+    enum class run_priority { rest_api, superuser };
+    static future<run_slot> try_reserve_run(run_priority priority);
+    // How many runs of this priority can be in progress at once.
+    static size_t run_limit(run_priority priority);
 
     toppartitions_query(seastar::sharded<replica::database>& xdb, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash>&& table_filters,
         std::unordered_set<sstring>&& keyspace_filters, std::chrono::milliseconds duration, size_t list_size, size_t capacity);

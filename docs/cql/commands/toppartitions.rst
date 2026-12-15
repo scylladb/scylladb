@@ -24,7 +24,8 @@ Parameters:
 * ``kind``: ``'read'`` or ``'write'`` to report a single sampler (``-a``, default both)
 
 Only superusers can run it.
-At most 4 runs can be in progress per node. Further runs are rejected with ``InvalidRequest``.
+At most 4 runs can be in progress per node, counting ``nodetool toppartitions``, which can start only 3 of
+them, so ``nodetool`` runs alone cannot lock out a superuser. Further runs are rejected with ``InvalidRequest``.
 
 .. code-block:: cql
 
