@@ -13,13 +13,15 @@
 
 import time
 import pytest
+import socket
 from botocore.exceptions import ClientError
 from test.alternator.util import scylla_config_temporary, is_aws
+from test.cqlpy.util import config_value_context
 
 # Test that the Server header value is controlled by alternator_http_response_server_header:
 # by default the header is absent (empty config value), a non-empty value
 # enables it, and a whitespace-only string suppresses it again.
-def test_server_header(dynamodb, test_table_s):
+def test_server_header(dynamodb, test_table_s, request):
     # DynamoDB sends a Server header; Scylla's default is to omit it.
     response = test_table_s.get_item(Key={'p': 'test_key'})
     headers = response['ResponseMetadata']['HTTPHeaders']
@@ -29,19 +31,23 @@ def test_server_header(dynamodb, test_table_s):
     assert ('server' in exc_info.value.response['ResponseMetadata']['HTTPHeaders']) == is_aws(dynamodb)
     if is_aws(dynamodb):
         return
+    # Set the option through CQL: Alternator can't write its empty default
+    # back to the config table (#28225). system.config is node-local, so
+    # set it on the node which serves the Alternator requests.
+    cql = request.getfixturevalue('cql')
+    node = cql.cluster.metadata.get_host(socket.gethostbyname(cql.cluster.contact_points[0]))
 
     # Setting a non-empty value enables the header with that value on both
     # success and error paths. Nested inside, a whitespace-only string
-    # suppresses the header again (empty strings can't be stored in the
-    # config table as they are key attributes).
-    with scylla_config_temporary(dynamodb, 'alternator_http_response_server_header', 'MyCustomServer/1.0'):
+    # suppresses the header again.
+    with config_value_context(cql, 'alternator_http_response_server_header', 'MyCustomServer/1.0', host=node):
         response = test_table_s.get_item(Key={'p': 'test_key'})
         headers = response['ResponseMetadata']['HTTPHeaders']
         assert headers['server'] == 'MyCustomServer/1.0'
         with pytest.raises(ClientError) as exc_info:
             dynamodb.meta.client.describe_table(TableName='nonexistent_table_xxxxx')
         assert exc_info.value.response['ResponseMetadata']['HTTPHeaders']['server'] == 'MyCustomServer/1.0'
-        with scylla_config_temporary(dynamodb, 'alternator_http_response_server_header', ' '):
+        with config_value_context(cql, 'alternator_http_response_server_header', ' ', host=node):
             response = test_table_s.get_item(Key={'p': 'test_key'})
             headers = response['ResponseMetadata']['HTTPHeaders']
             assert 'server' not in headers
@@ -51,13 +57,13 @@ def test_server_header(dynamodb, test_table_s):
         # sanitize_header_value strips control characters from the value.
         # Here an embedded SOH (\x01) between "Server" and "Name" is removed,
         # leaving the header set to "ServerName".
-        with scylla_config_temporary(dynamodb, 'alternator_http_response_server_header', 'Server\x01Name'):
+        with config_value_context(cql, 'alternator_http_response_server_header', 'Server\x01Name', host=node):
             response = test_table_s.get_item(Key={'p': 'test_key'})
             headers = response['ResponseMetadata']['HTTPHeaders']
             assert headers['server'] == 'ServerName'
         # A value consisting entirely of control characters becomes empty
         # after sanitization, which suppresses the header.
-        with scylla_config_temporary(dynamodb, 'alternator_http_response_server_header', '\x01\x02\x03'):
+        with config_value_context(cql, 'alternator_http_response_server_header', '\x01\x02\x03', host=node):
             response = test_table_s.get_item(Key={'p': 'test_key'})
             headers = response['ResponseMetadata']['HTTPHeaders']
             assert 'server' not in headers
