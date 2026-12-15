@@ -978,13 +978,18 @@ async def test_tablet_auto_repair_logs_trigger(manager: ScyllaClusterManager):
         return lines
 
     # Size alone can select the first table, and the interval alone the second.
+    # Enable the second only after the first was repaired: with a 1 second
+    # interval, a tablet of the second table outranks the first table's
+    # before its first repair, and again once its last repair is a few
+    # seconds old. In slow builds (debug, aarch64) that holds in every round,
+    # so the first table's tablets might never be scheduled (SCYLLADB-7256).
     await cql.run_async(f"ALTER TABLE {ks}.test WITH auto_repair_enabled = true "
                         f"AND auto_repair_threshold_size_fraction = 0.5 "
                         f"AND auto_repair_threshold_min_size_in_bytes = 1")
+    await check_has_repair_time(cql, hosts[0:1], table_id)
     await cql.run_async(f"ALTER TABLE {ks}.timed WITH auto_repair_enabled = true "
                         f"AND auto_repair_threshold_in_seconds = 1 "
                         f"AND auto_repair_threshold_size_fraction = 0")
-    await check_has_repair_time(cql, hosts[0:1], table_id)
     await check_has_repair_time(cql, hosts[0:1], timed_id)
 
     by_size = await scheduling_lines(table_id)
