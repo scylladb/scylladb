@@ -1862,8 +1862,11 @@ future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piec
             s3l.warn("couldn't flush piece {}: {} (upload id {})", piece._object_name, ex, _upload_id);
             remember_part_failure(first_part, std::move(ex));
         }
-        return _client->delete_object(piece._object_name).handle_exception([&piece] (auto ex) {
-            s3l.warn("failed to remove copy-upload piece {}", piece._object_name);
+        // The upload waits for this DELETE before it completes.
+        return with_cleanup_deadline([this, &piece] (abort_source* as) {
+            return _client->delete_object(piece._object_name, as);
+        }).handle_exception([&piece] (auto ex) {
+            s3l.warn("failed to remove copy-upload piece {}: {}", piece._object_name, ex);
         });
     }).finally([gh = std::move(gh), piece_ptr = std::move(piece_ptr)] {});
 }

@@ -530,9 +530,10 @@ public:
     }
 };
 
-// An S3 endpoint that takes the parts of a multipart upload, but does not complete the
-// DELETE that aborts it. It refuses the first `refused_deletes` DELETEs with a 503, which
-// the client retries. It does not answer the other DELETEs.
+// An S3 endpoint that takes the parts of a multipart upload, copies a piece into it, and
+// completes it. But it does not complete a DELETE: of an aborted upload, or of a copied
+// piece. It refuses the first `refused_deletes` DELETEs with a 503, which the client
+// retries. It does not answer the other DELETEs.
 class stalling_s3_server : public httpd::handler_base {
     using http_method = httpd::operation_type;
 
@@ -541,10 +542,14 @@ class stalling_s3_server : public httpd::handler_base {
     static inline const sstring query_uploads = "uploads";
     static inline const sstring query_upload_id = "uploadId";
     static inline const sstring query_part_number = "partNumber";
+    static inline const sstring header_copy_source = "x-amz-copy-source";
     static inline const sstring header_etag = "ETag";
     static inline const sstring part_etag = "\"test-part\"";
     static inline const sstring initiate_upload_reply =
             "<InitiateMultipartUploadResult><UploadId>test-upload</UploadId></InitiateMultipartUploadResult>";
+    static inline const sstring complete_upload_reply =
+            "<CompleteMultipartUploadResult><ETag>\"test-object\"</ETag></CompleteMultipartUploadResult>";
+    static inline const sstring copy_part_reply = "<CopyPartResult><ETag>\"test-copy\"</ETag></CopyPartResult>";
 
     httpd::http_server _server{"s3_test_stalling"};
     abort_source _stopping;
@@ -557,9 +562,13 @@ class stalling_s3_server : public httpd::handler_base {
         const auto method = httpd::str2type(req->_method);
         if (method == http_method::POST && req->has_query_param(query_uploads)) {
             rep->write_body("xml", initiate_upload_reply);
-        } else if (method == http_method::PUT && req->has_query_param(query_part_number)) {
+        } else if (method == http_method::POST && req->has_query_param(query_upload_id)) {
+            rep->write_body("xml", complete_upload_reply);
+        } else if (method == http_method::PUT && req->has_query_param(query_part_number) && !req->get_header(header_copy_source).empty()) {
+            rep->write_body("xml", copy_part_reply);
+        } else if (method == http_method::PUT) {
             rep->add_header(header_etag, part_etag);
-        } else if (method == http_method::DELETE && req->has_query_param(query_upload_id)) {
+        } else if (method == http_method::DELETE) {
             if (!_request_arrived.available()) {
                 _request_arrived.set_value();
             }
@@ -583,7 +592,7 @@ public:
     static inline const sstring bucket_name = "test-bucket";
     static inline const sstring object_path = format("/{}/test-object", bucket_name);
 
-    explicit stalling_s3_server(unsigned refused_deletes) : _refused_deletes(refused_deletes) {}
+    explicit stalling_s3_server(unsigned refused_deletes = 0) : _refused_deletes(refused_deletes) {}
 
     future<> start() {
         _server._routes.add_default_handler(this);
@@ -600,6 +609,16 @@ public:
 
     uint16_t port() const {
         return _server.listening_addresses().front().port();
+    }
+
+    // A client of this endpoint, with a short delay before each retry.
+    shared_ptr<s3::client> make_client() const {
+        s3::endpoint_config cfg = {
+            .port = port(),
+            .use_https = false,
+            .region = "local",
+        };
+        return s3::client::make(address, make_lw_shared<s3::endpoint_config>(std::move(cfg)), std::make_unique<fixed_delay_retry_strategy>());
     }
 
     future<> request_arrived() {
@@ -630,12 +649,7 @@ static unsigned do_test_client_multipart_upload_abort_time_limit(unsigned refuse
     // Static credentials, so that the client does not ask IMDS for them.
     tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
     tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
-    s3::endpoint_config cfg = {
-        .port = server.port(),
-        .use_https = false,
-        .region = "local",
-    };
-    auto cln = s3::client::make(stalling_s3_server::address, make_lw_shared<s3::endpoint_config>(std::move(cfg)), std::make_unique<fixed_delay_retry_strategy>());
+    auto cln = server.make_client();
     auto close_client = deferred_close(*cln);
 
     seastar::abort_source as;
@@ -672,6 +686,30 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_upload_abort_time_limit_in_backof
     const auto deletes = do_test_client_multipart_upload_abort_time_limit(refused_deletes);
     BOOST_REQUIRE_GT(deletes, 1);
     BOOST_REQUIRE_LT(deletes, refused_deletes);
+}
+
+// The DELETE of a copied piece must also end soon after the time limit, if the endpoint does
+// not answer it. Otherwise the flush of the jumbo sink, which waits for the DELETE, does not
+// end (SCYLLADB-6244).
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_unresponsive_piece_delete) {
+    scoped_error_injection short_limit("s3_cleanup_delete_timeout_ms", {{"value", "1000"}});
+    stalling_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    // Each piece holds one part. The first part fills the first piece, and the remaining data goes to a second piece.
+    auto out = output_stream<char>(cln->make_upload_jumbo_sink(stalling_s3_server::object_path, s3::object_metadata{}, 1));
+    write_part(out);
+    out.flush().get();
+    out.close().get();
+
+    BOOST_REQUIRE_EQUAL(server.deletes(), 2);
+    BOOST_REQUIRE(!server.request_timed_out());
 }
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
 
