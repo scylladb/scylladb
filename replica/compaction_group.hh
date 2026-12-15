@@ -337,6 +337,7 @@ public:
     compaction::compaction_group_view& as_view_for_static_sharding() const;
     // Default view to be used on newly created sstables, e.g. those produced by repair or memtable.
     compaction::compaction_group_view& view_for_unrepaired_data() const;
+    compaction::compaction_group_view& view_for_repairing_data() const;
     // Gets the view a sstable currently belongs to.
     compaction::compaction_group_view& view_for_sstable(const sstables::shared_sstable& sst) const;
     utils::small_vector<compaction::compaction_group_view*, 3> all_views() const;

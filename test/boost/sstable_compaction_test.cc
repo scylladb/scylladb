@@ -7731,6 +7731,147 @@ SEASTAR_TEST_CASE(test_perform_component_rewrite_single_sstable_without_backup) 
     return test_perform_component_rewrite_single_sstable(sstables::update_sstable_id::no);
 }
 
+// A stopped in-place update must not pass for a full one: a repair would commit with only some of its
+// sstables marked, and a tablet merge with stale repaired_at marks left.
+SEASTAR_TEST_CASE(test_component_rewrite_in_place_stop_fails_caller) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto table = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(table);
+        for (auto& pk : ss.make_pkeys(2)) {
+            auto mut = mutation(s, pk);
+            mut.partition().apply_insert(*s, ss.make_ckey(0), ss.new_timestamp());
+            table->add_sstable_and_update_cache(make_sstable_containing(env.make_sstable(s), {mut}).get()).get();
+        }
+
+        auto& cm = table->get_compaction_manager();
+        std::optional<future<>> stop;
+        int updated = 0;
+        // The first update requests the stop before it yields, and the second one is started
+        // only after that, whatever the order of tasks, so it sees the stop.
+        auto in_place_modifier = [&] (sstables::sstable&) -> future<> {
+            if (!stop) {
+                stop = cm.stop_ongoing_compactions("test");
+            }
+            updated++;
+            co_await yield();
+        };
+        auto f = table->perform_component_rewrite(dht::token_range::make_open_ended_both_sides(), tasks::make_empty_task_info(),
+                [] (const auto&) { return true; }, component_type::Statistics, [] (sstable&) {},
+                sstables::update_sstable_id::yes, std::move(in_place_modifier));
+        BOOST_REQUIRE_THROW(f.get(), compaction::compaction_stopped_exception);
+        BOOST_REQUIRE(stop);
+        stop->get();
+        BOOST_REQUIRE_EQUAL(updated, 1);
+    });
+}
+
+// A disabled manager runs no task. An in-place update fails then if an sstable is left to update,
+// unless only the local disk is critically full: failing would block a tablet merge, and the
+// migrations waiting behind it that could free the disk.
+SEASTAR_TEST_CASE(test_component_rewrite_in_place_disabled_manager) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto table = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(table);
+        auto mut = mutation(s, ss.make_pkey());
+        mut.partition().apply_insert(*s, ss.make_ckey(0), ss.new_timestamp());
+        table->add_sstable_and_update_cache(make_sstable_containing(env.make_sstable(s), {mut}).get()).get();
+
+        auto update = [&] (bool candidate) {
+            return table->perform_component_rewrite(dht::token_range::make_open_ended_both_sides(), tasks::make_empty_task_info(),
+                    [candidate] (const auto&) { return candidate; }, component_type::Statistics, [] (sstable&) {},
+                    sstables::update_sstable_id::yes, [] (sstables::sstable&) { return make_ready_future<>(); }).get().size();
+        };
+        auto& cm = table->get_compaction_manager();
+        {
+            cm.drain().get();
+            auto enable = defer([&] () noexcept { cm.enable(); });
+            BOOST_REQUIRE_THROW(update(true), compaction::compaction_stopped_exception);
+            BOOST_REQUIRE_EQUAL(update(false), 0);
+        }
+
+        auto& tcm = env.test_compaction_manager();
+        BOOST_REQUIRE_EQUAL(&tcm.get_compaction_manager(), &cm);
+        tcm.enter_critical_disk_utilization_mode().get();
+        auto leave = defer([&] () noexcept { tcm.leave_critical_disk_utilization_mode(); });
+        BOOST_REQUIRE_EQUAL(update(true), 1);
+
+        // Drained as well.
+        cm.drain().get();
+        auto enable = defer([&] () noexcept { cm.enable(); });
+        BOOST_REQUIRE_THROW(update(true), std::runtime_error);
+    });
+}
+
+// A manager stopped by a storage error stays stopped until a restart. The in-place update runs then,
+// as failing would block a tablet merge, and all topology operations behind it, until that restart.
+SEASTAR_TEST_CASE(test_component_rewrite_in_place_stopped_manager) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto table = env.make_table_for_tests(s);
+        auto mut = mutation(s, ss.make_pkey());
+        mut.partition().apply_insert(*s, ss.make_ckey(0), ss.new_timestamp());
+        auto sst = make_sstable_containing(env.make_sstable(s), {mut}).get();
+        table->add_sstable_and_update_cache(sst).get();
+
+        auto& cm = table->get_compaction_manager();
+        // Doesn't complete until the table is stopped, see disable_compaction_after_compaction_manager_stop_test.
+        auto stop_cm = cm.stop();
+        auto stop = defer([&] noexcept {
+            table.stop().get();
+            stop_cm.get();
+        });
+        BOOST_REQUIRE(eventually_true([&] {
+            return env.test_compaction_manager().is_compaction_state_gate_closed(table.as_compaction_group_view());
+        }));
+        int updated = 0;
+        auto res = table->perform_component_rewrite(dht::token_range::make_open_ended_both_sides(), tasks::make_empty_task_info(),
+                [] (const auto&) { return true; }, component_type::Statistics, [] (sstable&) {},
+                sstables::update_sstable_id::yes, [&] (sstables::sstable&) { ++updated; return make_ready_future<>(); }).get();
+        BOOST_REQUIRE_EQUAL(updated, 1);
+        BOOST_REQUIRE_EQUAL(res.size(), 1);
+        BOOST_REQUIRE(res.at(sst) == sst);
+    });
+}
+
+// A failed in-place update stops the task from launching more updates.
+SEASTAR_TEST_CASE(test_component_rewrite_in_place_failure_stops_updates) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto table = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(table);
+        // More sstables than the task updates at a time (16), kept apart by disabling compaction.
+        constexpr int sstables = 20;
+        table->disable_auto_compaction().get();
+        for (auto& pk : ss.make_pkeys(sstables)) {
+            auto mut = mutation(s, pk);
+            mut.partition().apply_insert(*s, ss.make_ckey(0), ss.new_timestamp());
+            table->add_sstable_and_update_cache(make_sstable_containing(env.make_sstable(s), {mut}).get()).get();
+        }
+        BOOST_REQUIRE_EQUAL(table->get_sstables()->size(), sstables);
+
+        // Every update fails, so an update is started after the first 16 only once one
+        // of them has failed, whatever the order of tasks: none may be started then.
+        int attempted = 0;
+        auto in_place_modifier = [&] (sstables::sstable&) -> future<> {
+            attempted++;
+            co_await yield();
+            throw std::runtime_error("test");
+        };
+        auto f = table->perform_component_rewrite(dht::token_range::make_open_ended_both_sides(), tasks::make_empty_task_info(),
+                [] (const auto&) { return true; }, component_type::Statistics, [] (sstable&) {},
+                sstables::update_sstable_id::yes, std::move(in_place_modifier));
+        BOOST_REQUIRE_THROW(f.get(), std::runtime_error);
+        BOOST_REQUIRE_GE(attempted, 1);
+        BOOST_REQUIRE_LE(attempted, 16);
+    });
+}
+
 // Component rewrite bypasses the regular compaction machinery, so it has to
 // fill in the result consumed by compaction_manager::update_history() by itself.
 SEASTAR_TEST_CASE(test_component_rewrite_compaction_result) {

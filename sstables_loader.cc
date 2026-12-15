@@ -183,6 +183,8 @@ protected:
     std::vector<sstables::shared_sstable> _sstables;
     const primary_replica_only _primary_replica_only;
     const unlink_sstables _unlink_sstables;
+    // Decided once, so all the sstables of one restore agree even if the feature is enabled meanwhile.
+    const bool _reset_repaired_at;
     const stream_scope _stream_scope;
 public:
     sstable_streamer(netw::messaging_service& ms, replica::database& db, ::table_id table_id, locator::effective_replication_map_ptr erm,
@@ -194,6 +196,7 @@ public:
             , _sstables(std::move(sstables))
             , _primary_replica_only(primary)
             , _unlink_sstables(unlink)
+            , _reset_repaired_at(db.features().object_storage_repaired_at_in_ref)
             , _stream_scope(scope)
     {
         // By sorting SSTables by their primary key, we allow SSTable runs to be
@@ -249,7 +252,7 @@ private:
             co_return co_await stream_sstables(pr, std::move(sstables), std::move(progress), defer_unlinking::no);
         }
         llog.debug("Directly downloading {} fully contained SSTables to local node from object storage.", sstables.size());
-        auto downloaded_ssts = co_await download_sstables(_table, sstables, {}, llog);
+        auto downloaded_ssts = co_await download_sstables(_table, sstables, {}, llog, _reset_repaired_at);
 
         co_await smp::invoke_on_all(
             [this, &downloaded_ssts, ks = _table.schema()->ks_name(), cf = _table.schema()->cf_name()] -> future<> {
@@ -942,6 +945,9 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
         throw std::runtime_error(format("No snapshot name for tablet {} restore transition", tid));
     }
 
+    // Decided once, so all the sstables of the tablet agree even if the feature is enabled meanwhile.
+    const bool reset_repaired_at = _db.local().features().object_storage_repaired_at_in_ref;
+
     // Aborting the restore closes the session, which fires this guard's abort source and
     // interrupts the downloads below.
     service::session_topology_guard session_guard(trinfo->session_id);
@@ -1076,7 +1082,7 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
         });
 
         auto downloaded_ssts = co_await container().map_reduce0(
-            [tid, &sstables_on_shards, &snapshot_name](auto& loader) -> future<std::vector<std::vector<minimal_sst_info>>> {
+            [tid, &sstables_on_shards, &snapshot_name, reset_repaired_at](auto& loader) -> future<std::vector<std::vector<minimal_sst_info>>> {
                 sstables_col sst_chunk;
                 for (auto& psst : sstables_on_shards[this_shard_id()]) {
                     for (auto&& sst : psst) {
@@ -1085,7 +1091,7 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
                 }
                 auto& table = loader._db.local().find_column_family(tid.table);
                 auto stream_guard = table.stream_in_progress();
-                co_return co_await download_sstables(table, sst_chunk, snapshot_name, llog);
+                co_return co_await download_sstables(table, sst_chunk, snapshot_name, llog, reset_repaired_at);
             },
             std::vector<std::vector<minimal_sst_info>>(this_smp_shard_count()),
             [](auto init, auto&& item) -> std::vector<std::vector<minimal_sst_info>> {

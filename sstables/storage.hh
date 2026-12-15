@@ -111,6 +111,9 @@ struct clone_from_cfg {
     // Tells only if the cluster allows reference sharing. The implementation decides
     // if the components of the source can be shared. Object storage only.
     bool may_use_reference_sharing = false;
+    // Writes the reference with repaired_at 0, so the restored sstable is unrepaired
+    // whatever its Statistics say. Object storage only.
+    bool reset_repaired_at = false;
     // The id of the backup which holds the source sstable. Object storage only.
     std::string_view backup_id = {};
     // The schema of the destination table. Filesystem storage only: it creates the
