@@ -35,6 +35,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/gcs_fixture.hh"
+#include "test/lib/exception_utils.hh"
 
 namespace fs = std::filesystem;
 
@@ -129,6 +130,37 @@ future<> test_sstable_attributes(test_env_config cfg) {
     }, std::move(cfg));
 }
 
+class reference_listing_cancelled : public std::exception {
+public:
+    const char* what() const noexcept override { return "reference_listing_cancelled"; }
+};
+
+// An abort stops the listing of the references of an SSTable.
+future<> test_reference_listing_aborted(test_env_config cfg) {
+    auto cfg_map = cfg.storage.to_map();
+    auto bucket = cfg_map["bucket"];
+    auto prefix = cfg_map.contains("prefix") ? cfg_map["prefix"] : "sstables";
+
+    return test_env::do_with_async([bucket, prefix] (test_env& env) {
+        auto ep = env.db_config().object_storage_endpoints().front().key();
+        auto client = env.manager().get_endpoint_client(ep);
+        simple_schema ss;
+        auto schema = ss.schema();
+        auto mut = mutation(schema, tests::generate_partition_key(schema).key());
+        mut.partition().apply_insert(*schema, ss.make_ckey(0), ss.new_timestamp());
+
+        auto sst = make_sstable_containing(env.make_sstable(schema), {std::move(mut)}).get();
+        auto sid = sst->sstable_identifier();
+        BOOST_REQUIRE(sid);
+        // The SSTable has the reference of its node.
+        BOOST_REQUIRE(!list_object_storage_references(*client, bucket, prefix, *sid).get().empty());
+        abort_source as;
+        as.request_abort_ex(reference_listing_cancelled{});
+        BOOST_REQUIRE_EXCEPTION(list_object_storage_references(*client, bucket, prefix, *sid, &as).get(), std::runtime_error,
+                exception_predicate::message_contains("reference_listing_cancelled"));
+    }, std::move(cfg));
+}
+
 constexpr auto large_size = 256 * 1024 * 1024 + 351;
 
 SEASTAR_TEST_CASE(test_large_file_upload_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)
@@ -141,12 +173,21 @@ SEASTAR_TEST_CASE(test_sstable_object_attributes_s3, *boost::unit_test::precondi
     return test_sstable_attributes(test_env_config{ .storage = make_test_object_storage_options("S3") });
 }
 
+SEASTAR_TEST_CASE(test_reference_listing_aborted_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>()) {
+    return test_reference_listing_aborted(test_env_config{ .storage = make_test_object_storage_options("S3") });
+}
+
 SEASTAR_FIXTURE_TEST_CASE(test_large_file_upload_gs, gcs_fixture, *check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
     return test_file_upload(test_env_config{ .storage = make_test_object_storage_options("GS") }, large_size);
 }
 
 SEASTAR_FIXTURE_TEST_CASE(test_sstable_object_attributes_gs, gcs_fixture, *check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
     return test_sstable_attributes(test_env_config{ .storage = make_test_object_storage_options("GS") });
+}
+
+SEASTAR_FIXTURE_TEST_CASE(test_reference_listing_aborted_gs, gcs_fixture, *check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
+    return test_reference_listing_aborted(test_env_config{ .storage = make_test_object_storage_options("GS") });
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
