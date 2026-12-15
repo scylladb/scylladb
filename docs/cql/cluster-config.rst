@@ -423,6 +423,7 @@ node's own value on every node it applies to:
        JSON; it is stored in a compact form, so the stored value can differ from the one given in
        spacing. An entry with an unknown key, or with a key that does not apply to it, rejects
        the statement. The list replaces the
-       ``scylla.yaml`` list of every node as a whole; entries are not merged. See
-       :ref:`Configuring Object Storage <admin-object-storage-cql>`. Without a stored value, each
-       node uses its ``scylla.yaml`` list.
+       ``scylla.yaml`` list of every node as a whole; entries are not merged. An endpoint that
+       stays in the list can change only its credentials, and one that a keyspace uses cannot be
+       removed. See :ref:`Configuring Object Storage <admin-object-storage-cql>`. Without a
+       stored value, each node uses its ``scylla.yaml`` list.
