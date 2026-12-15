@@ -97,6 +97,8 @@ class S3Server:
             aws_access_key_id=self.acc_key,
             aws_secret_access_key=self.secret_key,
             aws_session_token=None,
+            # HEAD gets a bare 400 when signed for another region.
+            region_name=self.region,
             config=boto3.session.Config(signature_version='s3v4'),
             verify=False
         )
@@ -112,7 +114,10 @@ class S3Server:
     def create_test_bucket(self, test_name: str):
         """Create a unique per-test bucket using boto3."""
         self.bucket_name = _make_bucket_name(test_name)
-        create_bucket(self.get_resource(), self.bucket_name)
+        # The resource signs for self.region. us-east-1 refuses a LocationConstraint and every
+        # other AWS region needs one; the mock's region is not an AWS one.
+        location = self.region if self.region not in (None, 'us-east-1', S3MockServer.DEFAULT_REGION) else None
+        create_bucket(self.get_resource(), self.bucket_name, location)
 
     def destroy_test_bucket(self):
         """Empty and delete the per-test bucket using boto3.

@@ -39,8 +39,11 @@ def create_conf(url: str, region: str):
     return [endpoint]
 
 
-def create_bucket(resource, name: str):
+def create_bucket(resource, name: str, location_constraint: str | None = None):
     """Create the bucket with an empty "sstables/" folder object in it.
+
+    `location_constraint` is the region to create the bucket in, which AWS needs
+    for every region but us-east-1.
 
     The gateway's posix backend removes a directory once its last object is
     deleted, so deleting the last sstable of a bucket also removes sstables/,
@@ -48,7 +51,10 @@ def create_bucket(resource, name: str):
     409 ExistingObjectIsDirectory that aborts the flushing node (SCYLLADB-5060).
     A directory that was PUT as its own key is not removed this way.
     """
-    resource.Bucket(name).create()
+    if location_constraint:
+        resource.Bucket(name).create(CreateBucketConfiguration={'LocationConstraint': location_constraint})
+    else:
+        resource.Bucket(name).create()
     resource.Object(name, 'sstables/').put()
 
 
