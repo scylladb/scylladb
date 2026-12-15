@@ -2548,11 +2548,6 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
         ++_stats.separator_flush_failures;
         logstor_logger.debug("logstor separator flush failure: {}", ep);
 
-        auto abort_result = co_await coroutine::as_future(buf.abort(ep));
-        if (abort_result.failed()) {
-            logstor_logger.warn("logstor separator buffer abort failed after flush failure: {}", abort_result.get_exception());
-        }
-
         co_await buf.release();
 
         co_await coroutine::return_exception_ptr(std::move(ep));
@@ -3282,26 +3277,18 @@ separator_buffer::~separator_buffer() {
             " they will not be reclaimed", held_segments.size());
 }
 
-future<> separator_buffer::abort(std::exception_ptr ep) {
-    if (!empty()) {
-        co_await buf->abort_writes(std::move(ep));
-    }
-}
-
 future<> separator_buffer::release() {
     if (buf && !buf->is_closed()) {
         // The pool takes back only closed buffers, and closing waits for the writes the buffer
-        // holds, which only a flush or an abort resolves. A buffer that reaches this without either
-        // is one whose flush failed before it had anything to abort, so there is nothing to lose by
-        // failing its writes here - and a record that was never flushed is still on disk at the
-        // location the index points to.
+        // holds, so the release fails them. A record that was never flushed is still on disk at
+        // the location the index points to.
         co_await buf->abort_writes(std::make_exception_ptr(
                 std::runtime_error("logstor separator buffer was released before its records were flushed")));
     }
     buf.reset();
     // A flush hands the updates to when_all_succeed() and leaves nothing here, so the ones still
-    // held are the ones a flush never waited for: writes that were just failed by abort(), or by the
-    // fallback above. Consume them rather than leaving them to be reported as ignored.
+    // held are the writes that the abort above failed. Consume them rather than leaving them to be
+    // reported as ignored.
     for (auto& update : pending_updates) {
         (void)std::move(update).handle_exception([] (std::exception_ptr) {});
     }
@@ -3450,24 +3437,13 @@ future<> logstor_group::close_separator() {
                 "A separator flush of table {} started while its compaction group closes", table_id()));
     }
 
-    auto discard = [this] (separator_buffer& buf) -> future<> {
-        if (!buf.allocated()) {
-            co_return;
+    for (auto* buf : std::array{&_active_buffer, &_flushing_buffer}) {
+        if (!buf->empty()) {
+            logstor_logger.warn("Releasing a separator buffer of table {} with {} bytes of unflushed records from {} segments,"
+                    " the segments will not be reclaimed", table_id(), buf->record_bytes(), buf->held_segments.size());
         }
-        if (!buf.empty()) {
-            logstor_logger.warn("Discarding a separator buffer of table {} with {} bytes of records from {} segments,"
-                    " the segments will not be reclaimed", table_id(), buf.record_bytes(), buf.held_segments.size());
-        }
-        // A failed flush does the same teardown. abort() fails the writes of the buffer, which the
-        // close in release() needs, and release() drops the guards, which keep the held segments.
-        // If a step fails, the destruction of the group does the rest, so remove() only logs the
-        // error.
-        co_await buf.abort(std::make_exception_ptr(
-                std::runtime_error("logstor separator buffer was discarded with its compaction group")));
-        co_await buf.release();
-    };
-    co_await discard(_active_buffer);
-    co_await discard(_flushing_buffer);
+        co_await buf->release();
+    }
 }
 
 }
