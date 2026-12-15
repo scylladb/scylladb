@@ -3573,6 +3573,10 @@ bool storage_service::topology_global_queue_empty() const {
     return !_topology_state_machine._topology.global_request.has_value();
 }
 
+future<> storage_service::refresh_cluster_config() {
+    return _cluster_config.local().refresh();
+}
+
 
 future<> storage_service::raft_rebuild(utils::optional_param sdc_param) {
     auto& raft_server = _group0->group0_server();

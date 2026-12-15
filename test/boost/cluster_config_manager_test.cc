@@ -1230,8 +1230,9 @@ SEASTAR_TEST_CASE(test_db_config_backed_option_applies_to_db_config_and_restores
 
 // object_storage_endpoints is a db::config-backed option whose value is a list, registered at
 // the CLUSTER scope: an override replaces the node's own list on every shard, the
-// node-oriented forms and a value that is not a list of valid endpoints are rejected, and
-// removing the override restores the list the node started with.
+// node-oriented forms, a value that is not a list of valid endpoints and a change of the address
+// of an existing entry are rejected, a change of its credentials is applied, and removing the
+// override restores the list the node started with.
 SEASTAR_TEST_CASE(test_object_storage_endpoints_option_replaces_the_node_list) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
         using config_source = utils::config_file::config_source;
@@ -1243,19 +1244,19 @@ SEASTAR_TEST_CASE(test_object_storage_endpoints_option_replaces_the_node_list) {
         const sstring rack = topo.get_rack();
         const auto node_uuid = topo.my_host_id().uuid();
 
-        auto list_with = [] (std::string_view uri) {
-            return seastar::format(R"([{{"name": "store", "type": "gs", "uri": "{}"}}])", uri);
+        auto list_with = [] (std::string_view name, std::string_view uri) {
+            return seastar::format(R"([{{"name": "{}", "type": "gs", "uri": "{}"}}])", name, uri);
         };
-        auto uri_on_every_shard = [&] (std::string_view expected) {
+        auto uri_on_every_shard = [&] (std::string_view name, std::string_view expected) {
             for (unsigned shard = 0; shard < smp::count; ++shard) {
                 auto value = smp::submit_to(shard, [&] { return entry(); }).get();
                 BOOST_REQUIRE_EQUAL(value.size(), 1);
-                BOOST_REQUIRE_EQUAL(value[0].key(), "store");
+                BOOST_REQUIRE_EQUAL(value[0].key(), name);
                 BOOST_REQUIRE_EQUAL(value[0].get_gs_storage().endpoint, expected);
             }
         };
-        auto alter = [&] (sstring target, std::string_view uri) {
-            e.execute_cql(seastar::format("ALTER {} WITH object_storage_endpoints = '{}'", target, list_with(uri))).get();
+        auto alter = [&] (sstring target, std::string_view name, std::string_view uri) {
+            e.execute_cql(seastar::format("ALTER {} WITH object_storage_endpoints = '{}'", target, list_with(name, uri))).get();
             mgr.local().refresh().get();
         };
         auto remove = [&] (sstring target) {
@@ -1264,20 +1265,20 @@ SEASTAR_TEST_CASE(test_object_storage_endpoints_option_replaces_the_node_list) {
         };
 
         // A distinguishable baseline, as if it came from scylla.yaml.
-        const auto baseline = db::object_storage_endpoint_param::parse_list(list_with("http://yaml"));
+        const auto baseline = db::object_storage_endpoint_param::parse_list(list_with("local", "http://yaml"));
         smp::invoke_on_all([&] { entry.restore(endpoints(baseline), config_source::SettingsFile); }).get();
 
         const sstring cluster = "CLUSTER";
 
-        alter(cluster, "http://cluster");
-        uri_on_every_shard("http://cluster");
+        alter(cluster, "store", "http://cluster");
+        uri_on_every_shard("store", "http://cluster");
         BOOST_REQUIRE(entry.source() == config_source::ClusterConfig);
 
         for (auto target : {
                 seastar::format("DATACENTER \"{}\"", dc),
                 seastar::format("RACK \"{}\" \"{}\"", dc, rack),
                 seastar::format("NODE {}", node_uuid)}) {
-            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER {} WITH object_storage_endpoints = '{}'", target, list_with("http://narrower"))).get(),
+            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER {} WITH object_storage_endpoints = '{}'", target, list_with("store", "http://narrower"))).get(),
                     exceptions::invalid_request_exception);
         }
 
@@ -1285,13 +1286,18 @@ SEASTAR_TEST_CASE(test_object_storage_endpoints_option_replaces_the_node_list) {
             BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER CLUSTER WITH object_storage_endpoints = {}", bad)).get(),
                     exceptions::invalid_request_exception);
         }
-        uri_on_every_shard("http://cluster");
+        uri_on_every_shard("store", "http://cluster");
 
-        alter(cluster, "http://changed");
-        uri_on_every_shard("http://changed");
+        BOOST_REQUIRE_THROW(alter(cluster, "store", "http://changed"), exceptions::invalid_request_exception);
+        uri_on_every_shard("store", "http://cluster");
+
+        e.execute_cql(R"(ALTER CLUSTER WITH object_storage_endpoints = '[{"name": "store", "type": "gs", "uri": "http://cluster", "credentials_file": "none"}]')").get();
+        mgr.local().refresh().get();
+        uri_on_every_shard("store", "http://cluster");
+        BOOST_REQUIRE_EQUAL(entry()[0].get_gs_storage().credentials_file, "none");
 
         remove(cluster);
-        uri_on_every_shard("http://yaml");
+        uri_on_every_shard("local", "http://yaml");
         BOOST_REQUIRE(entry.source() == config_source::SettingsFile);
     });
 }

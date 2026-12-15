@@ -327,6 +327,23 @@ std::vector<db::object_storage_endpoint_param> db::object_storage_endpoint_param
     return endpoints;
 }
 
+void db::object_storage_endpoint_param::check_update(const std::vector<object_storage_endpoint_param>& current, const std::vector<object_storage_endpoint_param>& next) {
+    auto region = [] (const object_storage_endpoint_param& ep) -> std::string_view {
+        return ep.is_s3_storage() ? std::string_view(ep.get_s3_storage().region) : std::string_view();
+    };
+    for (const auto& ep : next) {
+        for (const auto& old : current) {
+            if (old.key() == ep.key()) {
+                if (old.type() != ep.type() || old.endpoint() != ep.endpoint() || region(old) != region(ep)) {
+                    throw std::invalid_argument(fmt::format("endpoint {} changes its type, address or region, and only its credentials can change", ep.key()));
+                }
+            } else if (old.type() == ep.type() && old.endpoint() == ep.endpoint() && region(old) != region(ep)) {
+                throw std::invalid_argument(fmt::format("endpoint {} has the address of endpoint {} with another region", ep.key(), old.key()));
+            }
+        }
+    }
+}
+
 const std::string db::object_storage_endpoint_param::s3_type = "s3";
 const std::string db::object_storage_endpoint_param::gs_type = "gs";
 

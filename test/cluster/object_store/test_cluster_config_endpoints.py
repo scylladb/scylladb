@@ -77,6 +77,11 @@ async def test_keyspace_on_endpoint_from_cluster_config(manager: ScyllaClusterMa
     with pytest.raises(InvalidRequest, match="Keyspace 'ks' uses the object storage endpoint 'store': set a list"):
         await cql.run_async('ALTER CLUSTER WITH object_storage_endpoints = null')
 
+    # An endpoint that stays in the list can change only its credentials.
+    changed = json.dumps([{**endpoints[0], 'uri': 'http://127.0.0.1:1'}])
+    with pytest.raises(InvalidRequest, match='endpoint store changes its type, address or region'):
+        await cql.run_async(f"ALTER CLUSTER WITH object_storage_endpoints = '{changed}'")
+
     # Adding an endpoint, and dropping it while unused, leave the client of the open sstables in
     # place, so they stay readable (SCYLLADB-6469).
     extra = endpoints + [{**base, 'name': 'extra', 'uri': base['name']}]
@@ -131,3 +136,34 @@ async def test_cluster_endpoints_replace_the_node_list(manager: ScyllaClusterMan
 
     await cql.run_async('ALTER CLUSTER WITH object_storage_endpoints = null')
     await wait_for_endpoints(manager, {with_list: {'local': 'http://127.0.0.1:1'}, without: {}})
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_endpoint_change_checked_against_committed_list(manager: ScyllaClusterManager):
+    '''ALTER CLUSTER checks a change of an endpoint against the last committed list, not against
+    a node config that has not applied it yet.'''
+    def endpoint(name, uri):
+        return {'name': name, 'type': 'gs', 'uri': uri, 'credentials_file': 'none'}
+
+    server = await manager.server_add()
+    cql, _ = await manager.get_ready_cql([server])
+    await wait_for_endpoints(manager, {server: {}})
+
+    await manager.api.enable_injection(server.ip_addr, 'cluster_config_skip_change_refresh', one_shot=False)
+    added = json.dumps([endpoint('store', 'http://127.0.0.1:1')])
+    await cql.run_async(f"ALTER CLUSTER WITH object_storage_endpoints = '{added}'")
+    assert await manager.api.get_config(server.ip_addr, 'object_storage_endpoints') == {}, 'the node applied the list'
+
+    moved = json.dumps([endpoint('store', 'http://127.0.0.1:2')])
+    with pytest.raises(InvalidRequest, match='endpoint store changes its type, address or region'):
+        await cql.run_async(f"ALTER CLUSTER WITH object_storage_endpoints = '{moved}'")
+
+    # The other way around: a node that still has an endpoint the last committed list dropped
+    # accepts the endpoint again at another address.
+    await manager.api.disable_injection(server.ip_addr, 'cluster_config_skip_change_refresh')
+    await cql.run_async(f"ALTER CLUSTER WITH object_storage_endpoints = '{added}'")
+    await wait_for_endpoints(manager, {server: {'store': 'http://127.0.0.1:1'}})
+    await manager.api.enable_injection(server.ip_addr, 'cluster_config_skip_change_refresh', one_shot=False)
+    await cql.run_async("ALTER CLUSTER WITH object_storage_endpoints = '[]'")
+    assert await manager.api.get_config(server.ip_addr, 'object_storage_endpoints') != {}, 'the node applied the list'
+    await cql.run_async(f"ALTER CLUSTER WITH object_storage_endpoints = '{moved}'")

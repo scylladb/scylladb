@@ -1245,6 +1245,34 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_command_line) {
     }
 }
 
+// An entry that keeps its name, or its address under another name, can change only its
+// credentials: the client of an address serves the sstables open through it, and S3 signs
+// requests for the region of the bucket.
+SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_update_changes_only_credentials) {
+    tests::tmp_unset_env no_region_env("AWS_DEFAULT_REGION");
+    auto list = &object_storage_endpoint_param::parse_list;
+    const auto current = list(R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"},)"
+                              R"( {"name": "archive", "type": "gs", "uri": "https://storage.googleapis.com"}])");
+    auto check = [&] (std::string_view next) {
+        object_storage_endpoint_param::check_update(current, list(next));
+    };
+
+    check(R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"}])");
+    check(R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1", "iam_role_arn": "arn:aws:iam::1:role/r"},)"
+          R"( {"name": "archive", "type": "gs", "uri": "https://storage.googleapis.com", "credentials_file": "none"},)"
+          R"( {"name": "alias", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1", "iam_role_arn": "arn:aws:iam::1:role/r"},)"
+          R"( {"name": "new", "uri": "https://s3.eu-west-1.amazonaws.com", "aws_region": "eu-west-1"}])");
+
+    for (auto next : {
+            R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "eu-west-1"}])",
+            R"([{"name": "store", "uri": "https://s3.eu-west-1.amazonaws.com", "aws_region": "us-east-1"}])",
+            R"([{"name": "store", "type": "gs", "uri": "https://s3.us-east-1.amazonaws.com"}])",
+            R"([{"name": "archive", "type": "gs", "uri": "https://storage.example.com"}])",
+            R"([{"name": "alias", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "eu-west-1"}])"}) {
+        BOOST_REQUIRE_THROW(check(next), std::invalid_argument);
+    }
+}
+
 // Checks that a config that isn't broadcast to all shards can be used on a
 // shard other than 0, even after another config was broadcast on that shard.
 SEASTAR_THREAD_TEST_CASE(test_config_not_broadcast_on_other_shard) {
