@@ -22,6 +22,8 @@
 #include "service/storage_proxy.hh"
 #include "transport/messages/result_message.hh"
 #include "locator/tablets.hh"
+#include "db/config.hh"
+#include "gms/feature_service.hh"
 
 static logging::logger tlogger("table_helper");
 
@@ -290,4 +292,24 @@ future<> table_helper::setup_keyspace(cql3::query_processor& qp, service::migrat
             tlogger.info("Concurrent operation is detected while creating tables for {} keyspace, retrying.", keyspace_name);
         }
     }
+}
+
+future<> table_helper::setup_rack_list_system_keyspace(cql3::query_processor& qp, service::migration_manager& mm, std::string_view keyspace_name,
+                                                       sstring vnode_strategy, unsigned vnode_rf, service::query_state& qs, std::vector<table_helper*> tables) {
+    const auto& feat = qp.db().features();
+    const bool wants_tablets = qp.db().get_config().enable_tablets_by_default();
+    if (!wants_tablets || !feat.tablets || !feat.rack_list_rf) {
+        // Once per node: system_traces is set up on every shard.
+        if (wants_tablets && this_shard_id() == 0 && !qp.db().has_keyspace(keyspace_name)) {
+            tlogger.warn("Creating keyspace {} on vnodes: the cluster features it needs on tablets are not all enabled yet "
+                         "(upgrade in progress?). The keyspace stays on vnodes once created.", keyspace_name);
+        }
+        return setup_keyspace(qp, mm, keyspace_name, std::move(vnode_strategy), std::to_string(vnode_rf), qs, std::move(tables));
+    }
+    // A small table which is not on the hot path needs few tablets; a high count would take
+    // up the per-shard tablet budget of the tables which need it.
+    db::tablet_options options;
+    options.min_per_shard_tablet_count = 1;
+    return setup_keyspace(qp, mm, keyspace_name, "org.apache.cassandra.locator.NetworkTopologyStrategy", std::to_string(vnode_rf), qs,
+            std::move(tables), 0, std::move(options));
 }
