@@ -3090,7 +3090,6 @@ async def test_tablet_balancing_disabling_revokes_resize(manager: ScyllaClusterM
 # Reproducer for SCYLLADB-6760: load-and-stream held one token metadata version
 # for the whole load, so the topology barrier of a tablet migration waited until
 # the load ended. While load-and-stream waits before a batch, it must hold no version.
-@pytest.mark.xfail(reason="SCYLLADB-6760", raises=TimeoutError)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_migration_during_load_and_stream(manager: ScyllaClusterManager):
     servers = [await manager.server_add(cmdline=['--smp', '1']) for _ in range(2)]

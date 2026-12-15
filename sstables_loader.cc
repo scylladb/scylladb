@@ -173,23 +173,30 @@ using unlink_sstables = bool_class<struct unlink_sstables_tag>;
 using defer_unlinking = bool_class<struct defer_unlinking_tag>;
 
 class sstable_streamer {
+public:
+    using quiesced_erm_getter = noncopyable_function<future<locator::effective_replication_map_ptr>()>;
 protected:
     using stream_scope = sstables_loader::stream_scope;
     netw::messaging_service& _ms;
     replica::database& _db;
     replica::table& _table;
     locator::effective_replication_map_ptr _erm;
+    quiesced_erm_getter _get_quiesced_erm;
+    locator::token_metadata::version_t _quiesced_version;
     std::vector<sstables::shared_sstable> _sstables;
     const primary_replica_only _primary_replica_only;
     const unlink_sstables _unlink_sstables;
     const stream_scope _stream_scope;
 public:
     sstable_streamer(netw::messaging_service& ms, replica::database& db, ::table_id table_id, locator::effective_replication_map_ptr erm,
+                     quiesced_erm_getter get_quiesced_erm,
                      std::vector<sstables::shared_sstable> sstables, primary_replica_only primary, unlink_sstables unlink, stream_scope scope)
             : _ms(ms)
             , _db(db)
             , _table(db.find_column_family(table_id))
             , _erm(std::move(erm))
+            , _get_quiesced_erm(std::move(get_quiesced_erm))
+            , _quiesced_version(_erm->get_token_metadata().get_version())
             , _sstables(std::move(sstables))
             , _primary_replica_only(primary)
             , _unlink_sstables(unlink)
@@ -216,23 +223,27 @@ protected:
     future<> stream_sstables(const dht::partition_range&, std::vector<sstables::shared_sstable>, shared_ptr<stream_progress> progress, defer_unlinking defer);
 private:
     host_id_vector_replica_set get_all_endpoints(const dht::token& token) const;
+    future<> acquire_erm();
 };
 
 class tablet_sstable_streamer : public sstable_streamer {
     sharded<replica::database>& _db;
-    const locator::tablet_map& _tablet_map;
 public:
     tablet_sstable_streamer(netw::messaging_service& ms, sharded<replica::database>& db, ::table_id table_id, locator::effective_replication_map_ptr erm,
+                            quiesced_erm_getter get_quiesced_erm,
                             std::vector<sstables::shared_sstable> sstables, primary_replica_only primary, unlink_sstables unlink, stream_scope scope)
-        : sstable_streamer(ms, db.local(), table_id, std::move(erm), std::move(sstables), primary, unlink, scope)
-        , _db(db)
-        , _tablet_map(_erm->get_token_metadata().tablets().get_tablet_map(table_id)) {
+        : sstable_streamer(ms, db.local(), table_id, std::move(erm), std::move(get_quiesced_erm), std::move(sstables), primary, unlink, scope)
+        , _db(db) {
     }
 
     virtual future<> stream(shared_ptr<stream_progress> on_streamed) override;
     virtual host_id_vector_replica_set get_primary_endpoints(const dht::token& token, std::function<bool(const locator::host_id&)> filter) const override;
 
 private:
+    const locator::tablet_map& tablet_map() const {
+        return _erm->get_token_metadata().tablets().get_tablet_map(_table.schema()->id());
+    }
+
     host_id_vector_replica_set to_replica_set(const locator::tablet_replica_set& replicas) const {
         host_id_vector_replica_set result;
         result.reserve(replicas.size());
@@ -279,8 +290,8 @@ private:
 
     friend future<std::vector<tablet_sstable_collection>> get_sstables_for_tablets_for_tests(const std::vector<sstables::shared_sstable>& sstables,
                                                                                              std::vector<dht::token_range>&& tablets_ranges);
-    // Pay attention, while working with tablet ranges, the `erm` must be held alive as long as we retrieve (and use here) tablet ranges from
-    // the tablet map. This is already done when using `tablet_sstable_streamer` class but tread carefully if you plan to use this method somewhere else.
+    // The caller must hold the `erm` while it reads the tablet ranges from the tablet map.
+    // The ranges are copies, so the classification can outlive the `erm`.
     static future<std::vector<tablet_sstable_collection>> get_sstables_for_tablets(const std::vector<sstables::shared_sstable>& sstables,
                                                                                    std::vector<dht::token_range>&& tablets_ranges);
 };
@@ -322,8 +333,9 @@ host_id_vector_replica_set sstable_streamer::get_primary_endpoints(const dht::to
 }
 
 host_id_vector_replica_set tablet_sstable_streamer::get_primary_endpoints(const dht::token& token, std::function<bool(const locator::host_id&)> filter) const {
-    auto tid = _tablet_map.get_tablet_id(token);
-    auto replicas = locator::get_primary_replicas(_tablet_map, tid, _erm->get_topology(), [filter = std::move(filter)] (const locator::tablet_replica& replica) {
+    const auto& tmap = tablet_map();
+    auto tid = tmap.get_tablet_id(token);
+    auto replicas = locator::get_primary_replicas(tmap, tid, _erm->get_topology(), [filter = std::move(filter)] (const locator::tablet_replica& replica) {
         return filter(replica.host);
     });
     return to_replica_set(replicas);
@@ -344,7 +356,7 @@ bool tablet_sstable_streamer::tablet_in_scope(locator::tablet_id tid) const {
     }
 
     const auto& topo = _erm->get_topology();
-    for (const auto& r : _tablet_map.get_tablet_info(tid).replicas) {
+    for (const auto& r : tablet_map().get_tablet_info(tid).replicas) {
         switch (_stream_scope) {
         case stream_scope::node:
             if (topo.is_me(r.host)) {
@@ -441,12 +453,14 @@ future<std::vector<tablet_sstable_collection>> tablet_sstable_streamer::get_ssta
 
 future<> tablet_sstable_streamer::stream(shared_ptr<stream_progress> progress) {
     if (progress) {
-        progress->start(_tablet_map.tablet_count());
+        progress->start(tablet_map().tablet_count());
     }
 
+    // With stream_scope::all, a split or a merge between two batches makes these ranges stale.
+    // That is safe: the ranges cover the ring, and each token goes to the replicas of the erm of its batch.
     auto classified_sstables = co_await get_sstables_for_tablets(
-        _sstables, _tablet_map.tablet_ids() | std::views::filter([this](auto tid) { return tablet_in_scope(tid); }) | std::views::transform([this](auto tid) {
-                       return _tablet_map.get_token_range(tid);
+        _sstables, tablet_map().tablet_ids() | std::views::filter([this](auto tid) { return tablet_in_scope(tid); }) | std::views::transform([this](auto tid) {
+                       return tablet_map().get_token_range(tid);
                    }) | std::ranges::to<std::vector>());
 
     for (auto& [tablet_range, sstables_fully_contained, sstables_partially_contained] : classified_sstables) {
@@ -471,9 +485,21 @@ future<> sstable_streamer::stream_sstables(const dht::partition_range& pr, std::
     size_t nr_sst_total = sstables.size();
     size_t nr_sst_current = 0;
 
+    // A held erm blocks the topology barrier, so hold it for one batch only.
+    // The dc, rack and node scopes keep it: tablet_in_scope() picked the tablets
+    // by their replicas at the start, and a migration would make that choice wrong.
+    auto release_erm = [this] {
+        if (_stream_scope == stream_scope::all) {
+            _erm = nullptr;
+        }
+    };
+    release_erm();
     while (!sstables.empty()) {
         co_await utils::get_local_injector().inject("load_and_stream_before_streaming_batch",
             utils::wait_for_message(60s));
+        if (!_erm) {
+            co_await acquire_erm();
+        }
 
         const size_t batch_sst_nr = std::min(16uz, sstables.size());
         auto sst_processed = sstables
@@ -488,10 +514,27 @@ future<> sstable_streamer::stream_sstables(const dht::partition_range& pr, std::
             fmt::join(sst_processed | std::views::transform([] (auto sst) { return sst->get_filename(); }), ", "));
         nr_sst_current += sst_processed.size();
         co_await stream_sstable_mutations(ops_uuid, pr, std::move(sst_processed), defer);
+        release_erm();
         if (progress) {
             progress->advance(batch_sst_nr);
         }
     }
+}
+
+future<> sstable_streamer::acquire_erm() {
+    auto erm = _table.get_effective_replication_map();
+    // A split or a merge bumps the version before its barrier, and the barrier waits
+    // for the erm of a running batch. So an unchanged version needs no new check.
+    if (erm->get_token_metadata().get_version() != _quiesced_version) {
+        llog.info("load_and_stream: ks={}, table={}, topology version changed from {} to {}, waiting for topology to quiesce",
+                _table.schema()->ks_name(), _table.schema()->cf_name(), _quiesced_version, erm->get_token_metadata().get_version());
+        erm = nullptr;
+        erm = co_await _get_quiesced_erm();
+        _quiesced_version = erm->get_token_metadata().get_version();
+        llog.info("load_and_stream: ks={}, table={}, topology quiesced at version {}, resuming",
+                _table.schema()->ks_name(), _table.schema()->cf_name(), _quiesced_version);
+    }
+    _erm = std::move(erm);
 }
 
 future<> sstable_streamer::stream_sstable_mutations(streaming::plan_id ops_uuid, const dht::partition_range& pr, std::vector<sstables::shared_sstable> sstables, defer_unlinking defer) {
@@ -639,8 +682,8 @@ future<locator::effective_replication_map_ptr> sstables_loader::await_topology_q
 future<> sstables_loader::load_and_stream(::table_id table_id,
         std::vector<sstables::shared_sstable> sstables, primary_replica_only primary, bool unlink, stream_scope scope,
         shared_ptr<stream_progress> progress) {
-    // streamer guarantees topology stability, for correctness, by holding effective_replication_map
-    // throughout its lifetime.
+    // The streamer holds an effective_replication_map while it streams, so the topology
+    // barrier waits for the streaming. See sstable_streamer::stream_sstables() for the scopes.
     auto erm = co_await await_topology_quiesced_and_get_erm(table_id);
 
     // Obtain a phaser guard to prevent the table from being destroyed
@@ -653,13 +696,16 @@ future<> sstables_loader::load_and_stream(::table_id table_id,
     auto& tbl = _db.local().find_column_family(table_id);
     auto stream_guard = tbl.stream_in_progress();
 
+    auto get_quiesced_erm = [this, table_id] {
+        return await_topology_quiesced_and_get_erm(table_id);
+    };
     std::unique_ptr<sstable_streamer> streamer;
     if (tbl.uses_tablets()) {
-        streamer =
-            std::make_unique<tablet_sstable_streamer>(_messaging, _db, table_id, std::move(erm), std::move(sstables), primary, unlink_sstables(unlink), scope);
+        streamer = std::make_unique<tablet_sstable_streamer>(_messaging, _db, table_id, std::move(erm), std::move(get_quiesced_erm),
+                std::move(sstables), primary, unlink_sstables(unlink), scope);
     } else {
-        streamer =
-            std::make_unique<sstable_streamer>(_messaging, _db.local(), table_id, std::move(erm), std::move(sstables), primary, unlink_sstables(unlink), scope);
+        streamer = std::make_unique<sstable_streamer>(_messaging, _db.local(), table_id, std::move(erm), std::move(get_quiesced_erm),
+                std::move(sstables), primary, unlink_sstables(unlink), scope);
     }
 
     co_await streamer->stream(progress);
