@@ -685,6 +685,8 @@ public:
 private:
     void remove_invalid_prepared_statements(sstring ks_name, std::optional<sstring> cf_name);
 
+    void remove_statements_using_user_type(const sstring& ks_name, const sstring& type_name);
+
     bool should_invalidate(
             sstring ks_name,
             std::optional<sstring> cf_name,
