@@ -227,6 +227,8 @@ public:
     // The erase finds the groups of the table in the range itself.
     // `stopped_group` is a stopped group of the range, which is no longer registered.
     // The caller must allow no write to the range until the erase ends.
+    // The caller must empty the separator buffers of each group that the range covers only in
+    // part, and must allow no write to such a group until the erase ends.
     future<> erase(table_id table, primary_index& index, dht::token_range range, logstor_group* stopped_group = nullptr);
 
 private:

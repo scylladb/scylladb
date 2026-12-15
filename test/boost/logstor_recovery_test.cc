@@ -1093,7 +1093,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_under_mixed_work
         }
         if (i == write_count / 2) {
             // An erase of half the ring, as a tablet cleanup does, runs in the middle of the
-            // workload.
+            // workload. The range covers only a part of the group, so the erase needs the
+            // separator buffers of the group to hold no record.
+            ls.flush_to_separator().get();
+            cg.flush_separator().get();
             ls.erase(schema->id(), cg.logstor_index(), dht::token_range::make_ending_with({dht::token::from_int64(0), true})).get();
         }
     }

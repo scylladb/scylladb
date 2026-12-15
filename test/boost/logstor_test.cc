@@ -4877,8 +4877,8 @@ class started_logstor {
     logstor _ls;
     test_recovery_catalog _no_tables;
 public:
-    started_logstor()
-        : _ls(make_test_logstor_config(_dir.path()), _cache.shared_tracker) {
+    explicit started_logstor(logstor_params params = {})
+        : _ls(make_test_logstor_config(_dir.path(), std::move(params)), _cache.shared_tracker) {
         _ls.do_recovery(_no_tables).get();
         _ls.start().get();
     }
@@ -4951,6 +4951,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erase_covers_only_its_range) {
     }
     ls.flush_to_separator().get();
     require_recovery_matches(ls, schema->id(), cg.logstor_index());
+    // The range covers only a part of the group, so the erase needs the separator buffers of the
+    // group to hold no record.
+    cg.flush_separator().get();
 
     // The range is the lower half, with an exclusive start and an inclusive end, as the range of a
     // tablet has.
@@ -5207,6 +5210,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_an_erase_with_a_failed_save_la
     utils::get_local_injector().enable("logstor_erased_ranges_save_fail", true);
     BOOST_REQUIRE_THROW(ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get(), std::runtime_error);
     BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    // The erase discarded the copy of the record in the separator buffer before the save, and the
+    // index still points at the record. So the erase keeps the mixed segment of the record.
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE(location_of(before) == before_location);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1);
 
     const auto after = make_kv_mutation(schema, "pk1", "v0");
     ls.write(after, write_target(&cg, {}), db::no_timeout).get();
@@ -5217,11 +5225,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_an_erase_with_a_failed_save_la
 }
 #endif
 
-// The erase finds the groups of the table in the range itself, so it drains the separator buffer of
-// every one of them.
-// A record left in the buffer of a group that the erase did not drain would be written out later,
+// The erase finds the groups of the table in the range itself, so it discards the separator buffers
+// of every one of them.
+// A record left in the buffer of a group that the erase did not find would be written out later,
 // in a segment above the sequence of the erase, and the next recovery would bring it back.
-SEASTAR_THREAD_TEST_CASE(test_logstor_erase_drains_every_group_of_the_table) {
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_discards_the_separator_buffers_of_every_group_of_the_table) {
     auto schema = make_kv_schema();
     started_logstor store;
     auto& ls = store.ls();
@@ -5234,11 +5242,137 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erase_drains_every_group_of_the_table) {
     // The record is in the separator buffer of the second group, and in no segment of a group.
     ls.write(make_kv_mutation(schema, "pk0", "v0"), write_target(&other, {}), db::no_timeout).get();
     ls.flush_to_separator().get();
+    BOOST_REQUIRE(other.separator_has_data());
 
     ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+
+    // The erase wrote no copy of the record, and it kept no segment.
+    BOOST_REQUIRE(!other.separator_has_data());
+    BOOST_REQUIRE_EQUAL(other.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(other.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
     other.flush_separator().get();
 
     BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// An erase completes on a store that has no free segment for the separator, where a flush of a
+// separator buffer waits with no bound. Such a store is where a truncate is needed to free space.
+// The erase ends the flush of the group that already waits for a segment, writes no record, and
+// frees the segments of the group and the mixed segment of the discarded record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_on_a_full_store_does_not_wait_for_a_segment) {
+    auto schema = make_kv_schema();
+    auto other_schema = make_kv_schema();
+    constexpr size_t segment_size = 128 * 1024;
+    constexpr size_t segment_count = 32;
+    started_logstor store(logstor_params{
+        .segment_size = segment_size,
+        .disk_size = segment_count * segment_size,
+    });
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other_cg(other_schema, ls);
+    // Nothing frees a segment before the erase.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+    auto other_compaction_guard = ls.get_compaction_manager().disable_compaction(other_cg).get();
+
+    // The segments that a write or a separator flush can still take.
+    // The refill of the segment pool takes a segment out of this count while it opens the segment,
+    // so the count is exact only while the refill has nothing to open. After the refill opened
+    // every segment of the disk, it opens a segment again only when one is freed, which nothing
+    // does before the erase.
+    auto takeable_segments = [] {
+        return read_segment_manager_metric("free_segments") - compaction_segment_reserve;
+    };
+    BOOST_REQUIRE(eventually_true([&] { return read_segment_manager_metric("segment_pool_size") == segment_count; }));
+    auto write_to_separator_buffer = [&] (test_logstor_group& group, schema_ptr s, size_t key) {
+        ls.write(make_kv_mutation(s, fmt::format("pk{}", key), "v0"), write_target(&group, {}), db::no_timeout).get();
+        ls.flush_to_separator().get();
+    };
+
+    // Each flush takes one segment for the group. The records are small, so all of them fit in
+    // the first active segment, and no write takes a segment after the first one.
+    size_t key_count = 0;
+    while (takeable_segments() > 1) {
+        write_to_separator_buffer(cg, schema, key_count++);
+        cg.flush_separator().get();
+    }
+    BOOST_REQUIRE_EQUAL(takeable_segments(), 1);
+    const auto group_segments = cg.logstor_segments().segment_count();
+    BOOST_REQUIRE_GT(group_segments, 0u);
+
+    // Each group has a record in its separator buffer. The flush of the other table takes the last
+    // segment, so the flush of the group waits for a segment that nothing frees.
+    write_to_separator_buffer(cg, schema, key_count++);
+    write_to_separator_buffer(other_cg, other_schema, 0);
+    other_cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(takeable_segments(), 0);
+    const auto flush_failures = read_segment_manager_metric("separator_flush_failures");
+    auto waiting_flush = cg.flush_separator();
+    BOOST_REQUIRE(!waiting_flush.available());
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count);
+
+    ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    waiting_flush.get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    // The erase freed the segments of the group. The mixed segment of the discarded record is
+    // still the active segment, so it is not free, and it is not kept.
+    BOOST_REQUIRE(eventually_true([&] { return takeable_segments() == group_segments; }));
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+    // The flush that the erase ended does not count as a failure of the separator.
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_flush_failures"), flush_failures);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+
+    // The group takes writes and separator flushes after the erase.
+    const auto after = make_kv_mutation(schema, "after", "v1");
+    write_and_flush_segment(ls, cg, after);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    auto read = read_mutation(ls, schema, cg.logstor_index(), after.decorated_key(), schema->full_slice()).get();
+    BOOST_REQUIRE(read);
+    assert_that(*read).is_equal_to(after);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// The discard of a separator buffer drops all its records. So an erase of a part of a group that
+// has records in its separator buffers fails with an internal error before it changes anything,
+// and it passes after a flush of the group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_of_a_part_of_a_group_needs_empty_separator_buffers) {
+    const auto abort_on_internal_error = set_abort_on_internal_error(false);
+    auto reset_abort_on_internal_error = seastar::defer([abort_on_internal_error] noexcept {
+        set_abort_on_internal_error(abort_on_internal_error);
+    });
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr size_t key_count = 4;
+    const auto keys = make_token_ordered_keys(schema, key_count);
+    std::vector<mutation> ms;
+    for (const auto& key : keys) {
+        ms.push_back(make_kv_mutation(schema, key, "v0"));
+        ls.write(ms.back(), write_target(&cg, {}), db::no_timeout).get();
+    }
+    ls.flush_to_separator().get();
+
+    // The group holds the whole ring, and the range is its lower half.
+    const auto range = dht::token_range::make({dht::minimum_token(), false}, {ms[key_count / 2 - 1].token(), true});
+    BOOST_REQUIRE_THROW(ls.erase(schema->id(), cg.logstor_index(), range).get(), std::runtime_error);
+    BOOST_REQUIRE(cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count);
+    BOOST_REQUIRE(erased_ranges::load(store.dir(), this_shard_id()).get().empty());
+
+    cg.flush_separator().get();
+    ls.erase(schema->id(), cg.logstor_index(), range).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count / 2);
     require_recovery_matches(ls, schema->id(), cg.logstor_index());
 }
 
