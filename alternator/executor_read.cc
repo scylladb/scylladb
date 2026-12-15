@@ -577,6 +577,25 @@ static future<std::tuple<rjson::value, std::optional<utils::chunked_vector<rjson
     co_return std::tuple(std::move(items_descr), std::move(opt_items), size);
 }
 
+// A Number is stored in the form in which it was written - e.g., the number
+// written as "1.0" is stored with unscaled value 10 and scale 1 - but
+// json_key_column_value() prints it in normalized form ("1"). A partition
+// key's token is the hash of its stored form, so a partition key parsed back
+// from its normalized form may not find the partition where it came from.
+// So for LastEvaluatedKey, which the next page parses back, we print the
+// partition key's numbers in a form that parses back to the same stored
+// form: the usual normalized form if it does (as it does for a number
+// written in normalized form), and otherwise to_string_canonical(), which
+// prints each stored form differently. See SCYLLADB-7262.
+static rjson::value json_partition_key_column_value(bytes_view cell, const column_definition& column) {
+    rjson::value ret = json_key_column_value(cell, column);
+    if (column.type == decimal_type &&
+            bytes_view(decimal_type->decompose(big_decimal(rjson::to_string_view(ret)))) != cell) {
+        ret = rjson::from_string(value_cast<big_decimal>(decimal_type->deserialize(cell)).to_string_canonical());
+    }
+    return ret;
+}
+
 static rjson::value encode_paging_state(const schema& schema, const service::pager::paging_state& paging_state) {
     rjson::value last_evaluated_key = rjson::empty_object();
     std::vector<bytes> exploded_pk = paging_state.get_partition_key().explode();
@@ -584,7 +603,7 @@ static rjson::value encode_paging_state(const schema& schema, const service::pag
     for (const column_definition& cdef : schema.partition_key_columns()) {
         rjson::add_with_string_name(last_evaluated_key, std::string_view(cdef.name_as_text()), rjson::empty_object());
         rjson::value& key_entry = last_evaluated_key[cdef.name_as_text()];
-        rjson::add_with_string_name(key_entry, type_to_string(cdef.type), json_key_column_value(*exploded_pk_it, cdef));
+        rjson::add_with_string_name(key_entry, type_to_string(cdef.type), json_partition_key_column_value(*exploded_pk_it, cdef));
         ++exploded_pk_it;
     }
     auto pos = paging_state.get_position_in_partition();

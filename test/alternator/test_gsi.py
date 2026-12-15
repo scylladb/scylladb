@@ -13,10 +13,11 @@
 # which are extremely slow in DynamoDB, often taking minutes (!).
 
 import pytest
+import random
 import time
 import itertools
 from botocore.exceptions import ClientError
-from .util import create_test_table, random_string, random_bytes, full_scan, full_query, multiset, list_tables, new_test_table, wait_for_gsi, unique_table_name, scylla_config_temporary
+from .util import create_test_table, random_string, random_bytes, full_scan, full_query, multiset, list_tables, new_test_table, wait_for_gsi, unique_table_name, scylla_config_temporary, client_no_transform
 
 # GSIs only support eventually consistent reads, so tests that involve
 # writing to a table and then expect to read something from it cannot be
@@ -1948,6 +1949,43 @@ def test_gsi_6(test_table_gsi_6):
         KeyConditions={'n': {'AttributeValueList': [n], 'ComparisonOperator': 'EQ'}})
     assert_index_query(test_table_gsi_6, 'gsi_sn', [item],
         KeyConditions={'n': {'AttributeValueList': [n], 'ComparisonOperator': 'EQ'}, 'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}})
+
+# Alternator stores a Number key in the form in which it was written (e.g.,
+# "2.50" is stored with scale 2), but returns numbers in normalized form
+# ("2.5"). A partition key's token is the hash of its stored form, so a
+# LastEvaluatedKey with the normalized form led the next page to the wrong
+# partition. This test checks that paging a Query on a GSI works when the
+# GSI's partition key - a Number attribute of the base table - was written
+# in a non-normalized form. DynamoDB normalizes numbers on write, so there
+# the key is stored in normalized form anyway.
+# Reproduces SCYLLADB-7262.
+def test_gsi_number_key_query_paging(test_table_gsi_6):
+    # A unique GSI partition key, in non-normalized form. Other tests in
+    # this table use small numbers for 'n', so they don't use this key.
+    n = f'{random.randint(10**9, 10**10)}.50'
+    ps = [random_string() for _ in range(2)]
+    with client_no_transform(test_table_gsi_6.meta.client) as client:
+        for p in ps:
+            client.put_item(TableName=test_table_gsi_6.name, Item={'p': {'S': p}, 'n': {'N': n}})
+        query = dict(TableName=test_table_gsi_6.name, IndexName='gsi_n', Limit=1,
+            KeyConditionExpression='n = :n', ExpressionAttributeValues={':n': {'N': n}})
+        # Reads from a GSI are eventually consistent, so retry until both
+        # items are visible.
+        for _ in range(5):
+            response = client.query(**query)
+            items = response['Items']
+            # A bound on the number of pages, in case paging never ends.
+            for _ in range(5):
+                if 'LastEvaluatedKey' not in response:
+                    break
+                response = client.query(ExclusiveStartKey=response['LastEvaluatedKey'], **query)
+                items += response['Items']
+            # Check that paging ended, and returned both items.
+            assert 'LastEvaluatedKey' not in response
+            if sorted(item['p']['S'] for item in items) == sorted(ps):
+                return
+            time.sleep(1)
+        pytest.fail(f'Query on the GSI returned {items}')
 
 # Test that trying to create a table with two GSIs with the same name is an
 # error.
