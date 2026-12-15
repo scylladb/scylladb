@@ -17,7 +17,9 @@ async def test_auth_cache_metrics(manager: ScyllaClusterManager):
     Verify that auth cache metrics correctly track roles and permissions
     """
     smp = 4
-    servers = await manager.servers_add(1, cmdline=[f'--smp={smp}'], config=auth_config)
+    # The statements with which the cluster manager looks at the system keyspaces would fill the
+    # permissions cache, which the test expects to start empty; one node needs no change of them.
+    servers = await manager.servers_add(1, cmdline=[f'--smp={smp}'], config=auth_config, manage_system_keyspaces=False)
     cql, _ = await manager.get_ready_cql(servers)
     node = servers[0]
 
