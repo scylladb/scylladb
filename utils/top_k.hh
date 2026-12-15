@@ -50,7 +50,10 @@
 #include <tuple>
 #include <assert.h>
 
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 
@@ -239,6 +242,24 @@ public:
             }
         }
         return list;
+    }
+
+    // Like top(), but yields between entries, so *this must not change until it resolves.
+    future<results> top_gently(unsigned k) const {
+        if (!_valid) {
+            co_return seastar::coroutine::exception(std::make_exception_ptr(std::runtime_error("space_saving_top_k state is invalid")));
+        }
+        results list;
+        for (auto b_it = _buckets.rbegin(); b_it != _buckets.rend(); ++b_it) {
+            for (auto& c : b_it->counters) {
+                if (list.size() == k) {
+                    co_return list;
+                }
+                list.emplace_back(result{c->item, c->count, c->error});
+                co_await seastar::coroutine::maybe_yield();
+            }
+        }
+        co_return list;
     }
 
     void append(const results& res) {
