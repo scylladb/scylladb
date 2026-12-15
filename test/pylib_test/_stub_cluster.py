@@ -39,6 +39,7 @@ class StubCluster:
         self.vardir = vardir
         self.mode = mode
         self.servers: dict[ServerNum, SimpleNamespace] = {}
+        self.history: list[Any] = []
         self.cql: object | None = None
         self.port = 9042
         self.use_ssl = False
@@ -135,6 +136,7 @@ class StandInServer:
         self.log_savepoint = 0
         self.maintenance_socket_dir = SimpleNamespace(cleanup=lambda: None)
         self.cmd = SimpleNamespace(pid=1000 + server_id, returncode=None)
+        self.io = 0  # the value of each of its IO counters
 
     def log(self, *lines: str) -> None:
         self.log_file.write("".join(f"{line}\n" for line in lines).encode())

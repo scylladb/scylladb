@@ -20,6 +20,7 @@ import pytest
 from test import TOP_SRC_DIR, path_to
 from test.pylib.cluster_spec import ClusterSpec
 from test.pylib.runner import PHASE_REPORT_KEY, SEASTAR_IO_KEY
+from test.pylib.scylla_cluster import ServedTest
 from test.pylib.testpy_logs import gather_related_logs, make_failed_test_dir
 
 if TYPE_CHECKING:
@@ -34,6 +35,9 @@ class EmptyCluster(ClusterSpec):
 
     test/cluster's other ClusterSpecs derive from it for its steps around each test.
     """
+    # The cluster's IO totals when the current test started, if mark_test_start() took them.
+    io_baseline: dict[str, int] | None = None
+
     async def setup(self, cluster: ScyllaCluster) -> None:
         pass
 
@@ -41,6 +45,39 @@ class EmptyCluster(ClusterSpec):
         """Connect the driver."""
 
         await connect_driver(cluster)
+
+    async def mark_test_start(self, cluster: ScyllaCluster, test_name: str, gather_io: bool) -> None:
+        """Add the test to the history of a cluster that serves several tests, one after another, and mark its start in the server logs.
+
+        A test after the first gets its own log savepoints and IO baseline, so its checks begin at its start marker; the
+        first answers for the cluster's setup as well.
+        """
+        cluster.test_name = test_name
+        if cluster.history:
+            cluster.take_log_savepoint()
+        self.io_baseline = await cluster.seastar_io() if gather_io and cluster.history else None
+        await cluster.write_log_marker(f"------ Starting test {test_name} ------\n")
+        cluster.history.append(ServedTest(name=test_name, log_savepoints=await cluster.log_savepoints()))
+
+    async def mark_test_end(self, cluster: ScyllaCluster, success: bool) -> None:
+        """Record the outcome of the test that mark_test_start() marked, if any, and mark its end in the server logs."""
+
+        if not cluster.history:
+            return
+        cluster.history[-1].outcome = "succeeded" if success else "failed"
+        await cluster.write_log_marker(f"------ Ending test {cluster.test_name} ------\n")
+
+        # So that check_all_errors() before the next test sees only what was logged between the two tests.
+        cluster.take_log_savepoint()
+
+    def io_of_test(self, seastar_io: dict[str, int] | None) -> dict[str, int] | None:
+        """The part of the cluster's IO totals that the current test did."""
+
+        if seastar_io is None or self.io_baseline is None:
+            return seastar_io
+
+        # A server the test stopped or restarted takes its counters with it: undercount then, rather than go negative.
+        return {name: max(total - self.io_baseline[name], 0) for name, total in seastar_io.items()}
 
     async def finish_test(self, request: pytest.FixtureRequest, cluster: ScyllaCluster) -> None:
         """Check the server logs, close the driver and drain what the test left running on the cluster.
@@ -89,7 +126,9 @@ class EmptyCluster(ClusterSpec):
             # Scrape before the fixture tears the cluster down: stopped servers
             # take their counters with them.  Skipped under --no-gather-metrics,
             # which is there to keep measurement off the test's critical path.
-            request.node.stash[SEASTAR_IO_KEY] = await cluster.seastar_io() if request.config.getoption("--gather-metrics") else None
+            seastar_io = self.io_of_test(await cluster.seastar_io()) if request.config.getoption("--gather-metrics") else None
+            await self.mark_test_end(cluster, success=not failed)
+            request.node.stash[SEASTAR_IO_KEY] = seastar_io
 
         # Collect the teardown-detected failures and report them all at once,
         # so leaked tasks don't hide the found-errors report or vice versa.

@@ -224,6 +224,7 @@ class LogWritingCluster:
         self.name = logger.name
         self.workdir = vardir / self.name
         self.servers = self.running = {}
+        self.history = []
 
     async def add_server(self, config: dict[str, object] | None = None) -> None:
         self.workdir.mkdir(parents=True)

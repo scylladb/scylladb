@@ -22,6 +22,7 @@ from collections import ChainMap, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import reduce, wraps
 from time import time
 from typing import Any, Concatenate, NamedTuple, cast, overload
@@ -72,6 +73,15 @@ class ReplaceConfig(NamedTuple):
     use_host_id: bool
     ignore_dead_nodes: list[IPAddress | HostID] = []
     wait_dead: bool = True
+
+
+@dataclass
+class ServedTest:
+    """A test in the history of a cluster that serves several."""
+
+    name: str
+    log_savepoints: dict[ServerNum, int]  # where the test's part of each server's log starts
+    outcome: str = "running"
 
 
 class Servers(ChainMap[ServerNum, ScyllaServer]):
@@ -272,6 +282,11 @@ class ScyllaCluster:
         # drain_operations() drains it after a passed test, and whatever is
         # left over is the leak it reports.
         self.tasks_history: dict[asyncio.Task, str] = {}
+
+        # The tests served so far, oldest first, when the cluster serves
+        # several, as the ClusterSpec that hands it from test to test records
+        # them.  Empty for a cluster that serves one test or a whole module.
+        self.history: list[ServedTest] = []
 
         self.logger.info("Created new cluster %s", self.name)
 
@@ -559,15 +574,24 @@ class ScyllaCluster:
         return next(server.ip_addr for server in self.running.values())
 
     def take_log_savepoint(self) -> None:
-        """Save the log size on all running servers"""
-        for server in self.running.values():
-            server.take_log_savepoint()
+        """Save the log size of every server that has a log"""
+
+        for server in self.servers.values():
+            if server.log_file is not None:
+                server.take_log_savepoint()
 
     @cluster_op
     async def log_savepoints(self) -> dict[ServerNum, int]:
         """The log size each server had at the last take_log_savepoint(); 0 where none was taken."""
 
         return {server_id: server.log_savepoint for server_id, server in self.servers.items()}
+
+    @cluster_op
+    async def write_log_marker(self, marker: str) -> None:
+        """Write the marker to the log of every running server."""
+
+        for server in self.running.values():
+            server.write_log_marker(marker)
 
     def __str__(self):
         # list(): the cluster's thread can change the dicts while another thread formats the cluster.
@@ -626,8 +650,10 @@ class ScyllaCluster:
     async def seastar_io(self) -> dict[str, int]:
         """Sum the reactor IO counters of every running server, across shards.
 
-        The cluster is created per test, so the counters start at zero with it
-        and their current value is this test's total -- no baseline needed.
+        The counters start at zero with the cluster, so for the only test of
+        a cluster, or the first of several, their current value is the test's
+        total -- no baseline needed.  For a later test, the caller subtracts
+        the totals at the test's start.
 
         Best effort, erring towards an undercount rather than charging a test
         for IO it did not do: a server the test stopped takes its counters
