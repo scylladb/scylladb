@@ -1392,6 +1392,41 @@ SEASTAR_THREAD_TEST_CASE(test_client_list_objects_incomplete_proxy) {
     client_list_objects_incomplete(make_proxy_client);
 }
 
+class listing_cancelled_marker : public std::exception {
+public:
+    const char* what() const noexcept override { return "listing_cancelled_marker"; }
+};
+
+// An abort stops a listing in progress: the lister requests no more pages, and get() fails with the
+// exception of the abort.
+void client_list_objects_aborted(const client_maker_function& client_maker) {
+    s3_test_fixture guard(client_maker);
+    auto client = guard.client();
+    const sstring& bucket = guard.bucket();
+    const sstring prefix("testprefix/");
+
+    populate_bucket(client, bucket, prefix, 8);
+
+    seastar::abort_source as;
+    // Pages of one object and a queue of one entry, so that the lister gets only a few entries ahead.
+    s3::client::bucket_lister lister(client, bucket, prefix, {}, &as, 1, 1);
+    auto close_lister = deferred_close(lister);
+
+    BOOST_REQUIRE(lister.get().get());
+    as.request_abort_ex(listing_cancelled_marker{});
+    size_t listed = 1;
+    BOOST_REQUIRE_THROW([&] { while (lister.get().get()) { ++listed; } }(), listing_cancelled_marker);
+    BOOST_REQUIRE_LT(listed, 8);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_aborted_s3) {
+    client_list_objects_aborted(make_s3_client);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_aborted_proxy) {
+    client_list_objects_aborted(make_proxy_client);
+}
+
 // Not using s3_test_fixture here — the test intentionally targets a
 // non-existent bucket, so there is no bucket to create or clean up.
 void client_broken_bucket(const client_maker_function& client_maker) {

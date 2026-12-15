@@ -1186,7 +1186,7 @@ future<> client::delete_bucket_with_objects(sstring bucket_name, seastar::abort_
     s3l.trace("DELETE bucket with objects /{}", bucket_name);
     // Both a listing page and a DeleteObjects request take up to 1000 keys
     constexpr size_t keys_per_batch = 1000;
-    bucket_lister lister(shared_from_this(), bucket_name, "", keys_per_batch);
+    bucket_lister lister(shared_from_this(), bucket_name, "", {}, as, keys_per_batch);
     std::vector<sstring> keys;
     keys.reserve(keys_per_batch);
     while (auto entry = co_await lister.get()) {
@@ -2757,17 +2757,17 @@ future<> client::close() noexcept {
 }
 
 client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, size_t objects_per_page, size_t entries_batch)
-    : bucket_lister(std::move(client), std::move(bucket), std::move(prefix),
-            [] (const fs::path& parent_dir, const directory_entry& entry) { return true; },
-            objects_per_page, entries_batch)
+    : bucket_lister(std::move(client), std::move(bucket), std::move(prefix), {}, nullptr, objects_per_page, entries_batch)
 {}
 
-client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch)
+client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, seastar::abort_source* as,
+        size_t objects_per_page, size_t entries_batch)
     : _client(std::move(client))
     , _bucket(std::move(bucket))
     , _prefix(std::move(prefix))
     , _max_keys(format("{}", objects_per_page))
     , _filter(std::move(filter))
+    , _as(as)
     , _queue(entries_batch)
 {
 }
@@ -2835,16 +2835,18 @@ future<> client::bucket_lister::start_listing() {
                     auto list = parse_list_of_objects(std::move(body));
                     names = std::move(list.first);
                     continuation_token = std::move(list.second);
-                }, http::reply::status_type::ok);
+                }, http::reply::status_type::ok, _as);
         } catch (...) {
-            _queue.abort(std::current_exception());
+            // An aborted request can fail with a storage_io_error. The lister gives the caller the exception
+            // of the abort, as a download source does.
+            _queue.abort(_as && _as->abort_requested() ? _as->abort_requested_exception_ptr() : std::current_exception());
             co_return;
         }
 
         fs::path dir(_prefix);
         for (auto&& o : names) {
             directory_entry ent{o.substr(_prefix.size())};
-            if (!_filter(dir, ent)) {
+            if (_filter && !_filter(dir, ent)) {
                 continue;
             }
             co_await _queue.push_eventually(std::move(ent));
