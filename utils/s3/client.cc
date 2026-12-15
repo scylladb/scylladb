@@ -924,31 +924,9 @@ future<> client::put_object(sstring object_name, temporary_buffer<char> buf, obj
 }
 
 future<sstring> client::put_object_and_get_etag(sstring object_name, temporary_buffer<char> buf, object_metadata metadata, seastar::abort_source* as) {
-    s3l.trace("PUT {}", object_name);
-    auto req = http::request::make("PUT", _host, object_name);
-    add_object_metadata_headers(req, metadata);
-    auto len = buf.size();
-    req.write_body("bin", len, [buf = std::move(buf)] (output_stream<char>&& out_) -> future<> {
-        auto out = std::move(out_);
-        std::exception_ptr ex;
-        try {
-            co_await out.write(buf.get(), buf.size());
-            co_await out.flush();
-        } catch (...) {
-            ex = std::current_exception();
-        }
-        co_await out.close();
-        if (ex) {
-            co_await coroutine::return_exception_ptr(std::move(ex));
-        }
-    });
-    sstring etag;
-    co_await make_request(std::move(req), [len, &etag] (group_client& gc, const auto& rep, auto&& in) {
-        gc.write_bytes += len;
-        etag = rep.get_header("ETag");
-        return ignore_reply(rep, std::move(in));
-    }, http::reply::status_type::ok, as);
-    co_return etag;
+    memory_data_sink_buffers bufs;
+    bufs.push_back(std::move(buf));
+    return put_object_and_get_etag(std::move(object_name), std::move(bufs), std::move(metadata), as);
 }
 
 future<> client::put_object(sstring object_name, ::memory_data_sink_buffers bufs, object_metadata metadata, seastar::abort_source* as) {
