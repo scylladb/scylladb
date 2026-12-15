@@ -35,6 +35,7 @@
 
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
+#include "utils/chunked_vector.hh"
 #include <vector>
 #include <cstdint>
 #include <iterator>
@@ -147,7 +148,8 @@ struct compression {
         uint64_t _last_written_offset{0};
 
         std::size_t _size{0};
-        std::deque<bucket> _storage;
+        // Not std::vector: a large sstable has enough buckets to exceed the large allocation threshold.
+        utils::chunked_vector<bucket> _storage;
 
         uint64_t read(uint64_t bucket_index, uint64_t offset_bits, uint64_t size_bits) const;
         void write(uint64_t bucket_index, uint64_t offset_bits, uint64_t size_bits, uint64_t value);
