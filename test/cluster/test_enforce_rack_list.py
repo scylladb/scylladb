@@ -143,6 +143,34 @@ async def test_vnodes_to_tablets_migration_needs_enforce_rack_list_false(manager
         await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
 
 
+async def test_describe_schema_lists_enforce_rack_list_before_keyspaces(manager: ScyllaClusterManager) -> None:
+    """DESCRIBE SCHEMA lists enforce_rack_list before the keyspaces in every tier, false while no
+    value is stored. WITH INTERNALS lists the other cluster options after the keyspaces. Replayed
+    in that order into a cluster that enforces rack lists, the dump of a cluster that does not
+    keeps its numeric replication factors."""
+    server = await manager.server_add(config=YAML_FALSE, property_file=RACK1)
+    cql, _ = await manager.get_ready_cql([server])
+    await cql.run_async("ALTER CLUSTER WITH auto_repair_enabled = true")
+    await cql.run_async(create_keyspace("ks", 1))
+
+    plain_dump = [(row.type, row.name, row.create_statement) for row in cql.execute("DESC SCHEMA")]
+    assert plain_dump[0] == ("cluster_config", "cluster", "ALTER CLUSTER WITH enforce_rack_list = false;")
+    dump = [(row.type, row.name, row.create_statement) for row in cql.execute("DESC SCHEMA WITH INTERNALS")]
+    enforce_row = ("schema_prerequisite", "cluster", "ALTER CLUSTER WITH enforce_rack_list = false;")
+    other_cluster_row = ("cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = true;")
+    create_ks = next(statement for row_type, name, statement in dump if row_type == "keyspace" and name == "ks")
+    keyspace_row = ("keyspace", "ks", create_ks)
+    assert dump.index(enforce_row) == 0
+    assert dump.index(keyspace_row) < dump.index(other_cluster_row)
+
+    # Restore into the same cluster, which enforces rack lists by now.
+    await cql.run_async("DROP KEYSPACE ks")
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await cql.run_async(enforce_row[2])
+    await cql.run_async(keyspace_row[2])
+    assert get_replication(cql, "ks")["dc1"] == "1"
+
+
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
 @pytest.mark.parametrize("suppressed_features", [FEATURE, f"CLUSTER_CONFIG;{FEATURE}"],
                          ids=["without_option", "without_cluster_config"])

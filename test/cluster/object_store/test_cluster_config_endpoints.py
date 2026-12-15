@@ -86,7 +86,8 @@ async def test_keyspace_on_endpoint_from_cluster_config(manager: ScyllaClusterMa
     # row of its own type that a restore does not take for config it may apply late or skip.
     dump = list(cql.execute('DESC SCHEMA WITH INTERNALS'))
     assert (dump[0].type, dump[0].name) == ('schema_prerequisite', 'cluster'), dump[0]
-    assert dump[0].create_statement == f"ALTER CLUSTER WITH object_storage_endpoints = '{canonical}';"
+    assert dump[0].create_statement == ("ALTER CLUSTER WITH enforce_rack_list = false;\n"
+                                        f"ALTER CLUSTER WITH object_storage_endpoints = '{canonical}';")
     assert not any('object_storage_endpoints' in row.create_statement for row in dump[1:])
 
     # Replayed in the order of the dump, on a cluster that has no endpoint.
@@ -94,7 +95,11 @@ async def test_keyspace_on_endpoint_from_cluster_config(manager: ScyllaClusterMa
     await cql.run_async('ALTER CLUSTER WITH object_storage_endpoints = null')
     await wait_for_endpoints(manager, {server: {}})
     for row in dump:
-        if row.type == 'schema_prerequisite' or row.keyspace_name == 'ks':
+        if row.type == 'schema_prerequisite':
+            # The row holds one ALTER CLUSTER statement per line.
+            for statement in row.create_statement.splitlines():
+                cql.execute(statement)
+        elif row.keyspace_name == 'ks':
             cql.execute(row.create_statement)
         if row.type == 'schema_prerequisite':
             # FIXME: ALTER CLUSTER returns before the node applies the value. Drop the wait

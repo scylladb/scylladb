@@ -158,7 +158,10 @@ Removing the leading ``--`` marker and running the statement pins the inherited 
 scope as an explicit setting. An option that no scope stores is not shown at all.
 
 ``DESCRIBE SCHEMA`` lists the cluster-scope values first, before any keyspace, as
-``ALTER CLUSTER WITH ...`` statements, so a schema dump carries them.
+``ALTER CLUSTER WITH ...`` statements, so a schema dump carries them. ``enforce_rack_list`` is listed
+in a row of its own, also when no value is stored, as ``false``: the option decides how
+``CREATE KEYSPACE`` builds the replication of a keyspace, so a dump replayed into a cluster that
+enforces rack lists keeps the replication factors of the cluster it comes from.
 
 ``DESCRIBE SCHEMA WITH INTERNALS`` is the form used for backup and restore. It emits only stored
 values, without comments, and not as properties of the ``CREATE`` statements: the values stored
@@ -177,10 +180,13 @@ with the cluster row first:
     ks            | keyspace_config | ks      | ALTER KEYSPACE ks WITH auto_repair_enabled = false;
     ks            | table_config    | t       | ALTER TABLE ks.t WITH auto_repair_enabled = true;
 
-An option that a schema statement needs is not in these rows. ``object_storage_endpoints`` is the
-only one: ``CREATE KEYSPACE`` with object storage fails for an endpoint that is not in the list. Its
-``ALTER CLUSTER`` statement is in a row of type ``schema_prerequisite``, which leads the output, so
-that a restore that applies the configuration rows late, or skips them, still executes it first.
+An option that a schema statement needs is not in these rows. There are two:
+``enforce_rack_list`` decides how ``CREATE KEYSPACE`` builds the replication of a keyspace, and
+``CREATE KEYSPACE`` with object storage fails for an endpoint that is not in
+``object_storage_endpoints``. Their ``ALTER CLUSTER`` statements are in a row of type
+``schema_prerequisite``, which leads the output, so that a restore that applies the configuration
+rows late, or skips them, still executes them first. ``enforce_rack_list`` is in that row also when
+no value is stored, as ``false``.
 
 ``DESCRIBE KEYSPACE ... WITH INTERNALS`` and ``DESCRIBE TABLE ... WITH INTERNALS`` also emit only
 stored values, without comments, but as properties of the ``CREATE`` statements.

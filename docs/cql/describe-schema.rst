@@ -33,8 +33,8 @@ Syntax and semantics
   ``CREATE`` statements; they are described by separate rows of type ``cluster_config``, ``keyspace_config``,
   or ``table_config``, holding ``ALTER CLUSTER``, ``ALTER KEYSPACE``, or ``ALTER TABLE`` statements, which
   follow all keyspaces. A cluster-scope option that the schema statements need, such as
-  ``object_storage_endpoints``, is not in the ``cluster_config`` row: it is in a row of type
-  ``schema_prerequisite``, which leads the output.
+  ``enforce_rack_list`` or ``object_storage_endpoints``, is not in the ``cluster_config`` row: it is in
+  a row of type ``schema_prerequisite``, which leads the output.
   See :doc:`Cluster configuration </cql/cluster-config>`.
 
 * ``DESCRIBE [FULL] SCHEMA WITH INTERNALS AND PASSWORDS``: aside from the information retrieved as part of the
@@ -155,8 +155,10 @@ not be executed.
 
 The rows are emitted in an order in which the statements can be executed one after the other:
 
-1. without ``WITH INTERNALS``: the cluster-scope ``cluster_config`` row; with ``WITH INTERNALS``: the
-   ``schema_prerequisite`` row,
+1. without ``WITH INTERNALS``: a ``cluster_config`` row with ``enforce_rack_list``, then the cluster-scope
+   ``cluster_config`` row with the other stored options; with ``WITH INTERNALS``: the ``schema_prerequisite`` row.
+   Both tiers list ``enforce_rack_list``, ``false`` when no value is stored, because the option decides how
+   ``CREATE KEYSPACE`` builds the replication of a keyspace,
 2. for each keyspace, in alphabetical order: the keyspace, its user-defined types (each after the types it depends
    on), functions, aggregates and tables; each table is followed by its indexes, its materialized views and the
    ``ALTER TABLE`` statement of its CDC log table,
