@@ -21,6 +21,8 @@ must widen that explicitly (see ``outcomes.tolerate_unavailability``).
   - DROP+RECREATE is modeled as a synthetic write(0) per key in the
     Porcupine history, eliminating the need for generation tracking.
     The entire operation history is checked in a single Porcupine pass.
+  - TRUNCATE is modeled the same way, in a window of its own name: the table
+    stays in place, so no error of a reader or a writer is excused in it.
   - Empty SELECT results are treated as read(0) (the register's default),
     which is correct both for the initial empty table and after a recreate.
     The table is left empty on purpose, so that a reader takes the same path
@@ -44,6 +46,9 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Optional, Callable
 
 import pytest
+from cassandra.policies import FallthroughRetryPolicy
+from cassandra.query import SimpleStatement
+
 from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
 from test.cluster.strong_consistency.outcomes import (
     check_dropped_writes_stay_dropped,
@@ -250,6 +255,43 @@ async def op_drop_recreate_keyspace(
     return "drop_recreate_ks"
 
 
+#: Name of the window a TRUNCATE opens.  Not RESET: tolerate_resets must not
+#: excuse an absent table in it.
+TRUNCATE = "truncate"
+
+
+async def op_truncate(
+    state: SchemaChangerState, cql, rng: random.Random,
+) -> Optional[str]:
+    """TRUNCATE the table under load.
+
+    On a strongly consistent table a TRUNCATE is an entry in the raft log of
+    each tablet (docs/dev/strong_consistency.md): it drops every write ordered
+    before it and keeps every write ordered after it.  The tablets commit it
+    at different moments, but a key lives in one tablet, so for each register
+    it is a write(0) somewhere between the call and the answer: the model of
+    a DROP+CREATE.  The schema is untouched, the columns added so far stay.
+
+    Unlike a DROP, it never takes the table away, so the window has a name of
+    its own and no error of a reader or a writer is excused in it.
+
+    An error of the TRUNCATE itself fails the test.  The request stays queued
+    after a client timeout and may take effect later, so there would be no
+    window to put its write(0) in; and no node is away while a schema change
+    runs, so nothing here gives it a reason to fail.
+    """
+    async with state.workload.reset_window(TRUNCATE) as reset:
+        # One attempt: the driver's default policy sends a request that got a
+        # SERVER_ERROR, or whose connection died, to the next host, and a
+        # second TRUNCATE that succeeds would hide the failure of the first.
+        await cql.run_async(SimpleStatement(
+            f"TRUNCATE TABLE {state.fqtn}", retry_policy=FallthroughRetryPolicy()))
+
+    logger.info("DDL: TRUNCATE done (truncate #%d), reset ops %s",
+                len(state.workload.windows(TRUNCATE)), reset)
+    return "truncate"
+
+
 SCHEMA_OPS = [
     ("add_column", 3),
     ("drop_column", 2),
@@ -257,6 +299,7 @@ SCHEMA_OPS = [
     ("alter_props", 2),
     ("drop_recreate", 2),
     ("drop_recreate_ks", 1),
+    ("truncate", 2),
 ]
 
 
@@ -267,6 +310,7 @@ SCHEMA_OP_HANDLERS: dict[str, SchemaOpHandler] = {
     "alter_props": op_alter_properties,
     "drop_recreate": op_drop_recreate,
     "drop_recreate_ks": op_drop_recreate_keyspace,
+    "truncate": op_truncate,
 }
 
 
