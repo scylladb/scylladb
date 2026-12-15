@@ -415,6 +415,14 @@ node's own value on every node it applies to:
      - The goal for the maximum number of tablet replicas per shard that the tablet load balancer
        tries to keep; see :doc:`Tablets </architecture/tablets>`. Range: 1 to 4294967295. Without
        a stored value, each node uses its ``scylla.yaml`` value (default ``100``).
+   * - ``tablets_mode_for_new_keyspaces``
+     - text
+     - ``CLUSTER``
+     - Whether new keyspaces use :doc:`tablets </architecture/tablets>`. Accepts ``'disabled'``
+       and ``'enabled'``, which set what a keyspace gets when ``CREATE KEYSPACE`` does not say,
+       and ``'enforced'``, which also rejects a keyspace created with
+       ``tablets = {'enabled': false}``. Without a stored value, each node uses its
+       ``scylla.yaml`` value when it coordinates a ``CREATE KEYSPACE`` statement.
    * - ``object_storage_endpoints``
      - text
      - ``CLUSTER``

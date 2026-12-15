@@ -8,8 +8,11 @@
 
 #include "db/cluster_config_db_config_bridge.hh"
 
+#include <algorithm>
 #include <limits>
 #include <optional>
+#include <sstream>
+#include <string>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -36,6 +39,7 @@ using config_source = utils::config_file::config_source;
 using registry_option = cluster_config_registry::option;
 using value_type = cluster_config_registry::value_type;
 using object_storage_endpoints = std::vector<object_storage_endpoint_param>;
+using tablets_mode = enum_option<tablets_mode_t>;
 
 // The registry type a db::config entry of native type T is declared with.
 template <typename T>
@@ -47,8 +51,10 @@ constexpr value_type registry_type_for() {
     } else if constexpr (std::is_floating_point_v<T>) {
         return value_type::floating_point;
     } else {
-        // An endpoint list is stored as the JSON text its option's parser accepts.
-        static_assert(std::is_same_v<T, sstring> || std::is_same_v<T, object_storage_endpoints>, "unsupported db::config entry type");
+        // An endpoint list is stored as the JSON text its option's parser accepts, and an
+        // enumerated entry as one of the names in its option's text_set.
+        static_assert(std::is_same_v<T, sstring> || std::is_same_v<T, object_storage_endpoints> || std::is_same_v<T, tablets_mode>,
+                "unsupported db::config entry type");
         return value_type::text;
     }
 }
@@ -79,6 +85,13 @@ class db_config_binding final : public cluster_config_db_config_bridge::binding 
             return static_cast<T>(cluster_config_registry::to_floating_point(_opt, value));
         } else if constexpr (std::is_same_v<T, object_storage_endpoints>) {
             return object_storage_endpoint_param::parse_list(cluster_config_registry::to_text(_opt, value));
+        } else if constexpr (std::is_same_v<T, tablets_mode>) {
+            // bind() checked that the entry knows every name in the option's text_set. Read
+            // as scylla.yaml is, so that the entry keeps the name it was given: a mode has a
+            // numeric alias too, and system.config would show either.
+            tablets_mode mode;
+            std::istringstream(std::string(cluster_config_registry::to_text(_opt, value))) >> mode;
+            return mode;
         } else {
             return cluster_config_registry::to_text(_opt, value);
         }
@@ -177,6 +190,14 @@ void cluster_config_db_config_bridge::bind(cluster_config_manager& manager, util
             utils::on_internal_error(fmt::format("cluster config option '{}' needs a valid_range within the range of its db::config entry", entry.name()));
         }
     }
+    if constexpr (std::is_same_v<T, tablets_mode>) {
+        // Every value ALTER accepts must be one the entry knows, or an override could not be applied.
+        const auto* declared = opt->valid_text_set();
+        const auto known = tablets_mode_t::map();
+        if (!declared || !std::ranges::all_of(declared->values, [&] (std::string_view name) { return known.contains(sstring(name)); })) {
+            utils::on_internal_error(fmt::format("cluster config option '{}' needs a text_set of values its db::config entry accepts", entry.name()));
+        }
+    }
     _bindings.push_back(std::make_unique<db_config_binding<T>>(manager, entry, *opt));
 }
 
@@ -189,6 +210,7 @@ cluster_config_db_config_bridge::cluster_config_db_config_bridge(sharded<cluster
 
     bind_entry(cfg.tablets_per_shard_goal);
     bind_entry(cfg.object_storage_endpoints);
+    bind_entry(cfg.tablets_mode_for_new_keyspaces);
 
     // Every db_config option needs a binding above, or an accepted ALTER would do nothing.
     for (const auto& opt : cluster_config_registry::options()) {

@@ -184,6 +184,13 @@ When creating a new keyspace with tablets enabled by default, you can still opt-
 on a per-keyspace basis using ``CREATE KEYSPACE <ks> WITH tablets = {'enabled': false}``,
 unless the :confval:`tablets_mode_for_new_keyspaces` option is set to ``enforced``.
 
+The option can be set for the whole cluster with CQL, which overrides the ``scylla.yaml``
+value of every node, see :ref:`cql-cluster-config-yaml-options`:
+
+.. code:: cql
+
+    ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enforced';
+
 Note: The recommended ``NetworkTopologyStrategy`` for keyspaces
 remains *required* even if tablets are disabled.
 

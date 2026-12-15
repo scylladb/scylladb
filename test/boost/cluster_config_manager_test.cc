@@ -1270,6 +1270,65 @@ SEASTAR_TEST_CASE(test_db_config_backed_option_applies_to_db_config_and_restores
     });
 }
 
+// tablets_mode_for_new_keyspaces is a db::config-backed option whose entry is an enumeration,
+// registered at the CLUSTER scope: an override names one of the three modes, CREATE KEYSPACE
+// follows it, the unset state of the entry and its numeric aliases are not offered, and
+// removing the override restores the node's own mode.
+SEASTAR_TEST_CASE(test_tablets_mode_for_new_keyspaces_is_a_db_config_backed_option) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        using config_source = utils::config_file::config_source;
+        using mode = db::tablets_mode_t::mode;
+        auto& entry = e.db_config().tablets_mode_for_new_keyspaces;
+        auto& mgr = e.cluster_config_manager();
+        const sstring dc = e.shared_token_metadata().local().get()->get_topology().get_datacenter();
+
+        auto mode_on_every_shard = [&] (mode expected) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE(smp::submit_to(shard, [&] { return mode(entry()); }).get() == expected);
+            }
+        };
+        auto create_keyspace = [&] (std::string_view name, std::string_view tablets) {
+            return e.execute_cql(seastar::format("CREATE KEYSPACE {} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}{}",
+                    name, tablets));
+        };
+
+        // A distinguishable baseline, as if it came from scylla.yaml.
+        smp::invoke_on_all([&] { entry.restore(mode::disabled, config_source::SettingsFile); }).get();
+        create_keyspace("ks_baseline", "").get();
+        BOOST_REQUIRE(!e.local_db().find_keyspace("ks_baseline").uses_tablets());
+
+        e.execute_cql("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enabled'").get();
+        mgr.local().refresh().get();
+        mode_on_every_shard(mode::enabled);
+        BOOST_REQUIRE(entry.source() == config_source::ClusterConfig);
+        create_keyspace("ks_enabled", "").get();
+        BOOST_REQUIRE(e.local_db().find_keyspace("ks_enabled").uses_tablets());
+        create_keyspace("ks_opted_out", " AND tablets = {'enabled': false}").get();
+        BOOST_REQUIRE(!e.local_db().find_keyspace("ks_opted_out").uses_tablets());
+
+        e.execute_cql("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enforced'").get();
+        mgr.local().refresh().get();
+        mode_on_every_shard(mode::enforced);
+        BOOST_REQUIRE_THROW(create_keyspace("ks_rejected", " AND tablets = {'enabled': false}").get(), exceptions::configuration_exception);
+
+        // Only the CLUSTER scope is registered, and only the names of the three modes are values.
+        BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER DATACENTER \"{}\" WITH tablets_mode_for_new_keyspaces = 'enabled'", dc)).get(),
+                exceptions::invalid_request_exception);
+        for (auto bad : {"'unset'", "'2'", "'on'", "''"}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = {}", bad)).get(),
+                    exceptions::invalid_request_exception);
+        }
+        mode_on_every_shard(mode::enforced);
+
+        e.execute_cql("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = null").get();
+        mgr.local().refresh().get();
+        mode_on_every_shard(mode::disabled);
+        BOOST_REQUIRE(entry.source() == config_source::SettingsFile);
+        create_keyspace("ks_restored", "").get();
+        BOOST_REQUIRE(!e.local_db().find_keyspace("ks_restored").uses_tablets());
+    });
+}
+
 // object_storage_endpoints is a db::config-backed option whose value is a list, registered at
 // the CLUSTER scope: an override replaces the node's own list on every shard, the
 // node-oriented forms and a value that is not a list of valid endpoints are rejected, and

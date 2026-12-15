@@ -70,6 +70,10 @@ config_value parse_compaction_controller(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
 
+// The values of an option that is a default which can also be made mandatory: opt-in,
+// opt-out, or enabled with no way to opt out.
+constexpr std::string_view enforcement_modes[] = {"disabled", "enabled", "enforced"};
+
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
 // auto_repair_enabled_default and auto_repair_threshold_default_in_seconds instead of the
@@ -242,6 +246,21 @@ constexpr std::array registry_options = {
         .scopes = table_oriented_scopes,
         .default_value = int64_t(10 * 1024 * 1024),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    // Migrated from the db::config option of the same name. A CREATE KEYSPACE statement reads
+    // it on the node that coordinates the statement, and the keyspace it creates is the same
+    // on every node, so only the CLUSTER scope makes sense. The db::config entry also has an
+    // unset state, in which the deprecated enable_tablets option decides, and accepts 0, 1
+    // and 2 for the three modes; neither is offered here. Removing the stored value is how a
+    // cluster returns to what scylla.yaml says.
+    option{
+        .name = "tablets_mode_for_new_keyspaces",
+        .description = "Whether new keyspaces use tablets: 'disabled' and 'enabled' set what a keyspace gets when "
+                "CREATE KEYSPACE does not say, 'enforced' also rejects a keyspace created without tablets",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("enabled"),
+        .kind = option_kind::db_config,
+        .valid_range = text_set{enforcement_modes},
     },
 };
 
