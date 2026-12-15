@@ -763,4 +763,47 @@ SEASTAR_TEST_CASE(test_cached_create_table_after_type_dropped) {
     });
 }
 
+// Runs a statement prepared earlier, the way the server runs a statement sent
+// without preparing. Such a statement has no entry in the prepared cache for a
+// change to a user type to remove.
+static void execute_prepared_earlier(cql_test_env& e, std::unique_ptr<cql3::statements::prepared_statement> statement) {
+    service::query_state state(e.local_client_state(), empty_service_permit());
+    cql3::query_options options(cql3::query_options::DEFAULT);
+    auto msg = e.local_qp().execute_direct_statement_without_checking_exception_message(std::move(statement), state, options).get();
+    cql_transport::messages::propagate_exception_as_future(std::move(msg)).get();
+}
+
+// A CREATE TABLE prepared before ALTER TYPE changed the type of one of its
+// columns fails when it runs. Reproduces SCYLLADB-6583.
+SEASTAR_TEST_CASE(test_create_table_prepared_before_type_altered) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TYPE ks.ut (a int)").get();
+        auto create_table = e.local_qp().get_statement("CREATE TABLE ks.t (pk int PRIMARY KEY, u frozen<ut>)",
+                e.local_client_state(), e.test_dialect(), cql3::query_processor::prepared_for_driver::no);
+
+        e.execute_cql("ALTER TYPE ks.ut ADD b int").get();
+
+        BOOST_REQUIRE_EXCEPTION(execute_prepared_earlier(e, std::move(create_table)),
+                exceptions::invalid_request_exception,
+                exception_predicate::message_equals("The type of column u changed while the statement ran, run it again"));
+    });
+}
+
+// A CREATE TABLE prepared before DROP TYPE dropped the type of one of its
+// columns fails when it runs, instead of creating a table with a type that
+// doesn't exist. Reproduces SCYLLADB-6583.
+SEASTAR_TEST_CASE(test_create_table_prepared_before_type_dropped) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TYPE ks.ut (a int)").get();
+        auto create_table = e.local_qp().get_statement("CREATE TABLE ks.t (pk int PRIMARY KEY, u frozen<ut>)",
+                e.local_client_state(), e.test_dialect(), cql3::query_processor::prepared_for_driver::no);
+
+        e.execute_cql("DROP TYPE ks.ut").get();
+
+        BOOST_REQUIRE_EXCEPTION(execute_prepared_earlier(e, std::move(create_table)),
+                exceptions::invalid_request_exception,
+                exception_predicate::message_equals("Unknown type ks.ut"));
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()
