@@ -402,7 +402,8 @@ Available options
        ``system_traces``, do not replicate to, and when an ``ALTER KEYSPACE`` of one of those
        system keyspaces would remove a rack that a user keyspace on tablets replicates to:
        ``warn`` executes the statement and returns a warning, ``error`` rejects it. Default:
-       ``warn``.
+       ``warn``. See
+       :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
 
 .. _cql-cluster-config-yaml-options:
 

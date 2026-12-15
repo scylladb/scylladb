@@ -37,6 +37,12 @@ Removing a Running Node
        If a keyspace uses tablets and contains a Materialized View or Secondary Index, or if the `rf_rack_valid_keyspaces` option is set,
        the invariant is enforced for the keyspace, and the node removal will be rejected if it would violate the invariant.
 
+   .. note::
+
+       Before removing the last node of a rack, remove the rack from the ``audit`` and ``system_traces`` keyspaces
+       if they use tablets and replicate to it. Otherwise the removal fails. See
+       :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
 #. Run the ``nodetool netstats`` command to monitor the progress of the token reallocation.
 #. Run the ``nodetool status`` command to verify that the node has been removed.
 
