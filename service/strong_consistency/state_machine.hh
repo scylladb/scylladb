@@ -102,11 +102,10 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
 //
 // `record` is the last truncate the group applied. It decides between two cases that both
 // carry a request id already recorded:
-//  - the same index: this very entry is being applied a second time. After a restart raft
-//    applies again every entry whose commit was not yet on disk, and the commitlog replay
-//    applies again every committed entry it reads. The entry truncates again. Nothing is
-//    lost: the commitlog keeps every batch written after a batch it still holds, so every
-//    write that followed the truncate is applied again after it.
+//  - the same index: this very entry is being applied a second time. The entry truncates
+//    again, because the writes ahead of it in the log were applied again before it. A restart
+//    does not cause this, because the commitlog replay skips an entry which the row records,
+//    and does not give it back to raft.
 //  - another index: the coordinator retried the request without knowing that its first
 //    attempt was committed. Skipped, or it would delete the writes made in between.
 //

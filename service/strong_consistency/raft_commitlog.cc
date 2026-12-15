@@ -10,6 +10,7 @@
 #include <functional>
 #include <iterator>
 #include <unordered_map>
+#include <unordered_set>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -272,9 +273,20 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
                 continue;
             }
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
-            result.emplace(gid, raft_replay_consumer::hosted_group{
+            const auto hosted = raft_replay_consumer::hosted_group{
                     .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
-                    .last_token = tablet_map.get_last_token(tablet_id)});
+                    .last_token = tablet_map.get_last_token(tablet_id)};
+            result.emplace(gid, hosted);
+            // The children of a resize run on the shard which hosts their parent. Until the
+            // resize is finalized, their tokens belong to the parent's tablet, so the
+            // parent's cleanup record is the one their batches are checked against.
+            if (tablet_map.has_raft_resize_info(tablet_id)) {
+                for (const auto child_gid : tablet_map.get_raft_resize_info(tablet_id).new_gids) {
+                    auto child = hosted;
+                    child.parent = gid;
+                    result.emplace(child_gid, std::move(child));
+                }
+            }
         }
     }
     return result;
@@ -298,10 +310,13 @@ struct raft_replay_consumer::group_state {
             const raft_groups_storage::persisted_descriptor& row);
 
     const locator::global_tablet_id tablet;
+    // See hosted_group::parent.
+    const std::optional<raft::group_id> parent;
 
     // snapshot_idx of the group's row.
     const raft::index_t row_idx;
-    // The latest commit index read from a batch header.
+    // The latest commit index read from a batch header. For a child of a resize, the
+    // highest one.
     raft::index_t commit_idx{0};
     // The last index of the latest batch: where the log read so far ends. 0
     // until the first batch is read.
@@ -316,7 +331,8 @@ struct raft_replay_consumer::group_state {
     raft::index_t config_idx{0};
 
     // The entries above commit_idx, ascending and without gaps. Applied entries
-    // leave at the front, replaced ones at the back.
+    // leave at the front, replaced ones at the back. For a child of a resize, every
+    // entry read so far.
     raft::log_entries buf;
 
     // The last truncate the group applied: the row's record, advanced by the
@@ -325,11 +341,18 @@ struct raft_replay_consumer::group_state {
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
+
+    // The highest index known to be committed. A truncate which the group applied is
+    // committed even if no header says so.
+    raft::index_t known_committed() const {
+        return std::max({commit_idx, row_idx, truncate.truncate_index});
+    }
 };
 
 raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
         const raft_groups_storage::persisted_descriptor& row)
     : tablet(hosted.tablet)
+    , parent(hosted.parent)
     , row_idx(row.idx)
     , applied_term(row.term)
     , config(row.config)
@@ -383,14 +406,23 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         replay_logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
         auto m = make_resize_marker_mutation(group_id, this_shard_id(), *marker);
         co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+    } else if (entry->idx <= group.truncate.truncate_index) {
+        // The row records a truncate only after the tablet's data is deleted, so this
+        // truncate is complete. We must not run it again, because it would also drop what
+        // the children of a resize wrote since then. On this replica their batches can
+        // precede the batch of the truncate, so they may be deleted already. We skip the
+        // writes before the truncate too, because nothing would drop them again.
+        replay_logger.debug("group {}: skipping entry {}, the row records a truncate at {}",
+                group_id, entry->idx, group.truncate.truncate_index);
     } else if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
         auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
     } else {
         // The same code the state machine runs, against this pass's copy of the
-        // truncate record. It drops the writes applied above, like the truncate did
-        // before the crash, and every later entry is applied again after it.
+        // truncate record. If the group applied this truncate before the crash, its record
+        // is lost. The truncate then drops the writes applied above, like it did before the
+        // crash, and every later entry is applied again after it.
         co_await apply_truncate_command(_db, group.tablet, group_id, entry->idx,
                 std::get<truncate_command>(cmd.change), group.truncate, db::rp_handle());
     }
@@ -443,8 +475,11 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
     // commit index, and never replaces a committed entry, so the header is below
     // the batch's first index. The commit index never goes back while the group
     // runs, and the group restarts only through a replay, which leaves the row at
-    // or above every header it read.
-    if (commit_idx < group.commit_idx || commit_idx >= first) {
+    // or above every header it read. A child of a resize which a replay held back is
+    // the exception, because the header of its rewritten log carries only the index of
+    // its row. If the node crashed before it deleted the replayed segments, we read that
+    // batch after the ones it copies, so we keep the highest header of a child.
+    if ((commit_idx < group.commit_idx && !group.parent) || commit_idx >= first) {
         on_internal_error(replay_logger, fmt::format(
                 "group {}: a raft batch of indexes {} to {} carries commit index {}, after one that carried {}",
                 group_id, first, entries.back()->idx, commit_idx, group.commit_idx));
@@ -464,11 +499,17 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         on_missing_entries(group_id, group.top + raft::index_t{1}, first - raft::index_t{1});
     }
 
-    group.commit_idx = commit_idx;
-    // Raft never replaces a committed entry, so every index at or below this
-    // header's commit index had its current copy written before the batch and
-    // already read by replay. The entries the buffer holds there are final.
-    co_await apply_buffered(group_id, group, commit_idx);
+    if (group.parent) {
+        // We decide in finalize() whether a child of a resize may apply its committed
+        // entries, so until then we only buffer them.
+        group.commit_idx = std::max(group.commit_idx, commit_idx);
+    } else {
+        group.commit_idx = commit_idx;
+        // Raft never replaces a committed entry, so every index at or below this
+        // header's commit index had its current copy written before the batch and
+        // already read by replay. The entries the buffer holds there are final.
+        co_await apply_buffered(group_id, group, commit_idx);
+    }
 
     // What is still buffered at the batch's first index or above is replaced by it.
     // A buffered entry with the term of the batch's entry at the same index is that
@@ -497,12 +538,41 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
     replay_logger.info("processing {} raft groups with {} total entries from commitlog replay",
             _groups.size(), _total_entries);
 
+    // A child of a resize applies its committed entries only if its parent has applied
+    // end_resize on this replica. A parent can apply end_resize in this function, when the
+    // marker is at or below the parent's row index, so we apply the entries of the other
+    // groups before we read the parents' rows. The loop below applies no more of them.
+    for (auto& [group_id, group] : _groups) {
+        if (!group.parent) {
+            co_await apply_buffered(group_id, group, group.known_committed());
+        }
+    }
+    // The parent's row records end_resize if the parent applied it before the restart,
+    // or if this replay did, because apply_committed() writes the markers to the row.
+    // After the restart, a child waits for its parent on the evidence of the same row.
+    std::unordered_set<raft::group_id> applied_end_resize;
+    if (std::ranges::any_of(_groups, [] (const auto& group) { return group.second.parent.has_value(); })) {
+        for (const auto& row : co_await raft_groups_storage::load_group_boot_states(_qp, this_shard_id())) {
+            if (row.end_resize_timestamp) {
+                applied_end_resize.insert(row.group_id);
+            }
+        }
+    }
+
     const auto raft_groups_id = db::system_keyspace::raft_groups()->id();
     for (auto& [group_id, group] : _groups) {
         // Where raft's log starts after this replay. Everything at or below the row's
         // index is committed too, and by now every replacement of a stale copy has
-        // been read, so what the buffer still holds there is current.
-        const raft::index_t floor = std::max(group.commit_idx, group.row_idx);
+        // been read, so what the buffer still holds there is current. The same holds for
+        // a truncate which the row records. Raft must not get it back, or the state
+        // machine would truncate again.
+        raft::index_t floor = group.known_committed();
+        if (group.parent && !applied_end_resize.contains(*group.parent)) {
+            // The child's committed entries above its row's index go back to raft with
+            // the rest of its log, and the child applies them once the parent applies
+            // end_resize.
+            floor = group.row_idx;
+        }
         co_await apply_buffered(group_id, group, floor);
 
         // Raft gets what is left as its log, which must continue right after what
@@ -510,15 +580,16 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
         // means a header committed entries that are in no segment. A log read that
         // ends at or below the row's index means a segment that held the rest is
         // gone: once one batch of the group is read, every later segment is on disk.
+        // So does a log that ends below a truncate which the row records.
         // Passing also means that what is accounted for reaches the floor, so the
         // last entry applied is the floor's when the floor is above the row's index.
         // Checked before the row is written, so that a refused boot leaves the row
         // as the next replay needs it.
         const raft::index_t accounted = std::max(group.row_idx, group.applied_idx);
         const raft::index_t next = group.buf.empty() ? group.top + raft::index_t{1} : group.buf.front()->idx;
-        if (next != accounted + raft::index_t{1}) {
+        if (next != accounted + raft::index_t{1} || accounted < floor) {
             on_missing_entries(group_id, std::min(next, accounted + raft::index_t{1}),
-                    std::max(next - raft::index_t{1}, accounted));
+                    std::max({next - raft::index_t{1}, accounted, floor}));
         }
 
         if (floor > group.row_idx) {

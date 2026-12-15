@@ -52,7 +52,8 @@ struct truncate_record {
     // it as a no-op.
     utils::UUID last_truncate_request_id;
     // The log index of the truncate entry. It tells the entry itself, applied a second
-    // time after a restart, from a retry of its request at another index.
+    // time, from a retry of its request at another index. The commitlog replay applies no
+    // write and no truncate at or below it.
     raft::index_t truncate_index = raft::index_t(0);
 };
 
@@ -191,7 +192,8 @@ public:
 
     // What groups_manager::start() needs of a group `shard` persists a row for: the resize
     // markers the group applied, if any. start_resize is a flag. end_resize holds the
-    // timestamp its marker carried.
+    // timestamp its marker carried. The commitlog replay reads them too, to find the
+    // parents which have applied end_resize.
     struct group_boot_state {
         raft::group_id group_id;
         bool start_resize = false;

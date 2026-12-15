@@ -534,15 +534,14 @@ same log. The second entry must not truncate: a read may have observed the write
 committed between the two entries, and they have to survive. The id is the topology
 request's id, so a new `TRUNCATE` statement is a new truncate.
 
-**The rule: the record identifies an applied entry by request id and index. The same
-request id at the same index is the same entry being applied again, and it truncates
-again. The same request id at another index is a retry, and is skipped.**
+**The rule: the record identifies an applied entry by request id and index. After a restart,
+a truncate which the row records is not run again. The same request id at another index is a
+retry, and is skipped.**
 
-#### Why the same entry must truncate again
+#### Why replay does not run a recorded truncate again
 
-An entry can be applied a second time after a restart. The fact that it was committed is
-on disk only once a later batch carries a commit index that covers it, so Raft may get
-the entry back as uncommitted, commit it again and apply it again.
+Replay can read an applied entry again after a restart. The fact that the entry was committed
+is on disk only once a later batch carries a commit index that covers it.
 
 | Position in the commitlog | Written | Content |
 | --- | --- | --- |
@@ -551,27 +550,47 @@ the entry back as uncommitted, commit it again and apply it again.
 
 Before the crash 5, 6 and 7 were applied, and the record "R, index 7" reached an sstable.
 Both batches are still on disk, because their segment waits for an older one. No batch
-was written after B, so nothing on disk says that 7 is committed.
+was written after B, so no header says that 7 is committed. The record says it, because a
+replica applies only committed entries. The record also says that the truncate is complete,
+because it is written after the tablet's sstables are deleted.
 
 1. **At 100** replay reads the group's row. It holds the record "R, index 7".
-2. **At 200** the header says 6 is committed. Replay applies 5 and 6 to the tablet's
-   memtable, as it does with every committed entry it reads: it cannot know whether
-   their data was flushed. Entry 7 is buffered as uncommitted.
-3. **After replay** Raft gets 7 back, commits it again and applies it. The record says
-   index 7 and the entry is at 7, so it truncates, and the data of 5 and 6 goes. If
-   entry 7 were skipped because "R is done", 5 and 6 would stay: truncated data would be
-   back.
+2. **At 200** the header says 6 is committed. Entries 5 and 6 are below 7, so replay does
+   not write them to the tablet, which was truncated after them.
+3. **At the end** replay moves the row's `snapshot_idx` to 7, so Raft does not get 7 back.
 
-Truncating again loses nothing. It also drops the sstables with the writes made after
-entry 7. By the suffix fact, if the batch of entry 7 is on disk, every later batch is on
-disk too, and replay or Raft applies those writes again right after the truncate.
+Running entry 7 again would drop the tablet's sstables again, with the writes made after
+the entry. The group's own writes would survive that. By the suffix fact, if the batch of
+entry 7 is on disk, every later batch is on disk too, and is applied again. The writes of
+the children of a resize might not. The children write to the parent's tablet, but each has
+a log of its own, and a replica which catches up can receive the entries of a child before
+the parent's truncate:
+
+| Segment | Content |
+| --- | --- |
+| S1 | an entry of the child, a write W |
+| S2, newer | entries of the parent: a truncate, `start_resize`, `end_resize` |
+
+The child applies W after the parent applies `end_resize`. Once W and the group's rows are
+flushed, S1 can be deleted while S2 is still on disk, so W is only in an sstable.
+
+**A truncate whose record is lost runs again.** If the record was only in a memtable, replay
+applies 5 and 6, and then 7 truncates again, during the replay or once Raft gets it back.
+The writes of the group which follow 7 are applied again after it. The writes of the children
+survive too. The parent's `end_resize` and the children's row indexes are written to
+`system.raft_groups` after the record, so they are lost with it. The segments with the
+entries of the children are then still on disk, and replay holds these entries back until the
+parent applies `end_resize` again. The exception is a crash between two overlapping flushes of
+`system.raft_groups`, if the newer memtable reached an sstable before the one with the record.
+This case is not handled.
 
 This is a general property: **nothing is applied again alone.** If an entry's batch is on
 disk, every later batch is on disk too, and all of them are applied again, in log order,
 with no gaps. A cell that later entries set or delete ends in the right state. The one
 thing to watch is an apply that decides by reading the row, because the row on disk can
 already hold the effect of a later entry. The truncate is the only such apply, which is
-why its record holds the index.
+why its record holds the index. The property holds within one log, so it does not cover the
+parent of a resize and its children.
 
 #### Why the record travels with the entry's segment
 
@@ -755,7 +774,8 @@ which groups the shard hosts.
 
 Raft replay is a single pass. Nothing is collected and sorted afterwards: each batch is
 processed as it is read. This bounds what is buffered to a group's uncommitted entries,
-plus the committed ones that no batch header has reported yet.
+plus the committed ones that no batch header has reported yet. A child of a resize is the
+exception, because it keeps all its entries buffered until the end of the pass.
 
 ```
 // commitlog_replayer::impl::process(), one commitlog entry at a time
@@ -780,18 +800,21 @@ add_batch(g, batch):
         internal error unless the row exists
         st.c = 0                                    // the latest commit index from a header
         st.top = none                               // the last index of the latest batch
-        st.buf = []                                 // entries above st.c, oldest first
+        st.buf = []                                 // entries above st.c, oldest first;
+                                                    // every entry of a child of a resize
     first = batch.entries.front().idx
-    internal error unless st.c <= batch.commit_idx < first
+    internal error unless batch.commit_idx < first
+    internal error unless st.c <= batch.commit_idx, or g is a child of a resize
     hole unless st.top is none or first <= st.top + 1
-    st.c = batch.commit_idx
-    apply and drop the buffered entries with idx <= st.c
+    st.c = max(st.c, batch.commit_idx)
+    unless g is a child of a resize:
+        apply and drop the buffered entries with idx <= st.c
     drop the buffered entries with idx >= first     // the batch replaces them
     st.buf.append(batch.entries)
     st.top = batch.entries.back().idx
 
-finalize(), after the pass, for each group:
-    S = max(st.c, st.row.snapshot_idx)
+finalize(), after the pass, for each group:         // the children of a resize: see below
+    S = max(st.c, st.row.snapshot_idx, st.row.truncate_index)
     apply and drop the buffered entries with idx <= S
     accounted = max(st.row.snapshot_idx, the last entry applied)
     next = st.buf.front().idx, or st.top + 1 if st.buf is empty
@@ -812,7 +835,8 @@ yet when the node shuts down is detached, never released.
 `max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
 memtable of its table; a resize marker goes to the group's row; a truncate runs
 `apply_truncate_command()`; a configuration is remembered for the row that
-`finalize()` writes. No write made by replay carries a segment reference: all
+`finalize()` writes. A write or a truncate at or below the row's `truncate_index` is skipped
+(see "Truncate"). No write made by replay carries a segment reference: all
 memtables are flushed before any replayed segment is deleted.
 
 The checks and rules, one by one:
@@ -847,7 +871,8 @@ The checks and rules, one by one:
 - **The header check.** A group's commit index never goes back while it runs, and a batch
   is written after the entries its commit index covers. A group restarts only through a
   replay, which leaves the row at or above every commit index the old batches carried.
-  A header that breaks this is an internal error.
+  A header that breaks this is an internal error. Only a child of a resize can carry a lower
+  commit index, as described below the list.
 - **The hole check.** Every batch after the first one read continues the previous one or
   replaces its end: the commitlog deletes a shard's segments oldest first, so once one
   batch of the group is read, every later one is on disk too. A batch that starts beyond
@@ -864,10 +889,10 @@ The checks and rules, one by one:
   in `finalize()` continues right after what is accounted for.
 - **The log handed to Raft continues right after what is accounted for.** It is a hole
   when it starts further on: a header committed entries that are in no segment. It is a
-  hole too when the log read ends at or below the row's index: once one batch is read,
-  every later segment is on disk, and a segment that held the rest is gone. When the
-  check passes, what is accounted for is `S`, so the last entry applied is entry `S`
-  whenever `S` is above the row's index.
+  hole too when the log read ends at or below the row's index, or below its
+  `truncate_index`: once one batch is read, every later segment is on disk, and a segment
+  that held the rest is gone. When the check passes, what is accounted for is `S`, so the
+  last entry applied is entry `S` whenever `S` is above the row's index.
 - **A refusal can come after a truncate was applied again.** Replay applies the
   entries in log order and finds a hole only when it reaches it, so a truncate before
   the hole may already have deleted the tablet's sstables, which held writes made after
@@ -884,12 +909,13 @@ The checks and rules, one by one:
   entries are all on disk, Raft gets them back and truncates them again.
 - **Every committed command that is read is applied, also those at or below the row's
   `snapshot_idx`.** They were applied before the crash, but maybe only to a memtable that
-  the crash lost. Every later command is applied again after them.
+  the crash lost. Every later command is applied again after them. Only the writes and the
+  truncates at or below the row's `truncate_index` are not applied.
 - **The row's index is never the starting commit index.** A stale copy can sit at or
   below `snapshot_idx`, waiting for its replacement later in the commitlog. It can never
   sit at or below a commit index read from a header. So `st.c` starts at 0 and comes only
   from headers, and the row's index is used when the first entry is applied and in
-  `finalize()`.
+  `finalize()`. For the same reason the row's `truncate_index` raises `S` only in `finalize()`.
 - **The row is written only if replay moved its index.** The write goes through CQL, and
   `system.raft_groups` has `wait_for_sync_to_commitlog`, so the row is in the new
   commitlog before the rewritten batch.
@@ -899,6 +925,37 @@ The checks and rules, one by one:
 - **A crash during startup converges.** Until the replayed segments are deleted, the next
   replay reads the same segments, followed by the new row and the rewritten batch. That
   batch only replaces the buffered entries with identical ones.
+
+A child of a resize must not apply anything on a replica before its parent has applied
+`end_resize` there (see "Tablet split"), and replay follows the same rule. The shard which
+hosts the parent hosts its children too, and checks their batches against the parent's
+cleanup record. A child's entries wait for the end of the pass, because the parent's
+`end_resize` may be in a later segment, or may be applied only in `finalize()`, at or
+below the parent's row index. So `finalize()` first applies the entries of the other groups
+up to their `S`, and then reads `end_resize` from each parent's row:
+
+- If the row records `end_resize`, the child is finalized like any other group.
+- Otherwise the child's `S` is its row's index. The child's entries above it, committed or
+  not, are rewritten as its log. Raft commits them again after the start, and the child
+  applies them once its parent applies `end_resize`.
+
+The parent's row and the parent's writes are in different tables, which are flushed
+separately. So after a crash, the row can record `end_resize` while the writes of some of the
+parent's entries before `end_resize` are lost. If those entries are above the parent's `S`,
+replay leaves them in the parent's log, and the parent applies them again only after the
+start, when the child has already applied its entries. A linearizable read which sees an
+entry of the child still sees their writes, because it runs the read barrier of the parent
+before the one of the child.
+
+The rewritten batch of a child held back this way carries the index of the child's row in its
+header, which can be below the headers of the batches it copies. If the node crashes before
+the replayed segments are deleted, the next replay reads both, so the header check keeps the
+highest commit index of a child instead of requiring the indexes to grow.
+
+Replay can also hold back a child whose parent applied `end_resize` before the restart. The
+marker's cell stays only in a memtable until `system.raft_groups` is flushed, and the parent
+usually writes no later batch whose header declares `end_resize` committed. That is safe,
+because the parent applies `end_resize` again after the restart, and that lets the child apply.
 
 ### Strictness
 

@@ -2818,21 +2818,21 @@ SEASTAR_TEST_CASE(test_apply_truncate_command_tells_an_entry_applied_again_from_
     }, sc_replay_config());
 }
 
-// Test: replay applies a truncate entry by the same rule as the state machine, against
-// the record in the group's row.
+// Test: replay tells a truncate entry from the coordinator's retry of it, with and without
+// the record of the truncate in the group's row.
 //
 // The log: 5 and 6 are writes, 7 is a truncate by request R, 8 is a write, 9 is the
 // coordinator's retry of R, and a later header says 9 is committed. Whatever the row
 // says, the tablet must end with the write of 8 and nothing else:
-//   * 7 has to truncate, or the writes of 5 and 6, which replay has just applied again,
-//     stay in a tablet that was truncated after them;
+//   * the writes of 5 and 6 must not stay in a tablet that was truncated after them;
 //   * 9 has to be skipped, or it deletes the write of 8.
 //
-// The first pass starts with no record in the row. The second pass reads the same
-// segments with the record "R, index 7" in the row, which is what a crash leaves once
-// the record reached an sstable while the segments are still on disk. A rule that skips
-// every entry of a recorded request keeps 5 and 6 in the second pass. A rule that
-// truncates on every entry loses 8 in both.
+// The first pass starts with no record in the row, so replay applies 5 and 6, and 7 has to
+// truncate again. The second pass reads the same segments with the record "R, index 7" in
+// the row, which is what a crash leaves once the record reached an sstable while the
+// segments are still on disk. Replay then applies none of 5, 6 and 7. A rule that skips
+// only the truncate keeps 5 and 6 in the second pass. A rule that truncates on every entry
+// loses 8 in the first.
 SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         replayed_writes_fixture fx(env);

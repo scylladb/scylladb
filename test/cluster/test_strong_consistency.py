@@ -4866,20 +4866,20 @@ async def kill_and_restart(manager: ScyllaClusterManager, servers):
 @pytest.mark.parametrize("record_flushed", [True, False])
 async def test_truncate_survives_replay(manager: ScyllaClusterManager, flush_table: bool, record_flushed: bool):
     """The node is killed while the commitlog still holds the writes the truncate dropped, the
-    truncate entry and the writes made after it. All of them are applied again in log order:
-    the old writes, then the truncate, which drops them again, then the later writes. The
-    truncate entry is applied again whatever the group's row says about it:
+    truncate entry and the writes made after it. What the replay applies again depends on what
+    the group's row says about the truncate:
 
     - record_flushed=False: the truncate record was only in the system.raft_groups memtable and
-      is lost in the kill, so nothing says that the entry was ever applied.
-    - record_flushed=True: the record is in an sstable. It names the request and the index of
-      this very entry, which means "this entry was applied" and not "skip this request": a retry
-      of the request would be at another index. Skipping the entry would leave the old writes,
-      which the replay has just applied again, in the tablet.
+      is lost in the kill, so nothing says that the entry was ever applied. Everything is
+      applied again in log order: the old writes, then the truncate, which drops them again,
+      then the later writes.
+    - record_flushed=True: the record is in an sstable. It names the index of the truncate
+      entry, so the replay applies neither the truncate nor the old writes before it, but only
+      the later writes.
 
-    With flush_table the writes made after the truncate are in an sstable, and the truncate
-    applied again deletes it. They are not lost: they follow the truncate in the commitlog and
-    are applied again after it."""
+    With flush_table the writes made after the truncate are in an sstable. A truncate applied
+    again deletes it. They are not lost: they follow the truncate in the commitlog and are
+    applied again after it."""
     server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
     (cql, hosts) = await manager.get_ready_cql([server])
 
@@ -4977,13 +4977,10 @@ async def test_truncate_in_one_batch_with_writes_survives_replay(manager: Scylla
     writes. Nothing is written after it, so nothing in the commitlog says that the batch was
     committed. The truncate record is flushed to an sstable and every node is killed.
 
-    The replay cannot tell that the batch was committed, so the writes and the truncate go
-    back to raft as uncommitted entries. Raft commits and applies them again in log order: the
-    writes, then the truncate. The record in the group's row names the request of the truncate
-    and the index of this very entry. That means the entry itself is being applied again, not
-    a retry of its request, which would be at another index, so it must truncate again. If it
-    were skipped as already applied, the writes applied again before it would be back in the
-    tablet."""
+    Only the record in the group's row says that the batch was committed, because it names the
+    index of the truncate entry. The replay therefore gives neither the writes nor the truncate
+    back to raft, and it does not apply the writes either. If raft got back the writes alone,
+    they would be back in the tablet."""
     servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     (cql, hosts) = await manager.get_ready_cql(servers)
     host_ids = {await manager.get_host_id(s.server_id): s for s in servers}
