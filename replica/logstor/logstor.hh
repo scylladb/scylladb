@@ -190,6 +190,12 @@ public:
     // group.
     future<> flush_to_separator();
 
+    // Removes the state that the store keeps for `table` and that is not needed after the table is
+    // dropped.
+    // The caller must call it after the table stopped and was dropped, when the compaction groups of
+    // the table are removed and no write, stream or read of the table is left.
+    void drop_table_state(table_id table) noexcept;
+
     future<> write(const mutation&, write_target target, db::timeout_clock::time_point timeout) noexcept;
 
     // Writes a frozen mutation without unfreezing it. s must be the schema version that the

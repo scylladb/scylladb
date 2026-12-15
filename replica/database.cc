@@ -1650,6 +1650,11 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
         return table_shards->stop();
     });
     f.get(); // re-throw exception from truncate() if any
+    co_await sharded_db.invoke_on_all([&] (database& db) {
+        if (table_shards->uses_logstor()) {
+            db._logstor->drop_table_state(id);
+        }
+    });
     utils::get_local_injector().inject("cleanup_drop_table_fail", [] {
         throw std::runtime_error("cleanup_drop_table_fail injection");
     });

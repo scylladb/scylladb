@@ -249,6 +249,10 @@ future<> logstor::flush_to_separator() {
     co_await _flush_to_separator_action.trigger();
 }
 
+void logstor::drop_table_state(table_id table) noexcept {
+    _segment_manager.drop_table_state(table);
+}
+
 future<> logstor::do_flush_to_separator() {
     co_await _write_buffer.flush();
     co_await _segment_manager.await_pending_writes();
@@ -266,7 +270,7 @@ future<> logstor::write(const mutation& m, write_target target, db::timeout_cloc
 future<> logstor::write(const frozen_mutation& m, const schema& s, write_target target, db::timeout_clock::time_point timeout) noexcept {
     try {
         check_schema_version(m.schema_version(), s);
-        return do_write(s, m.decorated_key(s), record_timestamp(m), encode_record_value(m, s),
+        return do_write(s, m.decorated_key(s), record_timestamp(m), encode_record_value(m),
                 std::move(target), timeout);
     } catch (...) {
         return current_exception_as_future();
@@ -284,9 +288,10 @@ future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestam
             .key = std::move(dk),
             .timestamp = ts,
             .table = s.id(),
+            .schema_version = s.version(),
         },
         .value = std::move(value),
-    });
+    }, _segment_manager.column_mappings().add(s));
 
     auto pending = _space_check.admit(cg.logstor_index(), key, ts, ondisk::padded_frame_size(record_frame_size(writer)));
     if (!pending) [[unlikely]] {

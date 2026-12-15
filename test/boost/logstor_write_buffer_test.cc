@@ -42,7 +42,7 @@ namespace {
 void assert_log_record_matches(schema_ptr schema, const log_record& actual, const log_record& expected) {
     BOOST_REQUIRE_EQUAL(actual.header.timestamp, expected.header.timestamp);
     BOOST_REQUIRE_EQUAL(actual.header.table, expected.header.table);
-    assert_that(to_mutation(actual, schema)).is_equal_to(to_mutation(expected, schema));
+    assert_that(to_mutation(actual, schema, test_registry())).is_equal_to(to_mutation(expected, schema, test_registry()));
 }
 
 db::timeout_clock::time_point test_timeout() {
@@ -64,7 +64,7 @@ sstring make_single_buffer_value(schema_ptr schema, size_t buffer_size) {
         auto next_value = value;
         next_value += sstring("x");
         auto next_record = make_log_record(schema, "pk0000", next_value, api::timestamp_type(17));
-        auto next_writer = log_record_writer(next_record);
+        auto next_writer = make_writer(next_record);
         chunk_builder wb(buffer_size, segment_kind::mixed);
 
         BOOST_REQUIRE(wb.fits(next_writer));
@@ -192,7 +192,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_record_and_header_serializat
     auto expected = make_log_record(schema, "pk0", "v0", api::timestamp_type(7));
 
     chunk_builder wb(32 * 1024, segment_kind::full);
-    auto writer = log_record_writer(expected);
+    auto writer = make_writer(expected);
     auto expected_records_size = size_t(ondisk::record_frame_header_size) + writer.record_size();
     expected_records_size = ((expected_records_size + ondisk::record_alignment - 1) / ondisk::record_alignment) * ondisk::record_alignment;
     wb.append(std::move(writer));
@@ -213,6 +213,129 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_record_and_header_serializat
     BOOST_REQUIRE_EQUAL(full.table, schema->id());
     BOOST_REQUIRE_EQUAL(full.first_token, expected.header.key.token());
     BOOST_REQUIRE_EQUAL(full.last_token, expected.header.key.token());
+
+    // The schema table follows the records and lists the one version that the record was written
+    // under.
+    const auto& mapping = *test_registry().find(schema->version());
+    BOOST_REQUIRE_EQUAL(ch->schema_table_size, chunk_layout::single_version_schema_table_size(mapping));
+    auto entries = read_schema_table(chunk, *ch);
+    BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+    BOOST_REQUIRE_EQUAL(entries[0].table, schema->id());
+    BOOST_REQUIRE_EQUAL(entries[0].schema_version, schema->version());
+    BOOST_REQUIRE(entries[0].mapping == mapping.serialized);
+}
+
+// Checks that the size that finish() returns covers the schema table. The records end at every
+// offset of a block, also close enough to its end for the table to push the chunk into the next
+// block.
+SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_finish_counts_the_schema_table) {
+    auto schema = make_kv_schema();
+    const auto table_size = chunk_layout::single_version_schema_table_size(test_registry().add(*schema));
+    BOOST_REQUIRE_LT(table_size, ondisk::block_alignment);
+
+    for (size_t value_size = 1; value_size <= ondisk::block_alignment; value_size += ondisk::record_alignment) {
+        chunk_builder wb(4 * ondisk::block_alignment, segment_kind::mixed);
+        wb.append(make_writer(make_log_record(schema, "pk0", sstring(value_size, 'x'), api::timestamp_type(1))));
+        const auto size = wb.finish();
+        const auto ch = read_chunk_header(copy_chunk(wb.seal(segment_sequence{1}))).value();
+        BOOST_REQUIRE_EQUAL(ch.schema_table_size, table_size);
+        BOOST_REQUIRE_EQUAL(size, align_up(wb.chunk_header_size() + ch.records_size + ch.schema_table_size, ondisk::block_alignment));
+    }
+}
+
+// Checks that a buffer lists each schema version that its records were written under once, in the
+// order in which the versions first appear, and that a registry built from the table decodes the
+// records.
+SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_lists_each_schema_version_once) {
+    auto schema = make_kv_schema();
+    auto altered = schema_builder(schema).with_column("w", int32_type).build();
+    BOOST_REQUIRE(altered->version() != schema->version());
+
+    chunk_builder wb(32 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
+    wb.append(make_writer(make_log_record(schema, "pk1", "v1", api::timestamp_type(2))));
+    wb.append(make_writer(make_log_record(altered, "pk2", "v2", api::timestamp_type(3))));
+    wb.append(make_writer(make_log_record(schema, "pk3", "v3", api::timestamp_type(4))));
+    const auto chunk = wb.seal(segment_sequence{5});
+
+    auto ch = read_chunk_header(copy_chunk(chunk)).value();
+    const auto& mapping = *test_registry().find(schema->version());
+    const auto& altered_mapping = *test_registry().find(altered->version());
+    BOOST_REQUIRE_EQUAL(ch.schema_table_size, ondisk::schema_table_header_size
+            + ondisk::schema_table_entry_size(mapping.serialized.size())
+            + ondisk::schema_table_entry_size(altered_mapping.serialized.size()));
+
+    auto entries = read_schema_table(chunk, ch);
+    BOOST_REQUIRE_EQUAL(entries.size(), 2u);
+    BOOST_REQUIRE_EQUAL(entries[0].schema_version, schema->version());
+    BOOST_REQUIRE(entries[0].mapping == mapping.serialized);
+    BOOST_REQUIRE_EQUAL(entries[1].schema_version, altered->version());
+    BOOST_REQUIRE(entries[1].mapping == altered_mapping.serialized);
+
+    // A registry built from the scan decodes the records, also under the other version.
+    column_mapping_registry recovered;
+    auto serialized = copy_chunk(chunk);
+    auto records = scan_buffer_records(serialized, log_segment_id{9}, &recovered);
+    BOOST_REQUIRE_EQUAL(recovered.size(), 2u);
+    BOOST_REQUIRE(recovered.find(schema->version())->mapping == mapping.mapping);
+    BOOST_REQUIRE(recovered.find(altered->version())->mapping == altered_mapping.mapping);
+    BOOST_REQUIRE_EQUAL(records.size(), 4u);
+    assert_that(to_mutation(records[0].record, altered, recovered)).is_equal_to(make_kv_mutation(altered, "pk0", "v0", api::timestamp_type(1)));
+    assert_that(to_mutation(records[2].record, schema, recovered)).is_equal_to(make_kv_mutation(schema, "pk2", "v2", api::timestamp_type(3)));
+}
+
+// Checks that a buffer lists a schema version once when its records come with the entries of two
+// registries.
+SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_lists_a_schema_version_once_across_registries) {
+    auto schema = make_kv_schema();
+
+    column_mapping_registry first;
+    column_mapping_registry second;
+    const auto& from_first = first.add(*schema);
+    const auto& from_second = second.add(*schema);
+    BOOST_REQUIRE(&from_first != &from_second);
+    BOOST_REQUIRE_EQUAL(from_first.schema_version, from_second.schema_version);
+
+    chunk_builder wb(32 * 1024, segment_kind::mixed);
+    wb.append(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1)), from_first));
+    wb.append(log_record_writer(make_log_record(schema, "pk1", "v1", api::timestamp_type(2)), from_second));
+    const auto chunk = wb.seal(segment_sequence{7});
+
+    auto ch = read_chunk_header(copy_chunk(chunk)).value();
+    BOOST_REQUIRE_EQUAL(ch.schema_table_size, chunk_layout::single_version_schema_table_size(from_first));
+    auto entries = read_schema_table(chunk, ch);
+    BOOST_REQUIRE_EQUAL(entries.size(), 1u);
+    BOOST_REQUIRE_EQUAL(entries[0].schema_version, schema->version());
+}
+
+// Checks that the room that a record's schema table entry takes is charged to the record that
+// brings the version into the buffer. For example, a record that fits as one more of a version that
+// the buffer already lists does not fit as the first of another version.
+SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_charges_the_schema_table_entry_to_the_first_record_of_a_version) {
+    auto schema = make_kv_schema();
+    auto altered = schema_builder(schema).with_column("w", int32_type).build();
+
+    chunk_builder wb(ondisk::block_alignment, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
+
+    // The loop finds the largest record of the buffer's version that still fits.
+    sstring value;
+    while (wb.fits(make_writer(make_log_record(schema, "pk1", value + "x", api::timestamp_type(2))))) {
+        value += "x";
+    }
+    auto same_version = make_writer(make_log_record(schema, "pk1", value, api::timestamp_type(2)));
+    auto other_version = make_writer(make_log_record(altered, "pk1", value, api::timestamp_type(2)));
+    BOOST_REQUIRE_EQUAL(same_version.record_size(), other_version.record_size());
+
+    BOOST_REQUIRE(wb.fits(same_version));
+    BOOST_REQUIRE(!wb.fits(other_version));
+    BOOST_REQUIRE_THROW(wb.append(other_version), std::runtime_error);
+
+    // The same record fits an empty buffer, whose max_record_size() accounts for its entry.
+    chunk_builder empty(ondisk::block_alignment, segment_kind::mixed);
+    BOOST_REQUIRE_LE(other_version.record_size(),
+            chunk_layout::max_record_size(ondisk::block_alignment, segment_kind::mixed, other_version.mapping()));
+    BOOST_REQUIRE(empty.fits(other_version));
 }
 
 // Checks that a chunk builder can hold and seal a record whose serialized size is exactly max_record_size().
@@ -220,16 +343,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_accepts_record_at_max_record
     auto schema = make_kv_schema();
 
     chunk_builder wb(ondisk::block_alignment, segment_kind::mixed);
-    auto max_size = chunk_layout::max_record_size(ondisk::block_alignment, segment_kind::mixed);
 
     sstring value;
     auto record = make_log_record(schema, "pk", "", api::timestamp_type(27));
-    log_record_writer writer(record);
+    auto writer = make_writer(record);
+    auto max_size = chunk_layout::max_record_size(ondisk::block_alignment, segment_kind::mixed, writer.mapping());
 
     while (writer.record_size() < max_size) {
         value += "x";
         record = make_log_record(schema, "pk", value, api::timestamp_type(27));
-        writer = log_record_writer(record);
+        writer = make_writer(record);
     }
 
     BOOST_REQUIRE_EQUAL(writer.record_size(), max_size);
@@ -246,7 +369,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_finish_returns_the_final_chu
     auto schema = make_kv_schema();
 
     chunk_builder wb(4 * ondisk::block_alignment, segment_kind::mixed);
-    wb.append(log_record_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(1))));
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(1))));
     const auto size = wb.finish();
     BOOST_REQUIRE_EQUAL(size % ondisk::block_alignment, 0u);
     BOOST_REQUIRE_EQUAL(wb.finish(), size);
@@ -266,7 +389,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_misuse_after_finish_is_an_in
     auto schema = make_kv_schema();
 
     chunk_builder wb(4 * ondisk::block_alignment, segment_kind::mixed);
-    const auto writer = log_record_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(1)));
+    const auto writer = make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(1)));
     wb.append(writer);
     BOOST_REQUIRE_EQUAL(wb.finish(), ondisk::block_alignment);
 
@@ -297,8 +420,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_reused_for_another_table_sea
     std::ranges::sort(keys, std::less{}, token_of);
 
     chunk_builder wb(32 * 1024, segment_kind::full);
-    wb.append(log_record_writer(make_log_record(first_schema, keys.front(), "v", api::timestamp_type(1))));
-    wb.append(log_record_writer(make_log_record(first_schema, keys.back(), "v", api::timestamp_type(2))));
+    wb.append(make_writer(make_log_record(first_schema, keys.front(), "v", api::timestamp_type(1))));
+    wb.append(make_writer(make_log_record(first_schema, keys.back(), "v", api::timestamp_type(2))));
     wb.seal(segment_sequence{1}, first_schema->id());
     wb.reset();
 
@@ -315,7 +438,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_reused_for_another_table_sea
 
     size_t expected_records_size = 0;
     for (const auto& record : expected) {
-        auto writer = log_record_writer(record);
+        auto writer = make_writer(record);
         expected_records_size += align_up(ondisk::record_frame_header_size + writer.record_size(), ondisk::record_alignment);
         wb.append(writer);
     }
@@ -336,7 +459,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_reused_for_another_table_sea
 // same frame as the record it was read from.
 SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_bytes_writer_writes_the_same_frame) {
     auto schema = make_kv_schema();
-    auto writer = log_record_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(5)));
+    auto writer = make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(5)));
     chunk_builder original(32 * 1024, segment_kind::mixed);
     const auto original_frame = original.append(writer);
     const auto original_bytes = original.frame_bytes(original_frame);
@@ -347,7 +470,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_builder_bytes_writer_writes_the_same
     BOOST_REQUIRE_EQUAL(in.size(), 0u);
 
     chunk_builder rewritten(32 * 1024, segment_kind::full);
-    const auto bytes_writer = log_record_bytes_writer(parsed->header, parsed->bytes);
+    const auto bytes_writer = log_record_bytes_writer(parsed->header, parsed->bytes, writer.mapping());
     BOOST_REQUIRE_EQUAL(bytes_writer.record_size(), writer.record_size());
     const auto rewritten_frame = rewritten.append(bytes_writer);
 
@@ -363,7 +486,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_abort_writes_reclaims_unflush
     auto schema = make_kv_schema();
 
     full_write_buffer wb(32 * 1024);
-    auto written = wb.write(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
+    auto written = wb.write(make_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
     BOOST_REQUIRE(!written.available());
 
     auto closed = wb.close();
@@ -386,7 +509,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_complete_writes_waits_for_rec
     auto schema = make_kv_schema();
 
     full_write_buffer wb(32 * 1024);
-    auto write = wb.write(log_record_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
+    auto write = wb.write(make_writer(make_log_record(schema, "pk0", "v0", api::timestamp_type(1))));
     wb.seal(segment_sequence{1}, schema->id());
 
     const auto chunk_position = segment_position{.segment = log_segment_id{5}, .offset = 0};
@@ -413,7 +536,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_mixed_write_buffer_keeps_its_records_for_t
     std::vector<future<record_location_with_holder>> writes;
     for (size_t i = 0; i < 3; ++i) {
         auto record = make_log_record(schema, fmt::format("pk{}", i), "v", api::timestamp_type(1 + i));
-        writes.push_back(wb.write(log_record_writer(std::move(record)), write_target{.non_empty_holder = target_gate.hold()}));
+        writes.push_back(wb.write(make_writer(std::move(record)), write_target{.non_empty_holder = target_gate.hold()}));
     }
     BOOST_REQUIRE_EQUAL(target_gate.get_count(), 3u);
 
@@ -440,7 +563,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_mixed_write_buffer_keeps_its_records_for_t
     BOOST_REQUIRE_EQUAL(target_gate.get_count(), 0u);
 
     mixed_write_buffer aborted(32 * 1024);
-    auto write = aborted.write(log_record_writer(make_log_record(schema, "pk3", "v", api::timestamp_type(4))),
+    auto write = aborted.write(make_writer(make_log_record(schema, "pk3", "v", api::timestamp_type(4))),
             write_target{.non_empty_holder = target_gate.hold()});
     BOOST_REQUIRE_EQUAL(target_gate.get_count(), 1u);
     aborted.abort_writes(std::make_exception_ptr(std::runtime_error("chunk was not written"))).get();
@@ -576,7 +699,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_basic_flushes_records) {
     for (size_t i = 0; i < 3; ++i) {
         auto record = make_write_buffer_ring_record(schema, i, sstring(fmt::format("value{}", i)), api::timestamp_type(100 + i));
         expected.push_back(record);
-        auto accepted = ring.write_to_buffer(log_record_writer(record), test_timeout()).get();
+        auto accepted = ring.write_to_buffer(make_writer(record), test_timeout()).get();
         persisted.push_back(std::move(accepted.persisted));
     }
 
@@ -616,7 +739,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_flushes_partial_buffer_w
     for (size_t i = 0; i < 3; ++i) {
         auto record = make_write_buffer_ring_record(schema, i, sstring(fmt::format("value{}", i)), api::timestamp_type(150 + i));
         expected.push_back(record);
-        auto accepted = ring.write_to_buffer(log_record_writer(record), test_timeout()).get();
+        auto accepted = ring.write_to_buffer(make_writer(record), test_timeout()).get();
         persisted.push_back(std::move(accepted.persisted));
     }
 
@@ -666,16 +789,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_paused_flush_fills_ring_
         expected.push_back(make_write_buffer_ring_record(schema, i, large_value, api::timestamp_type(200 + i)));
     }
 
-    auto accepted0 = ring.write_to_buffer(log_record_writer(expected[0]), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(expected[0]), test_timeout()).get();
     auto persisted0 = std::move(accepted0.persisted);
     flush_ctl.wait_for_flush_starts(1);
     BOOST_REQUIRE(!persisted0.available());
 
-    auto accepted1 = ring.write_to_buffer(log_record_writer(expected[1]), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(expected[1]), test_timeout()).get();
     auto persisted1 = std::move(accepted1.persisted);
 
-    auto queued2 = ring.write_to_buffer(log_record_writer(expected[2]), test_timeout());
-    auto queued3 = ring.write_to_buffer(log_record_writer(expected[3]), test_timeout());
+    auto queued2 = ring.write_to_buffer(make_writer(expected[2]), test_timeout());
+    auto queued3 = ring.write_to_buffer(make_writer(expected[3]), test_timeout());
     BOOST_REQUIRE(!queued2.available());
     BOOST_REQUIRE(!queued3.available());
     BOOST_REQUIRE_EQUAL(ring.queued_write_count(), 2u);
@@ -736,14 +859,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_queued_write_keeps_its_w
     }
 
     // Fill the ring: the first record is being flushed and the second holds the only other buffer.
-    auto accepted0 = ring.write_to_buffer(log_record_writer(expected[0]), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(expected[0]), test_timeout()).get();
     auto persisted0 = std::move(accepted0.persisted);
     flush_ctl.wait_for_flush_starts(1);
-    auto accepted1 = ring.write_to_buffer(log_record_writer(expected[1]), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(expected[1]), test_timeout()).get();
     auto persisted1 = std::move(accepted1.persisted);
 
     // The third record has nowhere to go, so it is queued rather than appended.
-    auto queued = ring.write_to_buffer(log_record_writer(expected[2]), test_timeout(), write_target{
+    auto queued = ring.write_to_buffer(make_writer(expected[2]), test_timeout(), write_target{
             .cg = nullptr,
             .non_empty_holder = non_empty_gate.hold(),
             .alive_holder = alive_gate.hold(),
@@ -797,22 +920,22 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_queued_writes_preserve_f
         expected.push_back(make_write_buffer_ring_record(schema, i, large_value, api::timestamp_type(300 + i)));
     }
 
-    auto accepted0 = ring.write_to_buffer(log_record_writer(expected[0]), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(expected[0]), test_timeout()).get();
     auto persisted0 = std::move(accepted0.persisted);
     flush_ctl.wait_for_flush_starts(1);
 
-    auto accepted1 = ring.write_to_buffer(log_record_writer(expected[1]), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(expected[1]), test_timeout()).get();
     auto persisted1 = std::move(accepted1.persisted);
 
-    auto queued2 = ring.write_to_buffer(log_record_writer(expected[2]), test_timeout());
-    auto queued3 = ring.write_to_buffer(log_record_writer(expected[3]), test_timeout());
-    auto queued4 = ring.write_to_buffer(log_record_writer(expected[4]), test_timeout());
+    auto queued2 = ring.write_to_buffer(make_writer(expected[2]), test_timeout());
+    auto queued3 = ring.write_to_buffer(make_writer(expected[3]), test_timeout());
+    auto queued4 = ring.write_to_buffer(make_writer(expected[4]), test_timeout());
 
     BOOST_REQUIRE(!queued2.available());
     BOOST_REQUIRE(!queued3.available());
     BOOST_REQUIRE(!queued4.available());
     BOOST_REQUIRE_EQUAL(ring.queued_write_count(), 3u);
-    const auto record_size = log_record_writer(expected[2]).record_size();
+    const auto record_size = make_writer(expected[2]).record_size();
     BOOST_REQUIRE_EQUAL(ring.queued_write_bytes(), 3 * record_size);
     BOOST_REQUIRE_EQUAL(ring.total_queued_writes(), 3u);
 
@@ -871,15 +994,15 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_queued_write_times_out) 
         ring.stop().get();
     });
 
-    auto accepted0 = ring.write_to_buffer(log_record_writer(make_write_buffer_ring_record(schema, 0, large_value, api::timestamp_type(500))), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(make_write_buffer_ring_record(schema, 0, large_value, api::timestamp_type(500))), test_timeout()).get();
     auto persisted0 = std::move(accepted0.persisted);
     flush_ctl.wait_for_flush_starts(1);
 
-    auto accepted1 = ring.write_to_buffer(log_record_writer(make_write_buffer_ring_record(schema, 1, large_value, api::timestamp_type(501))), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(make_write_buffer_ring_record(schema, 1, large_value, api::timestamp_type(501))), test_timeout()).get();
     auto persisted1 = std::move(accepted1.persisted);
 
     const auto abandoned_before = seastar::engine().abandoned_failed_futures();
-    auto queued = ring.write_to_buffer(log_record_writer(make_write_buffer_ring_record(schema, 2, large_value, api::timestamp_type(502))),
+    auto queued = ring.write_to_buffer(make_writer(make_write_buffer_ring_record(schema, 2, large_value, api::timestamp_type(502))),
             db::timeout_clock::now() + std::chrono::milliseconds(10));
     BOOST_REQUIRE_EQUAL(ring.queued_write_count(), 1u);
     BOOST_REQUIRE_THROW(queued.get(), seastar::timed_out_error);
@@ -913,14 +1036,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_acceptance_stays_blocked
     auto record1 = make_write_buffer_ring_record(schema, 1, large_value, api::timestamp_type(501));
     auto record2 = make_write_buffer_ring_record(schema, 2, large_value, api::timestamp_type(502));
 
-    auto accepted0 = ring.write_to_buffer(log_record_writer(record0), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(record0), test_timeout()).get();
     auto persisted0 = std::move(accepted0.persisted);
     flush_ctl.wait_for_flush_starts(1);
 
-    auto accepted1 = ring.write_to_buffer(log_record_writer(record1), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(record1), test_timeout()).get();
     auto persisted1 = std::move(accepted1.persisted);
 
-    auto queued2 = ring.write_to_buffer(log_record_writer(record2), test_timeout());
+    auto queued2 = ring.write_to_buffer(make_writer(record2), test_timeout());
     BOOST_REQUIRE(!queued2.available());
     BOOST_REQUIRE_EQUAL(ring.queued_write_count(), 1u);
 
@@ -957,7 +1080,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_stop_drains_blocked_in_f
 
     ring.start().get();
 
-    auto accepted = ring.write_to_buffer(log_record_writer(record), test_timeout()).get();
+    auto accepted = ring.write_to_buffer(make_writer(record), test_timeout()).get();
     auto persisted = std::move(accepted.persisted);
     flush_ctl.wait_for_flush_starts(1);
 
@@ -992,12 +1115,12 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_stop_drains_queued_write
         expected.push_back(make_write_buffer_ring_record(schema, i, large_value, api::timestamp_type(800 + i)));
     }
 
-    auto accepted0 = ring.write_to_buffer(log_record_writer(expected[0]), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(expected[0]), test_timeout()).get();
     auto persisted0 = std::move(accepted0.persisted);
     flush_ctl.wait_for_flush_starts(1);
-    auto accepted1 = ring.write_to_buffer(log_record_writer(expected[1]), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(expected[1]), test_timeout()).get();
     auto persisted1 = std::move(accepted1.persisted);
-    auto queued = ring.write_to_buffer(log_record_writer(expected[2]), test_timeout());
+    auto queued = ring.write_to_buffer(make_writer(expected[2]), test_timeout());
     BOOST_REQUIRE_EQUAL(ring.queued_write_count(), 1u);
 
     auto stop_fut = ring.stop();
@@ -1018,7 +1141,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_stop_drains_queued_write
     assert_records_in_order(schema, flush_ctl.all_records(), expected);
 
     auto late = make_write_buffer_ring_record(schema, 3, "value", api::timestamp_type(803));
-    BOOST_REQUIRE_THROW(ring.write_to_buffer(log_record_writer(late), test_timeout()).get(), seastar::gate_closed_exception);
+    BOOST_REQUIRE_THROW(ring.write_to_buffer(make_writer(late), test_timeout()).get(), seastar::gate_closed_exception);
 }
 
 // Checks that a failed flush fails every write that its buffer took, and that the ring goes on
@@ -1030,9 +1153,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_flush_failure_fails_all_
     auto record0 = make_write_buffer_ring_record(schema, 0, "value0", api::timestamp_type(700));
     auto record1 = make_write_buffer_ring_record(schema, 1, "value1", api::timestamp_type(701));
     chunk_builder scratch(buffer_size, segment_kind::mixed);
-    BOOST_REQUIRE(scratch.fits(log_record_writer(record0)));
-    scratch.append(log_record_writer(record0));
-    BOOST_REQUIRE(scratch.fits(log_record_writer(record1)));
+    BOOST_REQUIRE(scratch.fits(make_writer(record0)));
+    scratch.append(make_writer(record0));
+    BOOST_REQUIRE(scratch.fits(make_writer(record1)));
 
     test_flush_controller flush_ctl{.fail_flush_index = 0};
     // long sync period so both writes land in the same buffer.
@@ -1045,8 +1168,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_flush_failure_fails_all_
         ring.stop().get();
     });
 
-    auto accepted0 = ring.write_to_buffer(log_record_writer(record0), test_timeout()).get();
-    auto accepted1 = ring.write_to_buffer(log_record_writer(record1), test_timeout()).get();
+    auto accepted0 = ring.write_to_buffer(make_writer(record0), test_timeout()).get();
+    auto accepted1 = ring.write_to_buffer(make_writer(record1), test_timeout()).get();
 
     auto flush = ring.flush();
 
@@ -1063,7 +1186,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_buffer_ring_flush_failure_fails_all_
     std::vector<log_record> expected;
     for (size_t i = 0; i < 3; ++i) {
         expected.push_back(make_write_buffer_ring_record(schema, 2 + i, fmt::format("value{}", 2 + i), api::timestamp_type(702 + i)));
-        auto accepted = ring.write_to_buffer(log_record_writer(expected.back()), test_timeout()).get();
+        auto accepted = ring.write_to_buffer(make_writer(expected.back()), test_timeout()).get();
         auto persisted = std::move(accepted.persisted);
         // The flush completes only once the record's holder is released.
         auto flushed = ring.flush();
