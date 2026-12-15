@@ -10,8 +10,20 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <span>
 #include <string_view>
+
+#include <seastar/core/sstring.hh>
+
+namespace data_dictionary {
+class database;
+class keyspace_metadata;
+}
+
+namespace locator {
+class token_metadata;
+}
 
 namespace service {
 
@@ -32,5 +44,17 @@ inline std::span<const std::string_view> rack_list_system_keyspaces() {
     });
     return keyspaces;
 }
+
+// The problem, if any, with CREATE or ALTER KEYSPACE giving keyspace `ksm` its replication,
+// for the system keyspaces above which use tablets:
+// - a user keyspace on tablets would start replicating to a rack which one of them does not
+//   replicate to: any of its racks for CREATE, the racks which the statement adds for ALTER;
+//   a rack list counts the racks it names, and a numeric replication factor every
+//   token-owning rack of its DC in `tm`, as it can place replicas in each of them;
+// - one of them would stop replicating to a rack which a user keyspace on tablets replicates to.
+// Returns nothing for user keyspaces on vnodes, for the other system keyspaces, and where none
+// of the above uses tablets.
+std::optional<seastar::sstring> check_system_keyspace_racks(const data_dictionary::database& db, const locator::token_metadata& tm,
+        const data_dictionary::keyspace_metadata& ksm);
 
 }

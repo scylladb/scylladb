@@ -2115,6 +2115,21 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 });
             }).get();
 
+            // Must stop before cluster_config_manager, which the registrations point to.
+            sharded<db::cluster_config_manager::config_callback_registration> system_keyspace_rack_check_registrations;
+            system_keyspace_rack_check_registrations.start().get();
+            auto stop_system_keyspace_rack_check_registrations = defer([&] () noexcept {
+                system_keyspace_rack_check_registrations.stop().get();
+            });
+            system_keyspace_rack_check_registrations.invoke_on_all([&qp] (db::cluster_config_manager::config_callback_registration& registration) {
+                registration = cluster_config_manager.local().register_config_callback(
+                        sstring(db::cluster_config_registry::option_name::system_keyspace_rack_check),
+                        [&qp] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+                    qp.local().set_system_keyspace_rack_check_error(db::cluster_config_registry::to_text(opt, value) == "error");
+                    return make_ready_future<>();
+                });
+            }).get();
+
             checkpoint(stop_signal, "starting repair service");
             auto max_memory_repair = memory::stats().total_memory() * 0.1;
             auto repair_config = sharded_parameter([&] {
