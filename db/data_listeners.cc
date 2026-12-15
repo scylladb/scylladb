@@ -9,6 +9,7 @@
 #include "db/data_listeners.hh"
 #include "replica/database.hh"
 #include "readers/filtering.hh"
+#include "utils/error_injection.hh"
 
 #include <seastar/coroutine/exception.hh>
 
@@ -74,8 +75,15 @@ mutation_reader toppartitions_data_listener::on_read(const schema_ptr& s, const 
         dblog.trace("toppartitions_data_listener::on_read: {}.{}", s->ks_name(), s->cf_name());
         return make_filtering_reader(std::move(rd), [zis = this->weak_from_this(), s = std::move(s)] (const dht::decorated_key& dk) {
             // The data query may be executing after the toppartitions_data_listener object has been removed, so check
-            if (zis) {
-                zis->_top_k_read.append(toppartitions_item_key{s, dk});
+            if (zis && zis->_top_k_read.valid()) {
+                try {
+                    utils::get_local_injector().inject("toppartitions_sample_fail", [] { throw std::runtime_error("toppartitions_sample_fail"); });
+                    zis->_top_k_read.append(toppartitions_item_key{s, dk});
+                } catch (...) {
+                    // A failed sample must not fail the read; invalidating the sampler makes the run report it.
+                    dblog.warn("toppartitions: sampling a read failed, the run will fail: {}", std::current_exception());
+                    zis->_top_k_read.invalidate();
+                }
             }
             return true;
         });
@@ -89,7 +97,18 @@ void toppartitions_data_listener::on_write(const schema_ptr& s, const frozen_mut
     
     if (include_all || _keyspace_filters.contains(s->ks_name()) || _table_filters.contains({s->ks_name(), s->cf_name()})) {
         dblog.trace("toppartitions_data_listener::on_write: {}.{}", s->ks_name(), s->cf_name());
-        _top_k_write.append(toppartitions_item_key{s, m.decorated_key(*s)});
+        if (!_top_k_write.valid()) {
+            return;
+        }
+        try {
+            utils::get_local_injector().inject("toppartitions_sample_fail", [] { throw std::runtime_error("toppartitions_sample_fail"); });
+            _top_k_write.append(toppartitions_item_key{s, m.decorated_key(*s)});
+        } catch (...) {
+            // A failed sample must not fail the write, which is already in the commitlog;
+            // invalidating the sampler makes the run report it.
+            dblog.warn("toppartitions: sampling a write failed, the run will fail: {}", std::current_exception());
+            _top_k_write.invalidate();
+        }
     }
 }
 
