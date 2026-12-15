@@ -376,12 +376,10 @@ struct separator_buffer {
         return buf ? buf->close() : make_ready_future<>();
     }
 
-    // Gives the write buffer back to the pool and drops what belonged to it, which releases the
-    // source segments it was holding. The buffer is expected to have been flushed, or aborted,
-    // before this.
+    // Fails the writes that the buffer still holds, and gives the write buffer back to the pool.
+    // The guards in `held_segments` keep their segments, so the caller must cancel or move a guard
+    // first when its segment must not be kept.
     future<> release();
-
-    future<> abort(std::exception_ptr);
 
     // Cancels the guards of the source segments, so that the segments can be freed.
     // The caller must call release_held_segments() only after a flush wrote the records.
@@ -521,9 +519,9 @@ public:
         _separator_enabled = true;
     }
 
-    // Stops the separator writes to the group, waits for the flush_separator() calls, discards the
-    // records that the separator buffers still hold, and gives the buffers back to the pool.
-    // The index still points at the discarded records, so the discard keeps their source segments.
+    // Stops the separator writes to the group, waits for the flush_separator() calls, and gives the
+    // separator buffers back to the pool with the records that they still hold.
+    // The index still points at these records, so the release keeps their source segments.
     // The caller should flush the group first, and must call close_separator() at most one time.
     future<> close_separator();
 
