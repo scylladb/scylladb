@@ -3214,8 +3214,8 @@ SEASTAR_TEST_CASE(test_flushes_waiting_for_compaction_continue_when_it_is_disabl
             // Wait for the sstable count to go down twice, as two flushes of a
             // do.
             int waiting = 0;
-            shared_future<> wait1(cm.maybe_wait_for_sstable_count_reduction(view, [&waiting] { ++waiting; }));
-            shared_future<> wait2(cm.maybe_wait_for_sstable_count_reduction(view, [&waiting] { ++waiting; }));
+            shared_future<> wait1(cm.maybe_wait_for_sstable_count_reduction(view, [] (const sstables::shared_sstable&) { return true; }, [&waiting] { ++waiting; }));
+            shared_future<> wait2(cm.maybe_wait_for_sstable_count_reduction(view, [] (const sstables::shared_sstable&) { return true; }, [&waiting] { ++waiting; }));
             auto deadline = lowres_clock::now() + 60s;
             while (waiting < 2) {
                 BOOST_REQUIRE(lowres_clock::now() < deadline);
