@@ -13,6 +13,7 @@
 #include <seastar/core/align.hh>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/metrics_api.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/short_streams.hh>
@@ -8696,6 +8697,87 @@ SEASTAR_TEST_CASE(test_failed_attach_does_not_unlink_sstable_moved_across_sets) 
         BOOST_REQUIRE(table->get_sstable_set().all()->contains(sst));
         BOOST_REQUIRE_EQUAL(list_sealed_sstables(dir), before);
         BOOST_REQUIRE(!sst->unlinked_at());
+    });
+}
+
+// The number of tables whose regular compaction this shard's compaction
+// manager postponed.
+static double postponed_compactions() {
+    auto all_metrics = metrics::impl::get_values();
+    const auto& all_metadata = *all_metrics->metadata;
+    auto family = std::ranges::find_if(all_metadata, [] (const auto& x) {
+        return x.mf.name == "compaction_manager_postponed_compactions";
+    });
+    BOOST_REQUIRE(family != all_metadata.end());
+    const auto& values = all_metrics->values[std::distance(all_metadata.begin(), family)];
+    BOOST_REQUIRE_EQUAL(values.size(), 1);
+    return values[0].d();
+}
+
+// A regular compaction is postponed while a compaction which merges more
+// sstables runs on the shard, even in another table. Check that it then runs
+// when that compaction - here a major compaction - ends, even if no other
+// compaction ends after it. It used to wait for the next compaction of any
+// table to end, or for the hourly timer.
+SEASTAR_TEST_CASE(test_postponed_compaction_runs_after_major_compaction) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // With tablets, each table would have a compaction group per tablet.
+        e.execute_cql("CREATE KEYSPACE ks_postponed WITH replication = "
+                "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}").get();
+        e.execute_cql("CREATE TABLE ks_postponed.big (pk int PRIMARY KEY, v int)").get();
+        e.execute_cql("CREATE TABLE ks_postponed.small (pk int PRIMARY KEY, v int)").get();
+        replica::database& db = e.local_db();
+        replica::table& big = db.find_column_family("ks_postponed", "big");
+        replica::table& small = db.find_column_family("ks_postponed", "small");
+        big.disable_auto_compaction().get();
+        small.disable_auto_compaction().get();
+
+        // Writes n sstables to the table, all of the same partition: sstables
+        // of disjoint keys would be joined into one run instead of compacted.
+        auto write_sstables = [&] (replica::table& t, size_t n) {
+            auto s = t.schema();
+            const auto& v = *s->get_column_definition(to_bytes("v"));
+            const auto key = tests::generate_partition_key(s, local_shard_only::yes);
+            for (size_t i = 0; i < n; ++i) {
+                mutation m(s, key);
+                m.set_clustered_cell(clustering_key::make_empty(), v, atomic_cell::make_live(*v.type, api::new_timestamp(), v.type->decompose(int32_t(1))));
+                db.apply(s, freeze(m), {}, db::commitlog_force_sync::no, db::no_timeout).get();
+                t.flush().get();
+            }
+        };
+        // The major compaction of big merges 8 sstables. The regular compaction
+        // of small, with size-tiered compaction's min_threshold of 4, merges 4.
+        write_sstables(big, 8);
+        write_sstables(small, 4);
+        BOOST_REQUIRE_EQUAL(big.sstables_count(), 8);
+        BOOST_REQUIRE_EQUAL(small.sstables_count(), 4);
+
+        // Keep the major compaction running after it replaced its input
+        // sstables, until it updates the compaction history.
+        utils::get_local_injector().enable("update_history_wait");
+        auto release = defer([] noexcept {
+            utils::get_local_injector().disable("update_history_wait");
+        });
+        auto major = big.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no);
+        BOOST_REQUIRE(eventually_true([&] { return big.sstables_count() == 1; }));
+
+        // Check that the major compaction postpones small's compaction.
+        const auto postponed_before = postponed_compactions();
+        small.enable_auto_compaction();
+        BOOST_REQUIRE(eventually_true([&] { return postponed_compactions() > postponed_before; }));
+        BOOST_REQUIRE_EQUAL(small.sstables_count(), 4);
+
+        // Disabling the injection releases the major compaction.
+        release.cancel();
+        utils::get_local_injector().disable("update_history_wait");
+        major.get();
+
+        // Check that small's compaction runs once the major compaction ended.
+        BOOST_REQUIRE(eventually_true([&] { return small.sstables_count() == 1; }));
     });
 }
 
