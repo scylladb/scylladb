@@ -154,7 +154,8 @@ public:
                     dropped_item = std::exchange(ctr->item, std::move(item));
                     ctr->error = min_bucket->count + err;
                 }
-                _counters_map[item] = std::move(counter_it);
+                // item may have been moved from above.
+                _counters_map[(*counter_it)->item] = std::move(counter_it);
             } else {
                 counter_it = cmap_it->second;
             }

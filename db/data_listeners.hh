@@ -66,7 +66,12 @@ struct toppartitions_item_key {
     dht::decorated_key key;
 
     toppartitions_item_key(const schema_ptr& schema, const dht::decorated_key& key) : schema(schema), key(key) {}
-    toppartitions_item_key(const toppartitions_item_key& key) noexcept : schema(key.schema), key(key.key) {}
+    // Copying the key allocates, so it is not noexcept: an allocation failure must fail the sample, not terminate.
+    toppartitions_item_key(const toppartitions_item_key&) = default;
+    // Containers such as chunked_vector need a noexcept move, which the copy no longer provides.
+    toppartitions_item_key(toppartitions_item_key&&) noexcept = default;
+    toppartitions_item_key& operator=(const toppartitions_item_key&) = default;
+    toppartitions_item_key& operator=(toppartitions_item_key&&) noexcept = default;
 
     struct hash {
         size_t operator()(const toppartitions_item_key& k) const {
