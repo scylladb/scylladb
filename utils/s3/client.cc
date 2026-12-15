@@ -1669,6 +1669,14 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
 // - the closing handshake of a TLS connection.
 static constexpr std::chrono::milliseconds abort_upload_timeout = 60s;
 
+// Returns abort_upload_timeout, or the shorter time that a test sets with the error injection
+// s3_abort_upload_timeout_ms. The DELETE of a copied piece has the same limit.
+static std::chrono::milliseconds cleanup_delete_timeout() {
+    return utils::get_local_injector().inject_parameter<uint32_t>("s3_abort_upload_timeout_ms")
+            .transform([] (uint32_t ms) { return std::chrono::milliseconds(ms); })
+            .value_or(abort_upload_timeout);
+}
+
 future<> client::multipart_upload::abort_upload() {
     s3l.trace("DELETE upload {}", _upload_id);
     auto req = http::request::make("DELETE", _client->_host, _object_name);
@@ -1679,10 +1687,7 @@ future<> client::multipart_upload::abort_upload() {
     // it instead. It cancels the request itself rather than just stopping the wait for
     // it, so the request - and the continuation below, which refers to this - is over
     // by the time this returns.
-    auto timeout = utils::get_local_injector().inject_parameter<uint32_t>("s3_abort_upload_timeout_ms")
-            .transform([] (uint32_t ms) { return std::chrono::milliseconds(ms); })
-            .value_or(abort_upload_timeout);
-    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + timeout);
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + cleanup_delete_timeout());
     co_await _client->make_request(std::move(req), ignore_reply, http::reply::status_type::no_content, &deadline.abort_source())
         .handle_exception([this](const std::exception_ptr& ex) -> future<> {
             // Here we discard whatever exception is thrown when aborting multipart upload since we don't care about cleanly aborting it since there are other
@@ -1934,9 +1939,14 @@ future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piec
             s3l.warn("couldn't flush piece {}: {} (upload id {})", piece._object_name, ex, _upload_id);
             remember_part_failure(first_part, std::move(ex));
         }
-        return _client->delete_object(piece._object_name).handle_exception([&piece] (auto ex) {
-            s3l.warn("failed to remove copy-upload piece {}", piece._object_name);
-        });
+        // A private deadline bounds the DELETE of the piece, as in abort_upload(). The DELETE does not use _as,
+        // because _as can be aborted already, and the client must delete the piece also then.
+        // The upload waits for this DELETE before it completes.
+        auto deadline = std::make_unique<abort_on_expiry<lowres_clock>>(lowres_clock::now() + cleanup_delete_timeout());
+        auto& as = deadline->abort_source();
+        return _client->delete_object(piece._object_name, &as).handle_exception([&piece] (auto ex) {
+            s3l.warn("failed to remove copy-upload piece {}: {}", piece._object_name, ex);
+        }).finally([deadline = std::move(deadline)] {});
     }).finally([gh = std::move(gh), piece_ptr = std::move(piece_ptr)] {});
 }
 

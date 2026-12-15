@@ -519,9 +519,10 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_abort_proxy) {
     do_test_client_multipart_upload_abort(make_proxy_client, true);
 }
 
-// Just enough of an S3 endpoint to start a multipart upload and take its parts,
-// which then never answers the DELETE that aborts the upload, like an endpoint
-// that has stopped responding. The DELETEs are held until release().
+// Just enough of an S3 endpoint to start a multipart upload, take its parts, copy
+// a piece into it and complete it. It never answers a DELETE: of an aborted upload,
+// or of a copied piece, like an endpoint that has stopped responding. The DELETEs
+// are held until release().
 class unresponsive_to_abort_s3_server {
     // seastar's routes do not delete their default handler, so the server owns it.
     // Declared before _server, so that it outlives it.
@@ -532,13 +533,23 @@ class unresponsive_to_abort_s3_server {
     shared_promise<> _delete_held;
     bool _is_delete_held = false;
     unsigned _deletes = 0;
+    // Answers the held requests after a while, so that a test fails and does not hang.
+    bool _released_by_test = false;
+    timer<lowres_clock> _give_up{[this] {
+        _released_by_test = true;
+        release();
+    }};
 
     future<std::unique_ptr<http::reply>> handle(std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) {
         if (req->_method == "POST" && req->has_query_param("uploads")) {
             rep->write_body("xml", sstring("<InitiateMultipartUploadResult><UploadId>test-upload</UploadId></InitiateMultipartUploadResult>"));
-        } else if (req->_method == "PUT" && req->has_query_param("partNumber")) {
+        } else if (req->_method == "POST" && req->has_query_param("uploadId")) {
+            rep->write_body("xml", sstring("<CompleteMultipartUploadResult><ETag>\"test-object\"</ETag></CompleteMultipartUploadResult>"));
+        } else if (req->_method == "PUT" && req->has_query_param("partNumber") && !req->get_header("x-amz-copy-source").empty()) {
+            rep->write_body("xml", sstring("<CopyPartResult><ETag>\"test-copy\"</ETag></CopyPartResult>"));
+        } else if (req->_method == "PUT") {
             rep->add_header("ETag", "\"test-part\"");
-        } else if (req->_method == "DELETE" && req->has_query_param("uploadId")) {
+        } else if (req->_method == "DELETE") {
             ++_deletes;
             if (!std::exchange(_is_delete_held, true)) {
                 _delete_held.set_value();
@@ -565,12 +576,35 @@ public:
     }
 
     future<> stop() noexcept {
+        _give_up.cancel();
         release();
         return _server.stop();
     }
 
     uint16_t port() {
         return _server.listening_addresses().front().port();
+    }
+
+    // A client of this endpoint, without retries and without throttling.
+    shared_ptr<s3::client> make_client() {
+        s3::endpoint_config cfg = {
+            .port = port(),
+            .use_https = false,
+            .region = "local",
+        };
+        return s3::client::make("127.0.0.1", make_lw_shared<s3::endpoint_config>(std::move(cfg)),
+                                make_unretrying_test_retry_strategy(),
+                                std::make_unique<s3::noop_throttling_controller>());
+    }
+
+    // Answers the held requests after 30 s. Then released_by_test() is true. stop() cancels the timer, so
+    // the timer stays armed while the deferred close of the client runs.
+    void arm_give_up() {
+        _give_up.arm(30s);
+    }
+
+    bool released_by_test() const noexcept {
+        return _released_by_test;
     }
 
     unsigned deletes() const noexcept {
@@ -691,6 +725,40 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_upload_abort_unresponsive_endpoin
 // too while the DELETE hangs (SCYLLADB-6244).
 SEASTAR_THREAD_TEST_CASE(test_client_close_while_multipart_upload_abort_unresponsive) {
     do_test_client_multipart_upload_abort_unresponsive_endpoint(true);
+}
+
+// The DELETE of a copied piece must also end in bounded time if the endpoint never
+// answers it. Otherwise the flush of the jumbo sink, which waits for the DELETE,
+// never ends.
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_unresponsive_piece_delete) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to shorten the DELETE timeout");
+#else
+    unresponsive_to_abort_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    utils::get_local_injector().enable("s3_abort_upload_timeout_ms", false, {{"value", "1000"}});
+    auto disable_injection = defer([] () noexcept { utils::get_local_injector().disable("s3_abort_upload_timeout_ms"); });
+
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    // Each piece holds one part. The first part fills the first piece, and the remaining data goes to a second piece.
+    auto out = output_stream<char>(cln->make_upload_jumbo_sink("/test-bucket/test-object", s3::object_metadata{}, 1));
+    static constexpr size_t chunk_size = 1_MiB;
+    auto rnd = tests::random::get_bytes(chunk_size);
+    for (size_t written = 0; written <= s3::minimum_part_size; written += chunk_size) {
+        out.write(reinterpret_cast<char*>(rnd.begin()), rnd.size()).get();
+    }
+
+    server.arm_give_up();
+    out.flush().get();
+    out.close().get();
+
+    BOOST_REQUIRE_EQUAL(server.deletes(), 2);
+    BOOST_REQUIRE(!server.released_by_test());
+#endif
 }
 
 // A zero-byte component is not hypothetical. BTI's Rows.db is empty for an
