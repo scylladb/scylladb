@@ -1479,7 +1479,7 @@ future<raft_server> groups_manager::acquire_server(table_id table_id, raft::grou
 
     // A concurrent DROP TABLE may have already removed the table from database
     // registries and erased the raft group from _raft_groups via
-    // schedule_raft_group_deletion.  The schema.table() in create_operation_ctx()
+    // schedule_raft_group_deletion.  The schema.table() in select_replicas()
     // might not fail though in this case because someone might be holding
     // lw_shared_ptr<table>, so that the table is dropped but the table object
     // is still alive.

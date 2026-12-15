@@ -1237,8 +1237,8 @@ async def test_drop_table_during_insert(manager: ScyllaClusterManager):
     """Regression test for SCYLLADB-1450: node crashes when DROP TABLE races with
     an in-flight DML on a strongly-consistent table.
 
-    An error injection pauses INSERT inside create_operation_ctx (after obtaining
-    the ERM but before acquire_server).  While it is paused the table is dropped,
+    An error injection pauses INSERT after the coordinator obtained the ERM but
+    before groups_manager::acquire_server.  While it is paused the table is dropped,
     which erases the raft group.  Resuming the INSERT used to hit on_internal_error
     in acquire_server and abort the node."""
 
