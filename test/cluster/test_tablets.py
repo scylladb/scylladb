@@ -614,6 +614,9 @@ async def test_numeric_rf_to_rack_list_conversion(request: pytest.FixtureRequest
         return repl
 
     injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     config = {"tablets_mode_for_new_keyspaces": "enabled", "error_injections_at_startup": [injection]}
 
     servers = [await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
@@ -717,6 +720,9 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
         return repl
 
     injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     config = {
         "tablets_mode_for_new_keyspaces": "enabled",
         "rf_rack_valid_keyspaces": "false",
@@ -1304,6 +1310,9 @@ async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureR
         return repl
 
     numeric_injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     colocation_injection = "wait_with_rack_list_colocation"
     config = {"tablets_mode_for_new_keyspaces": "enabled", "error_injections_at_startup": [numeric_injection, colocation_injection]}
     cmdline = [
@@ -1464,6 +1473,9 @@ async def test_rack_list_colocation_livelock_no_target_nodes(request: pytest.Fix
         return repl
 
     numeric_injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     colocation_injection = "wait_with_rack_list_colocation"
     config = {
         "tablets_mode_for_new_keyspaces": "enabled",
