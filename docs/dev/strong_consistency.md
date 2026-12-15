@@ -358,6 +358,41 @@ Not implemented yet, planned as a follow-up:
   and without the drop the data it holds from before the truncate would survive. The
   snapshot-transfer tickets do not mention this; it is written down only here.
 
+### Seals
+
+A seal is a `seal_command` in a tablet's Raft log, the point at which every replica cuts the
+tablet's data. Applying it rotates the memtables of the group's token range, so the writes
+before and after the seal never share an sstable, and records the seal in the `seals` map
+of the group's row in `system.raft_groups`. The memtables are only switched on the apply path
+and flushed in the background, because waiting for a flush would stall the group's writes.
+Replay cuts the memtables at the seals the row holds, before the first entry above each one.
+
+A seal is promoted once every replica of the group has applied it. Everything below the
+promoted seal is then the same on all replicas. A `promote_command` moves the seal to the
+`promoted_seal` column and drops it, and every older seal, from `seals`.
+
+The leader runs both steps in the seal proposer, once a minute per shard. It seals a group that
+has written 32 MB since its last seal, or whose oldest unsealed write is a minute old. It skips
+a group with four seals waiting for promotion, or a tablet being resized. It asks the members of
+each group it leads for the newest seal they have applied (`get_local_applied_seals`), and
+promotes the newest pending seal at or below their minimum. A new leader seeds its timestamps
+from the newest seal, so a write after a seal always gets a timestamp above it.
+
+Compaction reads the seals through the table's seal boundaries provider. An sstable's max
+timestamp tells which side of the seals it lies on:
+
+- at or below the promoted seal: repaired,
+- at or below the newest seal: repairing, never compacted,
+- above it: unrepaired.
+
+While the seals are not known, every sstable is repairing.
+
+The promoted seal is the tablet's repair time for tombstone GC in `repair` mode. As the
+memtables rotated by a seal are flushed in the background, a replica waits for these flushes
+before it records the promoted seal. The repair history isn't persisted, so the promoted seal
+is recorded again when the group starts. The `timeout` and `immediate` modes purge on time
+alone, so they're refused for strongly consistent tables.
+
 ### Crash recovery (commitlog replay)
 
 The replayer reads segments in id order and meets both normal mutation entries and
