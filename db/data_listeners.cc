@@ -52,7 +52,14 @@ toppartitions_item_key::operator sstring() const {
 }
 
 toppartitions_data_listener::toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters,
-        std::unordered_set<sstring> keyspace_filters) : _db(db), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters)) {
+        std::unordered_set<sstring> keyspace_filters)
+        : _db(db), _keyspace_filters(std::move(keyspace_filters)), _include_all(table_filters.empty() && _keyspace_filters.empty()) {
+    // A table missing now matches nothing, as does one created later under the same name.
+    for (auto& [ks, cf] : table_filters) {
+        if (_db.has_schema(ks, cf)) {
+            _table_filters.insert(_db.find_uuid(ks, cf));
+        }
+    }
     dblog.debug("toppartitions_data_listener: installing {}", fmt::ptr(this));
     _db.data_listeners().install(this);
 }
@@ -67,11 +74,13 @@ future<> toppartitions_data_listener::stop() {
     return make_ready_future<>();
 }
 
+bool toppartitions_data_listener::includes(const schema& s) const {
+    return _include_all || _table_filters.contains(s.id()) || _keyspace_filters.contains(s.ks_name());
+}
+
 mutation_reader toppartitions_data_listener::on_read(const schema_ptr& s, const dht::partition_range& range,
         const query::partition_slice& slice, mutation_reader&& rd) {
-    bool include_all = _table_filters.empty() && _keyspace_filters.empty();
-
-    if (include_all || _keyspace_filters.contains(s->ks_name()) || _table_filters.contains({s->ks_name(), s->cf_name()})) {
+    if (includes(*s)) {
         dblog.trace("toppartitions_data_listener::on_read: {}.{}", s->ks_name(), s->cf_name());
         return make_filtering_reader(std::move(rd), [zis = this->weak_from_this(), s = std::move(s)] (const dht::decorated_key& dk) {
             // The data query may be executing after the toppartitions_data_listener object has been removed, so check
@@ -93,9 +102,7 @@ mutation_reader toppartitions_data_listener::on_read(const schema_ptr& s, const 
 }
 
 void toppartitions_data_listener::on_write(const schema_ptr& s, const frozen_mutation& m) {
-    bool include_all = _table_filters.empty() && _keyspace_filters.empty();
-    
-    if (include_all || _keyspace_filters.contains(s->ks_name()) || _table_filters.contains({s->ks_name(), s->cf_name()})) {
+    if (includes(*s)) {
         dblog.trace("toppartitions_data_listener::on_write: {}.{}", s->ks_name(), s->cf_name());
         if (!_top_k_write.valid()) {
             return;

@@ -150,6 +150,32 @@ db::toppartitions_query::results sample_during(db::toppartitions_query& q, nonco
     return gathered.get();
 }
 
+// SCYLLADB-7273: table filters are resolved to table ids when the run starts, so a filter
+// matches the table it named then, not one created later under that name.
+SEASTAR_TEST_CASE(test_toppartitions_table_filter_by_id) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE kept (k int PRIMARY KEY)").get();
+        e.execute_cql("CREATE TABLE recreated (k int PRIMARY KEY)").get();
+        std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters{
+                {"ks", "kept"}, {"ks", "recreated"}, {"ks", "missing"}};
+        db::toppartitions_query q(e.db(), std::move(table_filters), {}, 0ms, 10, 256);
+        auto res = sample_during(q, [&] {
+            e.execute_cql("DROP TABLE recreated").get();
+            e.execute_cql("CREATE TABLE recreated (k int PRIMARY KEY)").get();
+            e.execute_cql("CREATE TABLE missing (k int PRIMARY KEY)").get();
+            for (auto t : {"kept", "recreated", "missing"}) {
+                e.execute_cql(format("INSERT INTO {} (k) VALUES (1)", t)).get();
+                e.execute_cql(format("SELECT * FROM {} WHERE k = 1", t)).get();
+            }
+        });
+        for (auto* top : {&res.read, &res.write}) {
+            auto list = top->top(10);
+            BOOST_REQUIRE_EQUAL(list.size(), 1);
+            BOOST_REQUIRE_EQUAL(list[0].item.schema->cf_name(), "kept");
+        }
+    });
+}
+
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // Reproduces SCYLLADB-7272: a failure to sample a read or a write failed it; it must fail only the toppartitions run.
 SEASTAR_TEST_CASE(test_toppartitions_sampling_failure) {
