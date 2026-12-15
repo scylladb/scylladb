@@ -310,15 +310,18 @@ private:
     sstables::sstable_version_types _version_for_reshaping = sstables::oldest_writable_sstable_format;
     migration_direction _migration_direction;
     bool _allow_numerical_generations;
+    const std::unordered_set<sstables::generation_type>* _sstables_to_delete;
 
 public:
-    table_populator(global_table_ptr& ptr, sharded<replica::database>& db, sstring ks, sstring cf, migration_direction md, bool allow_numerical_generations)
+    table_populator(global_table_ptr& ptr, sharded<replica::database>& db, sstring ks, sstring cf, migration_direction md, bool allow_numerical_generations,
+            const std::unordered_set<sstables::generation_type>* sstables_to_delete)
         : _db(db)
         , _ks(std::move(ks))
         , _cf(std::move(cf))
         , _global_table(ptr)
         , _migration_direction(md)
         , _allow_numerical_generations(allow_numerical_generations)
+        , _sstables_to_delete(sstables_to_delete)
     {
     }
 
@@ -405,6 +408,7 @@ future<> table_populator::process_subdir(sharded<sstables::sstable_directory>& d
         .allow_loading_materialized_view = true,
         .garbage_collect = true,
         .allow_numerical_generations = _allow_numerical_generations,
+        .sstables_to_delete = _sstables_to_delete,
     };
     co_await distributed_loader::process_sstable_dir(directory, flags);
 
@@ -487,7 +491,8 @@ future<> table_populator::populate_subdir(sharded<sstables::sstable_directory>& 
 
 future<> distributed_loader::populate_keyspace(sharded<replica::database>& db,
         sharded<db::system_keyspace>& sys_ks, keyspace& ks, sstring ks_name,
-        std::optional<service::storage_mode> storage_mode)
+        std::optional<service::storage_mode> storage_mode,
+        const std::unordered_set<sstables::generation_type>* sstables_to_delete)
 {
     dblog.info("Populating Keyspace {}", ks_name);
 
@@ -512,7 +517,7 @@ future<> distributed_loader::populate_keyspace(sharded<replica::database>& db,
         }
 
         auto allow_numerical_generations = !cf.get_storage_options().is_object_storage_type();
-        auto metadata = table_populator(gtable, db, ks_name, cfname, direction, allow_numerical_generations);
+        auto metadata = table_populator(gtable, db, ks_name, cfname, direction, allow_numerical_generations, sstables_to_delete);
         std::exception_ptr ex;
 
         try {
@@ -597,8 +602,8 @@ future<> distributed_loader::init_system_keyspace(sharded<db::system_keyspace>& 
 
 future<> distributed_loader::init_non_system_keyspaces(sharded<replica::database>& db,
         sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks,
-        service::raft_group0_client& group0_client, abort_source& as) {
-    return seastar::async([&db, &proxy, &sys_ks, &group0_client, &as] {
+        service::raft_group0_client& group0_client, abort_source& as, std::unordered_set<sstables::generation_type> sstables_to_delete) {
+    return seastar::async([&db, &proxy, &sys_ks, &group0_client, &as, sstables_to_delete = std::move(sstables_to_delete)] {
         const auto& cfg = db.local().get_config();
 
         // Load the node's intended storage mode from topology.
@@ -655,7 +660,7 @@ future<> distributed_loader::init_non_system_keyspaces(sharded<replica::database
                     continue;
                 }
 
-                futures.emplace_back(distributed_loader::populate_keyspace(db, sys_ks, *ks.second, ks_name, storage_mode));
+                futures.emplace_back(distributed_loader::populate_keyspace(db, sys_ks, *ks.second, ks_name, storage_mode, &sstables_to_delete));
             }
 
             when_all_succeed(futures.begin(), futures.end()).discard_result().get();

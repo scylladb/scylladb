@@ -24,10 +24,11 @@ enum class stream_reason : uint8_t {
     replace,
     tablet_migration,
     tablet_rebuild,
+    snapshot_transfer,
 };
 
 // The last stream_reason member. Update it when a member is added.
-constexpr stream_reason max_stream_reason = stream_reason::tablet_rebuild;
+constexpr stream_reason max_stream_reason = stream_reason::snapshot_transfer;
 
 }
 
@@ -55,6 +56,8 @@ struct fmt::formatter<streaming::stream_reason> : fmt::formatter<string_view> {
             return formatter<string_view>::format("tablet migration", ctx);
         case tablet_rebuild:
             return formatter<string_view>::format("tablet rebuild", ctx);
+        case snapshot_transfer:
+            return formatter<string_view>::format("snapshot transfer", ctx);
         }
         std::abort();
     }

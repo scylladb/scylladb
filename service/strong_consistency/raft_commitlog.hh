@@ -77,6 +77,9 @@ struct segment_record {
     // Drop everything at or above `idx` after a truncation, and clamp `max_index`.
     void trim_from(raft::index_t idx);
 
+    // Drop everything at or below `idx`, which is below `max_index`.
+    void trim_up_to(raft::index_t idx) noexcept;
+
     // Give up both references without decrementing, so the segments outlive this
     // record. Teardown paths only.
     void detach() {
@@ -223,6 +226,13 @@ public:
     // Discard the entries at or above `idx`, dropping or clamping the records
     // that held them and remembering in _truncations what was superseded.
     void truncate_log(raft::index_t idx);
+
+    // Forget the entries at or below `idx`, which a received snapshot replaced.
+    // `truncations` is truncations() with truncations_up_to(idx) added, so that replay
+    // skips them. Returns the newest dropped segment whose flush round has passed, if any.
+    std::optional<db::segment_id_type> forget_up_to(raft::index_t idx, std::vector<truncation_record> truncations) noexcept;
+    // What forgetting the entries at or below `idx` adds to truncations().
+    std::vector<truncation_record> truncations_up_to(raft::index_t idx) const;
 
     // Another reference to the segment holding `idx`, accounted to the tablet's
     // table, for the memtable the applied mutation goes into. The reference sits at

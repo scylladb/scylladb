@@ -50,7 +50,9 @@ what a restart resumes from, even though the group had usually committed further
 its last release.
 
 The row also holds the resize markers (`start_resize`, `end_resize`) of a parent group
-being replaced by a tablet split or merge.
+being replaced by a tablet split or merge, and `sstables_to_delete`, the sstables which a
+snapshot transfer left in the tablet's directory and which are not its data (see Snapshot
+transfer below).
 
 The table is marked `wait_for_sync_to_commitlog`, because votes and the initial
 descriptor are written by CQL and must be durable before the write that depends
@@ -350,13 +352,48 @@ for happened, and a committed `truncate_command` above it is applied with
 Not implemented yet, planned as a follow-up:
 
 - A snapshot at the truncate index, which is what would let the commitlog reclaim the
-  segments holding the tablet's pre-truncate entries. Snapshots are not implemented for
-  these groups.
-- Snapshot transfer has to carry the truncate record, and a replica installing a snapshot
-  whose `truncate_index` is above its applied index has to drop all its local data for the
-  tablet first: the truncate entry is below the snapshot, so the replica never applies it,
-  and without the drop the data it holds from before the truncate would survive. The
-  snapshot-transfer tickets do not mention this; it is written down only here.
+  segments holding the tablet's pre-truncate entries.
+
+A snapshot transfer carries the truncate record. The receiving replica never applies a
+truncate entry which is below the snapshot, and doesn't need to: the snapshot replaces all
+the data of its tablet, and the record becomes its own in the same write of the row. A
+replica refuses to serve a snapshot whose index is below its `truncate_index`, see Snapshot
+transfer below.
+
+### Seals
+
+A seal is a `seal_command` in a tablet's Raft log, the point at which every replica cuts the
+tablet's data. Applying it rotates the memtables of the group's token range, so the writes
+before and after the seal never share an sstable, and records the seal in the `seals` map
+of the group's row in `system.raft_groups`. The memtables are only switched on the apply path
+and flushed in the background, because waiting for a flush would stall the group's writes.
+Replay cuts the memtables at the seals the row holds, before the first entry above each one.
+
+A seal is promoted once every replica of the group has applied it. Everything below the
+promoted seal is then the same on all replicas. A `promote_command` moves the seal to the
+`promoted_seal` column and drops it, and every older seal, from `seals`.
+
+The leader runs both steps in the seal proposer, once a minute per shard. It seals a group that
+has written 32 MB since its last seal, or whose oldest unsealed write is a minute old. It skips
+a group with four seals waiting for promotion, or a tablet being resized. It asks the members of
+each group it leads for the newest seal they have applied (`get_local_applied_seals`), and
+promotes the newest pending seal at or below their minimum. A new leader seeds its timestamps
+from the newest seal, so a write after a seal always gets a timestamp above it.
+
+Compaction reads the seals through the table's seal boundaries provider. An sstable's max
+timestamp tells which side of the seals it lies on:
+
+- at or below the promoted seal: repaired,
+- at or below the newest seal: repairing, never compacted,
+- above it: unrepaired.
+
+While the seals are not known, every sstable is repairing.
+
+The promoted seal is the tablet's repair time for tombstone GC in `repair` mode. As the
+memtables rotated by a seal are flushed in the background, a replica waits for these flushes
+before it records the promoted seal. The repair history isn't persisted, so the promoted seal
+is recorded again when the group starts. The `timeout` and `immediate` modes purge on time
+alone, so they're refused for strongly consistent tables.
 
 ### Crash recovery (commitlog replay)
 
@@ -695,6 +732,64 @@ the schema yet. Every replica applies every entry, so `apply_latency` counts eac
 every replica, except the committed entries a node applies from its commitlog when it
 starts.
 
+# Snapshot transfer
+
+Every replica drops the old part of its log once it is applied. Raft calls `take_snapshot()` for
+that when the log grows past its threshold; there is nothing to save, the applied entries
+are in the tablet's sstables and memtables, so it only returns an id. A follower which needs
+entries the leader no longer has, one which was down for long or a new one, can't be
+continued from the log. The leader sends it its snapshot descriptor instead, and the
+follower fetches the tablet's data.
+
+The follower, in `state_machine::transfer_snapshot()`:
+
+1. Asks the leader for the data at the descriptor's index (`stream_group_snapshot`). The
+   leader flushes the tablet and streams its sstables as files, as a tablet migration
+   does, together with the state which goes with them: the seals, the promoted seal, the
+   truncate record and the schema version. The data is the tablet's as it is at that
+   moment, so it may hold more than the index asked for. The entries above the index are
+   applied again on top of it, and the tablet ends up with the same data.
+2. Keeps the received sstables in the tablet's directory but out of the table, and records
+   them in `sstables_to_delete` before it seals them. The tablet keeps serving its old
+   data.
+3. Hands the descriptor to raft. If raft doesn't accept it, the received sstables are
+   deleted.
+
+Raft stores a snapshot before any entry above it, and that is when the data is replaced
+(`on_snapshot_stored()`), so the disk never holds such entries next to the old data:
+
+1. The group's apply lock is taken, so no batch is applied meanwhile.
+2. One durable write of the group's row makes the snapshot the group's: the descriptor,
+   the seals and the truncate record are the received ones, the received sstables go off
+   `sstables_to_delete` and the tablet's old ones go on it. A restart from here on starts
+   from the snapshot.
+3. The tablet's sstables are swapped in memory, and reads see the new data.
+4. The old sstables are deleted and taken off the list.
+
+A failure before the row is written is retried until it succeeds or the group is stopped;
+raft must not go on with the old data. After the row is written the replacement is not
+given up: the flush of the row and the swap are repeated until they are done, and a group
+can't be stopped in between. Deleting the old sstables may fail; they stay on the list.
+
+`sstables_to_delete` is what makes an interrupted transfer safe. A node which starts
+reads the lists of all its groups before it loads its tables, and the loader deletes the
+listed sstables instead of loading them. When a tablet leaves a node, the sstables on its
+group's list are deleted before the group's row is erased. A failure to delete them is only
+logged, and nothing is deleted for a dropped table.
+
+A replica refuses to serve a snapshot when it has not applied the index asked for, and when
+its `truncate_index` is above that index: the receiver would store a snapshot below its
+truncate record, and replay fails the boot if the log doesn't reach `truncate_index`. In
+the second case it asks raft for a newer snapshot, for the leader's next attempt.
+
+A shard fetches at most two snapshots at a time. Refresh and restore are refused for
+strongly consistent tables: the swap assumes that nothing else adds sstables to the tablet.
+
+Not implemented yet:
+
+- A transfer while the tablets of the table are split or merged. Both sides refuse it.
+- An incremental transfer. A snapshot always carries all the data of the tablet.
+
 # Tablet split
 
 A strongly consistent tablet keeps its data in a Raft group of its own, so splitting one is
@@ -716,10 +811,11 @@ The markers are ordinary entries in the parent's log, so they are replicated and
 log order like any write. They are *not* carried as mutations, though: each marker is recorded
 as a column of the group's own row in `system.raft_groups`, whose partition key contains
 the shard hosting the group, and replicas may host the same group on different shards. A single
-mutation could therefore not serve all of them, so `raft_command` is a variant
-(`write_mutation`, `resize_marker`) and every replica builds its own mutation when it applies
-the entry. The marker carries the timestamp of its cell, taken by the leader which appended it,
-so every replica and every replay writes the same cell. The kind of resize in progress comes from
+mutation could therefore not serve all of them, so a marker is an alternative of the
+`raft_command` variant, and every replica builds its own mutation when it applies
+the entry. The marker carries a timestamp taken by the leader which appended it, which its cell
+holds as its value, so every replica and every replay records the same one. The cell itself is
+written at the replica's clock, like the rest of the row. The kind of resize in progress comes from
 the tablet metadata, not from the markers.
 
 `service::strong_consistency::raft_resize_tracker` holds, per shard, which markers the parent of

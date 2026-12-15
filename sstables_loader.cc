@@ -665,11 +665,23 @@ future<> sstables_loader::load_and_stream(::table_id table_id,
     co_await streamer->stream(progress);
 }
 
+// Refresh and restore put data straight into the sstables of each replica. All data of a
+// strongly consistent table has to come through the raft log of its tablet's group.
+static void check_not_strongly_consistent(const replica::table& t) {
+    if (t.uses_strong_consistency()) {
+        throw std::invalid_argument(format(
+                "Cannot load sstables into table '{}'.'{}' because keyspace '{}' is strongly consistent. "
+                "Refresh and restore are not supported for strongly consistent keyspaces.",
+                t.schema()->ks_name(), t.schema()->cf_name(), t.schema()->ks_name()));
+    }
+}
+
 // For more details, see distributed_loader::process_upload_dir().
 // All the global operations are going to happen here, and just the reloading happens
 // in there.
 future<> sstables_loader::load_new_sstables(::table_id table_id,
     bool load_and_stream, bool primary, bool skip_cleanup, bool skip_reshape, stream_scope scope) {
+    check_not_strongly_consistent(_db.local().find_column_family(table_id));
     const auto s = _db.local().find_schema(table_id);
     const auto& ks_name = s->ks_name();
     const auto& cf_name = s->cf_name();
@@ -884,6 +896,7 @@ future<> sstables_loader::stop() {
 future<tasks::task_id> sstables_loader::download_new_sstables(::table_id table_id,
             db::snapshot_dc_location location, std::vector<sstring> sstables,
             stream_scope scope, bool primary_replica) {
+    check_not_strongly_consistent(_db.local().find_column_family(table_id));
     const auto s = _db.local().find_schema(table_id);
     const auto& ks_name = s->ks_name();
     const auto& cf_name = s->cf_name();
@@ -1489,6 +1502,7 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
     if (!_db.local().find_column_family(tid).uses_tablets()) {
         throw std::invalid_argument(fmt::format("Table {}.{} does not use tablets", keyspace, table));
     }
+    check_not_strongly_consistent(_db.local().find_column_family(tid));
 
     check_datacenter_coverage(_db.local().find_column_family(tid), locations);
     check_endpoints(_db.local().find_column_family(tid), locations);

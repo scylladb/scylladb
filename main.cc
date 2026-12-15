@@ -130,6 +130,7 @@
 #include "db/virtual_tables.hh"
 
 #include "service/strong_consistency/groups_manager.hh"
+#include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "service/strong_consistency/coordinator.hh"
@@ -2393,7 +2394,9 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             cluster_config_manager.local().refresh().get();
 
             checkpoint(stop_signal, "loading non-system sstables");
-            replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source()).get();
+            replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source(),
+                    service::strong_consistency::load_sstables_to_delete(qp).get()).get();
+            service::strong_consistency::forget_sstables_to_delete(qp, db).get();
 
             checkpoint(stop_signal, "recovering logstor");
             db.invoke_on_all([] (replica::database& db) {

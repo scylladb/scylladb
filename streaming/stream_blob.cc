@@ -87,9 +87,60 @@ static sstables::sstable_state sstable_state(const streaming::stream_blob_meta& 
     return meta.sstable_state.value_or(sstables::sstable_state::normal);
 }
 
-static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard) {
+// For tablet stream checks
+class tablet_stream_status {
+public:
+    bool finished = false;
+    // Engaged if the received sstables are collected here instead of being added to the table.
+    std::optional<std::vector<sstables::shared_sstable>> outside_table;
+    void check_valid_stream();
+};
+
+void tablet_stream_status::check_valid_stream() {
+    if (finished) {
+        throw std::runtime_error("The stream has finished already");
+    }
+}
+
+static thread_local std::unordered_map<file_stream_id, lw_shared_ptr<tablet_stream_status>> tablet_streams;
+
+future<> mark_tablet_stream_start(file_stream_id ops_id, keep_outside_table keep) {
+    return seastar::smp::invoke_on_all([ops_id, keep] {
+        auto status = make_lw_shared<tablet_stream_status>();
+        if (keep) {
+            status->outside_table.emplace();
+        }
+        tablet_streams.emplace(ops_id, status);
+    });
+}
+
+future<> mark_tablet_stream_done(file_stream_id ops_id) {
+    return seastar::smp::invoke_on_all([ops_id] {
+        auto it = tablet_streams.find(ops_id);
+        if (it == tablet_streams.end()) {
+            return;
+        }
+        auto status = it->second;
+        if (status) {
+            status->finished = true;
+        }
+        tablet_streams.erase(ops_id);
+    });
+}
+
+lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
+    auto status = tablet_streams[ops_id];
+    if (!status) {
+        auto msg = format("stream_sstables[{}] Could not find ops_id={}", ops_id, ops_id);
+        blogger.warn("{}", msg);
+        throw std::runtime_error(msg);
+    }
+    return status;
+}
+
+static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard, keep_outside_table keep) {
     auto& sharded_vbw = vbw.container();
-    co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id] (replica::database& db) -> future<> {
+    co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id, keep] (replica::database& db) -> future<> {
         replica::table& t = db.find_column_family(id);
         // The guard has to be taken in the same continuation as the lookup: `t` is a bare
         // reference that nothing pins, and a concurrent DROP destroys the table across the
@@ -107,6 +158,17 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
         // registry entry — the registry entry is still in "creating" state at this point,
         // as left by clone() on the caller side.
         co_await sst->load(sharder, cfg);
+        if (keep) {
+            // A lookup of an id which is not registered leaves a null entry behind.
+            const auto stream = tablet_streams.find(ops_id);
+            if (stream == tablet_streams.end() || !stream->second || stream->second->finished) {
+                // The receiver took its list already, nobody would delete the sstable.
+                co_await sst->unlink();
+                throw std::runtime_error(format("stream_sstables[{}] The stream has finished already", ops_id));
+            }
+            stream->second->outside_table->push_back(std::move(sst));
+            co_return;
+        }
         auto on_add = [sst, &sstm] (sstables::shared_sstable loading_sst) -> future<> {
             if (loading_sst == sst) {
                 auto cfg = sstm.configure_writer(sst->get_origin());
@@ -136,52 +198,6 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
 static utils::pretty_printed_throughput get_bw(size_t total_size, std::chrono::steady_clock::time_point start_time) {
     auto duration = std::chrono::steady_clock::now() - start_time;
     return utils::pretty_printed_throughput(total_size, duration);
-}
-
-// For tablet stream checks
-class tablet_stream_status {
-public:
-    bool finished = false;
-    void check_valid_stream();
-};
-
-void tablet_stream_status::check_valid_stream() {
-    if (finished) {
-        throw std::runtime_error("The stream has finished already");
-    }
-}
-
-static thread_local std::unordered_map<file_stream_id, lw_shared_ptr<tablet_stream_status>> tablet_streams;
-
-future<> mark_tablet_stream_start(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
-        auto status = make_lw_shared<tablet_stream_status>();
-        tablet_streams.emplace(ops_id, status);
-    });
-}
-
-future<> mark_tablet_stream_done(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
-        auto it = tablet_streams.find(ops_id);
-        if (it == tablet_streams.end()) {
-            return;
-        }
-        auto status = it->second;
-        if (status) {
-            status->finished = true;
-        }
-        tablet_streams.erase(ops_id);
-    });
-}
-
-lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
-    auto status = tablet_streams[ops_id];
-    if (!status) {
-        auto msg = format("stream_sstables[{}] Could not find ops_id={}", ops_id, ops_id);
-        blogger.warn("{}", msg);
-        throw std::runtime_error(msg);
-    }
-    return status;
 }
 
 using foreign_segment_sink = foreign_ptr<std::unique_ptr<replica::logstor::segment_stream_sink>>;
@@ -318,7 +334,7 @@ future<> stream_blob_handler(replica::database& db,
         blogger.debug("fstream[{}] Follower started peer={} file={}",
                 meta.ops_id, from, meta.filename);
 
-        auto [f, out] = co_await create_output(db, meta);
+        auto [f, out] = co_await create_output(db, meta, keep_outside_table(bool(status->outside_table)));
         finish = std::move(f);
         fstream.emplace(std::move(out));
 
@@ -486,7 +502,7 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
         rpc::sink<streaming::stream_blob_cmd_data> sink,
         rpc::source<streaming::stream_blob_cmd_data> source) {
 
-    co_await stream_blob_handler(db, ms, std::move(from), meta, std::move(sink), std::move(source), [&vbw] (replica::database& db, const streaming::stream_blob_meta& meta) -> future<output_result> {
+    co_await stream_blob_handler(db, ms, std::move(from), meta, std::move(sink), std::move(source), [&vbw] (replica::database& db, const streaming::stream_blob_meta& meta, keep_outside_table keep) -> future<output_result> {
         auto foptions = file_open_options();
         foptions.sloppy_size = true;
         foptions.extent_allocation_size_hint = 32 << 20;
@@ -512,7 +528,7 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
             auto sstable_sink = sstables::create_stream_sink(table.schema(), sstm, table.get_table_storage(), sstable_state(meta), *desc_result, cfg);
             auto out = co_await sstable_sink->output(foptions, stream_options);
             co_return output_result{
-                [sstable_sink = std::move(sstable_sink), &meta, &db, &vbw](store_result res) -> future<> {
+                [sstable_sink = std::move(sstable_sink), &meta, &db, &vbw, keep](store_result res) -> future<> {
                     if (res != store_result::ok) {
                         co_await sstable_sink->abort();
                         co_return;
@@ -527,7 +543,7 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
                         blogger.debug("stream_sstables[{}] Loading sstable {} on shard {}", meta.ops_id, sst->toc_filename(), meta.dst_shard_id);
                         auto desc = sst->get_descriptor(sstables::component_type::TOC);
                         sst = {};
-                        co_await load_sstable_for_tablet(meta.ops_id, db, vbw, meta.table, sstable_state(meta), std::move(desc), meta.dst_shard_id);
+                        co_await load_sstable_for_tablet(meta.ops_id, db, vbw, meta.table, sstable_state(meta), std::move(desc), meta.dst_shard_id, keep);
                     }
                 },
                 std::move(out)
@@ -824,6 +840,10 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
 
 
 future<stream_files_response> tablet_stream_files_handler(replica::database& db, db::view::view_building_worker& vbw, netw::messaging_service& ms, streaming::stream_files_request req) {
+    return tablet_stream_files_handler(db, ms, std::move(req), {});
+}
+
+future<stream_files_response> tablet_stream_files_handler(replica::database& db, netw::messaging_service& ms, streaming::stream_files_request req, storage_snapshot_fn take_snapshot) {
     stream_files_response resp;
     auto& table = db.find_column_family(req.table);
     auto table_stream_op = table.stream_in_progress();
@@ -834,6 +854,9 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
     bool is_logstor_table = table.uses_logstor();
 
     if (is_logstor_table) {
+        if (take_snapshot) {
+            throw std::runtime_error(format("stream_logstor_segments[{}] The segments of a logstor table can't be picked by the caller", req.ops_id));
+        }
         auto segments = co_await table.take_logstor_snapshot(req.range);
         // Tests hold this across topology operations; an expired wait aborts the node.
         co_await utils::get_local_injector().inject("wait_before_tablet_stream_files_after_snapshot", utils::wait_for_message(std::chrono::minutes(5)));
@@ -848,7 +871,12 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
         blogger.debug("stream_logstor_segments[{}] Started sending segment_nr={} range={}",
                 req.ops_id, segments.size(), req.range);
     } else {
-        auto sstables = co_await table.take_storage_snapshot(req.range);
+        utils::chunked_vector<sstables::sstable_files_snapshot> sstables;
+        if (take_snapshot) {
+            sstables = co_await take_snapshot(table, req.range);
+        } else {
+            sstables = co_await table.take_storage_snapshot(req.range);
+        }
         co_await utils::get_local_injector().inject("wait_before_tablet_stream_files_after_snapshot", utils::wait_for_message(std::chrono::minutes(5)));
         if (auto shadowed_file = utils::get_local_injector().inject_parameter<std::string_view>("order_sstables_for_streaming", "shadowed_file");
                 shadowed_file && sstables.size() == 3) {
@@ -959,6 +987,9 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
 
 future<stream_files_response> clone_sstable_handler(replica::database& db, db::view::view_building_worker& vbw, const gms::feature_service& features, streaming::clone_sstable_request req) {
     stream_files_response resp;
+    // FIXME: a clone which starts after its stream ended doesn't know that the sstable was to be kept outside the table.
+    const auto stream = tablet_streams.find(req.ops_id);
+    const keep_outside_table keep(stream != tablet_streams.end() && stream->second && stream->second->outside_table);
 
     // Reuse the "stream_mutation_fragments" injection point so all existing
     // tablet-migration tests work for object-storage tables without
@@ -1007,8 +1038,34 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     auto desc = co_await orig_sst->clone(new_gen, /*leave_unsealed=*/true, /*may_use_reference_sharing=*/use_reference_sharing);
     blogger.debug("stream_sstables[{}] Cloned {} -> {} on destination using {}", req.ops_id, generation, new_gen,
         use_reference_sharing ? "reference sharing" : "server-side copy");
-    co_await load_sstable_for_tablet(req.ops_id, db, vbw, req.table, state, std::move(desc), req.dst_shard_id);
+    co_await load_sstable_for_tablet(req.ops_id, db, vbw, req.table, state, std::move(desc), req.dst_shard_id, keep);
     co_return resp;
+}
+
+future<std::vector<sstables::shared_sstable>> receive_tablet_stream(file_stream_id ops_id, keep_outside_table keep, noncopyable_function<future<>()> stream_from_source) {
+    std::vector<sstables::shared_sstable> outside_table;
+    std::exception_ptr error;
+    try {
+        co_await mark_tablet_stream_start(ops_id, keep);
+        co_await stream_from_source();
+    } catch (...) {
+        error = std::current_exception();
+    }
+    if (auto it = tablet_streams.find(ops_id); it != tablet_streams.end() && it->second) {
+        // An sstable which is loaded from now on is deleted, not added to the list.
+        it->second->finished = true;
+        if (it->second->outside_table) {
+            outside_table = std::exchange(*it->second->outside_table, {});
+        }
+    }
+    co_await mark_tablet_stream_done(ops_id);
+    if (error) {
+        for (auto& sst : outside_table) {
+            co_await sst->unlink();
+        }
+        std::rethrow_exception(error);
+    }
+    co_return outside_table;
 }
 
 future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
@@ -1022,32 +1079,18 @@ future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
         service::frozen_topology_guard topo_guard,
         stream_reason reason) {
     stream_files_response resp;
-    std::exception_ptr error;
-    try {
-        co_await mark_tablet_stream_start(ops_id);
-    } catch (...) {
-        error = std::current_exception();
-    }
-    if (!error) {
-        try {
-            streaming::stream_files_request req;
-            req.ops_id = ops_id;
-            req.keyspace_name = table.schema()->ks_name();
-            req.table_name = table.schema()->cf_name();
-            req.table = table.schema()->id();
-            req.range = range;
-            req.targets = std::vector<node_and_shard>{node_and_shard{dst_host, dst_shard_id}};
-            req.reason = reason;
-            req.topo_guard = topo_guard;
-            resp = co_await ser::streaming_rpc_verbs::send_tablet_stream_files(&ms, src_host, as, req);
-        } catch (...) {
-            error = std::current_exception();
-        }
-    }
-    co_await mark_tablet_stream_done(ops_id);
-    if (error) {
-        std::rethrow_exception(error);
-    }
+    co_await receive_tablet_stream(ops_id, keep_outside_table::no, [&] () -> future<> {
+        streaming::stream_files_request req;
+        req.ops_id = ops_id;
+        req.keyspace_name = table.schema()->ks_name();
+        req.table_name = table.schema()->cf_name();
+        req.table = table.schema()->id();
+        req.range = range;
+        req.targets = std::vector<node_and_shard>{node_and_shard{dst_host, dst_shard_id}};
+        req.reason = reason;
+        req.topo_guard = topo_guard;
+        resp = co_await ser::streaming_rpc_verbs::send_tablet_stream_files(&ms, src_host, as, req);
+    });
     co_return resp;
 }
 
@@ -1071,12 +1114,16 @@ void register_tablet_streaming_metrics(seastar::metrics::metric_groups& metrics)
                 sm::description("Total number of bytes sent by tablet file streaming on this shard."), {kind("tablet_migration"), basic_level}),
         sm::make_counter("total_outgoing_bytes", outgoing(stream_reason::rebuild),
                 sm::description("Total number of bytes sent by tablet file streaming on this shard."), {kind("rebuild"), basic_level}),
+        sm::make_counter("total_outgoing_bytes", outgoing(stream_reason::snapshot_transfer),
+                sm::description("Total number of bytes sent by tablet file streaming on this shard."), {kind("snapshot_transfer"), basic_level}),
         sm::make_counter("total_outgoing_bytes", outgoing(stream_reason::unspecified),
                 sm::description("Total number of bytes sent by tablet file streaming on this shard."), {kind("unspecified"), basic_level}),
         sm::make_counter("total_incoming_bytes", incoming(stream_reason::tablet_migration),
                 sm::description("Total number of bytes received by tablet file streaming on this shard."), {kind("tablet_migration"), basic_level}),
         sm::make_counter("total_incoming_bytes", incoming(stream_reason::rebuild),
                 sm::description("Total number of bytes received by tablet file streaming on this shard."), {kind("rebuild"), basic_level}),
+        sm::make_counter("total_incoming_bytes", incoming(stream_reason::snapshot_transfer),
+                sm::description("Total number of bytes received by tablet file streaming on this shard."), {kind("snapshot_transfer"), basic_level}),
         sm::make_counter("total_incoming_bytes", incoming(stream_reason::unspecified),
                 sm::description("Total number of bytes received by tablet file streaming on this shard."), {kind("unspecified"), basic_level}),
     });

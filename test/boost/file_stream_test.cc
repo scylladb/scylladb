@@ -24,6 +24,8 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 
+#include <filesystem>
+#include <ranges>
 #include <boost/lexical_cast.hpp>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/test_fixture.hh>
@@ -116,7 +118,7 @@ do_test_file_stream(replica::database& db, netw::messaging_service& ms, std::vec
                     return global_ms.local().register_stream_blob([&](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
                         const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
                         auto sink = global_ms.local().make_sink_for_stream_blob(source);
-                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [&suffix](auto&, const streaming::stream_blob_meta& meta) -> future<output_result> {
+                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [&suffix](auto&, const streaming::stream_blob_meta& meta, streaming::keep_outside_table) -> future<output_result> {
                             auto path = meta.filename + suffix;
                             auto f = co_await open_file_dma(path, open_flags::wo|open_flags::create);
                             auto out = co_await make_file_output_stream(std::move(f));
@@ -237,7 +239,7 @@ do_test_sstable_stream(cql_test_env& env, compress_sstable compress, std::functi
                     return global_ms.local().register_stream_blob([&global_db, &global_ms](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
                         const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
                         auto sink = global_ms.local().make_sink_for_stream_blob(source);
-                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [](auto&, const streaming::stream_blob_meta& meta) -> future<output_result> {
+                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [](auto&, const streaming::stream_blob_meta& meta, streaming::keep_outside_table) -> future<output_result> {
                             auto path = meta.filename;
                             auto f = co_await open_file_dma(path, open_flags::wo|open_flags::create);
                             auto out = co_await make_file_output_stream(std::move(f));
@@ -765,6 +767,153 @@ SEASTAR_THREAD_TEST_CASE(test_storage_sstables_snapshot) {
             BOOST_REQUIRE(expected.contains(sst));
         }
     }).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_storage_snapshot_callback) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        env.execute_cql("CREATE KEYSPACE ks_snap_cb WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        env.execute_cql("CREATE TABLE ks_snap_cb.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_snap_cb.cf (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_snap_cb", "cf");
+        const auto range = dht::token_range::make_open_ended_both_sides();
+
+        // One tablet, so one storage group. The data is still in a memtable: the callback
+        // comes after the flush, when the sstable is already in the list.
+        size_t calls = 0;
+        size_t sstables_at_callback = 0;
+        auto snapshot = table.take_storage_snapshot(range, [&] {
+            ++calls;
+            sstables_at_callback = table.get_sstables()->size();
+        }).get();
+        BOOST_REQUIRE_EQUAL(calls, 1);
+        BOOST_REQUIRE_GT(snapshot.size(), 0);
+        BOOST_REQUIRE_EQUAL(sstables_at_callback, snapshot.size());
+
+        BOOST_REQUIRE_THROW(table.take_storage_snapshot(range, [] {
+            throw std::runtime_error("refused");
+        }).get(), std::runtime_error);
+    }).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_stream_files_picked_by_caller) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        env.execute_cql("CREATE KEYSPACE ks_snap_pick WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        env.execute_cql("CREATE TABLE ks_snap_pick.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_snap_pick.cf (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_snap_pick", "cf");
+        table.flush().get();
+        const auto schema = table.schema();
+
+        streaming::stream_files_request req;
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        req.keyspace_name = schema->ks_name();
+        req.table_name = schema->cf_name();
+        req.table = schema->id();
+        req.range = dht::token_range::make_open_ended_both_sides();
+        req.targets = {streaming::node_and_shard{db.get_token_metadata().get_my_id(), 0}};
+        req.topo_guard = service::null_topology_guard;
+
+        // The caller picks nothing, so none of the table's sstables is sent.
+        bool asked = false;
+        const auto resp = streaming::tablet_stream_files_handler(db, env.get_messaging_service().local(), req,
+                [&] (replica::table& t, dht::token_range) -> future<utils::chunked_vector<sstables::sstable_files_snapshot>> {
+            BOOST_REQUIRE(&t == &table);
+            asked = true;
+            co_return utils::chunked_vector<sstables::sstable_files_snapshot>();
+        }).get();
+        BOOST_REQUIRE(asked);
+        BOOST_REQUIRE_EQUAL(resp.stream_bytes, 0);
+    }).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_sstable_stream_kept_outside_table) {
+    cql_test_config cfg;
+    cfg.ms_listen = true;
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        auto& ms = env.get_messaging_service().local();
+        auto& vbw = env.view_building_worker();
+        auto& global_db = db.container();
+        auto& global_ms = ms.container();
+        smp::invoke_on_all([&global_db, &vbw, &global_ms] {
+            return global_ms.local().register_stream_blob([&global_db, &vbw, &global_ms](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
+                const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+                auto sink = global_ms.local().make_sink_for_stream_blob(source);
+                (void)stream_blob_handler(global_db.local(), vbw.local(), global_ms.local(), from, meta, sink, source).handle_exception([sink, source, ms = global_ms.local().shared_from_this()] (std::exception_ptr eptr) {
+                    testlog.warn("Failed to run stream blob handler: {}", eptr);
+                });
+                return make_ready_future<rpc::sink<streaming::stream_blob_cmd_data>>(sink);
+            });
+        }).get();
+
+        env.execute_cql("CREATE KEYSPACE ks_outside WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        env.execute_cql("CREATE TABLE ks_outside.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_outside.cf (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_outside", "cf");
+        table.flush().get();
+        const auto schema = table.schema();
+        table.disable_auto_compaction().get();
+        const auto before = table.get_sstables()->size();
+        BOOST_REQUIRE_GT(before, 0);
+
+        streaming::stream_files_request req;
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        req.keyspace_name = schema->ks_name();
+        req.table_name = schema->cf_name();
+        req.table = schema->id();
+        req.range = dht::token_range::make_open_ended_both_sides();
+        req.targets = {streaming::node_and_shard{db.get_token_metadata().get_my_id(), this_shard_id()}};
+        req.topo_guard = service::null_topology_guard;
+
+        // The table streams its sstables to itself. They come back to the caller, and the
+        // table doesn't get a second copy.
+        auto received = streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
+            co_await streaming::tablet_stream_files_handler(db, ms, req, {});
+        }).get();
+        BOOST_REQUIRE_EQUAL(received.size(), before);
+        BOOST_REQUIRE_EQUAL(table.get_sstables()->size(), before);
+        for (auto& sst : received) {
+            sst->unlink().get();
+        }
+
+        // Without the flag the table gets them.
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        received = streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::no, [&] () -> future<> {
+            co_await streaming::tablet_stream_files_handler(db, ms, req, {});
+        }).get();
+        BOOST_REQUIRE(received.empty());
+        BOOST_REQUIRE_EQUAL(table.get_sstables()->size(), 2 * before);
+
+        // With the flag, a stream which fails after the files arrived leaves nothing behind.
+        const auto dir = std::filesystem::path((*table.get_sstables()->begin())->toc_filename().format()).parent_path();
+        auto count_files = [&] {
+            return std::ranges::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator());
+        };
+        const auto files_before = count_files();
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        BOOST_REQUIRE_THROW(streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
+            co_await streaming::tablet_stream_files_handler(db, ms, req, {});
+            BOOST_REQUIRE_GT(count_files(), files_before);
+            throw std::runtime_error("the source failed");
+        }).get(), std::runtime_error);
+        BOOST_REQUIRE_EQUAL(table.get_sstables()->size(), 2 * before);
+        BOOST_REQUIRE_EQUAL(count_files(), files_before);
+
+        smp::invoke_on_all([&global_ms] {
+            return global_ms.local().unregister_stream_blob();
+        }).get();
+    }, cfg).get();
 }
 
 // S3 variants: exercise reading SSTables from object storage.  Corruption
