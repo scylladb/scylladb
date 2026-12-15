@@ -682,6 +682,8 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
                 .load_first_and_last_position_metadata = false,
                 .keep_sharding_metadata = true,
                 .keep_cardinality_sketch = true,
+                // The credentials may allow reading only the components.
+                .load_repaired_at_from_reference = false,
             };
             co_await sst->load(schema->get_sharder(), open_cfg);
         } catch (...) {
@@ -1276,6 +1278,13 @@ void scrub_operation(schema_ptr schema, reader_permit permit, const std::vector<
         ? std::optional(choose_output_sstable_version(vm, sst_man, *schema, sstables))
         : std::nullopt;
     scylla_sstable_compaction_group_view compaction_group_view(schema, permit, sst_man, output_dir, version);
+
+    // The output inherits repaired_at, which can be stale in Statistics on object storage: write it as unrepaired.
+    for (const auto& sst : sstables) {
+        if (sst->get_storage().is_object_storage()) {
+            sst->update_repaired_at(0);
+        }
+    }
 
     auto compaction_descriptor = compaction::compaction_descriptor(std::move(sstables));
     compaction_descriptor.options = compaction::compaction_type_options::make_scrub(scrub_mode, compaction::compaction_type_options::scrub::quarantine_invalid_sstables::no, compaction::compaction_type_options::scrub::drop_unfixable_sstables::no, compaction::compaction_type_options::scrub::update_scrub_time::no);
