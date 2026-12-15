@@ -60,6 +60,7 @@ struct stats {
     uint64_t write_retries_stale_leader = 0;
     uint64_t write_retries_not_a_leader = 0;
     uint64_t write_retries_dropped_entry = 0;
+    uint64_t write_retries_child_not_a_leader = 0;
     uint64_t write_node_bounces = 0;
     uint64_t write_shard_bounces = 0;
 
@@ -72,6 +73,7 @@ struct stats {
     uint64_t read_errors_other = 0;
     uint64_t read_retries_wait_for_leader = 0;
     uint64_t read_retries_stale_leader = 0;
+    uint64_t read_retries_child_not_a_leader = 0;
     uint64_t read_node_bounces = 0;
     uint64_t read_shard_bounces = 0;
 
@@ -104,6 +106,10 @@ private:
         abort_source& as,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
+    // Returns the operation context of the child of the group of `replicas` which covers `token`, for
+    // a request which that group hands off during a split.
+    future<operation_ctx> child_operation_ctx(const replica_selector& replicas, const schema& schema,
+        dht::token token, abort_source& as);
 public:
     coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
         scheduling_group_key stats_key);

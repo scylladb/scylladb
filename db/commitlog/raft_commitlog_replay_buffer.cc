@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -81,9 +82,20 @@ std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> b
                 continue;
             }
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
-            result.emplace(gid, raft_commitlog_replay_buffer::hosted_group{
+            const auto hosted = raft_commitlog_replay_buffer::hosted_group{
                     .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
-                    .last_token = tablet_map.get_last_token(tablet_id)});
+                    .last_token = tablet_map.get_last_token(tablet_id)};
+            result.emplace(gid, hosted);
+            // The children of a resize run on the shard which hosts their parent. Until the
+            // resize is finalized, their tokens belong to the parent's tablet, so the
+            // parent's cleanup record is the one their batches are checked against.
+            if (tablet_map.has_raft_resize_info(tablet_id)) {
+                for (const auto child_gid : tablet_map.get_raft_resize_info(tablet_id).new_gids) {
+                    auto child = hosted;
+                    child.parent = gid;
+                    result.emplace(child_gid, std::move(child));
+                }
+            }
         }
     }
     return result;
@@ -168,6 +180,7 @@ future<> raft_commitlog_replay_buffer::resolve_group(cql3::query_processor& qp, 
                 "system.raft_groups: the row is written before the group's first batch", group_id));
     }
     group.tablet = hosted.tablet;
+    group.parent = hosted.parent;
     // The truncate record is written once its entry is committed, so its index is a floor
     // too, and it can run ahead of the row's: the descriptor advances only when a segment
     // is released. Entries between the two would otherwise go back to raft as uncommitted
@@ -257,6 +270,38 @@ future<> raft_commitlog_replay_buffer::drain_committed(replica::database& db, db
     }
 }
 
+future<> raft_commitlog_replay_buffer::apply_released_children(replica::database& db, cql3::query_processor& qp,
+        db::system_keyspace& sys_ks) {
+    // The parent's row records end_resize if the parent applied it before the restart, or
+    // if this replay did, because apply_committed() writes the markers to the row. After
+    // the restart, a child waits for its parent on the evidence of the same row.
+    //
+    // The row can record end_resize while some of the parent's earlier entries are still
+    // above the parent's floor, unapplied. Linearizable reads run the read barrier of the
+    // parent before the one of the child, so a read which sees an entry of the child also
+    // sees those entries.
+    std::unordered_set<raft::group_id> applied_end_resize;
+    for (const auto& row : co_await sc::raft_groups_storage::load_group_boot_states(qp, this_shard_id())) {
+        if (row.end_resize_timestamp) {
+            applied_end_resize.insert(row.group_id);
+        }
+    }
+    for (auto& [group_id, group] : _groups) {
+        if (!group.parent) {
+            continue;
+        }
+        if (!applied_end_resize.contains(*group.parent)) {
+            // The child's committed entries go back to raft with the rest of its log, and
+            // the child applies them once the parent applies end_resize.
+            logger.debug("group {}: held back until its parent {} applies end_resize, keeping indexes up to {} unapplied",
+                    group_id, *group.parent, group.known_commit_idx());
+            continue;
+        }
+        group.commit_idx = group.known_commit_idx();
+        co_await drain_committed(db, sys_ks, group_id, group);
+    }
+}
+
 future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::query_processor& qp,
         db::system_keyspace& sys_ks, raft::group_id group_id, const hosted_group& hosted,
         db::segment_id_type segment, raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries) {
@@ -265,11 +310,18 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
         co_await resolve_group(qp, group_id, hosted, group);
     }
     _total_entries += entries.size();
-    group.commit_idx = std::max(group.commit_idx, commit_idx);
-    // Raft never replaces a committed entry, so every index at or below this
-    // header's commit_idx had its current copy written before the batch and
-    // already read by replay. The entries the buffer holds there are final.
-    co_await drain_committed(db, sys_ks, group_id, group);
+    if (group.parent) {
+        // We decide in finish_replay() whether a child of a resize may apply its committed
+        // entries, so until then we only note how far the child has committed, and buffer
+        // every entry above the loaded floor.
+        group.pending_commit_idx = std::max(group.pending_commit_idx, commit_idx);
+    } else {
+        group.commit_idx = std::max(group.commit_idx, commit_idx);
+        // Raft never replaces a committed entry, so every index at or below this
+        // header's commit_idx had its current copy written before the batch and
+        // already read by replay. The entries the buffer holds there are final.
+        co_await drain_committed(db, sys_ks, group_id, group);
+    }
 
     // Drop the copies a truncation superseded.
     std::vector<raft::log_entry_ptr> remaining_entries = entries;
@@ -297,8 +349,10 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
                 remaining_entries.front()->idx - raft::index_t{1},
                 remaining_entries.front()->idx, group.buf.front().entry->idx));
     }
+    // We pass every index known to be committed, because the buffer of a child of a
+    // resize also holds committed entries, and those are never superseded.
     const auto superseded_count = raft_buffer_detail::superseded_by(
-            group.buf, remaining_entries.front(), group.commit_idx);
+            group.buf, remaining_entries.front(), group.known_commit_idx());
     std::unordered_map<db::segment_id_type, std::pair<raft::index_t, raft::index_t>> dropped;
     for (size_t i = 0; i < superseded_count; ++i) {
         const auto& back = group.buf.back();
@@ -353,6 +407,9 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
     for (auto& entry : remaining_entries) {
         if (entry->idx <= group.commit_idx) {
             // A copy of a committed entry is identical, so re-applying it is a no-op by timestamp.
+            // A child of a resize gets here only with an entry at or below its loaded floor.
+            // It applied the entry before the restart, which it could do only after its
+            // parent had applied end_resize here, so applying it again keeps that order.
             note_committed(group, entry);
             co_await apply_committed(db, sys_ks, group_id, group, entry);
             ++group.applied;
@@ -363,16 +420,19 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
     }
 }
 
-future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3::query_processor& qp) {
+future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3::query_processor& qp,
+        db::system_keyspace& sys_ks) {
     // The floor persisted below says every index at or below commit_idx reached a
     // memtable. An index between the loaded floor and commit_idx that no batch carried
     // breaks that, and a group with no batch at all declares no commit_idx, so this
-    // covers every group that can be wrong.
+    // covers every group that can be wrong. A child of a resize which stays held back
+    // persists no higher floor, but a committed entry missing from its log is lost all
+    // the same, so we check every index known to be committed.
     std::vector<sstring> lost;
     for (const auto& [group_id, group] : _groups) {
-        if (group.contiguous_to < group.commit_idx) {
+        if (group.contiguous_to < group.known_commit_idx()) {
             lost.push_back(fmt::format("{} committed to {} but read only to {}",
-                    group_id, group.commit_idx, group.contiguous_to));
+                    group_id, group.known_commit_idx(), group.contiguous_to));
         }
     }
     if (!lost.empty()) {
@@ -388,6 +448,7 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
     if (_groups.empty()) {
         co_return;
     }
+    co_await apply_released_children(db, qp, sys_ks);
     auto* new_commitlog_ptr = db.commitlog();
     SCYLLA_ASSERT(new_commitlog_ptr);
 
@@ -451,14 +512,16 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
             // startup. The tail is split into runs that each fit one commitlog
             // entry. raft_max_log_size bounds it, which one entry need not hold,
             // and an oversized rewrite would abort every replay from here on.
+            // The headers declare every index known to be committed, so that the next
+            // replay still knows how far a held-back child of a resize has committed.
             const auto batch_ends = service::strong_consistency::split_raft_batch(
-                    *new_commitlog_ptr, group_id, group.commit_idx, uncommitted);
+                    *new_commitlog_ptr, group_id, group.known_commit_idx(), uncommitted);
             size_t batch_begin = 0;
             for (const auto batch_end : batch_ends) {
                 const raft::log_entry_ptr_list batch(
                         uncommitted.begin() + batch_begin, uncommitted.begin() + batch_end);
                 auto handle = co_await service::strong_consistency::write_raft_batch(
-                        *new_commitlog_ptr, group.tablet.table, group_id, group.commit_idx, batch);
+                        *new_commitlog_ptr, group.tablet.table, group_id, group.known_commit_idx(), batch);
                 service::strong_consistency::account_batch(group_data.records,
                         db::system_keyspace::raft_groups()->id(), std::move(handle), batch);
                 batch_begin = batch_end;
@@ -467,9 +530,9 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
                 group_data.entries.push_back(std::move(entry));
             }
         }
-        logger.debug("group {}: floor=({}, {}), applied={}, dropped_truncated={}, dropped_by_truncate={}, superseded={}, in_log={}",
-                group_id, group.commit_idx, group.commit_term, group.applied, group.dropped_truncated, group.dropped_by_truncate,
-                group.superseded, group_data.entries.size());
+        logger.debug("group {}: floor=({}, {}), committed={}, applied={}, dropped_truncated={}, dropped_by_truncate={}, superseded={}, in_log={}",
+                group_id, group.commit_idx, group.commit_term, group.known_commit_idx(), group.applied, group.dropped_truncated,
+                group.dropped_by_truncate, group.superseded, group_data.entries.size());
     }
     _groups.clear();
     logger.info("Raft groups commit log replayed data processing complete");

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <deque>
 #include <optional>
 #include <unordered_map>
@@ -83,6 +84,9 @@ public:
         // The last token of the tablet. Commitlog cleanup records are kept per
         // token range of a table, and the tablet's record covers this token.
         dht::token last_token;
+        // Set for a child of a resize to its parent, whose tablet and last token the
+        // child is hosted with.
+        std::optional<raft::group_id> parent;
     };
 
 private:
@@ -90,12 +94,18 @@ private:
         // Set at the group's first batch, when its row is read.
         bool resolved = false;
         locator::global_tablet_id tablet{table_id{}, locator::tablet_id(0)};
+        // See hosted_group::parent.
+        std::optional<raft::group_id> parent;
 
         // The running commit index and the term of the entry at it.
         raft::index_t commit_idx{0};
+        // The highest commit index a batch header of a child of a resize declared. For a
+        // child, add_batch() raises this one, and commit_idx stays at the floor the row
+        // was loaded with.
+        raft::index_t pending_commit_idx{0};
         // How far an unbroken run of indexes read in this pass reaches, starting from
-        // the floor the row was loaded with. A run that stops below commit_idx means a
-        // committed entry was lost, which refuses the boot; see finish_replay().
+        // the floor the row was loaded with. A run that stops below known_commit_idx() means
+        // a committed entry was lost, which refuses the boot; see finish_replay().
         raft::index_t contiguous_to{0};
         // Term of the entry at commit_idx.
         raft::term_t commit_term{0};
@@ -103,7 +113,8 @@ private:
         raft::configuration config;
         raft::index_t config_idx{0};
 
-        // The uncommitted tail, ascending.
+        // The uncommitted tail, ascending. For a child of a resize, also its committed
+        // entries above commit_idx.
         std::deque<raft_buffer_detail::buffered_entry> buf;
 
         // The group's persisted truncation records: grouped by segment in write
@@ -118,6 +129,11 @@ private:
         uint64_t dropped_truncated = 0;
         uint64_t dropped_by_truncate = 0;
         uint64_t superseded = 0;
+
+        // The highest index known to be committed, whether replay applies it or not.
+        raft::index_t known_commit_idx() const {
+            return std::max(commit_idx, pending_commit_idx);
+        }
     };
 
     std::unordered_map<raft::group_id, group_state> _groups;
@@ -151,6 +167,11 @@ private:
     // Note a committed entry's term and configuration.
     static void note_committed(group_state& group, const raft::log_entry_ptr& entry);
 
+    // Applies the committed entries of every child of a resize whose parent has applied
+    // end_resize on this replica. The other children keep theirs buffered.
+    future<> apply_released_children(replica::database& db, cql3::query_processor& qp,
+        db::system_keyspace& sys_ks);
+
 public:
     // The group `group_id` if this shard hosts it, by the rule that tears a running
     // group down (hosts_raft_group()); nullptr otherwise. A batch of a group that
@@ -170,8 +191,9 @@ public:
     // Called after commitlog replay completes, but before the old segments are
     // deleted and the memtables flushed. Persists each group's recovered descriptor
     // and rewrites the buffered tail to the new commitlog, split across as many
-    // batches as it takes for each batch to fit a commitlog entry.
-    future<> finish_replay(replica::database& db, cql3::query_processor& qp);
+    // batches as it takes for each batch to fit a commitlog entry. Before that, applies
+    // the committed entries of the children of a resize which may apply them.
+    future<> finish_replay(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks);
 
     // Take a group's replayed data out of the buffer: the caller takes ownership
     // of the references.

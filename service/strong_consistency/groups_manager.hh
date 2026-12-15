@@ -379,6 +379,9 @@ public:
     // The raft_server instance is used to submit write commands and perform read_barrier() before reads.
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
+    // Returns whether the group is undergoing a resize and its children should handle its requests.
+    bool should_handoff_requests(raft::group_id group_id) const;
+
     // Called during node boot. Starts all raft::server instances corresponding
     // to the latest group0 state in the background.
     future<> start();
@@ -416,6 +419,11 @@ public:
     // until the raft groups for those tablets are started and ready to serve queries.
     // For the local node, waits directly without an RPC.
     future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
+
+    // For tests: appends the resize marker `kind` to the log of the group `gid` and waits until this
+    // replica applies it. Returns false if this shard does not host the group. Fails if this replica
+    // does not lead the group or has not learned of its resize.
+    future<bool> append_resize_marker(raft::group_id gid, resize_marker_kind kind);
 
     tablet_group_leader_cache& leader_cache() { return _leader_cache; }
 };
@@ -459,7 +467,8 @@ public:
         future<> future;
     };
     using begin_mutate_result = std::variant<timestamp_with_term, raft::not_a_leader, need_wait_for_leader>;
-    begin_mutate_result begin_mutate(abort_source&);
+    // The timestamp is higher than `min_timestamp`, if one is given.
+    begin_mutate_result begin_mutate(abort_source&, std::optional<api::timestamp_type> min_timestamp = std::nullopt);
 
     // Possible results:
     //   ok - this node is the leader, proceed with read_barrier() locally

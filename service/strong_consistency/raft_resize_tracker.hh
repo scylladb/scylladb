@@ -16,6 +16,8 @@
 
 namespace service::strong_consistency {
 
+class state_machine;
+
 // Per-parent state tracking the progress of a strongly consistent tablet resize on this replica:
 // which of the parent's resize markers have been applied here.
 //
@@ -50,8 +52,13 @@ struct raft_resize_state {
 class raft_resize_tracker {
     // Maps every child recorded on this replica to its parent. Each entry is owned by the child
     // group alone. It is dropped by the child's own teardown, or by finalize_resize(). Erasing a
-    // parent's state leaves the mappings of its children to their owners.
-    std::unordered_map<raft::group_id, raft::group_id> _child_to_parent;
+    // parent's state leaves the mappings of its children to their owners. An entry also holds the
+    // state machine of the child while it exists.
+    struct child_entry {
+        raft::group_id parent;
+        state_machine* sm = nullptr;
+    };
+    std::unordered_map<raft::group_id, child_entry> _child_to_parent;
     std::unordered_map<raft::group_id, raft_resize_state> _resize_states;
 
     void erase_resize_state(raft::group_id parent_gid);
@@ -97,6 +104,25 @@ public:
     // Returns the children which replace `parent_gid`, or none if it is not being resized or its
     // resize was finalized.
     utils::small_vector<raft::group_id, 2> get_children(raft::group_id parent_gid) const;
+
+    // Returns true once `parent_gid` has applied start_resize, after which its children handle
+    // its requests.
+    bool should_handoff_requests(raft::group_id parent_gid) const;
+
+    // Returns the end_resize timestamp of the parent of `child_gid`, once the parent has applied
+    // end_resize.
+    std::optional<api::timestamp_type> parent_end_resize_timestamp(raft::group_id child_gid) const;
+
+    // Returns true while the parent of `child_gid` has not applied end_resize yet.
+    bool is_held_back(raft::group_id child_gid) const;
+
+    // Records `sm` as the state machine of `child_gid`, or clears it if `sm` is null. Does nothing
+    // if `child_gid` is not a child of a resize here.
+    void set_state_machine(raft::group_id child_gid, state_machine* sm);
+
+    // Returns the state machine of `child_gid`, or nullptr if it has none or is not a child of a
+    // resize here.
+    state_machine* get_state_machine(raft::group_id child_gid) const;
 };
 
 } // namespace service::strong_consistency
