@@ -520,9 +520,9 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_abort_proxy) {
 }
 
 // Just enough of an S3 endpoint to start a multipart upload, take its parts, copy
-// a piece into it and complete it. It never answers a DELETE: of an aborted upload,
-// or of a copied piece, like an endpoint that has stopped responding. The DELETEs
-// are held until release().
+// a piece into it and complete it. It never answers a DELETE (of an aborted upload,
+// or of a copied piece) or a request of a bucket listing, like an endpoint that has
+// stopped responding. These requests are held until release().
 class unresponsive_to_abort_s3_server {
     // seastar's routes do not delete their default handler, so the server owns it.
     // Declared before _server, so that it outlives it.
@@ -530,8 +530,8 @@ class unresponsive_to_abort_s3_server {
     httpd::http_server _server{"s3_test_unresponsive_to_abort"};
     shared_promise<> _released;
     bool _is_released = false;
-    shared_promise<> _delete_held;
-    bool _is_delete_held = false;
+    shared_promise<> _request_held;
+    bool _is_request_held = false;
     unsigned _deletes = 0;
     // Answers the held requests after a while, so that a test fails and does not hang.
     bool _released_by_test = false;
@@ -549,10 +549,12 @@ class unresponsive_to_abort_s3_server {
             rep->write_body("xml", sstring("<CopyPartResult><ETag>\"test-copy\"</ETag></CopyPartResult>"));
         } else if (req->_method == "PUT") {
             rep->add_header("ETag", "\"test-part\"");
-        } else if (req->_method == "DELETE") {
-            ++_deletes;
-            if (!std::exchange(_is_delete_held, true)) {
-                _delete_held.set_value();
+        } else if (req->_method == "DELETE" || (req->_method == "GET" && req->has_query_param("list-type"))) {
+            if (req->_method == "DELETE") {
+                ++_deletes;
+            }
+            if (!std::exchange(_is_request_held, true)) {
+                _request_held.set_value();
             }
             co_await _released.get_shared_future();
             rep->set_status(http::reply::status_type::no_content);
@@ -611,19 +613,19 @@ public:
         return _deletes;
     }
 
-    // Resolves once a DELETE is held, so that a test can act while it hangs.
-    future<> delete_held() {
-        return _delete_held.get_shared_future();
+    // Resolves once a request is held, so that a test can act while it hangs.
+    future<> request_held() {
+        return _request_held.get_shared_future();
     }
 
-    // Answers the held DELETEs. It also resolves delete_held(), so that a test
-    // waiting for a DELETE that never came goes on, and fails, rather than hangs.
+    // Answers the held requests. It also resolves request_held(), so that a test
+    // waiting for a request that never came goes on, and fails, rather than hangs.
     void release() {
         if (!std::exchange(_is_released, true)) {
             _released.set_value();
         }
-        if (!std::exchange(_is_delete_held, true)) {
-            _delete_held.set_value();
+        if (!std::exchange(_is_request_held, true)) {
+            _request_held.set_value();
         }
     }
 };
@@ -697,7 +699,7 @@ static void do_test_client_multipart_upload_abort_unresponsive_endpoint([[maybe_
     if (close_client_while_deleting) {
         // client::close() waits for the DELETE, so it must not depend on the
         // endpoint answering either.
-        server.delete_held().get();
+        server.request_held().get();
         client_closed = true;
         cln->close().get();
     }
@@ -1405,6 +1407,60 @@ SEASTAR_THREAD_TEST_CASE(test_client_list_objects_incomplete_s3) {
 
 SEASTAR_THREAD_TEST_CASE(test_client_list_objects_incomplete_proxy) {
     client_list_objects_incomplete(make_proxy_client);
+}
+
+class listing_cancelled_marker : public std::exception {
+public:
+    const char* what() const noexcept override { return "listing_cancelled_marker"; }
+};
+
+// An abort stops a listing in progress: the lister requests no more pages, and get() fails with the
+// exception of the abort.
+void client_list_objects_aborted(const client_maker_function& client_maker) {
+    s3_test_fixture guard(client_maker);
+    auto client = guard.client();
+    const sstring& bucket = guard.bucket();
+    const sstring prefix("testprefix/");
+
+    populate_bucket(client, bucket, prefix, 8);
+
+    seastar::abort_source as;
+    // Pages of one object and a queue of one entry, so that the lister gets only a few entries ahead.
+    s3::client::bucket_lister lister(client, bucket, prefix, {}, &as, 1, 1);
+    auto close_lister = deferred_close(lister);
+
+    BOOST_REQUIRE(lister.get().get());
+    as.request_abort_ex(listing_cancelled_marker{});
+    size_t listed = 1;
+    BOOST_REQUIRE_THROW([&] { while (lister.get().get()) { ++listed; } }(), listing_cancelled_marker);
+    BOOST_REQUIRE_LT(listed, 8);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_aborted_s3) {
+    client_list_objects_aborted(make_s3_client);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_aborted_proxy) {
+    client_list_objects_aborted(make_proxy_client);
+}
+
+// An abort also stops a listing request that the endpoint never answers.
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_unresponsive_aborted) {
+    unresponsive_to_abort_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    seastar::abort_source as;
+    s3::client::bucket_lister lister(cln, "test-bucket", "", {}, &as);
+    auto close_lister = deferred_close(lister);
+    server.arm_give_up();
+    auto entry = lister.get();
+    server.request_held().get();
+    as.request_abort_ex(listing_cancelled_marker{});
+    BOOST_REQUIRE_THROW(entry.get(), listing_cancelled_marker);
+    BOOST_REQUIRE(!server.released_by_test());
 }
 
 // Not using s3_test_fixture here — the test intentionally targets a
