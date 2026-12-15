@@ -8414,17 +8414,14 @@ static double postponed_compactions() {
     return values[0].d();
 }
 
-// A regular compaction is postponed while a compaction which merges more
-// sstables runs on the shard, even in another table. Check that it then runs
-// when that compaction - here a major compaction - ends, even if no other
-// compaction ends after it. It used to wait for the next compaction of any
-// table to end, or for the hourly timer.
-SEASTAR_TEST_CASE(test_postponed_compaction_runs_after_major_compaction) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
-    return make_ready_future();
-#endif
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+// Runs a major compaction of 8 sstables in one table, and holds it after it
+// compacted (with the update_history_wait injection), while the regular
+// compaction of 4 sstables of another table is submitted. A regular compaction
+// is postponed while a compaction which merges more sstables runs on the
+// shard, even in another table - unless that compaction is a major compaction
+// with postpone_smaller_compactions::no.
+static future<> test_regular_compaction_during_major_compaction(compaction::postpone_smaller_compactions postpone) {
+    return do_with_cql_env_thread([postpone] (cql_test_env& e) {
         // With tablets, each table would have a compaction group per tablet.
         e.execute_cql("CREATE KEYSPACE ks_postponed WITH replication = "
                 "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}").get();
@@ -8462,14 +8459,21 @@ SEASTAR_TEST_CASE(test_postponed_compaction_runs_after_major_compaction) {
         auto release = defer([] noexcept {
             utils::get_local_injector().disable("update_history_wait");
         });
-        auto major = big.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no);
+        auto major = big.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false, postpone);
         BOOST_REQUIRE(eventually_true([&] { return big.sstables_count() == 1; }));
 
-        // Check that the major compaction postpones small's compaction.
         const auto postponed_before = postponed_compactions();
         small.enable_auto_compaction();
-        BOOST_REQUIRE(eventually_true([&] { return postponed_compactions() > postponed_before; }));
-        BOOST_REQUIRE_EQUAL(small.sstables_count(), 4);
+        if (postpone) {
+            // Check that the major compaction postpones small's compaction.
+            BOOST_REQUIRE(eventually_true([&] { return postponed_compactions() > postponed_before; }));
+            BOOST_REQUIRE_EQUAL(small.sstables_count(), 4);
+        } else {
+            // Check that small's compaction runs while the major compaction
+            // still runs.
+            BOOST_REQUIRE(eventually_true([&] { return small.sstables_count() == 1; }));
+            BOOST_REQUIRE(!major.available());
+        }
 
         // Disabling the injection releases the major compaction.
         release.cancel();
@@ -8479,6 +8483,28 @@ SEASTAR_TEST_CASE(test_postponed_compaction_runs_after_major_compaction) {
         // Check that small's compaction runs once the major compaction ended.
         BOOST_REQUIRE(eventually_true([&] { return small.sstables_count() == 1; }));
     });
+}
+
+// Check that a regular compaction which a major compaction postponed runs when
+// the major compaction ends, even if no other compaction ends after it. It
+// used to wait for the next compaction of any table to end, or for the hourly
+// timer.
+SEASTAR_TEST_CASE(test_postponed_compaction_runs_after_major_compaction) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return test_regular_compaction_during_major_compaction(compaction::postpone_smaller_compactions::yes);
+}
+
+// Check that a major compaction with postpone_smaller_compactions::no doesn't
+// postpone the regular compactions which merge fewer sstables.
+SEASTAR_TEST_CASE(test_major_compaction_without_postponing_smaller_compactions) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return test_regular_compaction_during_major_compaction(compaction::postpone_smaller_compactions::no);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
