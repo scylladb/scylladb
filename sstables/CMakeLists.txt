@@ -43,6 +43,7 @@ target_link_libraries(sstables
     xxHash::xxhash
     libdeflate::libdeflate
   PRIVATE
+    utils
     readers
     tracing
     absl::headers
