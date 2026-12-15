@@ -23,7 +23,8 @@ namespace cql3 {
 namespace statements {
 
 
-seastar::future<shared_ptr<functions::function>> create_function_statement::create(query_processor& qp, functions::function* old) const {
+seastar::future<shared_ptr<functions::function>> create_function_statement::create(query_processor& qp,
+        const std::vector<data_type>& arg_types, functions::function* old) const {
     if (old && !dynamic_cast<functions::user_function*>(old)) {
         throw exceptions::invalid_request_exception(format("Cannot replace '{}' which is not a user defined function", *old));
     }
@@ -53,7 +54,7 @@ seastar::future<shared_ptr<functions::function>> create_function_statement::crea
     if (!ctx) {
         co_return nullptr;
     }
-    auto func = ::make_shared<functions::user_function>(_name, _arg_types, std::move(arg_names), _body, _language,
+    auto func = ::make_shared<functions::user_function>(_name, arg_types, std::move(arg_names), _body, _language,
         std::move(return_type), _called_on_null_input, std::move(*ctx));
     // An aggregate's state function must return exactly the aggregate's
     // state type - CREATE AGGREGATE checks this, and so does loading the
@@ -92,7 +93,7 @@ create_function_statement::prepare_schema_mutations(query_processor& qp, const q
 
     if (func) {
         m = co_await service::prepare_new_function_announcement(qp.proxy(), func, ts);
-        ret = create_schema_change(*func, change_type());
+        ret = create_schema_change(*func, change_type(*func));
     }
 
     co_return std::make_tuple(std::move(ret), std::move(m), std::vector<sstring>());

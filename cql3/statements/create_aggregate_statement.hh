@@ -28,7 +28,8 @@ class create_aggregate_statement final : public create_function_statement_base {
     future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chunked_vector<mutation>, cql3::cql_warnings_vec>> prepare_schema_mutations(query_processor& qp, const query_options& options, api::timestamp_type) const override;
     virtual future<> check_access(query_processor& qp, const service::client_state& state) const override;
 
-    virtual seastar::future<shared_ptr<db::functions::function>> create(query_processor& qp, db::functions::function* old) const override;
+    virtual seastar::future<shared_ptr<db::functions::function>> create(query_processor& qp,
+            const std::vector<data_type>& arg_types, db::functions::function* old) const override;
 
     sstring _sfunc;
     shared_ptr<cql3_type::raw> _stype;

@@ -494,3 +494,17 @@ def test_aggregate_with_final_func_and_initcond(scylla_only, cql, test_keyspace)
                 # A function which doesn't exist can't be the final function
                 with pytest.raises(InvalidRequest, match='Final function .* not found'):
                     cql.execute(f'CREATE AGGREGATE {test_keyspace}.{unique_name()}(int) SFUNC {plus} STYPE int FINALFUNC {unique_name()}')
+
+# A prepared CREATE AGGREGATE can run again after a user type it takes was
+# dropped. It must then fail with InvalidRequest, as an unprepared CREATE
+# AGGREGATE does.
+def test_prepared_create_aggregate_after_type_dropped(scylla_only, cql, test_keyspace):
+    aggr = f"{test_keyspace}.{unique_name()}"
+    with new_type(cql, test_keyspace, "(a int)") as typ:
+        state_body = f"(state int, u {typ}) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return state'"
+        with new_function(cql, test_keyspace, state_body) as state_fun:
+            create_aggregate = cql.prepare(f"CREATE AGGREGATE {aggr}({typ}) SFUNC {state_fun} STYPE int INITCOND 0")
+            cql.execute(create_aggregate)
+            cql.execute(f"DROP AGGREGATE {aggr}")
+    with pytest.raises(InvalidRequest, match=f"Unknown type {typ}"):
+        cql.execute(create_aggregate)
