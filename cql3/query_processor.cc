@@ -763,6 +763,10 @@ query_processor::do_execute_prepared(
         statements::prepared_statement::checked_weak_ptr prepared,
         cql3::prepared_cache_key_type cache_key,
         bool needs_authorization) {
+    // `prepared` is weak: taking the guard may have removed it from the cache.
+    if (guard && !prepared) {
+        return make_exception_future<::shared_ptr<result_message>>(exceptions::prepared_query_not_found_exception(cache_key.key()));
+    }
     if (needs_authorization) {
         return authorize_and_execute_prepared(query_state, std::move(statement), options, std::move(guard), std::move(prepared),
                 std::move(cache_key));
