@@ -10,9 +10,13 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+#include <seastar/testing/thread_test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/log.hh"
 #include "readers/filtering.hh"
+#include "schema/schema_builder.hh"
+#include "dht/i_partitioner.hh"
+#include <seastar/util/alloc_failure_injector.hh>
 
 #include "db/data_listeners.hh"
 #include "replica/database.hh"
@@ -113,6 +117,23 @@ SEASTAR_TEST_CASE(test_dlistener_t2) {
         auto res = test_data_listeners(e, "t2");
         BOOST_REQUIRE_EQUAL(0, res.read);
         BOOST_REQUIRE_EQUAL(0, res.write);
+    });
+}
+
+// Reproduces SCYLLADB-7271: copying a toppartitions_item_key allocates, and was noexcept,
+// so a failed allocation while sampling terminated the node.
+static_assert(!std::is_nothrow_copy_constructible_v<db::toppartitions_item_key>);
+static_assert(std::is_nothrow_move_constructible_v<db::toppartitions_item_key>);
+
+// Reproduces SCYLLADB-7271: a failed allocation while copying a toppartitions_item_key must throw, not terminate.
+SEASTAR_THREAD_TEST_CASE(test_toppartitions_item_key_copy_can_fail) {
+    auto s = schema_builder(1, "ks", "cf").with_column("pk", bytes_type, column_kind::partition_key).build();
+    // Long enough to be allocated, not stored inline.
+    auto pk = partition_key::from_singular(*s, data_value(bytes(1024, int8_t(1))));
+    const db::toppartitions_item_key key{s, dht::decorate_key(*s, pk)};
+    memory::with_allocation_failures([&] {
+        db::toppartitions_item_key copy{key};
+        BOOST_REQUIRE(db::toppartitions_item_key::comp()(copy, key));
     });
 }
 
