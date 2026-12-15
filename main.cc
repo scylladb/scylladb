@@ -908,7 +908,10 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                           rl[0].source_labels = {"__name__"};
                           rl[0].target_label = "__level";
                           rl[0].replacement = "basic";
-                          rl[0].expr = ".*reactor_utilization";
+                          // Searched for anywhere in the name (regex_search), so no
+                          // leading ".*" is needed - and it would make std::regex
+                          // backtrack on the name of every registered metric.
+                          rl[0].expr = "reactor_utilization";
                           return metrics::set_relabel_configs(rl).then([](metrics::metric_relabeling_result) {});
                   }).get();
               }
