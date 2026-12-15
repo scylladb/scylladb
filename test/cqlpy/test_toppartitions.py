@@ -351,8 +351,36 @@ def test_toppartitions_concurrent_runs_are_bounded(scylla_only, cql, test_keyspa
             with rejected:
                 # At most 4 runs get a slot (fewer if another test sharing the node holds some).
                 assert rejected.wait_for(lambda: len(errors) >= 256 - 4, timeout=60), f"only {len(errors)} of 256 runs rejected"
-                assert all(isinstance(e, InvalidRequest) and 'Too many concurrent toppartitions runs' in str(e) for e in errors)
+                assert all(isinstance(e, InvalidRequest) and 'Too many concurrent toppartitions runs on this node (max 4)' in str(e) for e in errors)
         wait_for_free_slots(cql)
+
+
+# REST runs share the node-wide limit with EXECUTE COMMAND, and are rejected with 503 rather than queued.
+def test_toppartitions_rest_shares_run_limit(scylla_only, cql, test_keyspace):
+    if not nodetool.has_rest_api(cql):
+        skip_env("REST API not available")
+    with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY") as table:
+        keyspace, cf = table.split('.')
+        # The CQL runs must still hold their slots when REST asks, so the window is far longer than the
+        # test; closing their session aborts them instead.
+        query = f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 60000"
+        url = f"{nodetool.rest_api_url(cql)}/column_family/toppartitions/{keyspace}:{cf}"
+        status = None
+        deadline = time.monotonic() + 60
+        with util.new_cql(cql) as session:
+            stmt = session.prepare(query)
+            runs = []  # (future, done event)
+            # Keep four runs going until REST is turned away; a run turned away because a REST probe, or
+            # another test sharing the node, held a slot at that moment is replaced.
+            while status != 503 and time.monotonic() < deadline:
+                runs = [(f, done) for f, done in runs if not done.is_set()]
+                while len(runs) < 4:
+                    f, done = session.execute_async(stmt, timeout=120), threading.Event()
+                    f.add_callbacks(lambda _, d=done: d.set(), lambda _, d=done: d.set())
+                    runs.append((f, done))
+                status = requests.get(url, params={"duration": 1}, timeout=10).status_code
+        wait_for_free_slots(cql)
+        assert status == 503
 
 
 # Parameters are ordinary terms, so they can be bind markers (positional or named),

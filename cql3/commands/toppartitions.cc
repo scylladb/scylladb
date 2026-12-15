@@ -159,11 +159,12 @@ public:
             keyspace_filters.emplace(*ks);
         }
 
-        auto slot = co_await db::toppartitions_query::try_reserve_run();
+        constexpr auto priority = db::toppartitions_query::run_priority::superuser;
+        auto slot = co_await db::toppartitions_query::try_reserve_run(priority);
         if (!slot) {
             // Not overloaded_exception: drivers retry that on the next host, which would run a local sample elsewhere.
             co_await coroutine::return_exception_ptr(invalid(format("Too many concurrent toppartitions runs on this node (max {}), try again later",
-                    db::toppartitions_query::max_concurrent_runs)));
+                    db::toppartitions_query::run_limit(priority))));
         }
         // A run holds one of the node's few run slots for its whole window, so say who holds them.
         auto user = state.user().value_or(auth::authenticated_user());
