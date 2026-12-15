@@ -1946,6 +1946,52 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
 
 
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_state_machine_apply_retries_a_failed_group0_barrier(manager: ScyllaClusterManager):
+    """
+    A failed group0 barrier in apply() must not fail the apply, which would stop the
+    group's applier for good, so the barrier is retried until it succeeds.
+
+    Reproducer of SCYLLADB-2578.
+    """
+    leader_server = await manager.server_add(cmdline=DEFAULT_CMDLINE, property_file={"dc": "dc1", "rack": "rack1"})
+    config = {"error_injections_at_startup": ["avoid_being_raft_leader"]}
+    target_server = await manager.server_add(config=config, cmdline=DEFAULT_CMDLINE, property_file={"dc": "dc1", "rack": "rack2"})
+    cql, [leader_host, _] = await manager.get_ready_cql([leader_server, target_server])
+    target_host_id = await manager.get_host_id(target_server.server_id)
+    log = await manager.server_open_log(target_server.server_id)
+
+    # The DDL goes through the leader, since the target's group0 timeout gets too short for it.
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1} AND consistency = 'global'", host=leader_host) as ks:
+        table_name = "my_table"
+        table = f"{ks}.{table_name}"
+        await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)", host=leader_host)
+
+        group_id = await get_table_raft_group_id(manager, ks, table_name)
+        assert await wait_for_leader(manager, leader_server, group_id) != target_host_id
+
+        # A SIGHUP only asks for the re-read, so wait for it.
+        mark = await log.mark()
+        await manager.server_update_config(target_server.server_id, "group0_raft_op_timeout_in_ms", 500)
+        await log.wait_for("completed re-reading configuration file", from_mark=mark, timeout=60)
+
+        # Every barrier times out until the delay is lifted. Not one-shot: another barrier could use it up.
+        await gather_safely(
+            manager.api.enable_injection(target_server.ip_addr, "sc_state_machine_return_empty_schema", one_shot=True),
+            manager.api.enable_injection(target_server.ip_addr, "sleep_in_read_barrier", one_shot=False))
+        try:
+            mark = await log.mark()
+            await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (0, 13)", host=leader_host)
+            await log.wait_for(rf"apply\(\): the group0 barrier for tablet \S+, group_id={group_id} failed, retrying",
+                               from_mark=mark, timeout=60)
+            await manager.api.disable_injection(target_server.ip_addr, "sleep_in_read_barrier")
+            await log.wait_for(r"has schema version \S+ after the group0 read barrier", from_mark=mark, timeout=60)
+        finally:
+            await gather_safely(
+                manager.api.disable_injection(target_server.ip_addr, "sc_state_machine_return_empty_schema"),
+                manager.api.disable_injection(target_server.ip_addr, "sleep_in_read_barrier"))
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
 async def test_abort_state_machine_apply_during_shutdown(manager: ScyllaClusterManager):
     """
     This test verifies that ongoing executions of state_machine::apply are

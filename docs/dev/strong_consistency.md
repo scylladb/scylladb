@@ -196,6 +196,24 @@ pin_target_table_for_apply(N)
 This reuses the same mechanism normal mutations use to tie segment lifetime to
 memtable flush, with no new GC logic.
 
+### Errors in a group's fibers
+
+A committed entry cannot be skipped: a replica that leaves one out diverges from the
+others. So an error in the applier or the io fiber is either retried or kills the node:
+
+- **The group 0 barrier in `apply()` is retried** with a backoff until it succeeds or the
+  state machine is aborted. It waits for a schema version the node does not have yet, and
+  its failure, a group 0 timeout for example, says nothing about the entry.
+- **Every other error kills the node** (`on_fatal_internal_error()` in the group's
+  `on_background_error`). A stopped fiber would leave the replica voting and acking appends
+  while it applies nothing, and a leader's tablet would stop serving until a restart. After
+  the restart, replay applies the entry again.
+
+Errors that the server's own `abort()` causes do not count (`handle_background_error()`
+in `raft/server.cc`), and `apply()` itself handles a dropped table or keyspace. A full disk
+does not fail an apply: `apply_in_memory()` skips the critical disk utilization check of
+the client write path.
+
 ### Releasing a segment
 
 A record is the unit of release. It can go once nothing more can be needed from it:
