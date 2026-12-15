@@ -198,7 +198,7 @@ unsigned compaction_manager::current_compaction_fan_in_threshold() const {
         return 0;
     }
     auto largest_fan_in = std::ranges::max(_tasks | std::views::transform([] (auto& task) {
-        return task.compaction_running() ? task.compaction_data().compaction_fan_in : 0;
+        return task.compaction_running() && task.postpones_smaller_compactions() ? task.compaction_data().compaction_fan_in : 0;
     }));
     // conservatively limit fan-in threshold to 32, such that tons of small sstables won't accumulate if
     // running major on a leveled table, which can even have more than one thousand files.
@@ -670,16 +670,23 @@ protected:
 
 class major_compaction_task_executor : public compaction_task_executor {
     bool _consider_only_existing_data;
+    postpone_smaller_compactions _postpone_smaller_compactions;
 public:
     major_compaction_task_executor(compaction_manager& mgr,
             throw_if_stopping do_throw_if_stopping,
             compaction_group_view* t,
             bool consider_only_existing_data,
-            std::optional<tombstone_gc_state> pre_flush_gc_state)
+            std::optional<tombstone_gc_state> pre_flush_gc_state,
+            postpone_smaller_compactions postpone)
         : compaction_task_executor(mgr, do_throw_if_stopping, t, compaction_type::Major, "Major compaction")
         , _consider_only_existing_data(consider_only_existing_data)
+        , _postpone_smaller_compactions(postpone)
         , _pre_flush_gc_state(std::move(pre_flush_gc_state))
     {}
+
+    virtual bool postpones_smaller_compactions() const noexcept override {
+        return bool(_postpone_smaller_compactions);
+    }
 private:
     // Engaged if the caller flushed the table's memtables before submitting this compaction: a
     // snapshot of the gc state taken before that flush.
@@ -814,13 +821,14 @@ future<> compaction_manager::close_compaction_state_gate(compaction_state& cs) {
     return cs.gate_closed->get_future();
 }
 
-future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state) {
+future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state,
+        postpone_smaller_compactions postpone) {
     auto gh = start_compaction(t);
     if (!gh) {
         co_return;
     }
 
-    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state)).discard_result();
+    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state), postpone).discard_result();
 }
 
 class custom_compaction_task_executor : public compaction_task_executor {

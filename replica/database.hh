@@ -1248,7 +1248,9 @@ public:
     // Start a compaction of all sstables in a process known as major compaction
     // Active memtable is flushed first to guarantee that data like tombstone,
     // sitting in the memtable, will be compacted with shadowed data.
-    future<> compact_all_sstables(tasks::task_info info, do_flush = do_flush::yes, bool consider_only_existing_data = false);
+    // See compaction_manager::perform_major_compaction() for postpone.
+    future<> compact_all_sstables(tasks::task_info info, do_flush = do_flush::yes, bool consider_only_existing_data = false,
+            compaction::postpone_smaller_compactions postpone = compaction::postpone_smaller_compactions::yes);
 
     future<bool> snapshot_exists(sstring name);
 
