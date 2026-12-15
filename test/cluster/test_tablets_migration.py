@@ -1066,7 +1066,9 @@ async def test_disable_balancing_cancels_migration_blocked_on_the_source(manager
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_cancelling_covers_many_tablets_of_many_tables(manager: ScyllaClusterManager, scale_timeout):
     """Cancelling covers several tablets of several tables; the mutations are built per table."""
-    cfg = cancel_test_config()
+    # The first migrations to the new node have to be of both tables of the test, so keep the system
+    # keyspaces, which the balancer would spread too, on vnodes.
+    cfg = cancel_test_config(extra={'tablets_mode_for_new_keyspaces': 'disabled'})
     servers = [await manager.server_add(config=cfg, property_file={"dc": "dc1", "rack": r})
                for r in ["r1", "r2", "r3"]]
     await manager.disable_tablet_balancing()

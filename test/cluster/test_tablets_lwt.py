@@ -404,11 +404,13 @@ async def test_lwt_state_is_preserved_on_tablet_rebuild(manager: ScyllaClusterMa
                                              config=cfg,
                                              cmdline=cmdline,
                                              property_file={'dc': 'my_dc', 'rack': 'rack1'})]
-        # Check we've actually run rebuild
+        # Check we've actually run rebuild. The replace also rebuilds the tablets which n1 had of
+        # the system keyspaces on tablets, so count only the rebuilds of the test table.
+        table_id = await manager.get_table_id(ks, "test")
         logs = []
         for s in servers:
             logs.append(await manager.server_open_log(s.server_id))
-        assert sum([len(await log.grep('Initiating repair phase of tablet rebuild')) for log in logs]) == 1
+        assert sum([len(await log.grep(f'Initiating repair phase of tablet rebuild .* tablet={table_id}:')) for log in logs]) == 1
 
         # Step 5. Do the SERIAL (paxos) read of c from {n3, n4}.
         await set_injection([servers[1]], 'paxos_error_before_save_promise')
@@ -960,6 +962,11 @@ async def stop_during_held_paxos_write(manager: ScyllaClusterManager, storage_co
         {'dc': 'my_dc', 'rack': 'r2'}
     ])
     s0 = servers[0]
+    # The system keyspaces on tablets give the load balancer tablets to move between shards. The
+    # barrier of such a migration would wait for the paused Paxos write, and the node's shutdown
+    # for the barrier, while the test releases the write only after the shutdown passes the user
+    # table flush.
+    await manager.disable_tablet_balancing()
     (cql, hosts) = await manager.get_ready_cql(servers)
     keyspace_opts = storage_config.get_keyspace_opts(
         "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}")

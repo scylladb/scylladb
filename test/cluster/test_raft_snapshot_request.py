@@ -20,7 +20,9 @@ async def test_raft_snapshot_request(manager: ScyllaClusterManager):
     cmdline = [
         '--logger-log-level', 'raft=trace',
         ]
-    servers = await manager.servers_add(3, cmdline=cmdline)
+    # The test expects group 0 to be idle after the snapshot, so keep the system keyspaces on vnodes:
+    # the load balancer resizes and moves their tablets when nodes are added.
+    servers = await manager.servers_add(3, cmdline=cmdline, config={'tablets_mode_for_new_keyspaces': 'disabled'})
     cql = manager.get_cql()
 
     s1 = servers[0]

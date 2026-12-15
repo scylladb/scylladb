@@ -24,6 +24,9 @@ async def test_coordinator_queue_management(manager: ScyllaClusterManager):
     """
     await manager.server_add()
     await manager.server_add()
+    # A migration of a tablet of the system keyspaces to a node which the test stops would block
+    # the topology operations queued behind it.
+    await manager.disable_tablet_balancing()
     servers = await manager.running_servers()
     logs = [await manager.server_open_log(srv.server_id) for srv in servers]
     marks = [await log.mark() for log in logs]
