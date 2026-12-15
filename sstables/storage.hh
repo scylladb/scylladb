@@ -119,6 +119,9 @@ struct clone_from_cfg {
     // The handle to the storage of the destination table. Filesystem storage only:
     // the sstable it streams the components into holds it.
     table_storage_handle_ptr table_storage_handle = {};
+    // Writes the reference with repaired_at 0, so the restored sstable is unrepaired
+    // whatever its Statistics say. Object storage only.
+    bool reset_repaired_at = false;
 };
 
 // The parameters of storage::clone().

@@ -1597,7 +1597,9 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
     // runs the restore opens both.
     auto node_owner = src.manager().get_local_host_id();
     co_await src.manager().sstables_registry().create_entry(owner(), node_owner, status_creating, *desc.state, desc);
-    co_await create_reference(sid, gen, node_owner);
+    // Restored sstables are unrepaired: the Statistics of `src` may hold a value its source
+    // node overrode on its reference, and `src` is opened without it (upload state).
+    co_await create_reference(sid, gen, node_owner, cfg.reset_repaired_at ? std::optional<int64_t>(0) : std::nullopt);
 
     if (share_components) {
         // The backup can be dropped before this node reference is created. Then the
