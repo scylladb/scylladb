@@ -113,8 +113,6 @@ add_scylla_test(estimated_histogram_test
   KIND BOOST)
 add_scylla_test(exception_container_test
   KIND SEASTAR)
-add_scylla_test(exceptions_fallback_test
-  KIND SEASTAR)
 add_scylla_test(exceptions_optimized_test
   KIND SEASTAR)
 add_scylla_test(expr_test
