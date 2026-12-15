@@ -161,6 +161,8 @@ public:
 
     future<> scatter();
     future<results> gather(unsigned results_size = 256);
+    // Stops the listeners if gather() could not; a no-op after it did.
+    future<> stop() noexcept;
 };
 
 } // namespace db

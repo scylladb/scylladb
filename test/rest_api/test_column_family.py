@@ -246,3 +246,19 @@ def test_storage_proxy_estimated_histogram(rest_api, name):
     resp.raise_for_status()
     res = resp.json()
     assert len(res["buckets"]) == len(res["bucket_offsets"]) > 0
+
+
+# Reproduces SCYLLADB-7275: when the sampling window or gather() failed, the toppartitions
+# listeners stayed installed, and destroying the query with them asserted, killing the node.
+@pytest.mark.parametrize("injection", ["toppartitions_window_fail", "toppartitions_gather_fail"])
+def test_toppartitions_stops_listeners_on_failure(cql, this_dc, rest_api, injection):
+    ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
+    with new_test_keyspace(cql, ksdef) as ks:
+        with new_test_table(cql, ks, "pk int PRIMARY KEY") as t:
+            params = {"duration": "10", "table_filters": t.replace('.', ':')}
+            with scylla_inject_error(rest_api, injection):
+                resp = rest_api.send("GET", "storage_service/toppartitions", params)
+                assert resp.status_code == 500
+            # The node survived, and a new run works.
+            resp = rest_api.send("GET", "storage_service/toppartitions", params)
+            resp.raise_for_status()
