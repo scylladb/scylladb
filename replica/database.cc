@@ -3595,7 +3595,7 @@ future<> database::truncate(db::system_keyspace& sys_ks, column_family& cf, std:
     dblog.debug("Discarding sstable data for truncated CF + indexes");
     // TODO: notify truncation
 
-    // The erase does all the logstor work of the truncate. It drains the write path and the
+    // The erase does all the logstor work of the truncate. It drains the write path, discards the
     // separator buffers and disables compaction itself.
     co_await cf.truncate_logstor();
 

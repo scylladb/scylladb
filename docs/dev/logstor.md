@@ -98,13 +98,21 @@ them. So the erase saves an erased range in the erased range file of the shard (
 [Erased Ranges](#erased-ranges)) before it erases the index entries. The erased range holds the
 table, the token range of the erase and `S`, the last segment sequence that the shard issued. The
 erase does this work:
-- It drains the write path and the separator buffers of the groups and disables their compaction
-  before it chooses `S`, so every record of the range is in a segment at a sequence of at most `S`.
-- It flushes the separator buffers before it takes the erase semaphore of the index, because the
-  flush can wait for a free segment, and the removal of a group must not wait for that. It then
-  finds the groups of the table in the range again. A group leaves the registry of the compaction
-  manager only while no erase of its index holds the semaphore, so no group of the list goes away
-  during the rest of the erase.
+- It drains the write path into the separator buffers. Then it takes the erase semaphore of the
+  index and finds the groups of the table in the range. A group leaves the registry of the
+  compaction manager only while no erase of its index holds the semaphore, so no group of the list
+  goes away during the rest of the erase.
+- It discards the separator buffers of the groups and disables their compaction before it chooses
+  `S`, so every record of the range is in a segment at a sequence of at most `S`, and nothing
+  copies one to a segment above `S`.
+- It discards the separator buffers and does not flush them, because their records are copies of
+  records in mixed segments, which the erased range covers. So the erase does not wait for a free
+  segment, also when the disk is full. It holds the mixed segments of the discarded records until
+  it has erased the index range. The drain of the write path can still wait for a free segment.
+- It discards a separator buffer whole, so the range must cover in full each group that has
+  records in its separator buffers. A tablet cleanup erases the range of a stopped group, and a
+  truncate erases every group of the table. The old group of a completed tablet split can still be
+  registered when a new tablet is erased, but it holds no record.
 - It updates and saves the erased ranges one erase at a time, because the erases of every table
   share the erased range file of the shard.
 - It erases the index range, frees the segments of the groups that have no live record, and
@@ -123,8 +131,9 @@ these cases:
   write that runs during the truncate can get a wrong result at the next restart:
   - When the truncate kept the write, reads return it until the restart, and the restart loses it,
     because the write is in the active segment at a sequence of at most `S`.
-  - When the truncate erased the write, the restart brings it back, because the separator writes
-    the copy of the write in its buffer to a segment above `S`.
+  - When the truncate erased the write, the restart brings it back when the copy of the write
+    reached its separator buffer after the erase discarded the buffers, because the separator
+    writes the copy to a segment above `S`.
 
 A tablet split adds no group to a stopped storage group, and adds none while the compaction of the
 group that it splits is disabled. A tablet cleanup stops the storage group first, and a truncate or
