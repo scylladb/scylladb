@@ -546,13 +546,15 @@ static void validate_no_tablets_migration(storage_proxy& sp, const keyspace_meta
 }
 
 // Throws if `table` is the last base table of a keyspace undergoing vnodes-to-tablets
-// migration: its views go with it, so dropping it would leave the keyspace with no table.
+// migration: its views and its Paxos state table go with it, so dropping it would leave the
+// keyspace with no table.
 static void validate_not_last_table(storage_proxy& sp, const keyspace_metadata& ksm, const schema& table) {
     if (!locator::is_keyspace_undergoing_tablets_migration(sp.get_token_metadata_ptr()->tablets(), ksm)) {
         return;
     }
     for (const auto& s : ksm.tables()) {
-        if (s->id() != table.id()) {
+        // A Paxos state table goes along with its base table, so it doesn't count.
+        if (s->id() != table.id() && !paxos::paxos_store::try_get_base_table(s->cf_name())) {
             return;
         }
     }
