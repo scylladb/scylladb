@@ -14,7 +14,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, unique_name, wait_for, wait_for_cql_and_get_hosts, Host
 from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, reconnect_driver, trigger_stepdown
 from test.pylib.internal_types import HostID, ServerInfo, ServerUpState
-from cassandra import InvalidRequest, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
+from cassandra import InvalidRequest, ReadFailure, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
 from cassandra.cluster import ConsistencyLevel, NoHostAvailable
 from cassandra.connection import UnixSocketEndPoint
 from cassandra.murmur3 import murmur3
@@ -909,6 +909,9 @@ async def test_forward_cql_cache_invalidation(manager: ScyllaClusterManager):
 async def test_forward_cql_exception_passthrough(manager: ScyllaClusterManager):
     """
     Verify that coordinator exception returned on the target replica is correctly returned to the client.
+
+    A timeout of the forwarding RPC reports the request's consistency level and the replicas the
+    request requires: a majority of the voters, or 1 for a read at ONE (SCYLLADB-6612).
     """
     cmdline = DEFAULT_CMDLINE + [
         '--logger-log-level', 'cql_server=trace',
@@ -965,18 +968,64 @@ async def test_forward_cql_exception_passthrough(manager: ScyllaClusterManager):
             with pytest.raises(WriteTimeout) as e:
                 await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, value) VALUES (1, 1) USING TIMEOUT 500ms",
                                                     consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy()), host=non_leader_replica_host)
-            assert e.value.consistency == ConsistencyLevel.QUORUM
-            assert e.value.received_responses < e.value.required_responses
+            assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
 
             await manager.api.enable_injection(non_leader_replica_host.address, "wait_before_handling_forwarded_request", one_shot=False)
             with pytest.raises(ReadTimeout) as e:
                 await cql.run_async(SimpleStatement(f"SELECT * FROM {table} WHERE pk = 1 USING TIMEOUT 500ms",
                                                     consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy()), host=non_replica_host)
-            assert e.value.consistency == ConsistencyLevel.QUORUM
-            assert e.value.received_responses < e.value.required_responses
+            assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
+
+            logger.info("Verify that a forwarded read at ONE that times out requires 1 replica")
+            with pytest.raises(ReadTimeout) as e:
+                await cql.run_async(SimpleStatement(f"SELECT * FROM {table} WHERE pk = 1 USING TIMEOUT 500ms",
+                                                    consistency_level=ConsistencyLevel.ONE, retry_policy=FallthroughRetryPolicy()), host=non_replica_host)
+            assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.ONE, 1, 0)
 
             await manager.api.message_injection(leader_host.address, "wait_before_handling_forwarded_request")
             await manager.api.message_injection(non_leader_replica_host.address, "wait_before_handling_forwarded_request")
+
+@pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
+async def test_forwarded_request_connection_closed(manager: ScyllaClusterManager):
+    """
+    A forwarded request whose connection to the leader closes fails with a write or read failure
+    that reports the request's consistency level and a majority of the voters as required
+    (SCYLLADB-6612).
+    """
+    injection = "wait_before_handling_forwarded_request"
+    leader, forwarder, other = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
+    await manager.disable_tablet_balancing()
+    cql = await manager.get_cql_exclusive(forwarder)
+
+    ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'")
+    table = f"{ks}.t"
+    await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
+    group_id = await get_table_raft_group_id(manager, ks, "t")
+
+    logger.info("Keep the leadership of the tablet's raft group on the leader")
+    for s in [forwarder, other]:
+        await manager.api.enable_injection(s.ip_addr, "avoid_being_raft_leader", one_shot=False)
+    await ensure_raft_group_leader_on(manager, leader, group_id)
+
+    insert = SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES (1, 1)",
+                             consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy())
+    select = SimpleStatement(f"SELECT * FROM {table} WHERE pk = 1",
+                             consistency_level=ConsistencyLevel.QUORUM, retry_policy=FallthroughRetryPolicy())
+
+    logger.info("Hold a write and a QUORUM read on the leader, both forwarded by another replica")
+    await manager.api.enable_injection(leader.ip_addr, injection, one_shot=False)
+    write = asyncio.ensure_future(cql.run_async(insert))
+    read = asyncio.ensure_future(cql.run_async(select))
+    await manager.api.wait_for_injection_enter(leader.ip_addr, injection, threshold=2)
+
+    logger.info("Kill the leader, which closes the forwarding connection")
+    await manager.server_stop(leader.server_id, convict=False)
+    with pytest.raises(WriteFailure) as e:
+        await write
+    assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
+    with pytest.raises(ReadFailure) as e:
+        await read
+    assert (e.value.consistency, e.value.required_responses, e.value.received_responses) == (ConsistencyLevel.QUORUM, 2, 0)
 
 @pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
 async def test_forward_cql_prepare_exception_passthrough(manager: ScyllaClusterManager):
@@ -1237,8 +1286,8 @@ async def test_drop_table_during_insert(manager: ScyllaClusterManager):
     """Regression test for SCYLLADB-1450: node crashes when DROP TABLE races with
     an in-flight DML on a strongly-consistent table.
 
-    An error injection pauses INSERT inside create_operation_ctx (after obtaining
-    the ERM but before acquire_server).  While it is paused the table is dropped,
+    An error injection pauses INSERT after the coordinator obtained the ERM but
+    before groups_manager::acquire_server.  While it is paused the table is dropped,
     which erases the raft group.  Resuming the INSERT used to hit on_internal_error
     in acquire_server and abort the node."""
 
@@ -2670,7 +2719,7 @@ async def test_write_in_raft_log_of_dropped_table_is_write_failure(manager: Scyl
                 await asyncio.wait_for(write, timeout=15)
             e = error.value
             assert (e.consistency, e.required_responses, e.received_responses, e.failures, e.write_type) == \
-                (ConsistencyLevel.LOCAL_QUORUM, 1, 0, 1, WriteType.SIMPLE)
+                (ConsistencyLevel.LOCAL_QUORUM, 2, 0, 1, WriteType.SIMPLE)
         finally:
             await manager.api.disable_injection(leader.ip_addr, injection)
             await manager.api.disable_injection(follower.ip_addr, drop_entries)

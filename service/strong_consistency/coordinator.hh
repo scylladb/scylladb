@@ -26,6 +26,7 @@ class gossiper;
 namespace service::strong_consistency {
 
 class groups_manager;
+class raft_server;
 
 // Classifies a strongly consistent read based on the CQL consistency level.
 //
@@ -43,6 +44,7 @@ enum class read_type {
 
 struct need_redirect {
     locator::tablet_replica target;
+    int32_t required_replicas;
     locator::host_id_or_exception_callback on_forwarding_finished;
 };
 template <typename T = std::monostate>
@@ -91,15 +93,16 @@ private:
     scheduling_group_key _stats_key;
 
     class replica_selector;
-    struct operation_ctx;
+    // Nullopt if the schema is no longer attached to a table.
+    std::optional<replica_selector> select_replicas(const schema& schema, const dht::token& token);
     // `needs_leader` says whether the request has to be executed by the raft group's
     // leader, which is true for writes and linearizable reads and false for a read that
     // is served from local storage. It decides both where the request may run and, when
     // it may not run here, which replica it is redirected to: a request needing the
     // leader can go to any replica that could be the leader, a local read only to one
     // that holds the tablet's data.
-    future<value_or_redirect<operation_ctx>> create_operation_ctx(const schema& schema,
-        const dht::token& token,
+    future<value_or_redirect<raft_server>> acquire_server(const schema& schema,
+        const replica_selector& replicas,
         db::consistency_level cl,
         abort_source& as,
         bool needs_leader,
