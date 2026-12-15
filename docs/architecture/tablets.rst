@@ -244,6 +244,61 @@ rack list. To ensure that, follow a procedure of :ref:`conversion to rack list r
 After that restart all nodes in the cluster, with ``enforce_rack_list`` enabled and ``rf_rack_valid_keyspaces`` disabled. Make
 sure to avoid setting or updating replication factor (with CREATE KEYSPACE or ALTER KEYSPACE) while nodes are being restarted.
 
+.. _system-keyspaces-on-tablets:
+
+System Keyspaces on Tablets
+------------------------------------------------------------------
+
+Where new keyspaces use tablets by default, the ``audit`` keyspace (when audit is configured to
+use a table) and the ``system_traces`` keyspace are created on tablets, with a single replica: a
+rack list holding the rack of the node which creates them, usually the first node of the cluster.
+``DESCRIBE KEYSPACE system_traces`` shows ``tablets = {'enabled': true}``. Otherwise they are
+created on vnodes, as before, and stay there.
+
+On tablets, these keyspaces do not follow the topology by themselves. Extend them to every rack of
+the cluster with ``ALTER KEYSPACE``, as for any tablet keyspace. Within a data center a statement
+adds or removes one rack; a data center can be added or removed as a whole in one statement:
+
+.. code:: cql
+
+    ALTER KEYSPACE system_traces WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2']};
+    ALTER KEYSPACE system_traces WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2', 'rack3']};
+
+Each statement returns once the new replicas are in place. Do the same:
+
+* after creating the cluster, for each rack but the first;
+* after adding a rack, before using it in user keyspaces;
+* after adding a data center, for each of its racks, before altering user keyspaces to use it;
+* before removing a rack or a data center, in reverse: alter the user keyspaces off it, then
+  remove it from these keyspaces, then remove its nodes. Removing the last node of a rack which
+  one of them replicates to fails.
+
+Until they are extended, these keyspaces have a single replica, and in a data center with a single
+rack they keep it, as a rack list names a rack once. While the node which holds the only replica is
+down, audit records and traces cannot be written. A node which holds a replica of these keyspaces
+is subject to the resharding limitations of tablets listed below, also when all the other
+keyspaces use vnodes.
+
+``CREATE KEYSPACE`` and ``ALTER KEYSPACE`` of a user keyspace on tablets which would start
+replicating to a rack that one of these system keyspaces does not replicate to return a warning
+naming the racks. An ``ALTER KEYSPACE`` is checked on the racks which it adds, so a keyspace can
+always be altered off a rack. A numeric replication factor can place replicas in every rack of its
+data center, so it needs every rack of the data center. Likewise, an ``ALTER KEYSPACE`` of one of
+these system keyspaces which would remove a rack that a user keyspace on tablets replicates to
+returns a warning. User keyspaces on vnodes are not checked. To reject such statements instead, set
+the ``system_keyspace_rack_check`` :ref:`cluster configuration option <cql-cluster-config-options>`:
+
+.. code:: cql
+
+    ALTER CLUSTER WITH system_keyspace_rack_check = 'error';
+
+With ``error``, a rack cannot be removed from these keyspaces while a keyspace on tablets with a
+numeric replication factor in that data center exists: it counts as replicating to every rack of
+the data center. Set the option back to ``warn`` to remove the rack.
+
+These keyspaces use rack lists. A numeric replication factor which differs from the number of racks
+listed is rejected, so use rack lists to alter them.
+
 .. _tablets-limitations:
 
 Limitations and Unsupported Features
