@@ -262,6 +262,30 @@ constexpr std::array registry_options = {
         .kind = option_kind::db_config,
         .valid_range = text_set{enforcement_modes},
     },
+    // Migrated from the db::config options of the same names. They restrict the replication
+    // of keyspaces, which is the same on every node, so only the CLUSTER scope makes sense.
+    // A node refuses to start when one of them is on and a keyspace violates it, so ALTER
+    // checks the keyspaces before it turns one on.
+    option{
+        .name = "rf_rack_valid_keyspaces",
+        .description = "Require every keyspace that uses tablets to be RF-rack-valid: in each datacenter its replication "
+                "factor is 0, 1 or the number of racks. Deprecated, use enforce_rack_list instead",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+        .kind = option_kind::db_config,
+        // Decides whether CREATE KEYSPACE accepts a replication factor, or rewrites it.
+        .schema_prerequisite = true,
+    },
+    option{
+        .name = "enforce_rack_list",
+        .description = "Require every keyspace that uses tablets to list the racks of its replicas in each datacenter: "
+                "CREATE KEYSPACE turns a numeric replication factor into a rack list, and ALTER KEYSPACE requires rack lists",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+        .kind = option_kind::db_config,
+        // Decides whether CREATE KEYSPACE accepts a replication factor, or rewrites it.
+        .schema_prerequisite = true,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

@@ -23,7 +23,9 @@
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "exceptions/exceptions.hh"
+#include "locator/tablets.hh"
 #include "locator/topology.hh"
+#include "replica/database.hh"
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"
@@ -92,6 +94,40 @@ void validate_object_storage_endpoints_in_use(query_processor& qp, const std::op
     }
 }
 
+// A node refuses to start when rf_rack_valid_keyspaces or enforce_rack_list is on and a keyspace
+// violates it. The value applies to every node, so turning the option on over such a keyspace
+// would leave no node able to restart, and scylla.yaml cannot turn it off again.
+//
+// Removing the value is not checked: each node returns to its scylla.yaml value, which cannot be
+// read from here.
+void validate_keyspaces_allow_rack_option(query_processor& qp, const db::cluster_config_registry::option& option, const std::optional<sstring>& value) {
+    if (!value || !db::cluster_config_registry::to_boolean(option, value)) {
+        return;
+    }
+    const auto& db = qp.proxy().local_db();
+    const auto tmptr = qp.proxy().get_token_metadata_ptr();
+    // The startup checks look at keyspaces that use tablets. A keyspace that is being migrated
+    // to tablets does not yet, and ends the migration with the numeric replication factors it has.
+    for (const auto& [name, ks] : db.get_keyspaces()) {
+        if (locator::is_keyspace_undergoing_tablets_migration(tmptr->tablets(), *ks->metadata())) {
+            throw exceptions::invalid_request_exception(format(
+                    "Cannot enable cluster config '{}': keyspace '{}' is being migrated to tablets. Finish the migration or roll it back first",
+                    option.name, name));
+        }
+    }
+    try {
+        if (option.name == "enforce_rack_list") {
+            db.check_rack_list_everywhere(true);
+        } else {
+            for (const auto& [name, ks] : db.get_keyspaces()) {
+                locator::assert_rf_rack_valid_keyspace(name, tmptr, ks->get_replication_strategy());
+            }
+        }
+    } catch (const std::invalid_argument& e) {
+        throw exceptions::invalid_request_exception(format("Cannot enable cluster config '{}': {}", option.name, e.what()));
+    }
+}
+
 // Returns the resolved registry option so callers can canonicalize the value before persisting it.
 const db::cluster_config_registry::option& validate_cluster_option(query_processor& qp, alter_cluster_config_statement::scope scope, std::string_view config_name, const std::optional<sstring>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
@@ -104,6 +140,9 @@ const db::cluster_config_registry::option& validate_cluster_option(query_process
     const auto& validated = alter_cluster_config_statement::validate_option(scope, config_name, value);
     if (config_name == "object_storage_endpoints") {
         validate_object_storage_endpoints_in_use(qp, value);
+    }
+    if (config_name == "rf_rack_valid_keyspaces" || config_name == "enforce_rack_list") {
+        validate_keyspaces_allow_rack_option(qp, validated, value);
     }
     return validated;
 }

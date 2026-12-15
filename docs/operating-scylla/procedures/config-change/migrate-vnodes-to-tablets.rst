@@ -100,7 +100,9 @@ The current migration procedure has the following limitations:
   supported: the migrated keyspace would keep its numeric replication factors,
   which the option rejects. Disable the option, run the migration, convert the
   replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
-  again.
+  again. Where the option is set for the cluster with CQL, disable it with
+  ``ALTER CLUSTER WITH enforce_rack_list = false`` and enable it again with
+  ``ALTER CLUSTER WITH enforce_rack_list = true``, see :doc:`/cql/cluster-config`.
 
 * **Limited schema changes** during the migration. Creating tables, views, or
   indexes, dropping the migrating keyspace, and dropping its last table are

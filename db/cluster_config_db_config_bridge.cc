@@ -211,6 +211,8 @@ cluster_config_db_config_bridge::cluster_config_db_config_bridge(sharded<cluster
     bind_entry(cfg.tablets_per_shard_goal);
     bind_entry(cfg.object_storage_endpoints);
     bind_entry(cfg.tablets_mode_for_new_keyspaces);
+    bind_entry(cfg.rf_rack_valid_keyspaces);
+    bind_entry(cfg.enforce_rack_list);
 
     // Every db_config option needs a binding above, or an accepted ALTER would do nothing.
     for (const auto& opt : cluster_config_registry::options()) {

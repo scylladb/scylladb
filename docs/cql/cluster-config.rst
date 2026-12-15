@@ -177,10 +177,14 @@ with the cluster row first:
     ks            | keyspace_config | ks      | ALTER KEYSPACE ks WITH auto_repair_enabled = false;
     ks            | table_config    | t       | ALTER TABLE ks.t WITH auto_repair_enabled = true;
 
-An option that a schema statement needs is not in these rows. ``object_storage_endpoints`` is the
-only one: ``CREATE KEYSPACE`` with object storage fails for an endpoint that is not in the list. Its
-``ALTER CLUSTER`` statement is in a row of type ``schema_prerequisite``, which leads the output, so
-that a restore that applies the configuration rows late, or skips them, still executes it first.
+An option that a schema statement needs is not in these rows: ``object_storage_endpoints``, since
+``CREATE KEYSPACE`` with object storage fails for an endpoint that is not in the list, and
+``enforce_rack_list`` and ``rf_rack_valid_keyspaces``, which decide whether ``CREATE KEYSPACE``
+accepts a replication factor or turns it into a rack list. Their ``ALTER CLUSTER`` statements are in
+a row of type ``schema_prerequisite``, which leads the output, so that a restore that applies the
+configuration rows late, or skips them, still executes them first. ``tablets_mode_for_new_keyspaces``
+is not one of them: the ``CREATE KEYSPACE`` statements of a dump always say whether the keyspace
+uses tablets.
 
 ``DESCRIBE KEYSPACE ... WITH INTERNALS`` and ``DESCRIBE TABLE ... WITH INTERNALS`` also emit only
 stored values, without comments, but as properties of the ``CREATE`` statements.
@@ -423,6 +427,27 @@ node's own value on every node it applies to:
        and ``'enforced'``, which also rejects a keyspace created with
        ``tablets = {'enabled': false}``. Without a stored value, each node uses its
        ``scylla.yaml`` value when it coordinates a ``CREATE KEYSPACE`` statement.
+   * - ``enforce_rack_list``
+     - boolean
+     - ``CLUSTER``
+     - Require every keyspace that uses tablets to list the racks of its replicas in each
+       datacenter; see :doc:`Tablets </architecture/tablets>`. ``CREATE KEYSPACE`` turns a
+       numeric replication factor into a rack list and ``ALTER KEYSPACE`` requires rack lists.
+       While this option or ``rf_rack_valid_keyspaces`` is being enabled, until ``system.config``
+       shows the value on every node, do not create a keyspace, change a replication factor, or
+       add or remove nodes. Removing a stored ``false`` is not checked: it returns each node to
+       its ``scylla.yaml`` value, so make sure that no node's ``scylla.yaml`` enables an option
+       which a keyspace violates.
+       Setting it to ``true`` is rejected while a keyspace that uses tablets has a numeric
+       replication factor, because a node does not start in that state. Without a stored value,
+       each node uses its ``scylla.yaml`` value (default ``false``).
+   * - ``rf_rack_valid_keyspaces``
+     - boolean
+     - ``CLUSTER``
+     - Deprecated, use ``enforce_rack_list`` instead. Require every keyspace that uses tablets
+       to be :term:`RF-rack-valid <RF-rack-valid keyspace>`. Setting it to ``true`` is rejected
+       while a keyspace is not, because a node does not start in that state. Without a stored
+       value, each node uses its ``scylla.yaml`` value (default ``false``).
    * - ``object_storage_endpoints``
      - text
      - ``CLUSTER``

@@ -698,6 +698,48 @@ async def test_db_config_option_survives_restart_and_reaches_joining_node(manage
     await wait_for_config_entry(cql, {servers[0]: ("config", "50"), new_server: ("config", "60")}, name)
 
 
+@pytest.mark.asyncio
+async def test_rack_options_are_checked_against_keyspaces_and_apply_cluster_wide(manager: ScyllaClusterManager) -> None:
+    """rf_rack_valid_keyspaces and enforce_rack_list are db::config options managed through
+    cluster config at the CLUSTER scope. A node refuses to start when one of them is on and a
+    keyspace violates it, so ALTER CLUSTER refuses to turn one on over such a keyspace. Once on,
+    the option is in effect on every node, a restarted node starts with it, and removing it
+    returns each node to its scylla.yaml value."""
+    config = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False, "tablets_mode_for_new_keyspaces": "enabled"}
+    servers = [await manager.server_add(config=config, property_file={"dc": "dc1", "rack": f"rack{i}"}) for i in (1, 2, 3)]
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql(servers)
+    names = ("rf_rack_valid_keyspaces", "enforce_rack_list")
+
+    # A numeric replication factor of 2 over 3 racks: not RF-rack-valid, and not a rack list.
+    await cql.run_async("CREATE KEYSPACE ks_numeric WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2}")
+    for name in names:
+        with pytest.raises(InvalidRequest, match=f"Cannot enable cluster config '{name}'.*ks_numeric"):
+            await cql.run_async(f"ALTER CLUSTER WITH {name} = true")
+        # Turning the option off needs no check.
+        await cql.run_async(f"ALTER CLUSTER WITH {name} = false")
+        await wait_for_config_entry(cql, {srv: ("cluster_config", "false") for srv in servers}, name)
+
+    await cql.run_async("DROP KEYSPACE ks_numeric")
+    for name in names:
+        await cql.run_async(f"ALTER CLUSTER WITH {name} = true")
+        await wait_for_config_entry(cql, {srv: ("cluster_config", "true") for srv in servers}, name)
+        with pytest.raises(InvalidRequest):
+            await cql.run_async(f"ALTER DATACENTER dc1 WITH {name} = true")
+
+    # A keyspace created now satisfies both options, so the node's startup checks pass.
+    await cql.run_async("CREATE KEYSPACE ks_valid WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 3}")
+    await manager.server_restart(servers[0].server_id)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql(servers)
+    for name in names:
+        await wait_for_config_entry(cql, {srv: ("cluster_config", "true") for srv in servers}, name)
+
+    for name in names:
+        await cql.run_async(f"ALTER CLUSTER WITH {name} = null")
+        await wait_for_config_entry(cql, {srv: ("config", "false") for srv in servers}, name)
+
+
 def initial_cluster_config_file(path: Path, statements: str) -> dict[str, str]:
     """Writes the statements to the file and returns the node config that names it."""
     path.write_text(statements)

@@ -391,6 +391,28 @@ def test_describe_schema_emits_cluster_config_block(cql, scylla_only):
         assert all(row[1] not in ("keyspace", "table") for row in internals_rows[cluster_rows[0]:])
 
 
+# enforce_rack_list and rf_rack_valid_keyspaces decide whether CREATE KEYSPACE accepts a
+# replication factor or rewrites it, so they are schema prerequisites too. The tablets mode
+# is not: a dumped CREATE KEYSPACE always says whether the keyspace uses tablets, and a
+# leading 'enforced' would reject the dump's own keyspaces without tablets.
+def test_describe_schema_with_internals_leads_with_keyspace_restrictions(cql, scylla_only):
+    statements = ["ALTER CLUSTER WITH enforce_rack_list = false;",
+                  "ALTER CLUSTER WITH rf_rack_valid_keyspaces = false;"]
+    mode = "ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enabled';"
+    with cluster_config_cleanup(cql):
+        try:
+            for statement in statements + [mode]:
+                cql.execute(statement)
+            rows = [(row.keyspace_name, row.type, row.name, row.create_statement)
+                    for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")]
+            assert rows[0][:3] == (None, "schema_prerequisite", "cluster")
+            assert sorted(rows[0][3].split("\n")) == sorted(statements)
+            assert [row[3] for row in rows if row[1] == "cluster_config"] == [mode]
+        finally:
+            for statement in statements + [mode]:
+                cql.execute(statement.split(" = ")[0] + " = null")
+
+
 # A cluster-scope option that a schema statement needs is not config a restore may apply late
 # or skip: CREATE KEYSPACE with object storage fails without object_storage_endpoints. DESC
 # SCHEMA WITH INTERNALS takes it out of the cluster_config row and leads the dump with it, in
