@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-// Common definitions of test cases used in
-//   handle_exception_optimized_test.cc
-//   handle_exception_fallback_test.cc
-
 #include <exception>
 #include <stdexcept>
 #include <type_traits>
