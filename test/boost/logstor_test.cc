@@ -2505,6 +2505,54 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_discarded_group_does_not_free_its_unflushe
     assert_that(*actual).is_equal_to(expected);
 }
 
+// A discard of the separator buffers of a group drops the copies of the records and writes none of
+// them. The index still points at the records in their mixed segment, so the discard gives the
+// guard of that segment to its caller, and a guard that the caller destroys keeps the segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_discard_gives_the_source_segments_to_its_caller) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    auto expected = make_kv_mutation(schema, "pk0", "separator-value");
+    auto key = expected.decorated_key();
+    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE(cg.separator_has_data());
+    const auto location = lookup_location(cg.logstor_index(), make_index_key(*schema, key), *schema);
+    BOOST_REQUIRE(location);
+
+    auto source_segments = cg.discard_separator().get();
+
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(source_segments.size(), 1u);
+    BOOST_REQUIRE_EQUAL(source_segments.front().ref().id().value, location->segment.value);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
+
+    // A flush has nothing to write after the discard.
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    source_segments.clear();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1);
+    BOOST_REQUIRE(lookup_location(cg.logstor_index(), make_index_key(*schema, key), *schema) == location);
+    auto actual = read_mutation(ls, schema, cg.logstor_index(), key, schema->full_slice()).get();
+    BOOST_REQUIRE(actual);
+    assert_that(*actual).is_equal_to(expected);
+
+    // The group takes separator writes and flushes after the discard.
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "separator-value"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+}
+
 // Checks that a group whose separator was closed takes no separator writes at all. Nothing can flush
 // what such a group buffers, so a record handed to it afterwards - which is what a write that was
 // already in flight when the group was closed amounts to - has to be refused rather than buffered.
@@ -2738,6 +2786,68 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
         BOOST_REQUIRE(read);
         assert_that(*read).is_equal_to(m);
     }
+}
+
+// Checks that a discard of the separator buffers waits for at most the flush in flight. A
+// flush_separator() call that waits for the same flush resumes first, and it must not start a flush
+// of the other buffer before the discard ends, because writes to the group could then start one
+// flush after another and keep the discard waiting.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_discard_waits_for_at_most_the_flush_in_flight) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view flush_wait = "logstor_separator_flush_wait";
+    auto& injector = utils::get_local_injector();
+    injector.enable(flush_wait);
+    auto disable = seastar::defer([&injector, flush_wait] noexcept { injector.disable(flush_wait); });
+
+    auto write_to_separator_buffer = [&] (const mutation& m) {
+        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        ls.flush_to_separator().get();
+    };
+
+    // The first flush takes the first record, and it waits at the injection.
+    auto m0 = make_kv_mutation(schema, "pk0", "value0");
+    write_to_separator_buffer(m0);
+    auto first_flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(flush_wait) == 1; }));
+
+    // The second record goes into the other buffer. The second flush and then the discard wait for
+    // the first flush.
+    auto m1 = make_kv_mutation(schema, "pk1", "value1");
+    write_to_separator_buffer(m1);
+    const auto m1_location = lookup_location(cg.logstor_index(), make_index_key(*schema, m1.decorated_key()), *schema);
+    BOOST_REQUIRE(m1_location);
+    auto second_flush = cg.flush_separator();
+    auto discard = cg.discard_separator();
+    BOOST_REQUIRE(!second_flush.available());
+    BOOST_REQUIRE(!discard.available());
+
+    // The first flush has a free segment, so it writes the first record although the discard
+    // requested the abort. The discard ends with no other message, so it waits for no other flush.
+    injector.receive_message(flush_wait);
+    first_flush.get();
+    auto source_segments = discard.get();
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(source_segments.size(), 1u);
+    BOOST_REQUIRE_EQUAL(source_segments.front().ref().id().value, m1_location->segment.value);
+    source_segments.clear();
+
+    // The second flush starts a flush of the empty buffers after the discard, which writes nothing.
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(flush_wait) == 1; }));
+    injector.receive_message(flush_wait);
+    second_flush.get();
+    BOOST_CHECK_EQUAL(injector.enter_count(flush_wait), 2u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
 }
 
 #endif // SCYLLA_ENABLE_ERROR_INJECTION

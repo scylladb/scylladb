@@ -202,7 +202,7 @@ public:
     const compaction_driver& driver() const noexcept { return _driver; }
     void notify_segment_wait() noexcept { _driver.notify_segment_wait(); }
 
-    future<> flush_separator_buffer(separator_buffer&, logstor_group&) override;
+    future<> flush_separator_buffer(separator_buffer&, logstor_group&, separator_discard&) override;
     future<owned_write_buffer> allocate_separator_buffer() override;
     future<> flush_all_separator_buffers(std::optional<segment_sequence>);
 
@@ -2516,10 +2516,10 @@ future<> segment_manager_impl::write_to_separator(std::vector<separator_record>&
     });
 }
 
-future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, logstor_group& cg) {
+future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, logstor_group& cg, separator_discard& discard) {
     logstor_logger.trace("Flushing separator buffer with {} bytes of records", buf.record_bytes());
 
-    auto flush_result = co_await coroutine::as_future([this, &buf, &cg] () -> future<> {
+    auto flush_result = co_await coroutine::as_future([this, &buf, &cg, &discard] () -> future<> {
         utils::get_local_injector().inject("fail_flush_separator_buffer", []() {
             throw std::runtime_error("flush_separator_buffer failed by injection");
         });
@@ -2528,7 +2528,7 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
 
         if (!buf.empty()) {
             co_await with_scheduling_group(_cfg.separator_sg, [&] {
-                return _sm.write_full_segment(*buf.buf, cg, write_source::separator);
+                return _sm.write_full_segment(*buf.buf, cg, write_source::separator, &discard.abort);
             });
             _stats.separator_buffers_flushed++;
         }
@@ -2545,9 +2545,15 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
 
     if (flush_result.failed()) {
         auto ep = flush_result.get_exception();
-        ++_stats.separator_flush_failures;
         logstor_logger.debug("logstor separator flush failure: {}", ep);
 
+        // The discard drops the records of the buffer, so a flush that fails during a discard gives
+        // its guards to the discard.
+        if (discard.abort.abort_requested()) {
+            buf.move_held_segments(discard.segments);
+        } else {
+            ++_stats.separator_flush_failures;
+        }
         co_await buf.release();
 
         co_await coroutine::return_exception_ptr(std::move(ep));
@@ -3307,7 +3313,7 @@ void logstor_group::switch_active_separator_buffer() {
     std::swap(_active_buffer, _flushing_buffer);
     ++_separator_generation;
 
-    _separator_flush = shared_future(logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this));
+    _separator_flush = shared_future(logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this, _separator_discard));
 }
 
 future<> logstor_group::wait_for_active_separator_buffer() {
@@ -3414,6 +3420,28 @@ future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num)
         auto f = co_await coroutine::as_future(_separator_flush.get_future());
         f.ignore_ready_future();
     }
+}
+
+future<utils::chunked_vector<segment_keep_guard>> logstor_group::discard_separator() {
+    // A switch of the buffers waits for `_separator_flush`, so no flush starts until the discard
+    // ends.
+    promise<> discard_end;
+    auto flush = std::exchange(_separator_flush, shared_future<>(discard_end.get_future()));
+    auto end_discard = defer([&discard_end] () noexcept {
+        discard_end.set_value();
+    });
+    _separator_discard.abort.request_abort();
+    auto flush_result = co_await coroutine::as_future(flush.get_future());
+    flush_result.ignore_ready_future();
+
+    _separator_discard.abort = abort_source();
+    auto segments = std::exchange(_separator_discard.segments, {});
+    std::array<separator_buffer, 2> buffers{std::exchange(_active_buffer, {}), std::exchange(_flushing_buffer, {})};
+    for (auto& buf : buffers) {
+        buf.move_held_segments(segments);
+        co_await buf.release();
+    }
+    co_return segments;
 }
 
 future<> logstor_group::close_separator() {
