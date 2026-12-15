@@ -84,7 +84,7 @@ To compare the two records, the write reads the stored record from the disk. Two
 1. When a record is written to the active segment, it is also written to its compaction group's separator buffer. The separator buffer holds a reference to the original segment.
 2. The separator buffer is flushed when it's full, or requested to flush for other reason. It is written into a new segment in the compaction group, and it updates the location of the records from the original mixed segments to the new segments in the compaction group.
 3. After the separator buffer is flushed and all records from the original segment are moved, it releases the reference of the segment. When there are no more reference to the segment it is freed.
-4. A flush that fails with any error is tried again, after a sleep, until it succeeds or until the table or logstor stops. The buffer keeps its records between the attempts, and the index still points at the records in the mixed segments.
+4. A flush that fails with any error is tried again, after a sleep, until it succeeds, until the table or logstor stops, or until an erase discards the buffer. The buffer keeps its records between the attempts, and the index still points at the records in the mixed segments.
 5. The copy of a record to the separator buffer of its group (step 1) has the same policy. A failed write to a group is tried again, for each compaction group by itself, so the records of the other groups of the same mixed chunk go on. When the table of a record stops or its group closes, the separator gives up the record and does not release the reference of the mixed segment, so that segment is not freed until the node restarts.
 
 **Compaction:**
@@ -117,18 +117,29 @@ table, the token range of the erase and `S`, the last segment sequence that the 
 
 The table gives the groups that hold a record of the range: the registered groups that overlap the
 range, and the stopped groups that still hold segments. The erase does this work:
-- It drains the write path and the separator buffers of the groups and disables the compaction of
-  the registered groups before it chooses `S`, so every record of the range is in a segment at a
-  sequence of at most `S`.
-- It flushes the separator buffers before it takes the erase semaphore of the index, because the
-  flush can wait for a free segment, and the removal of a group must not wait for that.
-- It takes the list of the groups and reads which of them are registered while it holds the erase
-  semaphore. It disables their compaction and waits for its end, and it lists the groups again after
-  the wait until no group is new, because a split can add a group during the wait. The removal of a
+- It drains the write path into the separator buffers. Then it takes the erase semaphore of the
+  index, takes the list of the groups and reads which of them are registered. The removal of a
   group from the compaction manager holds the semaphore until the separator of the group is closed
   and the compaction of the group ended. So during the rest of the erase a registered group stays
   registered, and a group that is not registered is a stopped group with no separator flush and no
   compaction, whose segments the erase only frees.
+- It disables the compaction of the registered groups and waits for its end. A tablet split can add a
+  group during the wait, and a split compaction that still runs can move a segment to it. So the
+  erase lists the groups again after the wait, until the list has no new group.
+- It then holds the separator flushes of the registered groups before it chooses `S`, so every
+  record of the range is in a segment at a sequence of at most `S`, and nothing copies one to a
+  segment above `S`. The hold ends a flush in flight that waits for a free segment.
+- It discards the separator buffers after the save of the erased range and before the erase of the
+  index range. When the save fails, the erase discards nothing, and the groups flush their buffers
+  as before.
+- It does not flush the separator buffers, because their records are copies of records in mixed
+  segments, which the erased range covers. So the erase does not wait for a free segment, also when
+  the disk is full. It holds the mixed segments of the discarded records until it has erased the
+  index range. The drain of the write path can still wait for a free segment, or
+  for a separator flush that keeps failing and is tried again.
+- It discards a separator buffer whole, so the range must cover in full each registered group that
+  has records in its separator buffers. A tablet cleanup gives only stopped groups, whose
+  separators are closed, and a truncate erases the range of every group of the table.
 - It updates and saves the erased ranges one erase at a time, because the erases of every table
   share the erased range file of the shard.
 - It erases the index range, frees the segments of the groups that have no live record, and
@@ -144,8 +155,9 @@ until the erase ends. The callers are in these cases:
   write that runs during the truncate can get a wrong result at the next restart:
   - When the truncate kept the write, reads return it until the restart, and the restart loses it,
     because the write is in the active segment at a sequence of at most `S`.
-  - When the truncate erased the write, the restart brings it back, because the separator writes
-    the copy of the write in its buffer to a segment above `S`.
+  - When the truncate erased the write, the restart brings it back when the copy of the write
+    reached its separator buffer after the erase discarded the buffers, because the separator
+    writes the copy to a segment above `S`.
 
 The table must also keep each group of the erase alive, and must merge none of them into another
 group, until the erase ends. The table holds its sstable list permit during the erase, and a tablet

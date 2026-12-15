@@ -36,6 +36,7 @@
 #include <new>
 #include <ranges>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The tests of a logstor table through replica::table and its storage groups and compaction groups.
@@ -353,21 +354,57 @@ SEASTAR_TEST_CASE(test_table_truncate_with_a_failed_wait_for_the_writes_erases_n
     }, logstor_test_config());
 }
 
-// Checks that the drop of a table waits for a separator flush that keeps failing. The drop
-// truncates the table before it stops the table, and the truncate flushes the separator.
-SEASTAR_TEST_CASE(test_table_drop_waits_for_a_separator_flush_that_fails) {
-    return with_failing_separator_flush([] (cql_test_env& env, unsigned shard) {
-        auto drop = env.execute_cql("DROP TABLE test_ks.tbl");
-        run_on_shard(env, shard, [] (replica::database&) {
-            wait_for_failed_flush_attempts();
-        });
-        BOOST_REQUIRE(!drop.available());
+// Checks that a tablet migration after a failed truncate sends the records of the table. The index
+// still points at the records, so the migration must not leave them out, also when they were only in
+// a separator buffer at the time of the truncate.
+SEASTAR_TEST_CASE(test_make_record_sources_after_a_failed_truncate_finds_the_records) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        const auto shard = create_one_tablet_table(env).get();
+        env.execute_cql("INSERT INTO test_ks.tbl (pk, v) VALUES (1, 1)").get();
+        run_on_shard(env, shard, [] (replica::database& db) {
+            auto& table = db.find_column_family("test_ks", "tbl");
+            // The record is in the separator buffer of its group after this wait.
+            table.get_logstor_segment_manager().await_pending_writes().get();
 
-        run_on_shard(env, shard, [] (replica::database&) {
-            utils::get_local_injector().disable(flush_failure);
+            auto& injector = utils::get_local_injector();
+            constexpr std::string_view save_failure = "logstor_erased_ranges_save_fail";
+            auto disable = seastar::defer([&injector, save_failure] noexcept { injector.disable(save_failure); });
+            injector.enable(save_failure, true);
+            BOOST_REQUIRE_THROW(table.truncate_logstor().get(), std::runtime_error);
+
+            BOOST_REQUIRE_EQUAL(table.make_logstor_record_sources(dht::token_range::make_open_ended_both_sides()).get().size(), 1u);
+            BOOST_REQUIRE_EQUAL(tests::logstor::read_segment_manager_metric("kept_segments"), 0);
         });
-        drop.get();
-        run_on_shard(env, shard, [] (replica::database&) {
+        assert_that(env.execute_cql("SELECT * FROM test_ks.tbl").get()).is_rows().with_size(1);
+    }, logstor_test_config());
+}
+
+// Checks that the drop of a table completes while each separator flush fails, and that no segment is
+// kept. The drop truncates the table before it stops the table, and the erase of the truncate discards
+// the separator buffers. One record is in the buffer of a flush that keeps failing, which the discard
+// ends, and the other record is in the active buffer.
+SEASTAR_TEST_CASE(test_table_drop_completes_while_a_separator_flush_fails) {
+    return with_failing_separator_flush([] (cql_test_env& env, unsigned shard) {
+        // The test flushes the group and not the table, because the drop waits for the flushes of the
+        // table before it truncates the table.
+        // The future belongs to the shard of the table, so it must also be destroyed there.
+        foreign_ptr<lw_shared_ptr<future<>>> flush;
+        run_on_shard(env, shard, [&flush] (replica::database& db) {
+            flush = make_foreign(make_lw_shared<future<>>(
+                    db.find_column_family("test_ks", "tbl").get_any_compaction_group()->as_logstor_group().flush_separator()));
+            wait_for_failed_flush_attempts();
+            BOOST_REQUIRE(!flush->available());
+        });
+        env.execute_cql("INSERT INTO test_ks.tbl (pk, v) VALUES (2, 2)").get();
+        run_on_shard(env, shard, [] (replica::database& db) {
+            db.find_column_family("test_ks", "tbl").get_logstor_segment_manager().await_pending_writes().get();
+        });
+
+        env.execute_cql("DROP TABLE test_ks.tbl").get();
+
+        run_on_shard(env, shard, [&flush] (replica::database&) {
+            BOOST_REQUIRE(utils::get_local_injector().is_enabled(flush_failure));
+            flush->get();
             BOOST_REQUIRE_EQUAL(tests::logstor::read_segment_manager_metric("kept_segments"), 0);
         });
     });

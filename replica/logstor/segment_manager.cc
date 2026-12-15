@@ -882,8 +882,9 @@ private:
     future<> save_erased_range(table_id, const dht::token_range&, segment_sequence);
     // A part of the groups that the caller of an erase gave.
     using erase_groups = std::ranges::subrange<utils::chunked_vector<logstor_group*>::iterator>;
+    future<utils::chunked_vector<logstor_group::separator_hold>> hold_separators(const dht::token_range&, erase_groups registered_groups);
     future<> erase_index_and_segments(table_id, primary_index&, const dht::token_range&, erase_groups registered_groups,
-            erase_groups stopped_groups);
+            erase_groups stopped_groups, utils::chunked_vector<logstor_group::separator_hold> separator_holds);
     void raise_active_segment_floor(segment_sequence) noexcept;
 
     future<> free_erased_segments(logstor_group&, bool stopped);
@@ -1648,30 +1649,36 @@ void segment_manager_impl::free_segment(log_segment_id segment_id) noexcept {
 // stop removed the group only after that.
 //
 // The erase takes these steps:
-// 1. Drain the separator buffers of the groups, so that every record of the range is in a segment
-//    that has a sequence.
-// 2. Disable compaction of the registered groups, so that nothing copies a record of the range to
+// 1. Disable compaction of the registered groups, so that nothing copies a record of the range to
 //    a new segment. Split compaction uses the same compaction state, so this stops it too.
+// 2. Hold the separator flushes of the registered groups, so that no flush writes a copy of a
+//    record of the range to a segment above S. The hold also ends a flush that waits for a free
+//    segment. It comes after step 1, so that the flushes do not wait for a compaction that runs.
 // 3. Choose S, the last sequence issued, and save the erased range. When the save fails, the
-//    erase fails.
-// 4. Erase the index range.
-// 5. Wait for the readers of the erased locations, then free the segments of the groups that
-//    have no live record.
+//    erase fails, and the groups flush the records in their separator buffers as before.
+// 4. Discard the separator buffers of the groups, and then erase the index range. The discarded
+//    records are copies of records in mixed segments at a sequence of at most S, and the erase
+//    holds these segments until step 5.
+// 5. Wait for the readers of the erased locations, then release the mixed segments of step 4 and
+//    free the segments of the groups that have no live record.
 // 6. Raise the floor of the active segment to S, so that the next write to the range lands above
 //    S. The erase does not wait for a new active segment, and the next write takes it. This step
 //    runs also when a step after step 2 fails, because writes to the range can start again when
 //    the erase returns.
 //
-// Step 2 lists the groups again after each wait for a compaction, until the list has no new group.
+// `range` must cover in full each registered group that has records in its separator buffers,
+// because the discard drops a whole buffer.
+//
+// Step 1 lists the groups again after each wait for a compaction, until the list has no new group.
 // A group of `index` that is not in the last list needs no step of the erase, for example a child of
 // a tablet split that joins the registry after that list. Such a group holds no record of the range
-// that is older than the erase, so its compaction copies no such record above S. A group gets a
-// record in one of these ways:
+// that is older than the erase, so its separator and its compaction copy no such record above S.
+// A group gets a record in one of these ways:
 // - From a write to the group or from a stream into the group. The caller allows no write to the
 //   range, and no tablet migrates into the range during its erase (docs/dev/logstor.md), so the
 //   group gets no record of the range in this way.
 // - From its own compaction, which copies only the records that the group holds.
-// - From a split compaction of another group. Step 2 disabled and ended it for each
+// - From a split compaction of another group. Step 1 disabled and ended it for each
 //   registered group of the list.
 // - From a tablet merge, which moves the segments of a stopped group to the group. The caller
 //   merges no group of the table during the erase.
@@ -1679,22 +1686,10 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
     auto holder = _async_gate.hold();
     const auto table = index.table_schema()->id();
 
-    // Step 1. The flush comes before compaction is disabled, because a flush needs a free segment
-    // for each group and compaction frees segments. A copy that compaction makes in between is in a
-    // segment of the group at a sequence that the erased range covers.
-    // The flush runs before the erase takes the erase semaphore, because the flush can wait for a
-    // free segment, and the removal of a group of the index must not wait for that. Compaction runs
-    // during the flush and frees segments, so the wait ends unless the disk is full of live
-    // records.
-    // remove() closed the separator of a stopped group, so the flush skips it.
-    const auto flushed_groups = list_groups();
-    co_await coroutine::parallel_for_each(flushed_groups, [] (logstor_group* group) {
-        return group->flush_separator();
-    });
-
     auto units = co_await get_units(index.erase_semaphore(), 1);
 
-    // Step 2. Disable the compaction of each registered group and wait for the compaction that runs.
+    // Step 1. Disable the compaction of each registered group and wait for the compaction that runs.
+    // After this, no compaction copies a record of the range until `compaction_disabled` is cleared.
     // A tablet split can add groups during the wait for a compaction. When that compaction is a split
     // compaction, it can still move a segment to such a group. So the erase lists the groups again
     // after each wait, until the list has no new group.
@@ -1725,7 +1720,8 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
     // remove() holds the erase semaphore from before it takes a group out of the registry until
     // the separator of the group is closed and the compaction of the group ended. So while the
     // erase holds the semaphore, each group stays in one of these states:
-    // - A registered group stays registered, so the erase can disable its compaction.
+    // - A registered group stays registered, so the erase can disable its compaction and hold its
+    //   separator flushes.
     // - A group that is not registered is a stopped group, and its remove() call ended. Nothing
     //   adds a segment to the group or takes one out of it, so the erase only frees its segments.
     const erase_groups stopped_groups = std::ranges::partition(groups, [this] (logstor_group* group) {
@@ -1733,9 +1729,15 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
     });
     const erase_groups registered_groups(groups.begin(), stopped_groups.begin());
 
+    // Step 2. Hold the separator flushes of each registered group and wait for the flush in flight.
+    // After this, no flush copies a record of the range, and the separator buffers keep their records
+    // until step 4 discards them. If the erase fails before that, the end of the holds lets the groups
+    // flush them.
+    auto separator_holds = co_await hold_separators(range, registered_groups);
+
     // Step 3. Every sequence issued so far is below _next_segment_seq, and from here on nothing
     // issues a sequence for a copy of a record of the range, because the caller allows no write to
-    // the range, and compaction and the separator do not run.
+    // the range, the separator flushes of the groups are held, and compaction does not run.
     //
     // An erased range that is not durable does not erase anything, so the erase fails.
     // When only the sync of the directory failed, the file can still hold the erased range until
@@ -1744,21 +1746,51 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
     //
     // A failed erase can have taken effect, as a failed write can. After a failure in step 4 or 5,
     // the erased range is durable, but the index can still hold entries of the range. Compaction
-    // runs again below, and it can copy the records of these entries above S, where the erased
-    // range does not cover them. So only a retry completes the erase, and the retry saves the
-    // erased range again at a higher sequence, which replaces the sequence of the first try.
+    // and the held flushes run again, and they can copy the records of these entries above S, where
+    // the erased range does not cover them. So only a retry completes the erase, and the retry saves
+    // the erased range again at a higher sequence, which replaces the sequence of the first try.
     const auto seq = segment_sequence(_next_segment_seq.value - 1);
     auto erased = co_await coroutine::as_future(save_erased_range(table, range, seq));
     if (!erased.failed()) {
-        erased = co_await coroutine::as_future(erase_index_and_segments(table, index, range, registered_groups, stopped_groups));
+        erased = co_await coroutine::as_future(erase_index_and_segments(table, index, range, registered_groups, stopped_groups,
+                std::move(separator_holds)));
     }
 
+    // The holds of a failed save end here.
+    separator_holds.clear();
     // Compaction runs again also after a failure, because the reclaim of space would stop with no
     // bound if compaction stayed off after a failure.
     compaction_disabled.clear();
 
     raise_active_segment_floor(seq);
     co_await std::move(erased);
+}
+
+// Holds the separator flushes of each group of `registered_groups` that `range` covers in full, see
+// logstor_group::separator_hold.
+// Fails with an internal error, before it holds a flush, when a group that `range` covers only in
+// part has records in its separator buffers.
+// The caller must hold the erase semaphore of the index of the groups.
+future<utils::chunked_vector<logstor_group::separator_hold>> segment_manager_impl::hold_separators(const dht::token_range& range,
+        erase_groups registered_groups) {
+    auto covers = [&range] (const logstor_group* group) {
+        return range.contains(group->token_range(), dht::token_comparator());
+    };
+    for (const auto* group : registered_groups) {
+        if (!covers(group) && group->separator_has_data()) {
+            on_internal_error(logstor_logger, fmt::format("The erase of range {} of table {} covers only a part of a compaction group"
+                    " with range {} that has records in its separator buffers", range, group->table_id(), group->token_range()));
+        }
+    }
+
+    utils::chunked_vector<logstor_group::separator_hold> holds;
+    holds.reserve(registered_groups.size());
+    co_await coroutine::parallel_for_each(registered_groups, [&] (logstor_group* group) -> future<> {
+        if (covers(group)) {
+            holds.push_back(co_await group->hold_separator());
+        }
+    });
+    co_return holds;
 }
 
 // Saves the erased range of an erase of `range` at `seq` in the file, and then adds it to the
@@ -1769,11 +1801,16 @@ future<> segment_manager_impl::save_erased_range(table_id table, const dht::toke
     logstor_logger.info("Saved the erased range of table {} range {} at sequence {}", table, range, seq);
 }
 
-// Erases `range` from `index`, waits for the readers of the erased locations, and then frees the
-// segments of the groups that have no live record left.
+// Discards the separator buffers of the registered groups through `separator_holds`, erases `range`
+// from `index`, and waits for the readers of the erased locations. Then it releases the source
+// segments of the discarded records and frees the segments of the groups that have no live record
+// left.
+// When the function fails after a discard and before it releases the source segments, these segments
+// are kept until the node restarts, because the index can still point at the discarded records.
 // The caller must disable the compaction of `registered_groups`.
 future<> segment_manager_impl::erase_index_and_segments(table_id table, primary_index& index, const dht::token_range& range,
-        erase_groups registered_groups, erase_groups stopped_groups) {
+        erase_groups registered_groups, erase_groups stopped_groups,
+        utils::chunked_vector<logstor_group::separator_hold> separator_holds) {
     // The injection fails the erase after the save of its erased range when its parameter `action`
     // is "fail", and holds the erase there until a message comes otherwise.
     co_await utils::get_local_injector().inject("logstor_erase_after_save", [] (auto& handler) -> future<> {
@@ -1782,6 +1819,14 @@ future<> segment_manager_impl::erase_index_and_segments(table_id table, primary_
         }
         co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::seconds{60});
     });
+
+    // The reserve comes before the first discard, so that no allocation fails between the discard of a
+    // group and the store of its guards.
+    utils::chunked_vector<separator_source_segments> source_segments;
+    source_segments.reserve(separator_holds.size());
+    for (auto& hold : separator_holds) {
+        source_segments.push_back(co_await hold.discard());
+    }
 
     co_await index.erase(range);
     if (index.has_keys_in(range)) {
@@ -1794,6 +1839,11 @@ future<> segment_manager_impl::erase_index_and_segments(table_id table, primary_
     // A reader that took a location of the range before the index erase can still read it, so the
     // readers must finish before the segments are freed.
     co_await index.await_read_guards();
+    // Erase before free. The index points at no record of a discarded buffer now, so the last
+    // reference to a source segment can free it.
+    for (auto& guard : source_segments | std::views::join | std::views::join) {
+        guard.cancel();
+    }
     co_await coroutine::parallel_for_each(registered_groups, [this] (logstor_group* group) {
         return free_erased_segments(*group, false);
     });

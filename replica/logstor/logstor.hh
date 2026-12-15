@@ -176,6 +176,8 @@ public:
     // The caller must keep each group that `list_groups` returned alive, and must merge no group of
     // the table, until the erase ends.
     // The caller must allow no write to the range until the erase ends.
+    // The caller must empty the separator buffers of each group that the range covers only in
+    // part, and must allow no write to such a group until the erase ends.
     // Erases nothing when the wait for the writes in flight fails.
     future<> erase(primary_index& index, dht::token_range range, erase_group_lister list_groups);
 
