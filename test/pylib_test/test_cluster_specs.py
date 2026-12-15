@@ -6,6 +6,7 @@
 
 """Tests for which server a test asks for under test.py, when SharedNode's server serves the next test, and what SharedNode puts back between test files."""
 
+import json
 import signal
 import warnings
 from types import SimpleNamespace
@@ -22,25 +23,39 @@ UNDER_TEST_PY = TEST_RUNNER != "runpy"
 
 
 class StubServer:
-    """Stands in for the server of a cluster and for its CQL session: answers from its keyspaces, and records what else it is asked to execute."""
+    """Stands in for the server of a cluster and for its CQL session: answers from its keyspaces and config, and records what else it is asked to execute."""
 
     def __init__(self) -> None:
         self.keyspaces = {"system", "system_schema"}
-        self.executed: list[str] = []
+        self.config = {
+            "tombstone_warn_threshold": "1000",
+            "experimental_features": "[udf, keyspace-storage-options]",
+            "alternator_http_response_server_header": '""',
+        }
+
+        # The names of the config values that an UPDATE does not change.
+        self.read_only: set[str] = set()
+        self.executed: list[str | tuple[str, tuple[str, ...]]] = []
         self.control_connection = self
 
         # The server's process, and whether it answers.
         self.cmd = SimpleNamespace(returncode=None)
         self.silent = False
 
-    def execute(self, query: str) -> list[SimpleNamespace]:
+    def execute(self, query: str, parameters: tuple[str, ...] | None = None) -> list[SimpleNamespace]:
         if self.silent:
             raise TimeoutError(query)
         if query == "SELECT keyspace_name FROM system_schema.keyspaces":
             return [SimpleNamespace(keyspace_name=keyspace) for keyspace in self.keyspaces]
-        self.executed.append(query)
+        if query == "SELECT name, value FROM system.config":
+            return [SimpleNamespace(name=name, value=value) for name, value in self.config.items()]
+        self.executed.append(query if parameters is None else (query, parameters))
         if query.startswith("DROP KEYSPACE "):
             self.keyspaces.remove(query.removeprefix("DROP KEYSPACE ").strip('"'))
+        if query == "UPDATE system.config SET value = %s WHERE name = %s" and parameters[1] not in self.read_only:
+            # As the server: it gives a string option's value in JSON, and takes it as it is.
+            value, name = parameters
+            self.config[name] = json.dumps(value) if self.config[name].startswith('"') else value
         return []
 
     # The cluster's part.
@@ -169,4 +184,35 @@ async def test_recycle_fails_when_a_keyspace_of_the_server_is_gone(shared: tuple
     server.keyspaces.remove("system_schema")
 
     with pytest.raises(RuntimeError, match=r"^The tests dropped the keyspaces \['system_schema'\] of the server they share$"):
+        await spec.recycle(server)
+
+
+async def test_recycle_puts_back_the_config_values_that_tests_changed(shared: tuple[SharedNode, StubServer]) -> None:
+    """recycle() writes back the config values that differ from those the server had after its setup, and warns with their names."""
+
+    spec, server = shared
+    server.config |= {"tombstone_warn_threshold": "5", "experimental_features": "[]", "alternator_http_response_server_header": '"Server"'}
+
+    with pytest.warns(UserWarning, match=r"^The test must put back the config values it changes:"
+                                         r" changed \['alternator_http_response_server_header', 'experimental_features', 'tombstone_warn_threshold'\]$"):
+        await spec.recycle(server)
+
+    # A string option's value goes back decoded: the server would take its JSON form for the string itself.
+    update = "UPDATE system.config SET value = %s WHERE name = %s"
+    assert server.executed == [
+        (update, ("", "alternator_http_response_server_header")),
+        (update, ("[udf, keyspace-storage-options]", "experimental_features")),
+        (update, ("1000", "tombstone_warn_threshold")),
+    ]
+    assert server.config["alternator_http_response_server_header"] == '""'
+
+
+async def test_recycle_fails_when_a_config_value_cannot_be_put_back(shared: tuple[SharedNode, StubServer]) -> None:
+    """A value that the server does not take back as it gave it stays changed: recycle() raises, which stops the server."""
+
+    spec, server = shared
+    server.config |= {"tombstone_warn_threshold": "5", "experimental_features": "[]"}
+    server.read_only.add("experimental_features")
+
+    with pytest.raises(RuntimeError, match=r"^Cannot put back the config values \['experimental_features'\] of the server that the tests share$"):
         await spec.recycle(server)
