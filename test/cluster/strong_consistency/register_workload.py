@@ -31,12 +31,16 @@ the harness's.
 
 The harness knows only about the register model, and so about the one kind of
 disruption that changes the model: a *reset*, i.e. an operation that returns
-every register to 0 (DROP+CREATE of the table or of the whole keyspace).  Use
+every register to 0 (DROP+CREATE of the table or of the whole keyspace,
+TRUNCATE).  Use
 :meth:`RegisterWorkload.reset_window` around such an operation; it emits a
 synthetic ``write(0)`` per key spanning the whole window, so Porcupine accepts
 the reset happening at any instant inside it.  Which errors a reset may cause
 is up to the test, as for any other disruption:
-:func:`~test.cluster.strong_consistency.outcomes.tolerate_resets` knows them.
+:func:`~test.cluster.strong_consistency.outcomes.tolerate_resets` knows the
+ones of a DROP+CREATE.  A reset that leaves the table in place, a TRUNCATE,
+takes a window name of its own (``reset_window("truncate")``), so that the
+errors of an absent table are not excused in it.
 
 Every other disruption leaves the model alone: a node that restarts must come
 back with every register it had, so the harness has nothing to put into the
@@ -224,10 +228,10 @@ class HistoryRecorder:
                      t_call_ns: int, t_return_ns: int) -> tuple[int, int]:
         """Emit synthetic write(0) call/return pairs for every key.
 
-        Models a DROP+RECREATE as resetting all registers to their initial
-        value (0).  Each key gets its own operation with a unique op_id but
-        shares the same call/return timestamps so that Porcupine sees the
-        reset window identically for every key.
+        Models a DROP+RECREATE or a TRUNCATE as resetting all registers to
+        their initial value (0).  Each key gets its own operation with a
+        unique op_id but shares the same call/return timestamps so that
+        Porcupine sees the reset window identically for every key.
 
         Returns the (first, last) op_id of the emitted operations, so that the
         caller can point at them from its log line.
@@ -544,16 +548,24 @@ class RegisterWorkload:
         logger.debug("Prepared read/write statements for %s", self.fqtn)
 
     @contextlib.asynccontextmanager
-    async def reset_window(self) -> AsyncIterator[ResetWindow]:
+    async def reset_window(self, name: str = RESET) -> AsyncIterator[ResetWindow]:
         """Wrap an operation that resets every register to 0.
 
         Opens the window *before* any DDL is issued, so that DML errors caused
         by the table being absent can be recognised from the very first moment.
         On success, emits a synthetic write(0) per key whose [call, return]
         interval spans the whole window, so Porcupine knows the reset could
-        have taken effect at any point inside it.
+        have taken effect at any point inside it.  If the body raises, nothing
+        is emitted: whether the reset happened is then unknown, and the test
+        must not go on to check the history.
 
-        The body is responsible for recreating the table, with
+        ``name`` is the name of the window.  The default is the one
+        :func:`~test.cluster.strong_consistency.outcomes.tolerate_resets`
+        goes by: a reset that drops the table.  A reset that leaves the table
+        in place, a TRUNCATE, takes another name, and the errors of an absent
+        table stay a finding inside it.
+
+        A body that drops the table is responsible for recreating it, with
         :meth:`create_table`::
 
             async with workload.reset_window() as reset:
@@ -564,7 +576,7 @@ class RegisterWorkload:
         Not re-entrant: one reset at a time per workload.
         """
         window = ResetWindow()
-        async with self.disruption_window(RESET) as span:
+        async with self.disruption_window(name) as span:
             yield window
 
         window.first_op_id, window.last_op_id = self.history.record_reset(

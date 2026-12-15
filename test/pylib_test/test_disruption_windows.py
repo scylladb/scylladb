@@ -17,6 +17,8 @@ These tests need neither a cluster nor the checker.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from cassandra import WriteFailure, WriteTimeout
 from cassandra.connection import ConnectionShutdown
@@ -142,6 +144,41 @@ async def test_a_reset_is_a_window_too(clock):
 
     assert [w.span_ns for w in workload.windows(RESET)] == [(10, 20)]
     assert workload.overlaps_reset(15, 16) and not workload.overlaps_reset(21, 22)
+
+
+async def test_a_reset_under_another_name_excuses_no_absent_table(clock):
+    """A TRUNCATE resets every register and leaves the table in place.  It
+    gets the write(0) per key of any reset, in a window of its own name, so
+    tolerate_resets does not excuse "the table is not there" in it."""
+    workload = RegisterWorkload(ks="unused", num_keys=2)
+    clock.now = 10
+    async with workload.reset_window("truncate") as reset:
+        clock.now = 20
+
+    assert [w.span_ns for w in workload.windows("truncate")] == [(10, 20)]
+    assert not workload.windows(RESET) and not workload.overlaps_reset(15, 16)
+    events = [json.loads(line) for line in workload.history.to_jsonl().splitlines()]
+    assert [(e["kind"], e["op"], e["key"], e["value"], e["time_ns"]) for e in events] == [
+        ("call", "write", 0, 0, 10), ("return", "write", 0, 0, 20),
+        ("call", "write", 1, 0, 10), ("return", "write", 1, 0, 20)]
+    assert {e["client_id"] for e in events} == {workload.reset_client_id}
+    assert str(reset) == "#0-#1"
+    assert tolerate_resets(_invalid_request("unconfigured table t"), _ctx(workload, 12, 18)) is None
+
+
+async def test_a_reset_that_raised_emits_nothing(clock):
+    """Whether it happened is unknown -- a TRUNCATE that timed out on the
+    client may still take effect later -- so no write(0) may claim that it
+    did, inside this window."""
+    workload = RegisterWorkload(ks="unused", num_keys=2)
+    clock.now = 10
+    with pytest.raises(RuntimeError):
+        async with workload.reset_window("truncate"):
+            clock.now = 20
+            raise RuntimeError("Timeout during TRUNCATE TABLE")
+
+    assert [w.span_ns for w in workload.windows("truncate")] == [(10, 20)]
+    assert workload.history.event_count == 0
 
 
 async def test_the_default_policy_excuses_nothing_even_in_a_reset(clock):
