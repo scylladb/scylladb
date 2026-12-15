@@ -20,6 +20,8 @@
 
 #include "db/data_listeners.hh"
 #include "replica/database.hh"
+#include "utils/error_injection.hh"
+#include "test/lib/exception_utils.hh"
 
 BOOST_AUTO_TEST_SUITE(data_listeners_test)
 
@@ -136,5 +138,36 @@ SEASTAR_THREAD_TEST_CASE(test_toppartitions_item_key_copy_can_fail) {
         BOOST_REQUIRE(db::toppartitions_item_key::comp()(copy, key));
     });
 }
+
+// Runs during() while q samples, and gathers q even if during() fails: destroying q with
+// its listeners installed fails ~sharded()'s assertion and aborts the whole test binary.
+db::toppartitions_query::results sample_during(db::toppartitions_query& q, noncopyable_function<void()> during) {
+    q.scatter().get();
+    auto during_done = futurize_invoke(std::move(during));
+    auto gathered = q.gather();
+    gathered.wait();
+    during_done.get();
+    return gathered.get();
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// Reproduces SCYLLADB-7272: a failure to sample a read or a write failed it; it must fail only the toppartitions run.
+SEASTAR_TEST_CASE(test_toppartitions_sampling_failure) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE t (k int PRIMARY KEY, v int)").get();
+        e.execute_cql("INSERT INTO t (k, v) VALUES (1, 1)").get();
+        for (auto cql : {"INSERT INTO t (k, v) VALUES (2, 2)", "SELECT * FROM t WHERE k = 1"}) {
+            db::toppartitions_query q(e.db(), {}, {"ks"}, 0ms, 10, 256);
+            BOOST_REQUIRE_EXCEPTION(sample_during(q, [&] {
+                utils::get_local_injector().enable_on_all("toppartitions_sample_fail").get();
+                auto executed = e.execute_cql(cql);
+                executed.wait();
+                utils::get_local_injector().disable_on_all("toppartitions_sample_fail").get();
+                executed.get();
+            }), std::runtime_error, exception_predicate::message_equals("space_saving_top_k state is invalid"));
+        }
+    });
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

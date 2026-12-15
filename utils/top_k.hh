@@ -117,6 +117,8 @@ public:
     }
 
     bool valid() const { return _valid; }
+    // For a failure to produce an item to append, which must be reported like a failed append.
+    void invalidate() noexcept { _valid = false; }
 
     // returns true if item is a new one
     bool append(T item, unsigned inc = 1, unsigned err = 0) {
