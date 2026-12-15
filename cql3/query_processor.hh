@@ -130,6 +130,7 @@ private:
     vector_search::vector_store_client& _vector_store_client;
     memory_config _mcfg;
     const cql_config& _cql_config;
+    bool _system_keyspace_rack_check_error = false;
 
     struct remote;
     std::unique_ptr<remote> _remote;
@@ -214,6 +215,16 @@ public:
 
     const cql_config& get_cql_config() const {
         return _cql_config;
+    }
+
+    // Whether CREATE and ALTER KEYSPACE reject a replication which the system keyspaces on
+    // tablets do not cover, rather than warn about it: the system_keyspace_rack_check cluster
+    // config option, see service/rack_list_system_keyspaces.hh.
+    bool system_keyspace_rack_check_error() const noexcept {
+        return _system_keyspace_rack_check_error;
+    }
+    void set_system_keyspace_rack_check_error(bool error) noexcept {
+        _system_keyspace_rack_check_error = error;
     }
 
     const service::storage_proxy& proxy() const noexcept {
