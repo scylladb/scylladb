@@ -6,15 +6,17 @@
 
 """ClusterSpecs that tests of any suite can ask for with use_cluster()."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from test.pylib.cluster_spec import ClusterSpec, use_cluster
 
 if TYPE_CHECKING:
+    from cassandra.cluster import Session
+
     from test.pylib.scylla_cluster import ScyllaCluster
 
 # use_cluster is here for a test to import it along with its ClusterSpec.
-__all__ = ["OneNode", "use_cluster"]
+__all__ = ["ClockNode", "OneNode", "OwnNode", "SharedNode", "use_cluster"]
 
 
 class OneNode(ClusterSpec):
@@ -24,6 +26,52 @@ class OneNode(ClusterSpec):
     """
     scope = "module"
 
+    # Options for the server, on top of the suite's.
+    config_options: dict[str, Any] | None = None
+
     async def setup(self, cluster: ScyllaCluster) -> None:
-        await cluster.add_server()
+        await cluster.add_server(config=self.config_options)
         cluster.take_log_savepoint()
+
+
+class SharedNode(OneNode):
+    """One server shared by the tests of a suite that ask for it.
+
+    test/conftest.py asks for it.  The server serves the tests after a failed one too,
+    while it runs and answers.
+    """
+    scope = "session"
+
+    cql: Session
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await super().setup(cluster)
+
+        # The session that the server keeps for as long as it runs.
+        self.cql = next(iter(cluster.running.values())).control_connection
+
+    def read_keyspaces(self) -> set[str]:
+        return {row.keyspace_name for row in self.cql.execute("SELECT keyspace_name FROM system_schema.keyspaces")}
+
+    async def reusable_after_test(self, cluster: ScyllaCluster, *, failed: bool) -> bool:
+        if not await super().reusable_after_test(cluster, failed=failed):
+            return False
+        if failed:
+            # A server that hangs has not exited.
+            try:
+                self.read_keyspaces()
+            except Exception:
+                return False
+        return True
+
+
+class OwnNode(OneNode):
+    """One server for a single test.
+
+    For a test that changes its server in a way that cannot be undone for the tests after it.
+    """
+    scope = "function"
+
+
+class ClockNode(SharedNode):
+    """One server shared by the tests of a suite that move its clocks."""

@@ -135,6 +135,10 @@ def get_valid_alternator_role():
 # for choosing other Amazon regions or local installations.
 @pytest.fixture(scope=dynamic_scope())
 def dynamodb(request, get_valid_alternator_role):
+    # test.py sets this fixture up again for each test file, on a server that runs.
+    # Clear the flag that skips the tests after a crash, or it would skip the rest of the worker's tests.
+    # Under a run script this runs once, before any test.
+    dynamodb_test_connection.scylla_crashed = False
     # Disable boto3's client-side validation of parameters. This validation
     # only makes it impossible for us to test various error conditions,
     # because boto3 checks them before we can get the server to check them.
