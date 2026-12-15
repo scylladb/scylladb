@@ -16,7 +16,10 @@ Parameters:
 * ``local``: mandatory, must be ``true``
 * ``keyspace_name``, ``table_name``: sample one keyspace or one table (default: all tables)
 * ``duration``: sampling window in milliseconds (``-d``, default 5000, at most 60000)
-* ``capacity``: sampler capacity (``-s``, default 256, at most 10000)
+* ``capacity``: sampler capacity (``-s``, default 256, at most 10000). Each shard also holds at most
+  2 MiB of partition keys per sampler, so with large keys it tracks fewer partitions, which shows as
+  larger ``error`` values. A partition key larger than 2 MiB (possible only with a compound key)
+  is not sampled.
 * ``list_size``: partitions reported per sampler (``-k``, default 10 or ``capacity`` if smaller, at most ``capacity``)
 * ``kind``: ``'read'`` or ``'write'`` to report a single sampler (``-a``, default both)
 

@@ -86,6 +86,13 @@ struct toppartitions_item_key {
         }
     };
 
+    // The bytes a sampler holds for the key, beyond its fixed-size entry.
+    struct weight {
+        size_t operator()(const toppartitions_item_key& k) const {
+            return k.key.key().representation().size();
+        }
+    };
+
     explicit operator sstring() const;
 };
 
@@ -109,7 +116,8 @@ class toppartitions_data_listener : public data_listener, public weakly_referenc
     bool includes(const schema& s) const;
 
 public:
-    using top_k = utils::space_saving_top_k<toppartitions_item_key, toppartitions_item_key::hash, toppartitions_item_key::comp>;
+    using top_k = utils::space_saving_top_k<toppartitions_item_key, toppartitions_item_key::hash, toppartitions_item_key::comp,
+            toppartitions_item_key::weight>;
     // Like top_k::results, but can be transported across shards.
     struct global_top_k_result {
         toppartitions_global_item_key item;
@@ -150,6 +158,15 @@ class toppartitions_query {
 public:
     // Each shard keeps up to this many read and write entries for the whole window.
     static constexpr size_t max_capacity = 10000;
+    // ...and up to this many bytes of partition keys in each, which bounds a sampler whatever its
+    // capacity and keys: 10000 keys of up to ~200 bytes fit, so with typical keys only the capacity
+    // binds, while large keys make a sampler track fewer of them (with larger errors) rather than
+    // take up to 10000 x 64 KiB. gather() copies each sampler at most once more, and the merged
+    // result and the response rendered from it hold at most this many key bytes per kind.
+    static constexpr size_t max_sampler_key_bytes = 2 << 20;
+    // A single-component key of the largest size (64 KiB) fits. A compound key can be larger;
+    // one larger than this is not sampled.
+    static_assert(max_sampler_key_bytes >= std::numeric_limits<uint16_t>::max());
     // Each run installs listeners on every shard, so the bound is node-wide.
     static constexpr size_t max_concurrent_runs = 4;
 
@@ -165,7 +182,7 @@ public:
         toppartitions_data_listener::top_k read;
         toppartitions_data_listener::top_k write;
 
-        results(size_t capacity) : read(capacity), write(capacity) {}
+        results(size_t capacity) : read(capacity, max_sampler_key_bytes), write(capacity, max_sampler_key_bytes) {}
     };
 
     std::chrono::milliseconds duration() const { return _duration; }
