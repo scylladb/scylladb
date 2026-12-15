@@ -15,6 +15,7 @@
 #include "utils/log_heap.hh"
 #include "segment_stats.hh"
 #include "segment_ref.hh"
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/format.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
@@ -474,6 +475,15 @@ struct separator_buffer {
     // first when its segment must not be kept.
     future<> release();
 
+    // Does the first step of release(): fails the writes that the buffer still holds with `ex`, and
+    // closes the write buffer.
+    // Makes no allocation.
+    future<> abort_writes(std::exception_ptr ex) noexcept;
+
+    // Does the last step of release(): gives the write buffer back to the pool.
+    // The caller must wait for abort_writes() first.
+    void reset() noexcept;
+
     // Cancels the guards of the source segments, so that the segments can be freed.
     // The caller must call release_held_segments() only after a flush wrote the records.
     void release_held_segments() noexcept {
@@ -483,6 +493,10 @@ struct separator_buffer {
         held_segments.clear();
     }
 };
+
+// The guards of the source segments of discarded records, one vector for each separator buffer of a
+// group.
+using separator_source_segments = std::array<utils::chunked_vector<segment_keep_guard>, 2>;
 
 class compaction_reenabler {
     noncopyable_function<void() noexcept> _release;
@@ -513,10 +527,12 @@ public:
     // Writes the records of `buf`, a separator buffer of `cg` that takes no more records, to a new
     // full segment of `cg`, and makes the index point at the records there. Then it gives `buf` back
     // to the pool.
-    // A failed step is tried again with the policy of the separator flush, so the call fails only
-    // when the table of `cg` stopped or logstor stops. The source segments of the records are then
-    // kept.
-    virtual future<> flush_separator_buffer(separator_buffer& buf, logstor_group& cg) = 0;
+    // A failed step is tried again with the policy of the separator flush, so the call fails only in
+    // these cases:
+    // - When the table of `cg` stopped or logstor stops, the source segments of the records are kept.
+    // - When `hold` requested the abort, the call leaves the records in `buf` and does not give `buf`
+    //   back to the pool, so the caller can flush `buf` again.
+    virtual future<> flush_separator_buffer(separator_buffer& buf, logstor_group& cg, abort_source& hold) = 0;
 
     // Runs `wait_for_writes`, which waits until each write that logstor accepted before the call is
     // in a separator buffer, and then flushes the separator buffers of the group. A caller that
@@ -562,20 +578,24 @@ class logstor_group {
     separator_buffer _active_buffer;
     separator_buffer _flushing_buffer;
     uint64_t _separator_generation{1};
+    // The flush in flight, or the hold of the flushes, see separator_hold. A switch of the buffers
+    // waits for it.
     shared_future<> _separator_flush{make_ready_future<>()};
-    // The first failure of a separator flush of the group. A flush fails only when the table of the
-    // group stopped or logstor stops, and the records of that flush are then in no segment of the
-    // group, so each later flush_separator() call reports the failure.
+    // The first failure of a separator flush of the group that no hold ended. Such a flush fails
+    // only when the table of the group stopped or logstor stops, and the records of that flush are
+    // then in no segment of the group, so each later flush_separator() call reports the failure.
     std::exception_ptr _separator_flush_failure;
     shared_future<> _active_buffer_allocation{make_ready_future<>()};
     seastar::gate _separator_flush_calls;
+    // A hold_separator() call requests the abort to end the flush in flight.
+    abort_source _separator_hold_abort;
     // Whether the separator may write to this group. The group must be registered with the compaction
     // manager in order for it to be enabled.
     bool _separator_enabled{false};
 
     void switch_active_separator_buffer();
-    // Starts the flush of the flushing buffer, and keeps the first failure of a flush in
-    // `_separator_flush_failure`.
+    // Starts the flush of the flushing buffer, and keeps the first failure of a flush that no hold
+    // ended in `_separator_flush_failure`.
     future<> start_separator_flush() noexcept;
 
     // Waits for the allocation of the active buffer, and starts the allocation if none is in
@@ -646,6 +666,8 @@ public:
     // not start, or when the table of the group stopped or logstor stops. After a flush of the group
     // failed, each call reports that failure after it waited for its flushes, because the records of
     // that flush are in no segment of the group.
+    // During a separator_hold the call waits. When the hold ends without a discard, the call goes on
+    // until its records are flushed, and it does not fail when the hold discards them.
     future<> flush_separator(std::optional<segment_sequence> seq_num = std::nullopt);
 
     // Lets the separator write to this group. Called by the compaction manager when the group is
@@ -659,6 +681,52 @@ public:
     bool separator_writes_enabled() const noexcept {
         return _separator_enabled;
     }
+
+    // Holds the separator flushes of a group. No flush of the group starts while the object exists, and
+    // the separator buffers keep their records until discard().
+    // The destruction of the object without a discard starts the flush again that the hold ended, so
+    // the group then flushes its records as if the hold did not happen.
+    // The caller must hold the erase semaphore of the index of the group while the object exists, so
+    // that the group gets no other hold and no close of its separator.
+    class separator_hold {
+        // Null after a discard and in an object that was moved from.
+        logstor_group* _group;
+        // Ends the hold in `_separator_flush` of the group.
+        promise<> _end;
+        // The failure of the buffered writes that a discard drops.
+        std::exception_ptr _discarded;
+
+    public:
+        separator_hold(logstor_group& group, promise<> end, std::exception_ptr discarded) noexcept
+            : _group(&group)
+            , _end(std::move(end))
+            , _discarded(std::move(discarded))
+        {}
+
+        separator_hold(separator_hold&& o) noexcept
+            : _group(std::exchange(o._group, nullptr))
+            , _end(std::move(o._end))
+            , _discarded(std::move(o._discarded))
+        {}
+
+        ~separator_hold();
+
+        // Discards the records that the separator buffers of the group hold, gives the buffers back
+        // to the pool, and ends the hold.
+        // Returns the guards of the source segments of the discarded records. The index still points
+        // at these records, so the caller must cancel a guard only after it erased the records of the
+        // group from the index. A guard that the caller destroys keeps its segment.
+        // A call that fails changes nothing.
+        // The caller must call the function at most one time, and must keep the object until the
+        // future resolves.
+        future<separator_source_segments> discard();
+    };
+
+    // Starts a hold of the separator flushes of the group. The call ends a flush that waits for a
+    // segment or that tries a failed step again, and it waits for a flush that has its segment.
+    // A call that fails changes nothing.
+    // The caller must hold the erase semaphore of the index of the group.
+    future<separator_hold> hold_separator();
 
     // Stops the separator writes to the group, waits for the flush_separator() calls, and gives the
     // separator buffers back to the pool with the records that they still hold.

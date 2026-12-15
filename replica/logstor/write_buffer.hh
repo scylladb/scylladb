@@ -357,7 +357,8 @@ public:
     future<> complete_writes(segment_position chunk_position);
 
     // Waits for the holders of the written records.
-    future<> close();
+    // Makes no allocation.
+    future<> close() noexcept;
     bool is_closed() const noexcept;
 
     template <log_record_writer_concept Writer>
@@ -381,7 +382,8 @@ protected:
     future<record_location_with_holder> track(frame_extent frame);
 
     // Fails the tracked writes with `ex`, for a chunk that is not written, and closes the buffer.
-    future<> abort_writes(std::exception_ptr ex);
+    // Makes no allocation.
+    future<> abort_writes(std::exception_ptr ex) noexcept;
 
     // Fails with an internal error after complete_writes() or abort_writes().
     void validate_seal() const;

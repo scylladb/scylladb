@@ -253,10 +253,8 @@ future<> write_buffer::complete_writes(segment_position chunk_position) {
     co_await close();
 }
 
-future<> write_buffer::close() {
-    if (!_write_gate.is_closed()) {
-        co_await _write_gate.close();
-    }
+future<> write_buffer::close() noexcept {
+    return _write_gate.is_closed() ? make_ready_future<>() : _write_gate.close();
 }
 
 bool write_buffer::is_closed() const noexcept {
@@ -280,11 +278,11 @@ future<record_location_with_holder> write_buffer::track(frame_extent frame) {
     });
 }
 
-future<> write_buffer::abort_writes(std::exception_ptr ex) {
+future<> write_buffer::abort_writes(std::exception_ptr ex) noexcept {
     if (!_written.available()) {
         _written.set_exception(std::move(ex));
     }
-    co_await close();
+    return close();
 }
 
 void write_buffer::reset() {

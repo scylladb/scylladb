@@ -204,7 +204,7 @@ public:
     const compaction_driver& driver() const noexcept { return _driver; }
     void notify_segment_wait() noexcept { _driver.notify_segment_wait(); }
 
-    future<> flush_separator_buffer(separator_buffer&, logstor_group&) override;
+    future<> flush_separator_buffer(separator_buffer&, logstor_group&, abort_source&) override;
     future<> flush_group_separator(logstor_group&, noncopyable_function<future<> ()> wait_for_writes) noexcept override;
     future<owned_write_buffer> allocate_separator_buffer() override;
     future<> flush_all_separator_buffers(std::optional<segment_sequence>);
@@ -255,9 +255,10 @@ private:
 
     // Makes one attempt to write the records of the buffer to a new segment of the group and to
     // make the index point at the records there.
+    // An abort request of the abort source ends the wait for a segment.
     // If it fails, the index is not changed, the buffer keeps its records and the guards of its
     // source segments, and the caller can call it again.
-    future<> try_write_separator_buffer(separator_buffer&, logstor_group&);
+    future<> try_write_separator_buffer(separator_buffer&, logstor_group&, abort_source&);
 };
 
 future<> compaction_manager_impl::stop() {
@@ -2574,7 +2575,7 @@ future<> segment_manager_impl::write_task_records(separator_task& task, bool& co
     });
 }
 
-future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, logstor_group& cg) {
+future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, logstor_group& cg, abort_source& hold) {
     logstor_logger.trace("Flushing separator buffer with {} bytes of records", buf.record_bytes());
 
     // The flush goes on when the wait fails.
@@ -2585,21 +2586,28 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
 
     // The loop below is the one place that tries a failed attempt again. A failed attempt does not
     // change the index or the buffer, so each attempt starts from the first step.
-    separator_retry retry("flush", cg.table_id(), [this, &cg] {
-        return cg.table_stopped() || _sm.stopping();
+    separator_retry retry("flush", cg.table_id(), [this, &cg, &hold] {
+        return cg.table_stopped() || _sm.stopping() || hold.abort_requested();
     }, _stats.separator_flush_failures);
     std::exception_ptr failure;
 
     if (!buf.empty()) {
         while (true) {
             auto attempt = co_await coroutine::as_future(with_scheduling_group(_cfg.separator_sg, [&] {
-                return try_write_separator_buffer(buf, cg);
+                return try_write_separator_buffer(buf, cg, hold);
             }));
             if (!attempt.failed()) {
                 _stats.separator_buffers_flushed++;
                 break;
             }
             auto ex = attempt.get_exception();
+            // The buffer keeps its records for the hold, so the end of the flush is not a failure of
+            // the separator, and the retry does not count it.
+            if (hold.abort_requested()) {
+                logstor_logger.debug("A hold ended the separator flush of table {}: {}", cg.table_id(), ex);
+                failure = std::move(ex);
+                break;
+            }
             if (!co_await retry.after_failed_step(ex)) {
                 failure = std::move(ex);
                 break;
@@ -2615,11 +2623,15 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
         co_await buf.close();
         co_await cg.logstor_index().await_read_guards();
         buf.release_held_segments();
+    } else if (hold.abort_requested()) {
+        // The hold discards the records of the buffer or flushes the buffer again.
+        co_await coroutine::return_exception_ptr(std::move(failure));
     }
 
-    // After a failure, the table of the group stopped or logstor stops, so the flush is not tried
-    // again. The index can still point at the records in their source segments, and the guards of
-    // these segments are not cancelled, so the guards keep the segments when the release drops them.
+    // After a failure with no hold, the table of the group stopped or logstor stops, so the flush
+    // is not tried again. The index can still point at the records in their source segments, and the
+    // guards of these segments are not cancelled, so the guards keep the segments when the release
+    // drops them.
     co_await buf.release();
 
     if (failure) {
@@ -2627,11 +2639,11 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
     }
 }
 
-future<> compaction_manager_impl::try_write_separator_buffer(separator_buffer& buf, logstor_group& cg) {
+future<> compaction_manager_impl::try_write_separator_buffer(separator_buffer& buf, logstor_group& cg, abort_source& as) {
     utils::get_local_injector().inject("fail_flush_separator_buffer", [] {
         throw std::runtime_error("flush_separator_buffer failed by injection");
     });
-    co_await coroutine::try_future(_sm.write_full_segment(*buf.buf, cg, write_source::separator));
+    co_await coroutine::try_future(_sm.write_full_segment(*buf.buf, cg, write_source::separator, &as));
 
     // The write waited for the gate of the write buffer, which each index update holds until it
     // ran, so each update is complete. An update does not fail after the writes completed.
@@ -3359,13 +3371,23 @@ separator_buffer::~separator_buffer() {
 }
 
 future<> separator_buffer::release() {
+    // The release of a closed buffer must not allocate the exception, because a failure here would fail
+    // a flush that already wrote its records.
     if (buf && !buf->is_closed()) {
-        // The pool takes back only closed buffers, and closing waits for the writes the buffer
-        // holds, so the release fails them. A record that was never flushed is still on disk at
-        // the location the index points to.
-        co_await buf->abort_writes(std::make_exception_ptr(
+        co_await abort_writes(std::make_exception_ptr(
                 std::runtime_error("logstor separator buffer was released before its records were flushed")));
     }
+    reset();
+}
+
+future<> separator_buffer::abort_writes(std::exception_ptr ex) noexcept {
+    // The pool takes back only closed buffers, and closing waits for the writes the buffer holds, so
+    // the abort fails them. A record that was never flushed is still on disk at the location the
+    // index points to.
+    return buf && !buf->is_closed() ? buf->abort_writes(std::move(ex)) : make_ready_future<>();
+}
+
+void separator_buffer::reset() noexcept {
     buf.reset();
     // A flush consumes the updates of its writes, so the ones that are left are of the writes that
     // the abort above failed. Consume them, so that they are not reported as ignored.
@@ -3397,8 +3419,14 @@ void logstor_group::switch_active_separator_buffer() {
 }
 
 future<> logstor_group::start_separator_flush() noexcept {
-    return logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this).then_wrapped([this] (future<> f) {
-        if (f.failed() && !_separator_flush_failure) {
+    return logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this, _separator_hold_abort).then_wrapped([this] (future<> f) {
+        // The records of a flush that a hold ended are still in the buffer, so a later flush call must
+        // not report the failure of that flush. The abort request stays until the hold saw the end of
+        // the flush.
+        // The abort request alone does not show that the hold ended the flush, because the request can
+        // come while a flush that a stop ended releases its buffer.
+        const bool ended_by_hold = _separator_hold_abort.abort_requested() && !_flushing_buffer.empty();
+        if (f.failed() && !_separator_flush_failure && !ended_by_hold) {
             _separator_flush_failure = f.get_exception();
             return make_exception_future<>(_separator_flush_failure);
         }
@@ -3429,7 +3457,8 @@ future<> logstor_group::allocate_active_separator_buffer() {
                 utils::wait_for_message(std::chrono::seconds{60}));
     }))).ignore_ready_future();
     // The other writers of the group wait for this allocation and do not allocate a buffer.
-    // A switch needs an active buffer that holds records, so no switch happens during the wait.
+    // A switch during the wait does not give the group a buffer, because the flushing buffer has no
+    // pool buffer when no flush is in flight.
     if (_active_buffer.allocated()) {
         on_fatal_internal_error(logstor_logger, fmt::format(
                 "The active separator buffer of table {} got a second pool buffer", table_id()));
@@ -3527,7 +3556,9 @@ future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num)
         switch_active_separator_buffer();
     }
 
-    if (target_generation == _separator_generation - 1 && !_separator_flush.available()) {
+    // A hold can end the flush of the records, and the hold or a new flush is then in flight, so the
+    // call waits until nothing is in flight.
+    while (target_generation == _separator_generation - 1 && !_separator_flush.available()) {
         auto f = co_await coroutine::as_future(_separator_flush.get_future());
         f.ignore_ready_future();
     }
@@ -3536,6 +3567,51 @@ future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num)
     if (_separator_flush_failure) {
         co_await coroutine::return_exception_ptr(_separator_flush_failure);
     }
+}
+
+future<logstor_group::separator_hold> logstor_group::hold_separator() {
+    // Each allocation that can fail comes before the hold takes the place of the flush in flight, so
+    // that a call that fails changes nothing.
+    auto discarded = std::make_exception_ptr(std::runtime_error("logstor separator buffer was discarded"));
+    promise<> end;
+    auto flush = std::exchange(_separator_flush, shared_future<>(end.get_future()));
+    separator_hold hold(*this, std::move(end), std::move(discarded));
+
+    _separator_hold_abort.request_abort();
+    auto flush_result = co_await coroutine::as_future(flush.get_future());
+    flush_result.ignore_ready_future();
+    _separator_hold_abort = abort_source();
+    co_return hold;
+}
+
+logstor_group::separator_hold::~separator_hold() {
+    if (!_group) {
+        return;
+    }
+    if (_group->_flushing_buffer.empty()) {
+        _end.set_value();
+        return;
+    }
+    // The hold ended the flush of this buffer. The new flush takes the place of the hold in
+    // `_separator_flush` with no gap, so a flush_separator() call that waits for the records waits
+    // for the new flush too.
+    _group->start_separator_flush().forward_to(std::move(_end));
+}
+
+future<separator_source_segments> logstor_group::separator_hold::discard() {
+    // No step here makes an allocation that can fail. A failure would destroy a write buffer that is
+    // not closed, which the pool cannot take back, and would drop records that the group could still
+    // flush.
+    auto& group = *std::exchange(_group, nullptr);
+    std::array<separator_buffer, 2> buffers{std::exchange(group._active_buffer, {}), std::exchange(group._flushing_buffer, {})};
+    separator_source_segments source_segments;
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        co_await buffers[i].abort_writes(_discarded);
+        source_segments[i] = std::exchange(buffers[i].held_segments, {});
+        buffers[i].reset();
+    }
+    _end.set_value();
+    co_return source_segments;
 }
 
 future<> logstor_group::close_separator() {
