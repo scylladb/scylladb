@@ -730,7 +730,7 @@ async def test_tablet_split(manager: ScyllaClusterManager, injection_error: str)
         await check()
         time.sleep(5) # Give load balancer some time to do work
 
-        await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+        await s1_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
 
         await check()
 
@@ -879,7 +879,9 @@ async def test_correctness_of_tablet_split_finalization_after_restart(manager: S
         await manager.api.enable_injection(servers[0].ip_addr, "tablet_split_finalization_postpone", one_shot=False)
         await manager.enable_tablet_balancing()
 
-        await s1_log.wait_for('Finalizing resize decision for table', from_mark=s1_mark)
+        # Name the table: the tables of the system keyspaces on tablets are split as well.
+        table_id = await manager.get_table_id(ks, 'test')
+        await s1_log.wait_for(f'Finalizing resize decision for table {table_id}', from_mark=s1_mark)
 
         # Delays refresh of tablet stats, so balancer works with whichever it got last.
         await manager.api.disable_injection(servers[0].ip_addr, "tablet_load_stats_refresh_before_rebalancing")
@@ -895,7 +897,7 @@ async def test_correctness_of_tablet_split_finalization_after_restart(manager: S
         await manager.api.disable_injection(servers[0].ip_addr, "tablet_split_finalization_postpone")
         await manager.enable_tablet_balancing()
 
-        await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+        await s1_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
 
         tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
         assert tablet_count > 2
@@ -1122,14 +1124,15 @@ async def test_tablet_count_metric_per_shard(manager: ScyllaClusterManager):
     # Given two running servers
     shards_count = 4
     cmdline = ['--smp=4']
-    servers = await manager.servers_add(2, cmdline=cmdline)
+    # The metric counts the tablets of every table, so keep the system keyspaces on vnodes.
+    servers = await manager.servers_add(2, cmdline=cmdline, config={'tablets_mode_for_new_keyspaces': 'disabled'})
 
     # And given disabled load balancing
     await manager.disable_tablet_balancing()
 
     # When two tables are created
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}") as ks:
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': true}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.mytable1 (col1 timestamp, col2 text, col3 blob, PRIMARY KEY (col1));")
         await cql.run_async(f"CREATE TABLE {ks}.mytable2 (col1 timestamp, col2 text, col3 blob, PRIMARY KEY (col1));")
 
@@ -1501,7 +1504,7 @@ async def test_tombstone_gc_correctness_during_tablet_split(manager: ScyllaClust
         await compaction_task
 
         await manager.api.disable_injection(servers[0].ip_addr, "tablet_split_finalization_postpone")
-        await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+        await s1_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
 
         tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
         assert tablet_count > 1
@@ -2101,7 +2104,7 @@ async def test_tablet_load_and_stream_and_split_synchronization(manager: ScyllaC
         await s1_log.wait_for(f"Loading new SSTables for keyspace", from_mark=s1_mark)
 
         await manager.api.message_injection(server.ip_addr, "tablet_resize_finalization_post_barrier")
-        await s1_log.wait_for('Detected tablet split for table', from_mark=s1_mark)
+        await s1_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s1_mark)
 
         await manager.api.wait_for_injection_enter(servers[0].ip_addr, "stream_mutation_fragments")
         await manager.api.message_injection(server.ip_addr, "stream_mutation_fragments")
@@ -2767,7 +2770,7 @@ async def test_split_stopped_on_shutdown(manager: ScyllaClusterManager):
         await manager.server_start(server.server_id)
         await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
 
-        await log.wait_for('Detected tablet split for table', from_mark=log_mark)
+        await log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=log_mark)
         tablet_count = await get_tablet_count(manager, server, ks, 'test')
         assert tablet_count >= expected_tablet_count
 
@@ -2934,7 +2937,7 @@ async def test_split_ack_waits_for_write_waiting_for_memory(manager: ScyllaClust
 
         await log.wait_for('Setting split ready sequence number', from_mark=mark)
         await manager.api.disable_injection(server.ip_addr, "tablet_split_finalization_postpone")
-        await log.wait_for('Detected tablet split for table', from_mark=mark)
+        await log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=mark)
 
         assert await get_tablet_count(manager, server, ks, 'test') == 2
         rows = await cql.run_async(f"SELECT pk, c FROM {ks}.test")

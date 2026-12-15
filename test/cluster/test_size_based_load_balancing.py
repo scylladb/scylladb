@@ -26,6 +26,8 @@ async def test_balance_empty_tablets(manager: ScyllaClusterManager):
 
     cfg = {
         'tablet_load_stats_refresh_interval_in_seconds': 1,
+        # The balancer spreads the tablets of all tables together, so keep the system keyspaces on vnodes.
+        'tablets_mode_for_new_keyspaces': 'disabled',
         # The test overrides disk capacity but the disk usage remains real leading the disk_space_monitor
         # to announce 100% disk utilization and active OoS prevention mechanisms.
         'error_injections_at_startup': ['suppress_disk_space_threshold_checks'],
