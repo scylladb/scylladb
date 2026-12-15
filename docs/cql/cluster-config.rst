@@ -410,6 +410,15 @@ Available options
        Deletes and overwrites of existing keys are still accepted, but do not free index memory;
        truncating or dropping a table, or migrating tablets to other nodes, does. Range: greater
        than 0, at most 1; ``1`` disables the check. Default: ``0.6``.
+   * - ``system_keyspace_rack_check``
+     - text
+     - ``CLUSTER``
+     - What ``CREATE KEYSPACE`` and ``ALTER KEYSPACE`` do when a user keyspace on tablets would
+       start replicating to a rack that the system keyspaces on tablets, ``audit`` and
+       ``system_traces``, do not replicate to, and when an ``ALTER KEYSPACE`` of one of those
+       system keyspaces would remove a rack that a user keyspace on tablets replicates to:
+       ``warn`` executes the statement and returns a warning, ``error`` rejects it. Default:
+       ``warn``.
 
 .. _cql-cluster-config-yaml-options:
 
