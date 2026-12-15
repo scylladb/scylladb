@@ -131,8 +131,8 @@ public:
             co_await coroutine::return_exception_ptr(invalid(format("duration must be in [1, {}] ms",
                     std::chrono::duration_cast<std::chrono::milliseconds>(max_duration).count())));
         }
-        if (capacity <= 0) {
-            co_await coroutine::return_exception_ptr(invalid("capacity must be positive"));
+        if (capacity <= 0 || size_t(capacity) > db::toppartitions_query::max_capacity) {
+            co_await coroutine::return_exception_ptr(invalid(format("capacity must be in [1, {}]", db::toppartitions_query::max_capacity)));
         }
         if (list_size <= 0) {
             co_await coroutine::return_exception_ptr(invalid("list_size must be positive"));
