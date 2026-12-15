@@ -2226,13 +2226,20 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             }
 
             checkpoint(stop_signal, "loading tablet metadata");
+            // Only maintenance mode starts without it, so that a broken system.tablets
+            // can be fixed.
+            bool tablet_metadata_loaded = true;
             try {
+                utils::get_local_injector().inject("fail_loading_tablet_metadata", [] {
+                    throw std::runtime_error("fail_loading_tablet_metadata injection");
+                });
                 ss.local().update_tablet_metadata({}).get();
             } catch (...) {
                 if (!cfg->maintenance_mode()) {
                     throw;
                 }
                 startlog.error("Failed to load tablet metadata (ignoring due to maintenance mode): {:t}", std::current_exception());
+                tablet_metadata_loaded = false;
             }
 
             // We do not support tablet re-sharding yet, see https://github.com/scylladb/scylladb/issues/16739.
@@ -2309,25 +2316,39 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
                     startlog.info("replaying commit log - flushing memtables");
                     db.invoke_on_all(&replica::database::flush_all_memtables).get();
-                    supervisor::notify("replaying commit log - removing old commitlog segments");
 
-                    auto chunks = paths | std::views::chunk(size_t(std::ceil(double(paths.size())/this_smp_shard_count())));
-                    db.invoke_on_all([&chunks](auto& db) {
-                        if (this_shard_id() < chunks.size()) {
-                            auto chunk = chunks[this_shard_id()];
-                            std::vector copy(chunk.begin(), chunk.end());
-                            return db.commitlog()->delete_segments(std::move(copy));
-                        }
-                        return make_ready_future<>();
-                    }).get();
+                    if (!tablet_metadata_loaded) {
+                        // Without tablet metadata, no table of a tablet keyspace is
+                        // loaded, and replay cannot tell which raft groups this shard
+                        // hosts, so it skipped their writes and raft batches. Leave the
+                        // segments to the next boot.
+                        startlog.warn("Keeping the replayed commit log segments, since the tablet metadata failed to load. "
+                                "Writes to tablet tables not flushed before this start are not visible until a later start replays them");
+                    } else {
+                        supervisor::notify("replaying commit log - removing old commitlog segments");
+
+                        auto chunks = paths | std::views::chunk(size_t(std::ceil(double(paths.size())/this_smp_shard_count())));
+                        db.invoke_on_all([&chunks](auto& db) {
+                            if (this_shard_id() < chunks.size()) {
+                                auto chunk = chunks[this_shard_id()];
+                                std::vector copy(chunk.begin(), chunk.end());
+                                return db.commitlog()->delete_segments(std::move(copy));
+                            }
+                            return make_ready_future<>();
+                        }).get();
+                    }
                 }
             }
 
             // Once stuff is replayed, we can empty RP:s from truncation records. 
             // This ensures we can't mis-mash older records with a newer crashed run.
             // I.e: never keep replay_positions alive across a restart cycle.
-            sys_ks.local().drop_truncation_rp_records().get();
-            sys_ks.local().drop_all_commitlog_cleanup_records().get();
+            // Segments kept for the next boot still need them: they keep its replay
+            // from applying again the writes of a truncated table or a cleaned up tablet.
+            if (tablet_metadata_loaded) {
+                sys_ks.local().drop_truncation_rp_records().get();
+                sys_ks.local().drop_all_commitlog_cleanup_records().get();
+            }
 
             checkpoint(stop_signal, "cloning tablets in intra-node migration");
             ss.local().clone_tablets_in_intranode_migration().get();
