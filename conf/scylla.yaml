@@ -411,6 +411,10 @@ auto_snapshot_ttl: 864000
 #
 # `mt` sstable format works even better with `column_index_size_in_kb` set to 1,
 # so keep those two settings in sync (either both set, or both unset).
+#
+# The sstable_format cluster config option, when set, takes precedence over
+# this setting. A cluster created with the installed initial-cluster-config.cql
+# has it set to `mu`; remove or change it there with CQL (ALTER CLUSTER).
 sstable_format: mt
 column_index_size_in_kb: 1
 

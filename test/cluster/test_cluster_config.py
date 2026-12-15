@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException  # type: ignore # pylint: disable=no-name-in-module
 
+from test import TOP_SRC_DIR
 from test.cluster.util import reconnect_driver, wait_for_config_map_value, wait_for_config_map_value_on_hosts, \
     CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -873,6 +874,36 @@ async def test_initial_cluster_config_is_applied_by_the_node_that_creates_the_cl
     cql, _ = await manager.get_ready_cql([first, second])
     assert await get_config_entry(cql, first, name) == ("cluster_config", "400")
     assert await first_log.grep(r"The initial cluster config of this node \[CLUSTER: tablets_per_shard_goal = 500\] differs")
+
+
+@pytest.mark.asyncio
+async def test_shipped_initial_cluster_config_selects_the_mu_sstable_format(manager: ScyllaClusterManager) -> None:
+    """A cluster created with the initial cluster config that is installed with Scylla writes mu
+    sstables, whatever sstable_format its scylla.yaml sets. Removing the value from the cluster
+    scope returns the node to its scylla.yaml value."""
+    shipped = TOP_SRC_DIR / "conf" / "initial-cluster-config.cql"
+    server = await manager.server_add(config={"initial_cluster_config_file": str(shipped), "sstable_format": "mt"})
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    assert dict(rows[0].configs).get("sstable_format") == "mu"
+
+    await cql.run_async("CREATE KEYSPACE ks_fmt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async("CREATE TABLE ks_fmt.t1 (pk int PRIMARY KEY)")
+    await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t1", {"mu"})
+
+    # The REST API reports the cluster's format and not the one in scylla.yaml, which tools
+    # use to tell what "nodetool upgradesstables" rewrites sstables to.
+    async def chosen_is(expected: str):
+        chosen = await manager.api.client.get_json("/system/chosen_sstable_version", host=server.ip_addr)
+        return True if chosen == expected else None
+
+    await wait_for(lambda: chosen_is("mu"), time.time() + 60)
+
+    await cql.run_async("ALTER CLUSTER WITH sstable_format = null")
+    await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t1", {"mt"})
+    await wait_for(lambda: chosen_is("mt"), time.time() + 60)
 
 
 @pytest.mark.asyncio

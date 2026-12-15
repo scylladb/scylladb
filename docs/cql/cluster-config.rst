@@ -391,7 +391,9 @@ Available options
        written with. Accepts ``'me'``, ``'mt'`` and ``'mu'``. As with the ``scylla.yaml``
        parameter of the same name, a format that the cluster does not support yet is replaced
        with the closest older one. When no scope sets this option, each node uses its
-       ``sstable_format`` value from ``scylla.yaml`` (default ``mt``). Changing the format does not rewrite
+       ``sstable_format`` value from ``scylla.yaml`` (default ``mt``). A new cluster created
+       with the installed ``initial-cluster-config.cql`` starts with ``mu`` set for the
+       ``CLUSTER`` scope, see :ref:`cql-cluster-config-initial`. Changing the format does not rewrite
        existing SSTables: they are rewritten as they are compacted, or by
        ``nodetool upgradesstables``, which only rewrites SSTables of an older format unless it is
        given ``-a``. A node
