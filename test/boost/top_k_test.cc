@@ -6,9 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#define BOOST_TEST_MODULE core
-
-#include <boost/test/unit_test.hpp>
+#include "test/lib/scylla_test_case.hh"
+#include <seastar/testing/test_case.hh>
 #include "utils/top_k.hh"
 #include "test/lib/test_utils.hh"
 #include <fmt/ranges.h>
@@ -177,3 +176,25 @@ BOOST_AUTO_TEST_CASE(test_top_k_fail) {
 }
 
 //---------------------------------------------------------------------------------------------
+
+std::vector<unsigned> items(const results_t& res) {
+    std::vector<unsigned> v;
+    for (auto& c : res) {
+        v.push_back(c.item);
+    }
+    return v;
+}
+
+// For SCYLLADB-7274: top_gently(), which keeps the toppartitions response from stalling, returns what top() does.
+SEASTAR_TEST_CASE(test_top_k_top_gently) {
+    top_k_t top(32);
+    for (unsigned i = 0; i < freq.size(); ++i) {
+        top.append(i, freq[i]);
+    }
+    for (unsigned k : {0u, 1u, 10u, unsigned(freq.size()), 32u}) {
+        auto gently = co_await top.top_gently(k);
+        auto plain = top.top(k);
+        BOOST_REQUIRE_EQUAL(count(gently), count(plain));
+        BOOST_REQUIRE_EQUAL(items(gently), items(plain));
+    }
+}
