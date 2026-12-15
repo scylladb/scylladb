@@ -1116,10 +1116,9 @@ future<shared_ptr<cql3::functions::user_function>> create_func(replica::database
     // here. In this point in the code we only get what was saved in
     // system_schema.functions, and we don't want to store the bitcode
     // If this was not the replica that the client connected to we do
-    // have to produce bitcode in at least one shard. A schema change
-    // compiles a Wasm function once and passes the result in
-    // "precompiled", but when loading the schema at startup, this
-    // gets run in each shard.
+    // have to produce bitcode in at least one shard. Both a schema
+    // change and loading the schema at startup compile a Wasm function
+    // once and pass the result in "precompiled".
 
     auto arg_names = get_list<sstring>(row, "argument_names");
     auto body = row.get_nonnull<sstring>("body");
@@ -1493,10 +1492,10 @@ future<std::vector<user_type>> create_types_from_schema_partition(
 }
 
 seastar::future<std::vector<shared_ptr<cql3::functions::user_function>>> create_functions_from_schema_partition(
-        replica::database& db, lw_shared_ptr<query::result_set> result) {
+        replica::database& db, lw_shared_ptr<query::result_set> result, const lang::precompiled_modules* precompiled) {
     std::vector<shared_ptr<cql3::functions::user_function>> ret;
     for (const auto& row : result->rows()) {
-        ret.emplace_back(co_await create_func(db, row, db.user_types()));
+        ret.emplace_back(co_await create_func(db, row, db.user_types(), precompiled));
     }
     co_return ret;
 }

@@ -24,6 +24,7 @@
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/schema_tables.hh"
+#include "lang/manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/task_manager_module.hh"
 #include "compaction/compaction_manager.hh"
@@ -631,9 +632,12 @@ future<> distributed_loader::init_non_system_keyspaces(sharded<replica::database
             dblog.info("Using intended storage mode '{}' recorded in system.topology", recorded_mode);
         }
 
-        db.invoke_on_all([&proxy, &sys_ks, &storage_mode] (replica::database& db) {
-            return db.parse_system_tables(proxy, sys_ks, storage_mode);
-        }).get();
+        {
+            auto precompiled = db.local().precompile_wasm_functions(proxy).get();
+            db.invoke_on_all([&proxy, &sys_ks, &storage_mode, &precompiled] (replica::database& db) {
+                return db.parse_system_tables(proxy, sys_ks, storage_mode, precompiled);
+            }).get();
+        }
 
         for (bool prio_only : { true, false}) {
             std::vector<future<>> futures;
