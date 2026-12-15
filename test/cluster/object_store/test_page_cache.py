@@ -2296,6 +2296,76 @@ async def test_intranode_migration_copies_pages(manager: ScyllaClusterManager, o
         await check_no_requests(manager, server, object_storage, read)
 
 
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_intranode_migration_copies_pages_of_sstables_compacted_meanwhile(manager: ScyllaClusterManager, object_storage):
+    '''When a tablet moves between shards of the same node, the pages which
+    the old shard cached for its sstables are copied to the new shard after the
+    sstables are cloned. A compaction on the old shard which ends in between
+    deletes the sstables there - but they are kept, with their pages, until the
+    copy is done, so the clones still get the pages.'''
+    # Reproduces a bug where the compaction's deletion evicted the pages
+    # before they were copied, so the clones, and the sstables which
+    # compaction wrote from them on the new shard, were never cached.
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '2'])
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        data = await write_two_sstables(manager, server, ks, "WITH tablets = {'min_tablet_count': 1}")
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        host, src_shard = await get_tablet_replica(manager, server, ks, 'test', 0)
+        pages = cached_pages_with_shard(cql)
+        assert pages and all(shard == src_shard for shard, _, _, _ in pages)
+        dst_shard = 1 - src_shard
+
+        compaction_injection = 'object_storage_page_cache_compaction_copy'
+        copy_injection = 'object_storage_page_cache_copy_page'
+        compaction = None
+        migration = None
+        try:
+            # Pause a compaction of the tablet's two sstables while it copies
+            # a page, before it replaces them...
+            await manager.api.enable_injection(server.ip_addr, compaction_injection, one_shot=False)
+            compaction = asyncio.create_task(manager.api.keyspace_compaction(server.ip_addr, ks))
+            await manager.api.wait_for_injection_enter(server.ip_addr, compaction_injection)
+            # ...move the tablet, which clones the two sstables, and pause the
+            # copy of their pages to the new shard...
+            await manager.api.enable_injection(server.ip_addr, copy_injection, one_shot=False)
+            migration = asyncio.create_task(manager.api.move_tablet(server.ip_addr, ks, 'test', host, src_shard, host, dst_shard, 0))
+            await manager.api.wait_for_injection_enter(server.ip_addr, copy_injection)
+            # ...and let the compaction end, deleting the two sstables on the
+            # old shard.
+            await manager.api.disable_injection(server.ip_addr, compaction_injection)
+            await manager.api.message_injection(server.ip_addr, compaction_injection)
+            await compaction
+            # Check that the old shard still has the pages of the two
+            # sstables, which the copy hasn't copied yet.
+            assert set(pages) <= set(cached_pages_with_shard(cql))
+        finally:
+            # Also when a check fails, let the compaction and the copy
+            # continue, and wait for them.
+            await manager.api.disable_injection(server.ip_addr, compaction_injection)
+            await manager.api.message_injection(server.ip_addr, compaction_injection)
+            await manager.api.disable_injection(server.ip_addr, copy_injection)
+            await manager.api.message_injection(server.ip_addr, copy_injection)
+            for task in (compaction, migration):
+                if task:
+                    await task
+
+        # Check that all the pages moved to the new shard: the old sstables,
+        # and the compaction's output, and their pages on the old shard, are
+        # deleted once the migration released them.
+        moved_pages = sorted((dst_shard, sstable, component, offset) for _, sstable, component, offset in pages)
+        async def pages_moved():
+            return True if cached_pages_with_shard(cql) == moved_pages else None
+        await wait_for(pages_moved, time.time() + 60)
+
+        # Check that a scan, on the new shard, reads everything from the cache.
+        def read():
+            assert scan(cql, ks) == data
+        await check_no_requests(manager, server, object_storage, read)
+
+
 async def test_migration_to_another_node_evicts_pages(manager: ScyllaClusterManager, object_storage):
     '''When a tablet moves to another node, the old node evicts the pages
     which it cached for the tablet's sstables - although the new node shares
