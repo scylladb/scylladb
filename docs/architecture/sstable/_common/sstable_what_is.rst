@@ -40,6 +40,14 @@ SSTable Version Support
 * If the ``sstable_format`` parameter is set to ``mu``, but the cluster does not
   support ``mu`` yet (for example, during a rolling upgrade), ``mt`` files will
   be written if the cluster supports ``mt``, and ``me`` files otherwise.
+* The ``sstable_format`` parameter in ``scylla.yaml`` sets the format for a node.
+  The :doc:`cluster config </cql/cluster-config>` option of the same name sets
+  ``me``, ``mt`` or ``mu`` for the whole cluster, for a keyspace or for a table,
+  and takes precedence over ``scylla.yaml``.
+* A new cluster created with the installed ``initial-cluster-config.cql`` has the
+  cluster config option set to ``mu`` for the whole cluster, so it writes ``mu``
+  files whatever ``scylla.yaml`` sets. A cluster created earlier keeps following
+  ``scylla.yaml`` until the option is set with CQL.
 * Note: The ``sstable_format`` parameter specifies the SSTable format used for
   **writes**. The legacy SSTable formats (``ka``, ``la``, ``mc``) remain
   supported for reads, which is essential for restoring clusters from existing

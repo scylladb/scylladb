@@ -65,6 +65,7 @@ namespace db {
 class snapshot_ctl;
 class config;
 class sstables_format_selector;
+class cluster_config_manager;
 namespace view {
 class view_builder;
 }
@@ -149,7 +150,7 @@ future<> set_server_token_metadata(http_context& ctx, sharded<locator::shared_to
 future<> unset_server_token_metadata(http_context& ctx);
 future<> set_server_gossip(http_context& ctx, sharded<gms::gossiper>& g);
 future<> unset_server_gossip(http_context& ctx);
-future<> set_server_column_family(http_context& ctx, sharded<replica::database>& db);
+future<> set_server_column_family(http_context& ctx, sharded<replica::database>& db, sharded<db::cluster_config_manager>& ccm);
 future<> unset_server_column_family(http_context& ctx);
 future<> set_server_messaging_service(http_context& ctx, sharded<netw::messaging_service>& ms);
 future<> unset_server_messaging_service(http_context& ctx);

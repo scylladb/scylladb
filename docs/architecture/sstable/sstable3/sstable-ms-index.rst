@@ -25,6 +25,10 @@ Starting with ScyllaDB 2026.2, ``ms`` is the default value for ``sstable_format`
 default ``scylla.yaml``. Clusters created with ScyllaDB 2026.2 use the ``ms`` format unless
 the configuration is changed.
 
+A new cluster created with the installed ``initial-cluster-config.cql`` has the
+``sstable_format`` :doc:`cluster config </cql/cluster-config>` option set to ``mu``, which
+takes precedence over ``scylla.yaml``. ``mu`` uses the same trie-based index as ``mt``.
+
 Upgraded Clusters
 ~~~~~~~~~~~~~~~~~~
 

@@ -384,6 +384,21 @@ Available options
      - The most the rate-matching compaction controller can change the shares of regular
        compaction by in one update, as a factor, either way. Range: greater than 1.
        Default: ``2``.
+   * - ``sstable_format``
+     - text
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The :doc:`SSTable format </architecture/sstable/index>` which new SSTables of a table are
+       written with. Accepts ``'me'``, ``'mt'`` and ``'mu'``. As with the ``scylla.yaml``
+       parameter of the same name, a format that the cluster does not support yet is replaced
+       with the closest older one. When no scope sets this option, each node uses its
+       ``sstable_format`` value from ``scylla.yaml`` (default ``mt``). A new cluster created
+       with the installed ``initial-cluster-config.cql`` starts with ``mu`` set for the
+       ``CLUSTER`` scope, see :ref:`cql-cluster-config-initial`. Changing the format does not rewrite
+       existing SSTables: they are rewritten as they are compacted, or by
+       ``nodetool upgradesstables``, which only rewrites SSTables of an older format unless it is
+       given ``-a``. A node
+       applies the stored value shortly after it starts or after a table is created; an SSTable
+       written before that uses the ``scylla.yaml`` value.
 
 .. _cql-cluster-config-yaml-options:
 

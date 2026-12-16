@@ -327,6 +327,48 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_floating_point_value_out_
     });
 }
 
+namespace {
+
+constexpr std::string_view test_modes[] = {"none", "fast", "small"};
+
+}
+
+// A text option may list the values it accepts. The match is exact, the generic checks of a
+// text value still apply, and the error names the accepted values.
+SEASTAR_TEST_CASE(test_cluster_config_registry_text_set) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        namespace registry = db::cluster_config_registry;
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_mode",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = std::string_view("fast"),
+            .valid_range = registry::text_set{test_modes},
+        }).get();
+        auto clear_test_options = seastar::defer([] noexcept {
+            db::cluster_config_registry::clear_test_only_options_on_all_shards().get();
+        });
+
+        const auto* mode = registry::find("test_mode");
+        BOOST_REQUIRE(mode != nullptr);
+        for (const auto& ok : {"none", "fast", "small"}) {
+            BOOST_REQUIRE(!registry::validate_value(*mode, ok));
+        }
+        // No case folding and no prefixes.
+        for (const auto& bad : {"", "FAST", "fas", "fast ", "slow", "fast*/"}) {
+            BOOST_REQUIRE(registry::validate_value(*mode, bad));
+        }
+        auto error = registry::validate_value(*mode, "slow");
+        BOOST_REQUIRE_EQUAL(std::string_view(*error), "expected one of 'none', 'fast', 'small', got 'slow'");
+
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH test_mode = 'small'").get());
+        BOOST_REQUIRE_EXCEPTION(
+            e.execute_cql("ALTER CLUSTER WITH test_mode = 'slow'").get(),
+            exceptions::invalid_request_exception, [] (const exceptions::invalid_request_exception& ex) {
+            return std::string_view(ex.what()).find("expected one of 'none', 'fast', 'small', got 'slow'") != std::string_view::npos;
+        });
+    });
+}
+
 // The size-based auto repair trigger compares auto_repair_threshold_size_fraction against an
 // unrepaired-to-total ratio that cannot exceed 1, so a larger threshold could never fire;
 // rejecting it at the door beats storing a value that silently does nothing.
@@ -393,6 +435,36 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_text_value_that_would_bre
         });
         BOOST_REQUIRE_THROW(
             e.execute_cql("ALTER CLUSTER WITH test_text_option = 'ends the block */ here'").get(),
+            exceptions::invalid_request_exception);
+    });
+}
+
+// sstable_format accepts only the formats a user may choose, although the sstable code
+// knows more.
+SEASTAR_TEST_CASE(test_sstable_format_option_accepts_only_selectable_formats) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto* opt = db::cluster_config_registry::find(db::cluster_config_registry::option_name::sstable_format);
+        BOOST_REQUIRE(opt != nullptr);
+        for (const auto* format : {"me", "mt", "mu"}) {
+            BOOST_REQUIRE(!db::cluster_config_registry::validate_value(*opt, format));
+        }
+        for (const auto* format : {"", "ka", "la", "mc", "md", "ms", "MT", "mt ", "big"}) {
+            BOOST_REQUIRE(db::cluster_config_registry::validate_value(*opt, format));
+        }
+
+        e.execute_cql("CREATE KEYSPACE ks_fmt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("CREATE TABLE ks_fmt.t1 (pk int PRIMARY KEY)").get();
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH sstable_format = 'me'").get());
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER KEYSPACE ks_fmt WITH sstable_format = 'mt'").get());
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER TABLE ks_fmt.t1 WITH sstable_format = 'mu'").get());
+        BOOST_REQUIRE_EXCEPTION(
+            e.execute_cql("ALTER TABLE ks_fmt.t1 WITH sstable_format = 'ms'").get(),
+            exceptions::configuration_exception, [] (const exceptions::configuration_exception& ex) {
+            return std::string_view(ex.what()).find("expected one of 'me', 'mt', 'mu', got 'ms'") != std::string_view::npos;
+        });
+        // The option resolves per table, so the node-oriented scopes refuse it.
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER DATACENTER datacenter1 WITH sstable_format = 'mt'").get(),
             exceptions::invalid_request_exception);
     });
 }
@@ -1681,6 +1753,41 @@ SEASTAR_TEST_CASE(test_registration_stop_resolves_when_callback_fails) {
         cb.release.set_exception(std::runtime_error("injected callback failure"));
         stopped.get();
         BOOST_REQUIRE(!cb.returned);
+    });
+}
+
+// A table dropped and created again under the same name is a new table, which starts
+// without the value delivered to the old one. It must be delivered the value it inherits
+// even when no pass ran between the drop and the create, here because one was in flight.
+SEASTAR_TEST_CASE(test_callback_applies_to_table_recreated_during_a_pass) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE KEYSPACE ks_re WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("ALTER KEYSPACE ks_re WITH auto_repair_enabled = true").get();
+        e.execute_cql("CREATE TABLE ks_re.t1 (pk int PRIMARY KEY)").get();
+
+        auto rec = std::make_shared<callback_recorder>();
+        with_config_callback(e, rec, [&] (sharded<db::cluster_config_manager>& mgr) {
+            BOOST_REQUIRE_EQUAL(rec->last_apply("ks_re", "t1").value_or(""), "true");
+            const auto applies = rec->apply_count("ks_re", "t1");
+
+            // Registered after the first pass, so the registration requests a pass of its
+            // own, which this callback then holds.
+            blocking_callback cb;
+            auto registration = mgr.local().register_config_callback("auto_repair_enabled", cb.make("ks_re"));
+            cb.entered.get_future().get();
+
+            e.execute_cql("DROP TABLE ks_re.t1").get();
+            e.execute_cql("CREATE TABLE ks_re.t1 (pk int PRIMARY KEY)").get();
+
+            // Unregistered first: the blocking callback can be entered only once.
+            registration.unregister();
+            cb.release.set_value();
+
+            eventually([&] {
+                mgr.local().refresh().get();
+                BOOST_REQUIRE_EQUAL(rec->apply_count("ks_re", "t1"), applies + 1);
+            });
+        });
     });
 }
 
