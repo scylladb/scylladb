@@ -27,7 +27,6 @@ import scylla;
 #include "cql3/column_identifier.hh"
 
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/raft/group0_state_machine.hh"

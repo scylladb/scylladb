@@ -15,8 +15,7 @@ import std.compat;
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
-
-#include "utils/to_string.hh"
+import scylla;
 
 #include "replicated_key_provider.hh"
 #include "encryption.hh"
@@ -26,7 +25,6 @@ import std.compat;
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-import scylla;
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "compaction/compaction_manager.hh"

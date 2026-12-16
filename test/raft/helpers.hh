@@ -16,7 +16,7 @@
 #include <boost/test/unit_test.hpp>
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
-#include "serializer_impl.hh"
+import scylla;
 
 #include "raft/fsm.hh"
 import std.compat;

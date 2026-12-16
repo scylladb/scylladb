@@ -7,7 +7,6 @@
  */
 import scylla;
 #include <cerrno>
-#include "utils/to_string.hh"
 #include "data_dictionary/storage_options.hh"
 #include "dht/sharder.hh"
 #include "writer.hh"

@@ -18,7 +18,6 @@ import std.compat;
 #include "schema/schema_builder.hh"
 import scylla;
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
 
 #include "cdc/generation.hh"
 #include "cdc/cdc_options.hh"

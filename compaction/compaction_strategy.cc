@@ -20,7 +20,6 @@ import scylla;
 #include "backlog_controller.hh"
 #include "compaction_backlog_manager.hh"
 #include "leveled_manifest.hh"
-#include "utils/to_string.hh"
 #include "incremental_compaction_strategy.hh"
 #include "incremental_backlog_tracker.hh"
 #include "sstables/sstable_set_impl.hh"

@@ -23,7 +23,7 @@
 #include "db/row_cache.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
+import scylla;
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_reader_assertions.hh"

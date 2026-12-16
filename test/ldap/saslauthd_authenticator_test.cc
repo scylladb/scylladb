@@ -9,8 +9,7 @@
 #include <cstdlib>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-
-#include "utils/to_string.hh"
+import scylla;
 
 #include "auth/saslauthd_authenticator.hh"
 #include "db/config.hh"
@@ -18,7 +17,6 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
-import scylla;
 #include "auth/service.hh"
 import fmt;
 

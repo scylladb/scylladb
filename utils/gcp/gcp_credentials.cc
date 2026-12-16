@@ -14,7 +14,6 @@
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 import scylla;
-#include "utils/to_string.hh"
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
 import fmt;

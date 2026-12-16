@@ -7,9 +7,9 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 #include "test/lib/scylla_test_case.hh"
 import std.compat;
-import scylla;
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
 

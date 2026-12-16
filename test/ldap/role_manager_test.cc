@@ -12,8 +12,6 @@ import scylla;
 #include "auth/ldap_role_manager.hh"
 #include "auth/password_authenticator.hh"
 #include "db/config.hh"
-
-#include "utils/to_string.hh"
 #include <seastar/testing/test_case.hh>
 
 #include "test/lib/exception_utils.hh"

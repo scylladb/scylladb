@@ -13,7 +13,6 @@
 #include "test/lib/log.hh"
 #include "transport/messages/result_message.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
 import scylla;
 #include "cql3/query_result_printer.hh"
 #include "replica/database.hh"

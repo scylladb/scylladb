@@ -7,7 +7,7 @@
  */
 
 #undef SEASTAR_TESTING_MAIN
-#include "utils/to_string.hh"
+import scylla;
 #include "replication.hh"
 
 import fmt;

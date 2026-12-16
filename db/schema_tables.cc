@@ -24,7 +24,6 @@
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/to_string.hh"
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "cdc/cdc_options.hh"

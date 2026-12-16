@@ -14,7 +14,6 @@
 #include "raft/raft.hh"
 import scylla;
 #include "idl/raft_storage.dist.hh"
-#include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"
 
 #include "cql3/statements/batch_statement.hh"

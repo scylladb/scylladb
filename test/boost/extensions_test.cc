@@ -14,7 +14,6 @@
 #include "test/lib/cql_assertions.hh"
 import scylla;
 #include "db/config.hh"
-#include "serializer_impl.hh"
 #include "sstables/sstables.hh"
 #include "cdc/cdc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"

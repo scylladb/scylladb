@@ -8,12 +8,18 @@
 
 module;
 
-#include "serializer_impl.hh"
+import std.compat;
 
-module scylla:serializer_impl;
+module scylla:serializer_cc_impl;
 
 import :serializer;
+import :serializer_impl;
 import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.log;
+import :bytes_ostream;
 
 namespace ser {
 

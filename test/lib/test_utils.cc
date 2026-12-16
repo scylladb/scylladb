@@ -10,9 +10,8 @@
 
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
-#include "utils/to_string.hh"
-#include "replica/database.hh"
 import scylla;
+#include "replica/database.hh"
 import std.compat;
 #include <sys/resource.h>
 

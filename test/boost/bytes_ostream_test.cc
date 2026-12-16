@@ -11,7 +11,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include <boost/test/unit_test.hpp>
-#include "serializer_impl.hh"
 
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"

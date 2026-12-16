@@ -50,7 +50,6 @@ import scylla;
 #include "db/view/view_building_coordinator.hh"
 #include "topology_mutation.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/to_string.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "sstables_loader.hh"
 

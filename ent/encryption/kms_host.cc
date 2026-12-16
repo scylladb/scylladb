@@ -11,8 +11,6 @@
 #include <rapidxml.h>
 import scylla;
 
-#include "utils/to_string.hh"
-
 #include "kms_host.hh"
 #include "encryption.hh"
 #include "key_cache.hh"

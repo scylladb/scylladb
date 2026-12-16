@@ -9,7 +9,6 @@
 import scylla;
 #include "cdc/cdc_options.hh"
 #include "schema/schema.hh"
-#include "serializer_impl.hh"
 import std.compat;
 
 namespace cdc {

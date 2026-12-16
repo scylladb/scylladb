@@ -7,7 +7,6 @@
  */
 #include "service/raft/raft_rpc.hh"
 import scylla;
-#include "serializer_impl.hh"
 #include "message/msg_addr.hh"
 #include "message/messaging_service.hh"
 #include "service/raft/raft_state_machine.hh"

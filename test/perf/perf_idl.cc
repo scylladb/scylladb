@@ -15,7 +15,6 @@
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation_partition_view.hh"
 import scylla;
-#include "serializer_impl.hh"
 #include "idl/frozen_mutation.dist.hh"
 #include "idl/frozen_mutation.dist.impl.hh"
 

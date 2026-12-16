@@ -15,7 +15,6 @@ import seastar;
 #include "raft/server.hh"
 #include "raft/logical_clock.hh"
 import scylla;
-#include "serializer_impl.hh"
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"
 

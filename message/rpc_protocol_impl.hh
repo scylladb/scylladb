@@ -5,7 +5,6 @@
 
 #include "messaging_service.hh"
 import scylla;
-#include "serializer_impl.hh"
 
 namespace netw {
 

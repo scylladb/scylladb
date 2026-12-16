@@ -14,9 +14,7 @@
 #include "raft/raft.hh"
 #include "raft/server.hh"
 import scylla;
-#include "serializer_impl.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"

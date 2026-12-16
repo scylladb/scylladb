@@ -28,7 +28,6 @@ import scylla;
 #include "gms/feature_service.hh"
 #include "init.hh"
 #include "partition_slice_builder.hh"
-#include "serializer_impl.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/logstor_record_utils.hh"

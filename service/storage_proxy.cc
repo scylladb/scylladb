@@ -64,7 +64,6 @@ import scylla;
 #include "utils/result_try.hh"
 #include "utils/tuple_utils.hh"
 #include "utils/rpc_utils.hh"
-#include "utils/to_string.hh"
 #include "replica/exceptions.hh"
 #include "locator/util.hh"
 #include "utils/labels.hh"

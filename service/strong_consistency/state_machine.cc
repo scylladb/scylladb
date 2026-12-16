@@ -10,13 +10,12 @@
 #include "db/schema_tables.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_registry.hh"
-#include "serializer_impl.hh"
+import scylla;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "replica/database.hh"
 #include "service/migration_manager.hh"
 #include "db/system_keyspace.hh"
-import scylla;
 #include "schema/schema_registry.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"

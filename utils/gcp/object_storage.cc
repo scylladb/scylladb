@@ -583,7 +583,7 @@ static std::string get_gcp_error_message(std::string_view body) {
     return "no info";
 }
 
-static future<std::string> get_gcp_error_message(input_stream<char>& in) {
+static future<std::string> get_gcp_error_message(seastar::input_stream<char>& in) {
     auto s = co_await util::read_entire_stream_contiguous(in);
     co_return get_gcp_error_message(s);
 }
@@ -636,7 +636,7 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
         } catch (...) {
             // just disregard the failure, we will retry below in the wrapped handler
         }
-        auto wrapped_handler = [this, handler = std::move(handler), &req, scope](const reply& rep, input_stream<char>& in) -> future<> {
+        auto wrapped_handler = [this, handler = std::move(handler), &req, scope](const reply& rep, seastar::input_stream<char>& in) -> future<> {
             auto _in = std::move(in);
             auto status_class = reply::classify_status(rep._status);
             /*

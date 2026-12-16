@@ -10,7 +10,6 @@
 
 #include "column_translation.hh"
 import scylla;
-#include "utils/to_string.hh"
 import boost;
 
 namespace sstables {

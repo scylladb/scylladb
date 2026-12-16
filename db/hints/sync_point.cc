@@ -7,12 +7,12 @@
  */
 
 import std.compat;
+import scylla;
 
 #include "db/hints/sync_point.hh"
 #include "sync_point.hh"
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
-import scylla;
 
 namespace db {
 namespace hints {

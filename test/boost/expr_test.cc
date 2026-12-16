@@ -10,7 +10,6 @@ import scylla;
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "cql3/expr/expression.hh"
-#include "utils/to_string.hh"
 #include <cassert>
 #include "cql3/query_options.hh"
 #include "cql3/functions/aggregate_fcts.hh"

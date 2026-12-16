@@ -29,11 +29,10 @@ import std.compat;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "service/topology_state_machine.hh"
-#include "serializer_impl.hh"
+import scylla;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
-import scylla;
 #include "utils/chain_abort_source.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"

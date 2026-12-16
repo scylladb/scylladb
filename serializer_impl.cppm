@@ -6,13 +6,33 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:serializer_impl;
+
 import boost;
-import scylla;
-#include <sys/types.h>
-#include "utils/input_stream.hh"
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :serializer;
+import :utils.chunked_string;
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :utils.input_stream;
+import :utils.log;
 import abseil;
 import std.compat;
+
+export {
 
 namespace seastar {
 extern logger seastar_logger;
@@ -30,7 +50,6 @@ void set_size(Stream& os, const T& obj) {
     serialize(os, get_sizeof(obj));
 }
 
-
 template<typename Output>
 void safe_serialize_as_uint32(Output& out, uint64_t data) {
     if (data > std::numeric_limits<uint32_t>::max()) {
@@ -44,7 +63,7 @@ constexpr bool can_serialize_fast() {
     return !std::is_same<T, bool>::value && std::is_integral<T>::value && (sizeof(T) == 1 || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__);
 }
 
-template<bool Fast, typename T>
+extern "C++" template<bool Fast, typename T>
 struct serialize_array_helper;
 
 template<typename T>
@@ -70,7 +89,7 @@ inline void serialize_array(Output& out, const Container& v) {
     serialize_array_helper<can_serialize_fast<T>(), T>::doit(out, v);
 }
 
-template<typename Container>
+extern "C++" template<typename Container>
 struct container_traits;
 
 template<typename T>
@@ -164,7 +183,7 @@ struct container_traits<std::array<T, N>> {
     void resize(std::array<T, N>& c, size_t size) {}
 };
 
-template<bool Fast, typename T>
+extern "C++" template<bool Fast, typename T>
 struct deserialize_array_helper;
 
 template<typename T>
@@ -528,7 +547,6 @@ struct serializer<temporary_buffer<char>> {
     }
 };
 
-
 template<>
 struct serializer<bytes> {
     template<typename Input>
@@ -891,7 +909,6 @@ private:
         }
     };
 
-
 public:
     vector_deserializer() noexcept
         : _in(simple_input_stream())
@@ -938,7 +955,7 @@ public:
         using value_type = T;
         using pointer = value_type*;
         using reference = value_type&;
-        using difference_type = ssize_t;
+        using difference_type = std::ptrdiff_t;
 
         iterator() noexcept = default;
 
@@ -969,7 +986,7 @@ public:
             return pre;
         }
 
-        ssize_t operator-(const iterator& it) const noexcept {
+        std::ptrdiff_t operator-(const iterator& it) const noexcept {
             return _idx - it._idx;
         }
     };
@@ -1024,3 +1041,5 @@ public:
 static_assert(std::ranges::range<vector_deserializer<int>>);
 
 }
+
+} // export

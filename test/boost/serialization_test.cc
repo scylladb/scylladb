@@ -12,7 +12,6 @@
 import scylla;
 #include "gms/inet_address_serializer.hh"
 #include "test/lib/test_utils.hh"
-#include "serializer_impl.hh"
 import std.compat;
 #include <cassert>
 

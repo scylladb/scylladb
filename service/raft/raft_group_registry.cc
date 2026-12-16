@@ -13,11 +13,10 @@
 #include "message/messaging_service.hh"
 #include "gms/gossiper.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "serializer_impl.hh"
+import scylla;
 #include "idl/raft.dist.hh"
 #include "idl/raft_util.dist.hh"
 #include "utils/chain_abort_source.hh"
-import scylla;
 import std.compat;
 
 

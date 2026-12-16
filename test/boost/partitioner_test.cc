@@ -18,7 +18,6 @@
 import scylla;
 #include "schema/schema_builder.hh"
 #include "utils/assert.hh"
-#include "utils/to_string.hh"
 
 #include "test/lib/simple_schema.hh"
 #include "test/lib/log.hh"

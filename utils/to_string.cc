@@ -6,8 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "utils/to_string.hh"
+module;
+
 #include "utils/user_provided_param.hh"
+
+module scylla:utils.to_string_impl;
+
+import :utils.to_string;
 
 auto fmt::formatter<std::strong_ordering>::format(std::strong_ordering order, fmt::format_context& ctx) const
         -> decltype(ctx.out()) {
@@ -44,6 +49,7 @@ auto fmt::formatter<std::partial_ordering>::format(std::partial_ordering order, 
     }
 }
 
+extern "C++" {
 auto fmt::formatter<utils::optional_param_flags_set>::format(const utils::optional_param_flags_set& flags, fmt::format_context& ctx) const
         -> decltype(ctx.out()) {
     auto ret = fmt::format_to(ctx.out(), "{}", flags.contains(utils::optional_param_flag::user_provided) ? "user-provided" : "implicit");
@@ -51,4 +57,5 @@ auto fmt::formatter<utils::optional_param_flags_set>::format(const utils::option
         ret = fmt::format_to(ctx.out(), ",force");
     }
     return ret;
+}
 }

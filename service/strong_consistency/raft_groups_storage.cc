@@ -13,7 +13,6 @@ import scylla;
 #include "raft/raft.hh"
 #include "replica/database.hh"
 #include "idl/raft_storage.dist.hh"
-#include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"
 
 #include "cql3/query_processor.hh"
