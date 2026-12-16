@@ -11,7 +11,7 @@
 #include "mutation_fragment_v2.hh"
 #include "keys/clustering_interval_set.hh"
 #include "utils/assert.hh"
-#include "utils/hashing.hh"
+import scylla;
 #include "utils/xx_hasher.hh"
 import boost;
 

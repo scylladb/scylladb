@@ -13,7 +13,6 @@
 #include "mutation/mutation.hh"
 #include "schema/schema_fwd.hh"
 #include "schema_features.hh"
-#include "utils/hashing.hh"
 import scylla;
 #include "schema/schema_mutations.hh"
 #include "types/map.hh"

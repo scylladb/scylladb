@@ -12,7 +12,7 @@ import std.compat;
 
 #include "timestamp.hh"
 #include "gc_clock.hh"
-#include "utils/hashing.hh"
+import scylla;
 import fmt;
 
 /**

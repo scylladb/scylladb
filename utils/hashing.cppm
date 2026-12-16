@@ -6,10 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.hashing;
 
 import std.compat;
-import scylla;
+import :seastarx;
+import :utils.small_vector;
+import :utils.chunked_vector;
+
+export {
 
 //
 // This hashing differs from std::hash<> in that it decouples knowledge about
@@ -42,7 +46,7 @@ public:
     virtual void update(const char* ptr, size_t size) noexcept = 0;
 };
 
-template<typename T>
+extern "C++" template<typename T>
 struct appending_hash;
 
 template<typename H, typename T, typename... Args>
@@ -220,3 +224,5 @@ struct appending_hash<std::chrono::time_point<Clock, Duration>> {
         feed_hash(h, v.time_since_epoch().count());
     }
 };
+
+} // export

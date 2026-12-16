@@ -12,7 +12,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "utils/hashers.hh"
 #include "utils/xx_hasher.hh"
-#include "utils/simple_hashers.hh"
+import scylla;
 #include "gc_clock.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"

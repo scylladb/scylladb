@@ -12,7 +12,7 @@
 #include "keys/keys.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/assert.hh"
-#include "utils/hashing.hh"
+import scylla;
 #include "mutation_fragment_v2.hh"
 #include "mutation_consumer.hh"
 #include "range_tombstone_change_generator.hh"

@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/digest_algorithm.hh"
-#include "utils/hashing.hh"
+import scylla;
 #include "utils/xx_hasher.hh"
 
 import std.compat;

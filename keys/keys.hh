@@ -12,7 +12,7 @@
 #include "types/types.hh"
 #include "keys/compound_compat.hh"
 #include "utils/managed_bytes.hh"
-#include "utils/hashing.hh"
+import scylla;
 #include "utils/utf8.hh"
 #include "replica/database_fwd.hh"
 #include "schema/schema_fwd.hh"

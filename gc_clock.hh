@@ -9,7 +9,7 @@
 #pragma once
 
 #include "clocks-impl.hh"
-#include "utils/hashing.hh"
+import scylla;
 
 import std.compat;
 import fmt;
