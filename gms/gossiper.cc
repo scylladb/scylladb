@@ -23,7 +23,6 @@ import scylla;
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
 #include "idl/gossip.dist.hh"
 #include <csignal>
 #include "build_mode.hh"

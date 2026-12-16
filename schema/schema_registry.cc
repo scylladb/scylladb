@@ -11,7 +11,6 @@
 
 #include "schema_registry.hh"
 import scylla;
-#include "utils/exceptions.hh"
 #include "db/schema_tables.hh"
 #include "view_info.hh"
 #include "replica/database.hh"

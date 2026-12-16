@@ -18,7 +18,6 @@ import scylla;
 #include "test/lib/tmpdir.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/exceptions.hh"
 import fmt;
 import std.compat;
 

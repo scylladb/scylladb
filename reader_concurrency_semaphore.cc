@@ -12,10 +12,9 @@
 #include "query/query-result.hh"
 #include "readers/mutation_reader.hh"
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
+import scylla;
 #include "schema/schema.hh"
 #include "utils/human_readable.hh"
-import scylla;
 #include "tracing/trace_state.hh"
 import std.compat;
 

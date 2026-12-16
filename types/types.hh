@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "utils/exceptions.hh"
 #include "utils/assert.hh"
 import boost;
 

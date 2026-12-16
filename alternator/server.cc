@@ -22,7 +22,6 @@ import scylla;
 #include "gms/gossiper.hh"
 #include "utils/aws_sigv4.hh"
 #include "client_data.hh"
-#include "utils/exceptions.hh"
 #include <zlib.h>
 #include "alternator/http_compression.hh"
 import fmt;

@@ -19,7 +19,6 @@ import scylla;
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/write_buffer.hh"
-#include "utils/exceptions.hh"
 #include "replica/logstor/recovery_catalog.hh"
 import abseil;
 import std.compat;

@@ -24,7 +24,6 @@ import scylla;
 #include <seastar/testing/test_case.hh>
 
 #include "utils/assert.hh"
-#include "utils/exceptions.hh"
 
 class base_exception : public std::exception {};
 class derived_exception : public base_exception {};

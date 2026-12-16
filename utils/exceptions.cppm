@@ -6,11 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.exceptions;
 
 import seastar;
-
 import std.compat;
+
+export {
 
 namespace utils::internal {
 
@@ -24,8 +25,6 @@ inline constexpr bool optimized_exception_handling_available = false;
 #endif
 
 } // namespace utils::internal
-
-namespace seastar { class logger; }
 
 typedef std::function<bool (const std::system_error &)> system_error_lambda_t;
 
@@ -213,7 +212,7 @@ inline std::exception_ptr make_nested_exception_ptr(Ex&& ex, std::exception_ptr 
 }
 
 namespace exception::internal {
-template <typename F>
+extern "C++" template <typename F>
 struct lambda_arg;
 
 template <typename R, typename C, typename Arg>
@@ -262,7 +261,6 @@ R dispatch_exception(std::exception_ptr eptr, DefaultHandler&& default_handler, 
                 }(),
                 ...);
 
-
             if (result) {
                 return *result;
             }
@@ -283,3 +281,5 @@ R dispatch_exception(std::exception_ptr eptr, DefaultHandler&& default_handler, 
 
     return default_handler(eptr, std::move(original_message));
 }
+
+} // export

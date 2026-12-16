@@ -13,7 +13,6 @@
 #endif
 
 #include "aws_error.hh"
-#include "utils/exceptions.hh"
 import scylla;
 import std.compat;
 

@@ -24,7 +24,6 @@ import scylla;
 #include "utils/assert.hh"
 #include "utils/memory_data_sink.hh"
 #include "utils/s3/client.hh"
-#include "utils/exceptions.hh"
 #include "utils/to_string.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/io-wrappers.hh"

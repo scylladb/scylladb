@@ -62,7 +62,6 @@ import scylla;
 #include "utils/result_combinators.hh"
 #include "utils/result_loop.hh"
 #include "utils/result_try.hh"
-#include "utils/exceptions.hh"
 #include "utils/tuple_utils.hh"
 #include "utils/rpc_utils.hh"
 #include "utils/to_string.hh"

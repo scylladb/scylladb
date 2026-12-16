@@ -60,7 +60,6 @@ import scylla;
 #include "db/batchlog_manager.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/hints/manager.hh"
-#include "utils/exceptions.hh"
 #include "message/messaging_service.hh"
 #include "supervisor.hh"
 #include "compaction/compaction_manager.hh"

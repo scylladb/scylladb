@@ -11,9 +11,8 @@
 #include <cstdlib>
 #include "utils/rjson.hh"
 import std.compat;
-#include "utils/exceptions.hh"
-#include "exceptions.hh"
 import scylla;
+#include "exceptions.hh"
 #include "azure_cli_credentials.hh"
 
 namespace azure {

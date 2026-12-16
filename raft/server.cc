@@ -9,14 +9,11 @@
 
 #include "utils/assert.hh"
 import scylla;
-#include "utils/exceptions.hh"
 
 #include "fsm.hh"
 #include "log_indexed_container.hh"
 #include "log.hh"
 #include "raft.hh"
-
-#include "utils/exceptions.hh"
 import abseil;
 import boost;
 import std.compat;

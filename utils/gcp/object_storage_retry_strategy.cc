@@ -8,7 +8,7 @@
 
 #include "object_storage_retry_strategy.hh"
 import std.compat;
-#include "utils/exceptions.hh"
+import scylla;
 #include "utils/http_client_error_processing.hh"
 
 static logger rs_logger("gcp_retry_strategy");

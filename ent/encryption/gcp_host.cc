@@ -22,7 +22,6 @@
 #include "key_cache.hh"
 #include "utils.hh"
 import scylla;
-#include "utils/exceptions.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"

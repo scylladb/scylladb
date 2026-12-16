@@ -5,11 +5,17 @@
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 import std.compat;
+import seastar;
 #include <cerrno>
-#include "utils/exceptions.hh"
-import scylla;
 #include "utils/abi/eh_ia64.hh"
+
+module scylla:utils.exceptions_impl;
+
+import :utils.exceptions;
+import :exceptions.exceptions;
 
 bool check_exception(system_error_lambda_t f)
 {
