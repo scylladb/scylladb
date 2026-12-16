@@ -409,6 +409,18 @@ void for_condition_expression_on(const parsed::condition_expression& ce, const n
 // expression. The parsed expression is assumed to have been "resolved", with
 // the matching resolve_* function.
 
+// Returns the number of UTF-16 code units needed to encode the given UTF-8
+// string. Each character needs one code unit, except those with a 4-byte
+// UTF-8 encoding, which need two.
+static size_t utf16_length(std::string_view s) {
+    size_t ret = 0;
+    for (unsigned char c : s) {
+        bool continuation_byte = (c & 0xC0) == 0x80;
+        ret += !continuation_byte + (c >= 0xF0);
+    }
+    return ret;
+}
+
 // calculate_size() is ConditionExpression's size() function, i.e., it takes
 // a JSON-encoded value and returns its "size" as defined differently for the
 // different types - also as a JSON-encoded number.
@@ -437,7 +449,7 @@ static rjson::value calculate_size(const rjson::value& v, bool from_data) {
         if (!it->value.IsString()) {
             throw api_error::validation(format("invalid string: {}", v));
         }
-        ret = it->value.GetStringLength();
+        ret = utf16_length(rjson::to_string_view(it->value));
     } else if (it->name == "NS" || it->name == "SS" || it->name == "BS" || it->name == "L") {
         if (!it->value.IsArray()) {
             throw api_error::validation(format("invalid set: {}", v));

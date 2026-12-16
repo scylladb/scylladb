@@ -1359,6 +1359,31 @@ def test_update_condition_size_compare_missing_sizes(test_table_s):
                 test_table_s.update_item(Key={'p': p}, ConditionExpression=condition)
         test_table_s.update_item(Key={'p': p}, ConditionExpression=size_a + ' <> ' + size_b)
 
+# The size of a string is the number of UTF-16 code units in it, not the
+# number of bytes in its UTF-8 encoding, and not the number of characters.
+# Reproduces SCYLLADB-7472.
+def test_update_condition_size_non_ascii_string(test_table_s):
+    p = random_string()
+    for s, size in [
+            ('hello', 5),
+            # Hebrew letters: 2 bytes each in UTF-8, one UTF-16 code unit
+            ('\u05e9\u05dc\u05d5\u05dd', 4),
+            # The euro sign: 3 bytes in UTF-8, one UTF-16 code unit
+            ('\u20ac', 1),
+            # An emoji: 4 bytes in UTF-8, two UTF-16 code units
+            ('\U0001f600', 2),
+            ('a\u05e9\u20ac\U0001f600', 5),
+            ('', 0)]:
+        # Check the size of a string which is an attribute of the item
+        test_table_s.put_item(Item={'p': p, 'a': s})
+        test_table_s.update_item(Key={'p': p},
+            ConditionExpression='size(a) = :size',
+            ExpressionAttributeValues={':size': size})
+        # Check the size of a string which is a constant in the request
+        test_table_s.update_item(Key={'p': p},
+            ConditionExpression='size(:s) = :size',
+            ExpressionAttributeValues={':s': s, ':size': size})
+
 # The documentation claims that the size() function requires a path parameter
 # so we check that both direct and reference paths work. But it turns out
 # that size() can *also* be run on values set in the query.
