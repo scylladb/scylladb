@@ -3368,7 +3368,8 @@ future<> compaction_manager::perform_sstable_upgrade(owned_ranges_ptr sorted_own
         auto needs_upgrade = [&] (const sstables::sstable& sst) {
             return filter.all
                     || (filter.outdated_sstable_version && has_outdated_version(sst))
-                    || (filter.outdated_schema_version && has_outdated_schema_version(sst));
+                    || (filter.outdated_schema_version && has_outdated_schema_version(sst))
+                    || (filter.outdated_features && !sst.has_all_features(last_version));
         };
 
         for (auto& sst : co_await get_candidates(t)) {

@@ -533,6 +533,11 @@ struct sstable_enabled_features {
         enabled_features &= ~(1<< f);
     }
 
+    // Whether all the features enabled in `o` are enabled here too.
+    bool includes(const sstable_enabled_features& o) const {
+        return (enabled_features & o.enabled_features) == o.enabled_features;
+    }
+
     template <typename Describer>
     auto describe_type(sstable_version_types v, Describer f) { return f(enabled_features); }
 
@@ -548,6 +553,15 @@ struct sstable_enabled_features {
 // Only a version for which supports_incompatible_features() is true may set
 // these bits. Older Scylla versions skip the IncompatibleFeatures entry, so
 // they would misread the sstable instead of refusing it.
+//
+// The writer sets sstable_incompatible_features::all() on new sstables, and
+// sstable::has_all_features() expects an sstable to have all() too, otherwise
+// "nodetool upgradesstables --sstable-feature" rewrites it. A feature whose
+// writing is gated (e.g. by a cluster feature, to allow downgrades) must not
+// be part of all() unconditionally: change all() to return only the features
+// that are currently written, and pass that to both the writer and
+// has_all_features(). Otherwise, while the feature is disabled, every sstable
+// lacks it, and upgradesstables rewrites all of them, in vain, on each run.
 enum class sstable_incompatible_feature : uint32_t {
     End = 0,
 };
@@ -571,7 +585,20 @@ struct sstable_incompatible_features {
         return result;
     }
 
-    // All the features known to this version of Scylla.
+    // Whether all the features set in `o` are set here too.
+    bool includes(const sstable_incompatible_features& o) const {
+        for (size_t i = 0; i < o.words.elements.size(); ++i) {
+            const uint64_t w = i < words.elements.size() ? words.elements[i] : 0;
+            if ((w & o.words.elements[i]) != o.words.elements[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // All the features known to this version of Scylla. These are the ones
+    // the writer sets and sstable::has_all_features() expects, see
+    // sstable_incompatible_feature about gated features.
     static sstable_incompatible_features all() {
         constexpr auto end = uint64_t(sstable_incompatible_feature::End);
         sstable_incompatible_features ret;

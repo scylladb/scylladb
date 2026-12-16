@@ -3641,6 +3641,18 @@ bool chunk_has_length_framing(sstable_version_types v) {
     return index_holds_physical_positions(v);
 }
 
+bool sstable::has_all_features(sstable_version_types v) const {
+    if (!features().includes(sstable_enabled_features::all())) {
+        return false;
+    }
+    if (!supports_incompatible_features(v)) {
+        return true;
+    }
+    const auto* md = get_scylla_metadata();
+    const auto* incompatible = md ? md->get_incompatible_features() : nullptr;
+    return (incompatible ? *incompatible : sstable_incompatible_features{}).includes(sstable_incompatible_features::all());
+}
+
 // Every Scylla version that can read these formats checks the
 // IncompatibleFeatures entry of Scylla.db. Older Scylla versions skip it.
 bool supports_incompatible_features(sstable_version_types v) {
