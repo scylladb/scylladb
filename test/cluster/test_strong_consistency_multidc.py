@@ -62,14 +62,15 @@ class Node(NamedTuple):
     host_id: str
 
 
-async def two_dc_cluster(manager: ScyllaClusterManager, extra_dc2: int = 0, config: dict | None = None) -> tuple[Session, list[Node], list[Node]]:
+async def two_dc_cluster(manager: ScyllaClusterManager, extra_dc2: int = 0, config: dict | None = None,
+                         cmdline: list[str] = DEFAULT_CMDLINE) -> tuple[Session, list[Node], list[Node]]:
     """Start three nodes in dc1 and 2 + extra_dc2 in dc2 and return the session with the nodes of each DC.
     Every node is a rack of its own, except the extra dc2 nodes, which share the last dc2 rack:
     rf_rack_valid_keyspaces wants the RF of a DC to equal its number of racks, so with 2 replicas in
     dc2 an extra node there holds no replica of a single tablet."""
     layout = ([('dc1', f'rack{i + 1}') for i in range(RF['dc1'])]
               + [('dc2', f'rack{min(i + 1, RF["dc2"])}') for i in range(RF['dc2'] + extra_dc2)])
-    servers = await manager.servers_add(len(layout), config=config, cmdline=DEFAULT_CMDLINE,
+    servers = await manager.servers_add(len(layout), config=config, cmdline=cmdline,
                                         property_file=[{'dc': dc, 'rack': rack} for dc, rack in layout])
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = await gather_safely(*(manager.get_host_id(s.server_id) for s in servers))
@@ -93,10 +94,8 @@ async def group_led_by(manager: ScyllaClusterManager, leader: Node, nodes: list[
 
 
 def statements(cql: Session, table: str) -> tuple[PreparedStatement, PreparedStatement]:
-    """A prepared insert and select of one row. A bound statement carries a routing key, so the driver
-    sends every request for a key to the same shard of the coordinator, where the leader cache
-    lives. The driver is kept from retrying a failed request on its own: with the default policy a
-    timed-out QUORUM read is re-sent at ONE."""
+    """A prepared insert and select of one row. The driver is kept from retrying a failed request on
+    its own: with the default policy a timed-out QUORUM read is re-sent at ONE."""
     insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
     select = cql.prepare(f"SELECT v FROM {table} WHERE pk = ?")
     for stmt in (insert, select):
@@ -194,7 +193,9 @@ async def test_cross_dc_forwarding_prefers_local_replica(manager: ScyllaClusterM
     forward. Nothing else moves, the leader included. The counts hold only while the leader stays
     put, which it has just been made; the two writes take milliseconds.
     """
-    cql, dc1, dc2 = await two_dc_cluster(manager, extra_dc2=1)
+    # The leader cache is per shard of the coordinator: with one shard both writes see the same
+    # cache, whichever connection the driver picks.
+    cql, dc1, dc2 = await two_dc_cluster(manager, extra_dc2=1, cmdline=DEFAULT_CMDLINE + ['--smp=1'])
     async with new_test_keyspace(manager, KS_OPTS) as ks, new_test_table(manager, ks, SCHEMA) as table:
         _, replicas = await group_led_by(manager, dc1[0], dc1 + dc2, ks, table)
         insert, _ = statements(cql, table)
