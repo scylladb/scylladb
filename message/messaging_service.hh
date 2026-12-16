@@ -20,9 +20,8 @@
 #include "gms/gossip_address_map.hh"
 #include "tasks/types.hh"
 #include "message/advanced_rpc_compressor.hh"
-#include "utils/chunked_vector.hh"
-
 import scylla;
+
 import abseil;
 import std.compat;
 

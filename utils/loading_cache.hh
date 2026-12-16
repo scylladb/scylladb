@@ -14,7 +14,7 @@
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
 #include "utils/loading_shared_values.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/log.hh"
 import boost;
 import std.compat;

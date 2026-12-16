@@ -32,7 +32,6 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "utils/error_injection.hh"
 #include "utils/http.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/chunked_vector.hh"
 #include "utils/aws_sigv4.hh"
 #include "utils/hashers.hh"
 #include "utils/base64.hh"

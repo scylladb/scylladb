@@ -10,11 +10,10 @@
 #include "raft/raft.hh"
 #include "mutation/timestamp.hh"
 #include "utils/UUID.hh"
-#include "utils/chunked_vector.hh"
-
-
-
 import scylla;
+
+
+
 #include "raft_commitlog.hh"
 import std.compat;
 

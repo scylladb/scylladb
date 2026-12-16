@@ -22,7 +22,6 @@ import scylla;
 #include "sstables/types.hh"
 #include "locator/host_id.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/small_vector.hh"
 import std.compat;
 
 namespace data_dictionary {

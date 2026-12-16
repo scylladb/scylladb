@@ -8,7 +8,7 @@
 #include "locator/util.hh"
 #include "replica/database.hh"
 #include "gms/gossiper.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 namespace locator {
 

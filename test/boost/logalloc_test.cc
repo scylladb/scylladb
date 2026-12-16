@@ -21,7 +21,7 @@ import std.compat;
 #include "test/lib/log.hh"
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/logalloc.hh"
 #include "utils/lsa/weak_ptr.hh"
 #include "test/lib/make_random_string.hh"

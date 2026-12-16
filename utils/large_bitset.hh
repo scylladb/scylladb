@@ -12,7 +12,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/chunked_vector.hh"
+import scylla;
 
 class large_bitset {
     using int_type = uint64_t;

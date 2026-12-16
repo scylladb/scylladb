@@ -7,8 +7,6 @@
  */
 
 #include "stream_compressor.hh"
-
-#include "utils/small_vector.hh"
 import scylla;
 #include "utils/crc.hh"
 

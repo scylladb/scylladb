@@ -55,7 +55,7 @@
 #include "compaction/compaction_manager.hh"
 #include "mutation/timestamp.hh"
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import scylla;
 #include "view_builder.hh"
 #include "view_info.hh"
 #include "view_update_checks.hh"

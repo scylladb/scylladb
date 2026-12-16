@@ -9,7 +9,7 @@
 #pragma once
 
 #include "mutation/position_in_partition.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 import std.compat;
 

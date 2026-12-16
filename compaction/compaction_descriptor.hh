@@ -15,7 +15,7 @@
 #include "compaction_fwd.hh"
 #include "enum_set.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "tombstone_gc.hh"
 #include "schema/schema_fwd.hh"
 import std.compat;

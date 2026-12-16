@@ -28,7 +28,7 @@
 
 import std.compat;
 #include "utils/base64.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 namespace seastar {
     template<typename> class output_stream;
@@ -49,7 +49,6 @@ public:
 // on assertion failures instead of calling assert().
 #include "utils/UUID.hh"
 
-import scylla;
 import rapidjson;
 
 namespace rjson {

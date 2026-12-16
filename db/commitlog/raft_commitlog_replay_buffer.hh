@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "raft/raft.hh"
 #include "dht/token.hh"
 #include "db/commitlog/replay_position.hh"

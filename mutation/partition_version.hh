@@ -14,7 +14,7 @@
 #include "utils/anchorless_list.hh"
 #include "utils/logalloc.hh"
 #include "utils/coroutine.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 import boost;
 
 

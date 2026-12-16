@@ -25,7 +25,7 @@ import std.compat;
 #include "db_clock.hh"
 #include "dht/token.hh"
 #include "locator/token_metadata.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "cdc/generation_id.hh"
 
 namespace seastar {

@@ -11,7 +11,7 @@
 #include "mutation/partition_version.hh"
 #include "db/row_cache.hh"
 #include "utils/assert.hh"
-#include "utils/small_vector.hh"
+import scylla;
 import fmt;
 import std.compat;
 

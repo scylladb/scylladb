@@ -8,8 +8,7 @@
 
 #include "mutation/counters.hh"
 #include "mutation/mutation.hh"
-
-#include "utils/chunked_vector.hh"
+import scylla;
 
 #include "idl/uuid.idl.hh"
 #include "idl/keys.idl.hh"

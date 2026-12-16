@@ -11,7 +11,6 @@
 import std.compat;
 
 import scylla;
-#include "utils/chunked_vector.hh"
 #include "db/per_partition_rate_limit_info.hh"
 
 // A data structure used to implement per-partition rate limiting. It accounts

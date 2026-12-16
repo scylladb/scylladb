@@ -16,7 +16,6 @@
 #include "cql3/functions/function.hh"
 import scylla;
 #include "utils/hash.hh"
-#include "utils/small_vector.hh"
 #include "cql3/cql3_type.hh"
 import fmt;
 import std.compat;

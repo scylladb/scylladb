@@ -13,7 +13,7 @@ import std.compat;
 #include "db/timeout_clock.hh"
 #include "message/messaging_service.hh"
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/overloaded_functor.hh"
 #include "service/storage_service.hh"
 #include "gms/gossiper.hh"
@@ -23,7 +23,6 @@ import std.compat;
 #include "utils/error_injection.hh"
 #include "idl/tasks.dist.hh"
 #include <time.h>
-import scylla;
 
 using namespace std::chrono_literals;
 

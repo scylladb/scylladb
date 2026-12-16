@@ -10,7 +10,7 @@
 
 #include "gms/inet_address.hh"
 #include "tasks/task_manager.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 namespace tasks {
 

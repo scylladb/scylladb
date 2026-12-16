@@ -12,7 +12,6 @@ import std.compat;
 import boost;
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
 import scylla;
 
 namespace utils {

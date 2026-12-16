@@ -18,9 +18,8 @@
 #include "schema/schema_fwd.hh"
 #include "utils/UUID.hh"
 #include "utils/hash.hh"
-#include "utils/small_vector.hh"
-#include "utils/tagged_integer.hh"
 import scylla;
+#include "utils/tagged_integer.hh"
 #include "dht/token.hh"
 import fmt;
 import std.compat;

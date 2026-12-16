@@ -12,7 +12,7 @@
 
 import std.compat;
 #include "cql3/statements/prepared_statement.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "enum_set.hh"
 #include "service/pager/paging_state.hh"
 

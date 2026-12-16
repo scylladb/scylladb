@@ -12,8 +12,7 @@ import std.compat;
 #include "test/lib/random_utils.hh"
 
 #include "utils/stall_free.hh"
-#include "utils/small_vector.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/maybe_yield.hh"
 
 SEASTAR_THREAD_TEST_CASE(test_merge1) {

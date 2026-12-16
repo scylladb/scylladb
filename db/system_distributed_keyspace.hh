@@ -10,7 +10,7 @@
 
 #include "snapshot_types.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "db/consistency_level_type.hh"
 #include "locator/host_id.hh"
 #include "dht/token.hh"

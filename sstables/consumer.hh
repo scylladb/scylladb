@@ -13,7 +13,7 @@
 #include "bytes.hh"
 #include "reader_permit.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/small_vector.hh"
+import scylla;
 #include "exceptions.hh"
 import std.compat;
 

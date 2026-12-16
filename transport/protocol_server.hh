@@ -11,7 +11,6 @@
 import scylla;
 import std.compat;
 #include "client_data.hh"
-#include "utils/chunked_vector.hh"
 
 struct client_data;
 

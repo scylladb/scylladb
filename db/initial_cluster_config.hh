@@ -16,7 +16,6 @@ import fmt;
 #include "mutation/mutation.hh"
 import scylla;
 #include "mutation/timestamp.hh"
-#include "utils/chunked_vector.hh"
 
 namespace cql3 {
 class query_processor;

@@ -47,7 +47,6 @@ import scylla;
 import std.compat;
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
 
 namespace utils {
 

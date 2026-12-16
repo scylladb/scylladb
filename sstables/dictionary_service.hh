@@ -12,7 +12,6 @@
 
 #include "schema/schema_fwd.hh"
 import scylla;
-#include "utils/chunked_vector.hh"
 import std.compat;
 
 namespace db {

@@ -13,7 +13,7 @@
 #include "mutation/frozen_mutation.hh"
 #include "db/timeout_clock.hh"
 #include "mutation/mutation.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "mutation/range_tombstone_assembler.hh"
 
 class reconcilable_result;

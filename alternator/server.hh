@@ -14,7 +14,7 @@ import std.compat;
 #include "alternator/auth.hh"
 #include "timeout_config.hh"
 #include "service/qos/service_level_controller.hh"
-#include "utils/small_vector.hh"
+import scylla;
 #include "utils/updateable_value.hh"
 
 struct client_data;

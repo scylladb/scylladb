@@ -5,9 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/chunked_vector.hh"
-#include "utils/small_vector.hh"
+import scylla;
 
 #include "idl/frozen_mutation.idl.hh"
 #include "idl/frozen_schema.idl.hh"

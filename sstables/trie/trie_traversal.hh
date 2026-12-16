@@ -9,7 +9,7 @@
 #pragma once
 
 #include "node_reader.hh"
-#include "utils/small_vector.hh"
+import scylla;
 #include "common.hh"
 #include "utils/assert.hh"
 #include "comparable_bytes_iterator.hh"

@@ -10,11 +10,11 @@
 
 #include "sstables/shared_sstable.hh"
 #include "db/timeout_clock.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "gc_clock.hh"
 
-import scylla;
+#include <sys/types.h> // ssize_t
 
 struct frozen_mutation_and_schema;
 class mutation;

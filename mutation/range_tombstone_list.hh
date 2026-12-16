@@ -12,7 +12,7 @@
 #include "query/query-request.hh"
 #include "utils/assert.hh"
 #include "utils/preempt.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 import std.compat;
 import boost;
 

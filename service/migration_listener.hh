@@ -12,7 +12,7 @@
 
 import std.compat;
 #include "utils/atomic_vector.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 namespace data_dictionary {
 class keyspace_metadata;
@@ -35,7 +35,6 @@ class tablet_map;
 
 #include "mutation/timestamp.hh"
 
-import scylla;
 
 class mutation;
 class schema;

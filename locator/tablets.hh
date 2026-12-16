@@ -17,7 +17,7 @@
 #include "dht/ring_position.hh"
 #include "locator/topology.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/hash.hh"
 #include "utils/UUID.hh"
 #include "raft/raft_fwd.hh"

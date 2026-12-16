@@ -9,7 +9,7 @@
 #pragma once
 #include "raft/raft.hh"
 #include "db/commitlog/commitlog.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 import std.compat;
 
 namespace service::strong_consistency {

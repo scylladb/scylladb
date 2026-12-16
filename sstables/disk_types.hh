@@ -9,7 +9,7 @@
 #pragma once
 
 #include "bytes.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 import std.compat;
 #include "mutation/atomic_cell.hh"
 

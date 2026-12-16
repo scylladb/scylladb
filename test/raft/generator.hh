@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 #include "test/raft/future_set.hh"
 import fmt;

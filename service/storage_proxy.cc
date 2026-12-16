@@ -33,7 +33,7 @@
 #include "db/system_distributed_keyspace.hh"
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/latency.hh"
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"

@@ -14,7 +14,6 @@ import scylla;
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/chunked_vector.hh"
 import std.compat;
 
 namespace db {

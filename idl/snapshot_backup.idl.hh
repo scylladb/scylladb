@@ -7,8 +7,7 @@
  */
 
 #include "message/messaging_service.hh"
-
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "idl/uuid.idl.hh"
 #include "idl/sstables.idl.hh"
 

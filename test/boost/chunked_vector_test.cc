@@ -13,7 +13,7 @@ import boost;
 import std.compat;
 
 #include <boost/test/unit_test.hpp>
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "utils/amortized_reserve.hh"
 
 using disk_array = utils::chunked_vector<uint64_t, 1024>;

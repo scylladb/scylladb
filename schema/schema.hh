@@ -10,7 +10,7 @@
 
 #include "cql3/description.hh"
 #include "utils/assert.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 #include "cql3/column_specification.hh"
 #include "types/types.hh"

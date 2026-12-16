@@ -10,7 +10,7 @@
 #include "message/messaging_service.hh"
 
 #include "gms/inet_address_serializer.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 
 #include "idl/frozen_mutation.idl.hh"
 #include "idl/tracing.idl.hh"

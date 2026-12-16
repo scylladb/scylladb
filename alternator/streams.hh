@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "cdc/generation.hh"
 import std.compat;
 

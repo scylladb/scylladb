@@ -19,9 +19,8 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/user_provided_param.hh"
 #include "locator/tablet_metadata_guard.hh"
-#include "utils/chunked_vector.hh"
-#include "utils/disk_space_monitor.hh"
 import scylla;
+#include "utils/disk_space_monitor.hh"
 import std.compat;
 
 

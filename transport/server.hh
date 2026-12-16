@@ -26,7 +26,7 @@
 #include "cql3/dialect.hh"
 #include "db/cluster_config_manager.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/chunked_vector.hh"
+import scylla;
 #include "exceptions/coordinator_result.hh"
 #include "exceptions/exceptions.hh"
 #include "db/operation_type.hh"

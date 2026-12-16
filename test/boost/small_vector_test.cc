@@ -10,8 +10,7 @@
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-
-#include "utils/small_vector.hh"
+import scylla;
 
 import fmt;
 template<typename T, size_t N>

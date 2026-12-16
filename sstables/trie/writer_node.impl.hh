@@ -9,7 +9,7 @@
 #pragma once
 
 #include "writer_node.hh"
-#include "utils/small_vector.hh"
+import scylla;
 
 namespace sstables::trie {
 
