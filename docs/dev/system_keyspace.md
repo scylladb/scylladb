@@ -163,7 +163,7 @@ CREATE TABLE system.alternator_exports (
 
 **Columns:**
 - `table_name`: The name of the exported table. The table `T` is in the keyspace `alternator_T`
-- `export_id`: The export. The last part of the ExportArn shows it in the format of DynamoDB
+- `export_id`: The export, also the id of its task in the task manager. The last part of the ExportArn shows it in the format of DynamoDB
 - `client_token`: The ClientToken of the request
 - `request`: The parameters of the request that Alternator supports, as JSON, without the ClientToken. `ExportTime` is in milliseconds since the epoch, not in seconds
 - `table_id`: The id of the exported table

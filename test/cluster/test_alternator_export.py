@@ -45,6 +45,12 @@ CONVERSION_PAUSE = 'alternator_export_conversion_pause'
 FINALIZATION_PAUSE = 'alternator_export_finalization_pause'
 # An error injection in db/snapshot/cluster_backup.cc that stops the upload of each SSTable file.
 UPLOAD_PAUSE = 'backup_task_pause'
+# An error injection in db/snapshot/cluster_backup.cc that stops before the upload of each SSTable file.
+# An abort of the backup does not end the stop, but the upload that follows it gets the abort.
+BACKUP_UPLOAD_PAUSE = 'backup_task_pre_upload'
+# An error injection in sstables/storage.cc that stops the open of each SSTable component in object
+# storage, as a stalled S3 endpoint stops a read. Only the abort source of the storage ends the stop.
+OPEN_COMPONENT_PAUSE = 'object_storage_open_component_pause'
 # An error injection in alternator/export_service.cc that fails an export after the upload of its
 # backup.
 FAILURE_AFTER_BACKUP_UPLOAD = 'alternator_export_failure_after_backup_upload'
@@ -194,6 +200,13 @@ async def wait_for_cleanup(manager: ScyllaClusterManager, servers, export_arn):
     await wait_for(cleaned_up, time.time() + 60, period=0.5, label=f'the cleanup of export {export_arn}')
 
 
+# Aborts the export through its task in the task manager of the node.
+async def abort_export(manager: ScyllaClusterManager, server, export_arn):
+    tasks = await manager.api.get_tasks(server.ip_addr, 'alternator_exports')
+    task_id = next(t['task_id'] for t in tasks if t['entity'] == export_arn)
+    await manager.api.abort_task(server.ip_addr, task_id)
+
+
 # Waits until one of `servers` entered the error injection `injection`.
 async def wait_for_injection(manager: ScyllaClusterManager, servers, injection):
     await manager.api.wait_for_injection_enter_on_any([s.ip_addr for s in servers], injection, deadline=time.time() + 120)
@@ -333,6 +346,57 @@ async def test_export_tablet_on_excluded_node(manager: ScyllaClusterManager, s3_
     assert desc['ExportStatus'] == 'FAILED', desc
     assert desc['FailureCode'] == 'NodeUnavailable'
     assert 'excluded' in desc['FailureMessage']
+
+
+# Test that an abort ends an export that is stopped in an upload of its backup, or in a read of the
+# backup for a conversion, as a stalled S3 endpoint stops it. The abort reaches the upload and the read,
+# so the export fails at once, and deletes its backup.
+@pytest.mark.parametrize('injection', [BACKUP_UPLOAD_PAUSE, OPEN_COMPONENT_PAUSE])
+async def test_export_abort_stops_a_stalled_request(manager: ScyllaClusterManager, s3_storage: Storage, injection):
+    servers = await start_cluster(manager, s3_storage)
+    table = await create_table_with_items(manager, servers, tablets=2)
+    for s in servers:
+        await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
+    export_arn = export_table(table, s3_storage.bucket_name)
+    await wait_for_injection(manager, servers, injection)
+    stopped = [s for s in servers if await manager.api.get_injection_enter_count(s.ip_addr, injection)]
+    await abort_export(manager, servers[0], export_arn)
+    if injection == BACKUP_UPLOAD_PAUSE:
+        log = await manager.server_open_log(stopped[0].server_id)
+        # The stop of the backup and the stop of the snapshot race, and only the first one logs.
+        await log.wait_for('Stopping the uploads of the (backup|snapshot)', timeout=60)
+        await release_injection(manager, servers, injection)
+    # The read stays stopped for at least 2 minutes, unless the abort ends it.
+    desc = await wait_for_export(get_alternator(servers[0].ip_addr), export_arn, timeout=60)
+    assert desc['ExportStatus'] == 'FAILED', desc
+    assert desc['FailureCode'] == 'ExportAborted'
+    assert backup_objects(s3_storage) == []
+
+
+# Test that an abort also ends the uploads of a backup whose coordinating node stopped. The other nodes
+# continue their uploads, and no request stops them. The cleanup deletes the backup only after these
+# uploads end, so none of their objects stays in the bucket.
+async def test_export_abort_after_backup_node_stopped(manager: ScyllaClusterManager, s3_storage: Storage):
+    servers = await start_cluster(manager, s3_storage)
+    table = await create_table_with_items(manager, servers, tablets=2)
+    for s in servers:
+        await manager.api.enable_injection(s.ip_addr, BACKUP_UPLOAD_PAUSE, one_shot=False)
+    export_arn = export_table(table, s3_storage.bucket_name)
+    for s in servers:
+        await wait_for_injection(manager, [s], BACKUP_UPLOAD_PAUSE)
+    logs = [await manager.server_open_log(s.server_id) for s in servers]
+    [backup_node] = [s for s, log in zip(servers, logs) if await log.grep('Requesting backup .* of ')]
+    await manager.server_stop(backup_node.server_id, convict=True)
+    alive = [s for s in servers if s != backup_node]
+    await abort_export(manager, alive[0], export_arn)
+    for s, log in zip(servers, logs):
+        if s != backup_node:
+            await log.wait_for('Stopping the uploads of the snapshot', timeout=60)
+    await release_injection(manager, alive, BACKUP_UPLOAD_PAUSE)
+    desc = await wait_for_export(get_alternator(alive[0].ip_addr), export_arn, timeout=60)
+    assert desc['ExportStatus'] == 'FAILED', desc
+    assert desc['FailureCode'] == 'ExportAborted'
+    assert backup_objects(s3_storage) == []
 
 
 # Test that the cleanup in S3 of a failed export continues after the export ends. An error injection

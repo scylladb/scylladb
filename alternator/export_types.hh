@@ -18,7 +18,8 @@
 
 namespace alternator {
 
-// The id of an export to S3: a time UUID of the time when a node accepted the request.
+// The id of an export to S3: a time UUID of the time when a node accepted the request. The task of the
+// export in the task manager has the same id.
 using export_id = utils::tagged_uuid<struct export_id_tag>;
 
 // A data file of an export to S3, which a conversion of a tablet uploaded.

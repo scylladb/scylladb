@@ -49,6 +49,7 @@ struct topology_state_machine;
 namespace raft { class server; }
 namespace netw { class messaging_service; }
 namespace replica { class database; }
+namespace tasks { class task_manager; }
 namespace gms { class gossiper; }
 namespace db {
 class snapshot_ctl;
@@ -61,11 +62,11 @@ namespace alternator {
 // needs exactly one S3 endpoint in object_storage_endpoints. Returns the reason if it is not so.
 std::expected<sstring, sstring> export_s3_endpoint(replica::database& db);
 
-// An Alternator export to S3 (ExportTableToPointInTime) is identified by a time UUID. In the
-// ExportArn and in the S3 keys it is written the way DynamoDB writes export ids: the accept time
-// in milliseconds since the epoch (14 digits), a dash and 8 hex digits, e.g.
-// "01695353076000-06e2188f". The UUID is made of exactly these two parts, so it can be read back
-// from the ARN.
+// An Alternator export to S3 (ExportTableToPointInTime) is identified by a time UUID, which is
+// also the id of its task in the task manager. In the ExportArn and in the S3 keys it is written
+// the way DynamoDB writes export ids: the accept time in milliseconds since the epoch (14
+// digits), a dash and 8 hex digits, e.g. "01695353076000-06e2188f". The UUID is made of exactly
+// these two parts, so it can be read back from the ARN.
 export_id make_export_id(db_clock::time_point accepted_at);
 sstring export_id_to_string(export_id id);
 // Returns nullopt for a string of a different shape.
@@ -121,6 +122,7 @@ struct export_entry {
 
     // The key: the name of the exported table and the export id. Each ExportArn holds both.
     sstring table_name;
+    // Also the id of the task of the export in the task manager.
     alternator::export_id export_id;
     sstring client_token;
     // The parameters of the request that Alternator supports, as JSON, without the ClientToken.
@@ -179,6 +181,8 @@ sstring export_s3_key_prefix(std::string_view s3_prefix, export_id export_id);
 // configuration (empty if none), then the export id. Without a trailing '/'.
 sstring export_backup_prefix(std::string_view backup_prefix, export_id export_id);
 
+class export_task_module;
+
 // Runs the exports to S3 of Alternator tables.
 //
 // The request DC of an export is the datacenter of the node that accepted the request. Only the
@@ -235,6 +239,8 @@ private:
     service::topology_state_machine& _topology_state_machine;
     service::endpoint_lifecycle_notifier& _lifecycle_notifier;
     sharded<service::migration_manager>& _mm;
+    tasks::task_manager& _tm;
+    shared_ptr<export_task_module> _task_module;
     abort_source _as;
     gate _gate;
 
@@ -298,6 +304,7 @@ private:
     } _stats;
     seastar::metrics::metric_groups _metrics;
 
+    friend class export_virtual_task;
     friend class export_worker;
     friend class export_run;
     friend class export_coordinator;
@@ -306,10 +313,10 @@ public:
     export_service(sharded<service::storage_proxy>& proxy, cql3::query_processor& qp, sharded<db::snapshot_ctl>& snap_ctl,
             sharded<db::cluster_config_manager>& cluster_config, netw::messaging_service& ms, gms::gossiper& gossiper,
             service::raft_group0& group0, service::topology_state_machine& topology_state_machine,
-            service::endpoint_lifecycle_notifier& lifecycle_notifier, sharded<service::migration_manager>& mm);
+            service::endpoint_lifecycle_notifier& lifecycle_notifier, sharded<service::migration_manager>& mm, tasks::task_manager& tm);
     ~export_service();
 
-    // Registers the RPC verbs and the coordinator. Called on every shard.
+    // Registers the RPC verbs, the task manager module and the coordinator. Called on every shard.
     future<> start();
     future<> stop();
 
@@ -321,6 +328,9 @@ public:
     future<> for_each_export(noncopyable_function<void(export_entry)> f);
     // The exports of all tables.
     future<utils::chunked_vector<export_entry>> get_exports();
+    // The export with the id `id`, of any table. The task manager knows an export only by its id, so
+    // this function reads the exports of all tables.
+    future<std::optional<export_entry>> find_export(export_id id);
     future<std::optional<export_client_token_entry>> get_client_token(const sstring& client_token);
 
     // The backup location of new exports, as this node stores the cluster configuration now: an
@@ -345,6 +355,11 @@ public:
     // logged: the finalization writes the object if it is missing.
     // An abort of `as` or the end of `limit` ends the S3 request.
     future<> write_started(const export_entry& entry, abort_source& as, std::chrono::seconds limit);
+
+    // Starts the abort of an export in progress: the export ends as FAILED, with the failure code
+    // ExportAborted. Does nothing if the export is already aborting. Throws tasks::task_not_abortable
+    // if the export already ended.
+    future<> abort(export_id export_id);
 
     virtual void on_up(const gms::inet_address& endpoint, locator::host_id host_id) override;
     virtual void on_down(const gms::inet_address& endpoint, locator::host_id host_id) override;

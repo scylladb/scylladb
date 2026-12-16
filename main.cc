@@ -2677,7 +2677,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             checkpoint(stop_signal, "starting alternator export service");
             static sharded<alternator::export_service> alternator_export_service;
             alternator_export_service.start(std::ref(proxy), std::ref(qp), std::ref(snapshot_ctl), std::ref(cluster_config_manager),
-                    std::ref(messaging), std::ref(gossiper), std::ref(group0_service), std::ref(tsm), std::ref(lifecycle_notifier), std::ref(mm)).get();
+                    std::ref(messaging), std::ref(gossiper), std::ref(group0_service), std::ref(tsm), std::ref(lifecycle_notifier), std::ref(mm),
+                    std::ref(task_manager)).get();
             alternator_export_service.invoke_on_all(&alternator::export_service::start).get();
             auto stop_alternator_export_service = defer_verbose_shutdown("alternator export service", [] {
                 alternator_export_service.stop().get();

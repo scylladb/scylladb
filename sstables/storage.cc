@@ -1186,7 +1186,10 @@ future<file> object_storage_base::open_component(const sstable& sst, component_t
     if (type == component_type::TemporaryTOC) {
         type = component_type::TOC;
     }
-    return maybe_wrap_file(sst, type, flags, make_readable_file(make_object_name(sst, type)));
+    // Tests stop the open here, as a stalled endpoint stops a read. Only the abort source of the storage ends the stop.
+    co_await utils::get_local_injector().inject("object_storage_open_component_pause",
+            utils::wait_for_message(std::chrono::minutes(5), abort_source()));
+    co_return co_await maybe_wrap_file(sst, type, flags, make_readable_file(make_object_name(sst, type)));
 }
 
 static future<data_sink> maybe_wrap_sink(const sstable& sst, component_type type, data_sink sink) {
