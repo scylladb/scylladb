@@ -1172,6 +1172,15 @@ void fsm::tick() {
     }
 }
 
+bool fsm::has_quorum() const {
+    // The servers an election could win with: those alive count as granted votes.
+    raft::votes votes(_log.get_configuration());
+    for (const auto& server : votes.voters()) {
+        votes.register_vote(server.id, _failure_detector.is_alive(server.id));
+    }
+    return votes.tally_votes() == vote_result::WON;
+}
+
 bool fsm::report_log_full() {
     const bool log_full = log_is_full();
     if (log_full != _log_full_reported) {

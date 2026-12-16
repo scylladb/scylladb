@@ -574,6 +574,42 @@ BOOST_AUTO_TEST_CASE(test_no_leader_for) {
     lose_leader_before_next_tick();
 }
 
+BOOST_AUTO_TEST_CASE(test_has_quorum) {
+
+    discrete_failure_detector fd;
+
+    server_id id1 = id(), id2 = id(), id3 = id(), id4 = id(), id5 = id();
+
+    auto follower_with_config = [&] (raft::configuration cfg) {
+        return create_follower(id1, raft::log{raft::snapshot_descriptor{.config = std::move(cfg)}}, fd);
+    };
+
+    // 2 of the 3 voters are a quorum. The non-voter doesn't count.
+    auto voters = config_set({id1, id2, id3});
+    voters.emplace(server_addr_from_id(id4), is_voter::no);
+    auto fsm = follower_with_config(raft::configuration{voters});
+    BOOST_CHECK(fsm.has_quorum());
+    fd.mark_dead(id2);
+    BOOST_CHECK(fsm.has_quorum());
+    fd.mark_dead(id3);
+    BOOST_CHECK(!fsm.has_quorum());
+    fd.mark_alive(id2);
+    BOOST_CHECK(fsm.has_quorum());
+    fd.mark_alive(id3);
+
+    // A joint configuration needs a quorum of the new voters and one of the old voters.
+    auto joint = follower_with_config(raft::configuration{config_set({id1, id4, id5}), config_set({id1, id2, id3})});
+    BOOST_CHECK(joint.has_quorum());
+    fd.mark_dead(id2);
+    fd.mark_dead(id3);
+    BOOST_CHECK(!joint.has_quorum());
+    fd.mark_alive(id2);
+    BOOST_CHECK(joint.has_quorum());
+    fd.mark_dead(id4);
+    fd.mark_dead(id5);
+    BOOST_CHECK(!joint.has_quorum());
+}
+
 BOOST_AUTO_TEST_CASE(test_election_four_nodes) {
 
     discrete_failure_detector fd;

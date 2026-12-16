@@ -824,6 +824,8 @@ public:
         return _clock.now() - *_no_leader_since;
     }
 
+    bool has_quorum() const;
+
     // This call will update the log to point to the new snapshot
     // and will truncate the log prefix so that the number of
     // remaining applied entries is <= max_trailing_entries and their total size is <= max_trailing_bytes.
