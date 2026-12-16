@@ -384,6 +384,37 @@ Available options
      - The most the rate-matching compaction controller can change the shares of regular
        compaction by in one update, as a factor, either way. Range: greater than 1.
        Default: ``2``.
+   * - ``tablet_streaming_min_batch_size_in_bytes``
+     - integer
+     - ``CLUSTER``
+     - Amount of tablet data (in bytes) which may be streaming to or from a shard regardless of the
+       per-shard tablet count concurrency limits (``tablet_streaming_read_concurrency_per_shard``
+       and ``tablet_streaming_write_concurrency_per_shard`` in ``scylla.yaml``): a tablet
+       transition (a migration, rebuild or repair) which fits in it together with what the shard
+       already streams is not subject to them, so that many small tablets migrate at once. Only a
+       transition whose size is measured, on a shard where every streamed size is measured, goes
+       past the limits. Accepts ``0`` or more; ``0`` always enforces the limits.
+       Default: ``1073741824`` (1 GiB).
+   * - ``tablet_streaming_max_token_space_percentage``
+     - floating point
+     - ``CLUSTER``
+     - Percentage of a table's token space which may be in transition (migrating or rebuilding)
+       at the same time, to limit how many requests pay the double-quorum overhead. It holds for
+       every migration and rebuild, batched or not, including those of node operations such as
+       decommission, removenode and replace, so these are slower for a table with few tablets:
+       at the default, a table with fewer than 20 tablets moves one tablet at a time. Repairs
+       neither count nor are limited by it. A migration may start while the table is within it,
+       so it may be exceeded by one migration, or by a pair of sibling tablets which move
+       together. Accepts a number from ``0`` to ``100``; ``0`` allows one migration, or one such
+       pair, per table at a time. Default: ``5.0``.
+   * - ``tablet_streaming_max_transitions_per_shard``
+     - integer
+     - ``CLUSTER``
+     - Maximum number of tablet transitions, repairs included, which may stream to or from a
+       shard at the same time, counted like the per-shard tablet count concurrency limits. Unlike
+       them, it also holds when ``tablet_streaming_min_batch_size_in_bytes`` relaxes them, so that
+       many tables or many small tablets cannot overload a shard. A value below the count limits
+       lowers them. Accepts ``1`` or more. Default: ``32``.
 
 .. _cql-cluster-config-yaml-options:
 
