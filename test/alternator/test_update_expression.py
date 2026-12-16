@@ -896,6 +896,23 @@ def test_update_expression_delete_sets(test_table_s):
             UpdateExpression='DELETE a :val1',
             ExpressionAttributeValues={':val1': 'hello'})
 
+# The value given to DELETE must be a set even if there is nothing to delete
+# from, because the attribute or the entire item is missing.
+# Reproduces SCYLLADB-7474.
+def test_update_expression_delete_non_set_from_missing_attribute(test_table_s):
+    p = random_string()
+    missing_item = random_string()
+    item = {'p': p, 'b': {'x': 'hi'}}
+    test_table_s.put_item(Item=item)
+    for value in ['hello', 3, b'hello', ['hello'], {'hello': 'hi'}, True, None]:
+        for key, path in [(p, 'a'), (p, 'b.y'), (missing_item, 'a'), (missing_item, 'b.y')]:
+            with pytest.raises(ClientError, match='ValidationException.*type'):
+                test_table_s.update_item(Key={'p': key},
+                    UpdateExpression='DELETE ' + path + ' :val1',
+                    ExpressionAttributeValues={':val1': value})
+    assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item'] == item
+    assert not 'Item' in test_table_s.get_item(Key={'p': missing_item}, ConsistentRead=True)
+
 ######## Tests for paths and nested attribute updates:
 
 # A dot inside a name in ExpressionAttributeNames is a literal dot, and
