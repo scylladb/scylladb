@@ -12,8 +12,6 @@ import std.compat;
 #include "api/api_init.hh"
 #include "api/utils.hh"
 #include "api/api-doc/utils.json.hh"
-#include "utils/histogram.hh"
-#include "utils/estimated_histogram.hh"
 import scylla;
 import boost;
 

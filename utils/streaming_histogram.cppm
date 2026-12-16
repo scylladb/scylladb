@@ -8,9 +8,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:utils.streaming_histogram;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -91,7 +93,6 @@ struct streaming_histogram {
             }
         }
     }
-
 
     /**
      * Merges given histogram with this histogram.
@@ -216,3 +217,5 @@ struct streaming_histogram {
 };
 
 }
+
+} // export

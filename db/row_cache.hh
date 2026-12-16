@@ -12,7 +12,6 @@
 
 #include "mutation/mutation_partition.hh"
 import scylla;
-#include "utils/histogram.hh"
 #include "mutation/partition_version.hh"
 #include "utils/double-decker.hh"
 #include "db/cache_tracker.hh"

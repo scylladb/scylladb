@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-#include "utils/histogram.hh"
-#include "utils/estimated_histogram.hh"
+import scylla;
 #include "cql3/stats.hh"
 import std.compat;
 

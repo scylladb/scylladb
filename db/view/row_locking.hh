@@ -24,8 +24,6 @@ import scylla;
 #include "schema/schema_fwd.hh"
 #include "dht/i_partitioner_fwd.hh"
 #include "dht/decorated_key.hh"
-#include "utils/estimated_histogram.hh"
-#include "utils/latency.hh"
 #include "keys/keys.hh"
 
 class row_locker {

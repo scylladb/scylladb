@@ -9,9 +9,6 @@
 #pragma once
 
 import std.compat;
-
-
-#include "utils/rate.hh"
 import scylla;
 
 namespace utils {

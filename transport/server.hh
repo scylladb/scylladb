@@ -29,7 +29,6 @@ import scylla;
 #include "db/operation_type.hh"
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"
-#include "utils/estimated_histogram.hh"
 #include "transport/forward.hh"
 #include "service/qos/service_level_controller.hh"
 import boost;

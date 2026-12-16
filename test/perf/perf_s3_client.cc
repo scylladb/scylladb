@@ -10,7 +10,7 @@ import std.compat;
 #include "test/lib/test_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/s3/client.hh"
-#include "utils/estimated_histogram.hh"
+import scylla;
 import boost;
 
 seastar::logger plog("perf");

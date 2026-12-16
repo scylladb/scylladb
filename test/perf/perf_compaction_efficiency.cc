@@ -19,7 +19,7 @@
 #include "sstables/sstables.hh"
 #include "schema/schema_builder.hh"
 #include "schema/schema_registry.hh"
-#include "utils/estimated_histogram.hh"
+import scylla;
 #include "backlog_controller.hh"
 #include "types/map.hh"
 #include "transport/messages/result_message.hh"

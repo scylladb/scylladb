@@ -13,7 +13,6 @@ import std.compat;
 import scylla;
 #include "schema/schema_fwd.hh"
 #include "utils/log.hh"
-#include "utils/rate.hh"
 
 namespace sstables {
 class sstable_set;

@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/estimated_histogram.hh"
-#include "utils/histogram.hh"
+import scylla;
 #include "locator/host_id.hh"
 
 namespace locator { class topology; }

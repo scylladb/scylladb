@@ -6,13 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.histogram;
 
-#include "latency.hh"
-import scylla;
-#include "estimated_histogram.hh"
+import :utils.latency;
+import :utils.estimated_histogram;
+import :seastarx;
 import boost;
 import std.compat;
+
+export {
 
 namespace utils {
 /**
@@ -546,3 +548,5 @@ public:
 };
 
 }
+
+} // export

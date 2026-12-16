@@ -10,8 +10,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "utils/estimated_histogram.hh"
-#include "utils/histogram.hh"
+import scylla;
 #include "utils/histogram_metrics_helper.hh"
 
 template<uint64_t MIN, uint64_t MAX, std::vector<uint64_t>::size_type NUM_BUCKETS>

@@ -6,15 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.rate;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
 /// Tags naming what a rate counts.
 namespace units {
-struct bytes;
+extern "C++" struct bytes;
 }
 
 /// An amount counted over an interval of time, e.g. the bytes flushed over the
@@ -70,3 +72,5 @@ public:
 };
 
 } // namespace utils
+
+} // export

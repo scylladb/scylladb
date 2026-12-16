@@ -9,6 +9,7 @@
 #pragma once
 
 #include "readers/mutation_reader_fwd.hh"
+import scylla;
 #include "readers/mutation_reader.hh"
 #include "sstables/progress_monitor.hh"
 #include "sstables/types_fwd.hh"
@@ -16,10 +17,6 @@
 #include "shared_sstable.hh"
 #include "dht/ring_position.hh"
 import std.compat;
-
-namespace utils {
-class estimated_histogram;
-}
 
 struct combined_reader_statistics;
 

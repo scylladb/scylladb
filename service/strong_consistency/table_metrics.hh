@@ -12,7 +12,6 @@
 #include "service/raft/raft_rpc.hh"
 #include "service/strong_consistency/state_machine.hh"
 import scylla;
-#include "utils/estimated_histogram.hh"
 import std.compat;
 
 namespace service { struct raft_metrics_options; }

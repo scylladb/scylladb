@@ -34,7 +34,6 @@
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/latency.hh"
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"

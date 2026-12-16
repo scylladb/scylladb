@@ -14,7 +14,7 @@
 
 #include "data_dictionary/data_dictionary.hh"
 #include "cql3/statements/index_target.hh"
-#include "utils/estimated_histogram.hh"
+import scylla;
 import std.compat;
 
 
