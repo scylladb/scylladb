@@ -153,7 +153,19 @@ public:
     // Clears a cluster snapshot. It deletes the snapshot directories of the tag,
     // the bucket references of its object-storage tables and its catalog
     // rows. A backup of the tag stays.
-    future<tasks::task_id> clear_cluster_snapshot(sstring tag);
+    // With `table`, a (keyspace, table) pair, it clears that table alone.
+    future<tasks::task_id> clear_cluster_snapshot(sstring tag, std::optional<std::pair<sstring, sstring>> table = std::nullopt);
+
+    struct cluster_snapshot_info {
+        sstring tag;
+        db_clock::time_point created_at;
+        // (keyspace, table) pairs
+        std::vector<std::pair<sstring, sstring>> tables;
+    };
+
+    // Lists the committed cluster snapshots from the snapshot catalog, so any
+    // node gives the same answer. A snapshot taken per node is not listed.
+    future<std::vector<cluster_snapshot_info>> list_cluster_snapshots();
 
     future<> disable_all_operations();
 
@@ -165,6 +177,10 @@ public:
     // within the given scope.
     // Must be called on shard 0
     void cancel_expiration(sstring tag, std::vector<sstring> ks_names = {}, sstring table_name = "");
+
+    // The per-node step of a cluster clearsnapshot of one table: removes the node's snapshot
+    // directories of the tag for that table.
+    future<> clear_snapshot_table_directories(sstring tag, sstring ks_name, sstring cf_name);
 
     // The lock lives on shard 0, so a caller that wants to abort the wait for
     // it must run there too.

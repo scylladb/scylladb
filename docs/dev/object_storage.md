@@ -703,6 +703,23 @@ A crash anywhere leaves the marker, so the clear is accepted again and resumes f
 until the marker is gone the tag cannot be retaken. Nodes that left the cluster keep their snapshot directories.
 A member that is down fails the clear, unless it is excluded.
 
+`nodetool cluster clearsnapshot -t tag <keyspace> <table>` (`keyspace` and `table` on the same REST request) clears
+one table and keeps the rest of the snapshot. Besides the checks above, it is rejected when the tag has no committed
+attempt (an earlier clear did not finish, or the snapshot was taken by 2026.4, whose tables are not recorded), when
+the table is not in the committed attempt, while another clear of the tag coordinated by the same node runs, and until
+every node supports the RPC below (cluster feature `CLUSTER_CLEAR_SNAPSHOT_TABLE`). Clearing the last table of the
+committed attempt is a clear of the whole snapshot. Otherwise, in this order:
+
+1. the committed attempt is flipped to `committed=false`, as for a whole clear;
+2. the snapshot directories of the table, one `clear_snapshot_table_directory` RPC to every member of the cluster that is not excluded. The node matches the directories by name, so those of a table dropped since the snapshot go too;
+3. for every attempt that has rows of the table: its references and rows of the table through the collector, then its schema row of the table, with the `snapshot_keyspaces` row when it was the last table of its keyspace, in one logged batch. The `snapshot_nodes` rows stay, the other tables still need them;
+4. the committed attempt is flipped back to `committed=true`, after the table's rows are gone, so a reader that sees the commit no longer sees the table.
+
+The marker is not touched, and a backup of the table stays, as for a whole clear. A crash leaves the tag uncommitted
+with no record of the table being cleared, so a clear of one table of it is rejected and only a clear of the whole
+snapshot can follow, which resumes as above. Two clears of the tag coordinated by different nodes are not detected
+until clear becomes a topology operation (SCYLLADB-7150).
+
 The clear does not need the tables of the snapshot to exist. Whether a table is on object storage, and its endpoint and
 bucket, come from the `CREATE KEYSPACE` statement in the attempt's `snapshot_keyspaces` row, so the references and
 components of a dropped table or keyspace are released like those of a live one. The live table is consulted only

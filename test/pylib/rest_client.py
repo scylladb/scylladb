@@ -559,6 +559,10 @@ class ScyllaRESTAPIClient:
             params['table'] = ','.join(tables)
         await self.client.post(f"/storage_service/tablets/snapshots", host=node_ip, params=params)
 
+    async def list_cluster_snapshots(self, node_ip: str) -> list[dict]:
+        """List the cluster snapshots with the tables each of them contains"""
+        return await self.client.get_json("/storage_service/tablets/snapshots", host=node_ip)
+
     async def delete_snapshot(self, node_ip: str, tag: str, keyspace: str = "") -> None:
         """Delete a snapshot by tag, optionally filtered by keyspace"""
         params = {
@@ -567,10 +571,16 @@ class ScyllaRESTAPIClient:
         }
         await self.client.delete("/storage_service/snapshots", host=node_ip, params=params)
 
-    async def clear_cluster_snapshot(self, node_ip: str, tag: str) -> str:
-        """Clear a cluster snapshot; returns the task id"""
+    async def clear_cluster_snapshot(self, node_ip: str, tag: str,
+                                     keyspace: Optional[str] = None, table: Optional[str] = None) -> str:
+        """Clear a cluster snapshot, or one table of it; returns the task id"""
+        params = {"tag": tag}
+        if keyspace is not None:
+            params["keyspace"] = keyspace
+        if table is not None:
+            params["table"] = table
         return await self.client.delete("/storage_service/tablets/snapshots", response_type="json",
-                                        host=node_ip, params={"tag": tag})
+                                        host=node_ip, params=params)
 
     async def backup_cluster_snapshot_to_locations(self, node_ip: str, ks: str, snapshot: str, locations: list, tables: list[str] = None) -> str:
         """Backup cluster snapshot"""

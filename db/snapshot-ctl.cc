@@ -72,11 +72,30 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         }
         return clear_snapshot(std::move(tag), {}, "");
     });
+    ser::snapshot_backup_rpc_verbs::register_clear_snapshot_table_directory(&_ms, [this] (sstring tag, sstring ks_name, sstring cf_name) {
+        // An empty name would match every snapshot, keyspace or table on the node.
+        if (!db::is_valid_user_snapshot_tag(tag) || ks_name.empty() || cf_name.empty()) {
+            return make_exception_future<>(std::invalid_argument(fmt::format("Invalid snapshot tag '{}' or table '{}.{}'", tag, ks_name, cf_name)));
+        }
+        return clear_snapshot_table_directories(std::move(tag), std::move(ks_name), std::move(cf_name));
+    });
+}
+
+future<> snapshot_ctl::clear_snapshot_table_directories(sstring tag, sstring ks_name, sstring cf_name) {
+    co_await container().invoke_on(0, [&] (auto& sc) {
+        return sc.cancel_expiration(tag, {ks_name}, cf_name);
+    });
+    // Not clear_snapshot(): it resolves the table, and the table can be dropped by now.
+    // database::clear_snapshot() matches the directories by name, so it finds those of a dropped table too.
+    co_await run_snapshot_modify_operation([this, tag = std::move(tag), ks_name = std::move(ks_name), cf_name = std::move(cf_name)] (this auto) -> future<> {
+        co_await _db.local().clear_snapshot(tag, {ks_name}, cf_name);
+    });
 }
 
 future<> snapshot_ctl::stop() {
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_table_directory(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }
@@ -342,6 +361,26 @@ snapshot_ctl::get_snapshot_details() {
     }));
 }
 
+future<std::vector<snapshot_ctl::cluster_snapshot_info>> snapshot_ctl::list_cluster_snapshots() {
+    auto holder = _ops.hold();
+    db::snapshot_table_helper sth(_qp.local());
+    std::vector<cluster_snapshot_info> res;
+    for (auto& snapshot : co_await sth.get_snapshots()) {
+        // The table rows live under the committed attempt's name. A marker
+        // with no committed attempt belongs to a snapshot that is going away.
+        const auto name = co_await sth.find_committed_snapshot_name(snapshot.name);
+        if (!name) {
+            snap_log.debug("list_cluster_snapshots: skipping '{}', it has no committed attempt", snapshot.name);
+            continue;
+        }
+        auto& info = res.emplace_back(sstring(snapshot.name), snapshot.created_at);
+        for (auto& table : co_await sth.get_snapshot_tables(*name)) {
+            info.tables.emplace_back(std::move(table.keyspace_name), std::move(table.table_name));
+        }
+    }
+    co_return res;
+}
+
 future<int64_t> snapshot_ctl::true_snapshots_size() {
     co_return co_await run_snapshot_list_operation(coroutine::lambda([this] () -> future<int64_t> {
         int64_t total = 0;
@@ -408,21 +447,24 @@ future<tasks::task_id> snapshot_ctl::start_backup(snapshot_dc_location location,
     co_return task->id();
 }
 
-future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag) {
+future<tasks::task_id> snapshot_ctl::clear_cluster_snapshot(sstring tag, std::optional<std::pair<sstring, sstring>> table) {
     if (this_shard_id() != 0) {
         co_return co_await container().invoke_on(0, [&] (auto& local) {
-            return local.clear_cluster_snapshot(tag);
+            return local.clear_cluster_snapshot(tag, table);
         });
     }
     if (!_sp.local().features().cluster_clear_snapshot) {
         throw std::invalid_argument("Cannot clear a cluster snapshot. Feature 'cluster_clear_snapshot' is not available in cluster");
+    }
+    if (table && !_sp.local().features().cluster_clear_snapshot_table) {
+        throw std::invalid_argument("Cannot clear one table of a cluster snapshot. Feature 'cluster_clear_snapshot_table' is not available in cluster");
     }
     if (!db::is_valid_user_snapshot_tag(tag)) {
         throw std::invalid_argument(fmt::format("Invalid snapshot tag '{}': a tag must be non-empty and must not contain '/'", tag));
     }
     co_await coroutine::switch_to(_config.backup_sched_group);
     co_return co_await snapshot::start_cluster_clear_snapshot(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module),
-            std::string(tag));
+            std::string(tag), std::move(table));
 }
 
 future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstring, snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag, bool move_files) {
