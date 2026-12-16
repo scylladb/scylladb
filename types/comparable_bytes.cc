@@ -7,14 +7,12 @@
  */
 
 #include "types/comparable_bytes.hh"
-
-#include "bytes_ostream.hh"
+import scylla;
 #include "concrete_types.hh"
 #include "types/collection.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
 #include "types/types.hh"
 #include "types/vector.hh"
-import scylla;
 #include "utils/multiprecision_int.hh"
 #include "vint-serialization.hh"
 

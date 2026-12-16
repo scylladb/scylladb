@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "bytes_ostream.hh"
-#include "cql3/dialect.hh"
 import scylla;
+#include "cql3/dialect.hh"
 #include "service/client_state.hh"
 #include "tracing/tracing.hh"
 #include "cql3/query_options.hh"

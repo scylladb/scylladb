@@ -9,9 +9,9 @@
 #pragma once
 
 import std.compat;
-import boost;
 import scylla;
-#include "bytes_ostream.hh"
+import seastar;
+import boost;
 #include "contiguous_shared_buffer.hh"
 
 /// Fragmented buffer consisting of multiple Buffer objects.

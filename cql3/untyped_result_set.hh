@@ -14,7 +14,6 @@ import scylla;
 #include "types/list.hh"
 #include "types/set.hh"
 #include "serializer.hh"
-#include "bytes_ostream.hh"
 #include "transport/messages/result_message_base.hh"
 #include "column_specification.hh"
 #include "query/query-result.hh"

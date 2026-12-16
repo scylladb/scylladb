@@ -10,8 +10,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "utils/chunked_string.hh"
-#include "bytes_ostream.hh"
-#include "bytes_ostream.hh"
 
 import boost;
 import std.compat;

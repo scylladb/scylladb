@@ -6,12 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-import seastar;
+module;
+
 #include "utils/assert.hh"
+
+export module scylla:bytes_ostream;
+
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :seastarx;
+import seastar;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
 import std.compat;
 
+export {
 
 class bytes_ostream_fragment_iterator {
 public:
@@ -511,3 +523,5 @@ public:
         });
     }
 };
+
+} // export

@@ -31,7 +31,7 @@ import std.compat;
 
 export {
 
-extern "C++" class bytes_ostream;
+class bytes_ostream;
 
 // Used to store managed_bytes data in layout 3. (See the doc comment of managed_bytes).
 // Also used as the underlying storage for bytes_ostream.

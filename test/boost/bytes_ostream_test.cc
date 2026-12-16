@@ -9,9 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include "utils/assert.hh"
-
-
-#include "bytes_ostream.hh"
+import scylla;
 #include <boost/test/unit_test.hpp>
 #include "serializer_impl.hh"
 

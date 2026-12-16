@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "bytes_ostream.hh"
+import scylla;
 #include "serializer.hh"
 
 namespace ser {

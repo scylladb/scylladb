@@ -13,8 +13,7 @@
 #include "cql3/functions/scalar_function.hh"
 #include "cql3/functions/function_name.hh"
 #include "cql3/cql3_type.hh"
-
-#include "bytes_ostream.hh"
+import scylla;
 #include "types/types.hh"
 #include "types/json_utils.hh"
 

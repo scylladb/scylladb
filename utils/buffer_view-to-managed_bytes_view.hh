@@ -4,7 +4,6 @@
 #pragma once
 import scylla;
 #include "serializer.hh"
-#include "bytes_ostream.hh"
 
 namespace utils {
 

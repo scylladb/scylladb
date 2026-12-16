@@ -8,8 +8,7 @@
 #include "test/lib/scylla_test_case.hh"
 
 import std.compat;
-
-#include "bytes_ostream.hh"
+import scylla;
 #include "db/marshal/type_parser.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -22,7 +21,6 @@ import std.compat;
 #include "types/types.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
-import scylla;
 #include "utils/multiprecision_int.hh"
 #include "utils/rjson.hh"
 #include "utils/chunked_string.hh"

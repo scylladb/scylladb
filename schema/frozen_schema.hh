@@ -10,7 +10,7 @@
 
 #include "schema/schema_fwd.hh"
 #include "mutation/frozen_mutation.hh"
-#include "bytes_ostream.hh"
+import scylla;
 #include "db/view/base_info.hh"
 
 namespace db {

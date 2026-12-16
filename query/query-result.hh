@@ -8,12 +8,10 @@
 
 #pragma once
 #include <sys/types.h>
-
-#include "bytes_ostream.hh"
+import scylla;
 #include "utils/digest_algorithm.hh"
 #include "query-request.hh"
 #include "keys/full_position.hh"
-import scylla;
 import fmt;
 import std.compat;
 

@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 import std.compat;
-#include "bytes_ostream.hh"
 
 // A thin wrapper over `managed_bytes` representing a fragmented UTF-8 encoded string.
 class managed_string {

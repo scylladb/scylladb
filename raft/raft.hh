@@ -9,7 +9,6 @@
 
 #include "utils/assert.hh"
 import scylla;
-#include "bytes_ostream.hh"
 #include "internal.hh"
 #include "raft/raft_fwd.hh"
 #include "logical_clock.hh"
