@@ -189,8 +189,12 @@ public:
             std::unique_ptr<any_value> clone() const override;
             void update_from(const any_value* source) override;
         };
+    public:
+        // Checks a write before it takes effect and throws to refuse it.
+        using validator = std::function<void (const T& current, const T& next, config_source src)>;
+    private:
         liveness _liveness;
-        std::vector<T> _allowed_values;
+        validator _validator;
         void check_write_allowed(const T& t, config_source src) const;
     protected:
         updateable_value_source<T>& the_value();
@@ -208,6 +212,10 @@ public:
                 std::initializer_list<T> allowed_values = {});
         named_value(config_file* file, std::string_view name, value_status vs, const T& t = T(), std::string_view desc = {},
                 std::initializer_list<T> allowed_values = {});
+        named_value(config_file* file, std::string_view name, std::string_view alias, liveness liveness_, value_status vs, const T& t, std::string_view desc,
+                validator v);
+        named_value(config_file* file, std::string_view name, liveness liveness_, value_status vs, const T& t, std::string_view desc,
+                validator v);
         value_status status() const noexcept override;
         config_source source() const noexcept override;
         liveness get_liveness() const noexcept override;
