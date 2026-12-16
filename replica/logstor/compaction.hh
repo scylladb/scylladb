@@ -8,7 +8,6 @@
 #pragma once
 
 #include "types.hh"
-#include "schema/schema_fwd.hh"
 import scylla;
 #include "write_buffer.hh"
 #include "utils/log_heap.hh"

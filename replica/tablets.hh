@@ -11,10 +11,8 @@
 #include "types/types.hh"
 import scylla;
 #include "locator/tablets.hh"
-#include "schema/schema_fwd.hh"
 #include "mutation/mutation.hh"
 #include "mutation/canonical_mutation.hh"
-#include "replica/database_fwd.hh"
 import std.compat;
 
 

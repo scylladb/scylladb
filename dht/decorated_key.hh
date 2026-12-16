@@ -10,9 +10,8 @@
 #pragma once
 
 #include "keys/keys.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "dht/token.hh"
-#include "dht/i_partitioner_fwd.hh"
 
 namespace dht {
 

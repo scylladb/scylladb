@@ -8,7 +8,7 @@
 #pragma once
 
 #include "replica/logstor/types.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 
 class frozen_mutation;
 class mutation;

@@ -10,8 +10,7 @@
 #include "cql3/cf_name.hh"
 #include "cql3/expr/expression.hh"
 #include "cql3/statements/view_prop_defs.hh"
-
-#include "locator/token_metadata_fwd.hh"
+import scylla;
 import std.compat;
 
 

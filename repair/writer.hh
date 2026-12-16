@@ -1,13 +1,11 @@
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "reader_permit.hh"
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/upgrading_consumer.hh"
 #include "./sstables/shared_sstable.hh"
-import scylla;
 
 
 namespace db {

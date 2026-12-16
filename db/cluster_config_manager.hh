@@ -7,13 +7,8 @@
  */
 
 #pragma once
-
-
-
-
-#include "schema/schema_fwd.hh"
-#include "service/migration_listener.hh"
 import scylla;
+#include "service/migration_listener.hh"
 #include "utils/config_file.hh"
 import abseil;
 import std.compat;

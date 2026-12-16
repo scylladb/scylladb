@@ -10,9 +10,8 @@
 
 #include "mutation_partition.hh"
 #include "keys/keys.hh"
-#include "schema/schema_fwd.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "mutation_fragment_v2.hh"
 #include "mutation_consumer.hh"
 #include "range_tombstone_change_generator.hh"

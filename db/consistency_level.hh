@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "inet_address_vectors.hh"
-#include "replica/database_fwd.hh"
 
 namespace gms {
 class gossiper;

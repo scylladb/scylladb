@@ -7,11 +7,9 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 #include "audit/audit_info.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"

@@ -21,7 +21,6 @@
 import scylla;
 #include "gms/gossiper.hh"
 #include "replica/database.hh"
-#include "schema/schema_fwd.hh"
 #include "service/storage_proxy.hh"
 #include "utils/div_ceil.hh"
 #include "utils/exceptions.hh"

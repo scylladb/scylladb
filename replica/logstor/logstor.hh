@@ -9,7 +9,7 @@
 
 #include "db/cache_tracker.hh"
 #include "readers/mutation_reader.hh"
-#include "readers/mutation_reader_fwd.hh"
+import scylla;
 #include "replica/logstor/compaction.hh"
 #include "readers/mutation_source.hh"
 #include "types.hh"
@@ -19,7 +19,6 @@
 #include "cache.hh"
 #include "mutation/mutation.hh"
 #include "dht/decorated_key.hh"
-import scylla;
 #include "replica/logstor/logstor_fwd.hh"
 import std.compat;
 

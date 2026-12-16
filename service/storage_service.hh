@@ -14,7 +14,7 @@
 #include "absl-flat_hash_map.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "service/client_routes.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
@@ -29,7 +29,6 @@
 #include "dht/token_range_endpoints.hh"
 #include "gms/application_state.hh"
 #include "gms/gossip_address_map.hh"
-#include "replica/database_fwd.hh"
 #include "streaming/stream_reason.hh"
 #include "service/migration_listener.hh"
 #include "cdc/generation_id.hh"
@@ -40,7 +39,6 @@
 #include "db/view/view_building_state.hh"
 #include "service/tablet_allocator.hh"
 #include "service/tablet_operation.hh"
-import scylla;
 #include "utils/user_provided_param.hh"
 #include "utils/sequenced_set.hh"
 #include "service/topology_coordinator.hh"

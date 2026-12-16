@@ -9,10 +9,9 @@
  */
 
 #pragma once
-#include "streaming/stream_fwd.hh"
+import scylla;
 #include "streaming/progress_info.hh"
 #include "streaming/stream_reason.hh"
-import scylla;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/application_state.hh"

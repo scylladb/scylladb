@@ -17,7 +17,7 @@ import std.compat;
 #include "db/corrupt_data_handler.hh"
 #include "keys/keys.hh"
 #include "query/query-result-set.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
 #include "types/types.hh"

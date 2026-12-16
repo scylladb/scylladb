@@ -8,9 +8,7 @@
 
 #pragma once
 import scylla;
-#include "schema_fwd.hh"
 #include "frozen_schema.hh"
-#include "replica/database_fwd.hh"
 import std.compat;
 
 namespace db {

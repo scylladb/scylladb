@@ -37,7 +37,6 @@
 #include "db/config.hh"
 import scylla;
 #include "db/functions/function_name.hh"
-#include "schema/schema_fwd.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "utils/assert.hh"

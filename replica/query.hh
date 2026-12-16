@@ -15,9 +15,6 @@
  */
 
 import scylla;
-
-#include "dht/i_partitioner_fwd.hh"
-#include "schema/schema_fwd.hh"
 #include "query/query-result.hh"
 
 class reconcilable_result;

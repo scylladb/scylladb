@@ -9,10 +9,8 @@
  */
 
 #pragma once
-
-#include "streaming/stream_fwd.hh"
+import scylla;
 #include "streaming/stream_task.hh"
-#include "dht/i_partitioner_fwd.hh"
 
 namespace streaming {
 

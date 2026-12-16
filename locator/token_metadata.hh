@@ -15,7 +15,6 @@ import scylla;
 
 #include "locator/types.hh"
 #include "locator/topology.hh"
-#include "locator/token_metadata_fwd.hh"
 import boost;
 import std.compat;
 

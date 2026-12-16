@@ -7,11 +7,6 @@
  */
 
 #pragma once
-
-
-
-
-#include "schema/schema_fwd.hh"
 import scylla;
 #include "keys/keys.hh"
 #include "position_in_partition.hh"

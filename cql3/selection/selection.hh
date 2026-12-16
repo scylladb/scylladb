@@ -14,7 +14,6 @@
 import scylla;
 #include "cql3/expr/collection_cell_metadata.hh"
 #include "cql3/expr/temporary_allocator.hh"
-#include "schema/schema_fwd.hh"
 #include "query/query-result-reader.hh"
 #include "cql3/column_specification.hh"
 #include "cql3/functions/function.hh"

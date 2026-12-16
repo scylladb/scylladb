@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
 

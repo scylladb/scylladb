@@ -15,7 +15,6 @@ import scylla;
 #include "version.hh"
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
-#include "schema/schema_fwd.hh"
 import boost;
 import std.compat;
 

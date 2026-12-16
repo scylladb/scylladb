@@ -13,7 +13,6 @@
 #include "auth/command_desc.hh"
 import scylla;
 #include "timeout_config.hh"
-#include "replica/database_fwd.hh"
 #include "auth/authenticated_user.hh"
 #include "auth/authenticator.hh"
 #include "auth/permission.hh"

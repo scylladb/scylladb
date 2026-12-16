@@ -11,9 +11,8 @@
 
 #include "cql3/functions/functions.hh"
 #include "mutation/mutation.hh"
-#include "schema/schema_fwd.hh"
-#include "schema_features.hh"
 import scylla;
+#include "schema_features.hh"
 #include "schema/schema_mutations.hh"
 #include "types/map.hh"
 #include "query/query-result-set.hh"

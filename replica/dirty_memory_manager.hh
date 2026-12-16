@@ -11,7 +11,6 @@
 
 import std.compat;
 import scylla;
-#include "replica/database_fwd.hh"
 #include "utils/assert.hh"
 import boost;
 

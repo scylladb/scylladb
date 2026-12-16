@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "dht/i_partitioner_fwd.hh"
 #include "query/query-request.hh"
 
 import std.compat;

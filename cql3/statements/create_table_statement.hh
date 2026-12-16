@@ -14,8 +14,6 @@
 #include "cql3/statements/cf_properties.hh"
 #include "cql3/statements/raw/cf_statement.hh"
 #include "cql3/cql3_type.hh"
-
-#include "schema/schema_fwd.hh"
 import scylla;
 import std.compat;
 

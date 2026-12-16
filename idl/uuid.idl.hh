@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import scylla;
-#include "schema/schema_fwd.hh"
 #include "query/query_id.hh"
 #include "tasks/types.hh"
 #include "service/session.hh"

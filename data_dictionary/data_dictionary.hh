@@ -9,7 +9,6 @@
 #pragma once
 
 import scylla;
-#include "schema/schema_fwd.hh"
 import std.compat;
 
 namespace replica {

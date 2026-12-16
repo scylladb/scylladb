@@ -7,12 +7,8 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
-#include "replica/cache_temperature.hh"
 import scylla;
-#include "dht/i_partitioner_fwd.hh"
+#include "replica/cache_temperature.hh"
 
 
 class reconcilable_result;

@@ -13,8 +13,7 @@
 #include "cql3/statements/schema_altering_statement.hh"
 
 import std.compat;
-
-#include "schema/schema_fwd.hh"
+import scylla;
 
 namespace cql3 {
 

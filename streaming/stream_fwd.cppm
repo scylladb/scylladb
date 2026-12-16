@@ -6,16 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:streaming.stream_fwd;
+
+import :utils.serialization;
+import :utils.UUID;
+
+export {
 
 namespace streaming {
 
-class stream_event_handler;
-class stream_manager;
-class stream_result_future;
-class stream_session;
-class stream_state;
+extern "C++" class stream_event_handler;
+extern "C++" class stream_manager;
+extern "C++" class stream_result_future;
+extern "C++" class stream_session;
+extern "C++" class stream_state;
 
 using plan_id = utils::tagged_uuid<struct plan_id_tag>;
 
@@ -26,3 +30,5 @@ namespace service {
 using session_id = utils::tagged_uuid<struct session_id_tag>;
 
 }
+
+} // export

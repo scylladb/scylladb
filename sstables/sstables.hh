@@ -13,7 +13,7 @@
 #include "shared_sstable.hh"
 #include "open_info.hh"
 #include "sstables_registry.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "encoding_stats.hh"
 #include "filter.hh"
 #include "utils/disk-error-handler.hh"
@@ -24,7 +24,6 @@
 #include "sstables/abstract_index_reader.hh"
 #include "column_translation.hh"
 #include "stats.hh"
-import scylla;
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
 #include "sstables/table_storage_handle.hh"
@@ -32,7 +31,6 @@ import scylla;
 #include "sstables/types.hh"
 #include "sstables/checksummed_data_source.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
-#include "readers/mutation_reader_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 #include "dht/decorated_key.hh"

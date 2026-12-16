@@ -9,11 +9,10 @@
 #pragma once
 
 #include "reader_concurrency_semaphore.hh"
-#include "readers/mutation_reader_fwd.hh"
+import scylla;
 #include "readers/mutation_reader.hh"
 #include "readers/multishard_fwd.hh"
 #include "tracing/trace_state.hh"
-import scylla;
 #include "locator/abstract_replication_strategy.hh"
 
 /// Reader lifecycle policy for the mulitshard combining reader.

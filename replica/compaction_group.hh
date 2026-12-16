@@ -5,9 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "database_fwd.hh"
+import scylla;
 #include "replica/compaction_group_fwd.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "compaction/compaction_backlog_manager.hh"
@@ -19,7 +17,6 @@
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
-import scylla;
 #include "utils/moving_average_rate.hh"
 #include "db/commitlog/replay_position.hh"
 import abseil;

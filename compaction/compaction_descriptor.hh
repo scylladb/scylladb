@@ -16,7 +16,6 @@
 import scylla;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "tombstone_gc.hh"
-#include "schema/schema_fwd.hh"
 import std.compat;
 
 namespace compaction {

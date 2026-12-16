@@ -11,7 +11,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "db/cache_tracker.hh"
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 #include "mutation/mutation.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "readers/mutation_reader.hh"
@@ -22,8 +22,6 @@
 #include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/single_row_partition.hh"
-#include "schema/schema_fwd.hh"
-import scylla;
 import fmt;
 import std.compat;
 

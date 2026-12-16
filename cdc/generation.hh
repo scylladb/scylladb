@@ -20,8 +20,6 @@
 #pragma once
 
 import std.compat;
-
-#include "replica/database_fwd.hh"
 import scylla;
 #include "dht/token.hh"
 #include "locator/token_metadata.hh"

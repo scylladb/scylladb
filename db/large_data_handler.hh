@@ -9,7 +9,6 @@
 #pragma once
 
 import scylla;
-#include "schema/schema_fwd.hh"
 #include "sstables/shared_sstable.hh"
 #include "sstables/types.hh"
 #include "utils/assert.hh"

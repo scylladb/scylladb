@@ -9,7 +9,7 @@
 #pragma once
 
 #include "replica/memtable.hh"
-#include "replica/database_fwd.hh"
+import scylla;
 
 namespace db {
 

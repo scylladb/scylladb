@@ -18,13 +18,12 @@
 
 
 #include "utils/rjson.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "types/types.hh"
 #include "auth/permission.hh"
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"
-import scylla;
 #include "exceptions/coordinator_result.hh"
 import std.compat;
 

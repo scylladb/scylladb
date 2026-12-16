@@ -13,7 +13,6 @@ import scylla;
 #include "locator/abstract_replication_strategy.hh"
 #include "dht/token.hh"
 import std.compat;
-#include "replica/database_fwd.hh"
 #include "streaming/stream_reason.hh"
 #include "service/topology_guard.hh"
 

@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "readers/mutation_reader_fwd.hh"
 import scylla;
 #include "readers/mutation_reader.hh"
 #include "sstables/progress_monitor.hh"

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "readers/mutation_reader_fwd.hh"
+import scylla;
 #include "test/lib/simple_schema.hh"
 
 using populate_fn = std::function<mutation_source(schema_ptr s, const utils::chunked_vector<mutation>&)>;

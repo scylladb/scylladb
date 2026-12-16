@@ -9,9 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "schema/schema_fwd.hh"
-#include "utils/s3/utils/manip_s3.hh"
 import scylla;
+#include "utils/s3/utils/manip_s3.hh"
 
 namespace seastar {
     class abort_source;

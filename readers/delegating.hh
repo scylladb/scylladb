@@ -7,6 +7,6 @@
  */
 
 #pragma once
-#include "readers/mutation_reader_fwd.hh"
+import scylla;
 
 mutation_reader make_delegating_reader(mutation_reader&);

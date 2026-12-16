@@ -21,8 +21,6 @@
 
 import std.compat;
 import scylla;
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
 #include "dht/decorated_key.hh"
 #include "keys/keys.hh"
 

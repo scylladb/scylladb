@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
 import scylla;
+import seastar;
 
 class atomic_cell_view;
 class collection_mutation_view;

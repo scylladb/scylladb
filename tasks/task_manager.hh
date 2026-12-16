@@ -8,8 +8,6 @@
 
 #pragma once
 import scylla;
-#include "locator/token_metadata_fwd.hh"
-#include "schema/schema_fwd.hh"
 #include "tasks/types.hh"
 import std.compat;
 

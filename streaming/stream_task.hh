@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "streaming/stream_summary.hh"
 
 namespace streaming {

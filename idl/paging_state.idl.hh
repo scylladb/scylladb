@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 #include "service/pager/paging_state.hh"
 
 #include "idl/range.idl.hh"

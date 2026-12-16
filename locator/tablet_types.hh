@@ -14,7 +14,6 @@
 // headers should include this instead of the heavy locator/tablets.hh,
 // which every change to the tablet implementation touches.
 import scylla;
-#include "schema/schema_fwd.hh"
 #include "utils/tagged_integer.hh"
 #include "dht/token.hh"
 import fmt;

@@ -14,9 +14,7 @@
 #include "cql3/statements/view_prop_defs.hh"
 #include "schema_altering_statement.hh"
 #include "index_target.hh"
-
-#include "schema/schema_fwd.hh"
-#include "locator/token_metadata_fwd.hh"
+import scylla;
 import std.compat;
 
 

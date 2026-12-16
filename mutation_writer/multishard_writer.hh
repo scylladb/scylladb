@@ -7,11 +7,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
-#include "readers/mutation_reader.hh"
-#include "dht/i_partitioner_fwd.hh"
 import scylla;
+#include "readers/mutation_reader.hh"
 
 namespace mutation_writer {
 

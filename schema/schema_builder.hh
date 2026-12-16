@@ -9,7 +9,6 @@
 #pragma once
 
 #include "schema.hh"
-#include "replica/database_fwd.hh"
 import scylla;
 #include "tombstone_gc_options.hh"
 #include "db/view/base_info.hh"

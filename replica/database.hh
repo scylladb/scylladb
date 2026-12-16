@@ -21,7 +21,6 @@ import scylla;
 #include "types/types.hh"
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"
-#include "schema/schema_fwd.hh"
 #include "mutation/frozen_mutation.hh"
 #include "db/snapshot-ctl.hh"
 #include "memtable.hh"

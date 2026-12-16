@@ -12,11 +12,10 @@
 #include "utils/assert.hh"
 
 #include "keys/clustering_bounds_comparator.hh"
-#include "replica/database_fwd.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "dht/i_partitioner.hh"
 #include "partition_range_compat.hh"
-import scylla;
 #include "mutation/mutation_fragment.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"

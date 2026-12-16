@@ -8,9 +8,7 @@
 
 #pragma once
 import scylla;
-#include "locator/token_metadata_fwd.hh"
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "mutation/frozen_mutation.hh"
 #include "data_dictionary/data_dictionary.hh"

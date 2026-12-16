@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
-#include "replica/database_fwd.hh"
 import scylla;
+import fmt;
 import std.compat;
 
 // Immutable mutation form which can be read using any schema version of the same table.

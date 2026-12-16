@@ -9,7 +9,6 @@
 #pragma once
 
 #include "cdc/log.hh"
-#include "replica/database_fwd.hh"
 import scylla;
 import boost;
 

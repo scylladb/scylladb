@@ -13,7 +13,6 @@
 import scylla;
 #include "gms/generation-number.hh"
 #include "gms/loaded_endpoint_state.hh"
-#include "schema/schema_fwd.hh"
 #include "query/query-result-set.hh"
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"

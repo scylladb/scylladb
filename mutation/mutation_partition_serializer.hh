@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
 import scylla;
 #include "mutation_fragment.hh"
 

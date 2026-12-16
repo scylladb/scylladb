@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "readers/mutation_reader_fwd.hh"
 #include "compaction/compaction_garbage_collector.hh"
 
 namespace dht {

@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
-#include "sstables/shared_sstable.hh"
 import scylla;
+#include "sstables/shared_sstable.hh"
 #include "compaction_strategy_type.hh"
 #include "compaction_group_view.hh"
 #include "strategy_control.hh"

@@ -10,7 +10,6 @@
 
 #include "sstables/shared_sstable.hh"
 import scylla;
-#include "schema/schema_fwd.hh"
 
 #include <sys/types.h> // ssize_t
 

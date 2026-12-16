@@ -11,8 +11,6 @@ import scylla;
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
 #include "mutation/frozen_mutation.hh"
 #include "repair/hash.hh"
 #include "repair/sync_boundary.hh"

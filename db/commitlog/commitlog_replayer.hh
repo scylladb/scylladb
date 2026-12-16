@@ -8,9 +8,6 @@
  */
 
 #pragma once
-
-
-#include "schema/schema_fwd.hh"
 import scylla;
 import std.compat;
 

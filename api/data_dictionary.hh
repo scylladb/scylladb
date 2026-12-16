@@ -11,7 +11,6 @@
 
 
 #include "api/api_init.hh"
-#include "schema/schema_fwd.hh"
 import scylla;
 import std.compat;
 

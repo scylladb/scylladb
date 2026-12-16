@@ -7,12 +7,8 @@
  */
 
 #pragma once
-
-
-
-#include "schema/schema_fwd.hh"
-#include "dht/token.hh"
 import scylla;
+#include "dht/token.hh"
 #include "sstables/types.hh"
 import fmt;
 import std.compat;

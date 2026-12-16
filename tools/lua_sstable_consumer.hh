@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "tools/sstable_consumer.hh"
 
 class reader_permit;

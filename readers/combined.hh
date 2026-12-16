@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "dht/ring_position.hh"
-#include "readers/mutation_reader_fwd.hh"
 #include "readers/mutation_reader.hh"
 
 class reader_permit;

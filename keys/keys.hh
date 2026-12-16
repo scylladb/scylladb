@@ -11,8 +11,6 @@ import scylla;
 #include "types/types.hh"
 #include "keys/compound_compat.hh"
 #include "utils/utf8.hh"
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
 import std.compat;
 
 //

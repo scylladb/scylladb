@@ -15,7 +15,7 @@
 #include "absl-flat_hash_map.hh"
 #include "service/storage_service.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "cdc/log.hh"
 #include "cdc/cdc_partitioner.hh"
@@ -37,7 +37,6 @@
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
 #include "utils/map_difference.hh"
-import scylla;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "system_keyspace.hh"

@@ -10,8 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
 
 using is_shadowable = bool_class<struct is_shadowable_tag>;
 

@@ -11,7 +11,6 @@ import std.compat;
 #include "dht/decorated_key.hh"
 #include "mutation/mutation_partition.hh"
 import scylla;
-#include "schema/schema_fwd.hh"
 
 class mutation;
 

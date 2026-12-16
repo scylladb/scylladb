@@ -10,7 +10,6 @@
 
 #include <sys/types.h> // ssize_t
 import scylla;
-#include "schema/schema_fwd.hh"
 #include "tracing/tracing_fwd.hh"
 
 namespace query {

@@ -11,7 +11,6 @@
 import std.compat;
 #include "sstables/shared_sstable.hh"
 import scylla;
-#include "schema/schema_fwd.hh"
 
 namespace sstables {
 class sstable_set;

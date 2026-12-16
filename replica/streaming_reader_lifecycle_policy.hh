@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema_fwd.hh"
 #include "readers/multishard.hh"
 import std.compat;
 

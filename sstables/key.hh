@@ -8,8 +8,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema_fwd.hh"
-#include "replica/database_fwd.hh"
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"
 #include "dht/token.hh"

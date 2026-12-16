@@ -10,14 +10,12 @@
 #include "db/view/view.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
-#include "locator/token_metadata_fwd.hh"
+import scylla;
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
-import scylla;
-#include "replica/database_fwd.hh"
 #include "utils/assert.hh"
 #include "utils/lister.hh"
 #include "replica/database.hh"

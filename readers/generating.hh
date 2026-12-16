@@ -7,10 +7,9 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "mutation/mutation_fragment_fwd.hh"
 
-import scylla;
 
 class mutation_reader;
 class reader_permit;

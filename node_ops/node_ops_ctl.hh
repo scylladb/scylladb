@@ -11,7 +11,6 @@
 #include "dht/token.hh"
 import scylla;
 #include "node_ops/id.hh"
-#include "schema/schema_fwd.hh"
 
 import std.compat;
 

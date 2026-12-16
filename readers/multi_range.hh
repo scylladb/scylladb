@@ -7,14 +7,11 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 import std.compat;
-#include "readers/mutation_reader_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 
-import scylla;
 
 class mutation_reader;
 class reader_permit;

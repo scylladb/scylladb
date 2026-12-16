@@ -11,7 +11,6 @@
 import std.compat;
 
 #include "reader_permit.hh"
-#include "schema/schema_fwd.hh"
 import scylla;
 #include "sstables/shared_sstable.hh"
 import boost;

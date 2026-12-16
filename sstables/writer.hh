@@ -14,7 +14,7 @@
 #include "vint-serialization.hh"
 #include "version.hh"
 #include "mutation/counters.hh"
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 import std.compat;
 
 namespace sstables {

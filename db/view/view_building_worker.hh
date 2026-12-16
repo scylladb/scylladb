@@ -11,10 +11,9 @@
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "locator/tablet_types.hh"
 #include "raft/raft_fwd.hh"
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 #include "db/view/view_building_state.hh"
 #include "sstables/shared_sstable.hh"
-import scylla;
 #include "service/migration_listener.hh"
 import std.compat;
 

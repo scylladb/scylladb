@@ -13,7 +13,7 @@
 #include "readers/mutation_reader.hh"
 #include "mutation/mutation_fragment.hh"
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 
 import std.compat;
 

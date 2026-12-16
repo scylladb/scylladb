@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "query/query-request.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 
 //
 // Fluent builder for query::partition_slice.

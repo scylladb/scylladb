@@ -12,9 +12,9 @@
 
 
 #include "locator/network_topology_strategy.hh"
+import scylla;
 #include <sys/types.h>
 #include "locator/load_sketch.hh"
-import scylla;
 #include "utils/assert.hh"
 import fmt;
 import boost;

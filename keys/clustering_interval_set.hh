@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "mutation/position_in_partition.hh"
 import boost;
 

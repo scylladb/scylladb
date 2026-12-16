@@ -7,7 +7,6 @@
  */
 
 #pragma once
-#include "schema/schema_fwd.hh"
-#include "readers/mutation_reader_fwd.hh"
+import scylla;
 
 mutation_reader make_empty_mutation_reader(schema_ptr s, reader_permit permit);

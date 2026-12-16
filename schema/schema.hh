@@ -21,7 +21,6 @@ import scylla;
 #include "column_computation.hh"
 #include "tombstone_gc_options.hh"
 #include "db/tablet_options.hh"
-#include "schema_fwd.hh"
 #include "db/view/base_info.hh"
 import boost;
 import std.compat;

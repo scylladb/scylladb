@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "mutation/mutation.hh"
-#include "schema/schema_fwd.hh"
+import scylla;
 #include "mutation/canonical_mutation.hh"
 
 // Commutative representation of table schema

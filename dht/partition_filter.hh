@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 #include "dht/token.hh"
 
 namespace dht {

@@ -7,9 +7,6 @@
  */
 
 #pragma once
-
-#include "replica/database_fwd.hh"
-#include "schema/schema_fwd.hh"
 import scylla;
 
 

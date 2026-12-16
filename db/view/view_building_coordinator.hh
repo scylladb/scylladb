@@ -17,7 +17,6 @@ import scylla;
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "service/raft/raft_group0.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "schema/schema_fwd.hh"
 #include "service/topology_state_machine.hh"
 #include "db/view/view_building_state.hh"
 

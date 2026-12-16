@@ -9,7 +9,6 @@
 #pragma once
 
 #include "streaming/stream_reason.hh"
-#include "locator/token_metadata_fwd.hh"
 import scylla;
 
 namespace replica {

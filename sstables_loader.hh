@@ -7,13 +7,10 @@
  */
 
 #pragma once
-
-#include "dht/i_partitioner_fwd.hh"
+import scylla;
 #include "dht/token.hh"
-#include "schema/schema_fwd.hh"
 #include "sstables/shared_sstable.hh"
 #include "tasks/task_manager.hh"
-import scylla;
 #include "db/snapshot_types.hh"
 #include "locator/tablets.hh"
 #include "service/topology_guard.hh"

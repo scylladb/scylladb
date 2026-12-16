@@ -11,12 +11,9 @@
  */
 
 #pragma once
-
-
-#include "replica/database_fwd.hh"
+import scylla;
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
-import scylla;
 import std.compat;
 
 

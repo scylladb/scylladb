@@ -9,7 +9,7 @@
 #pragma once
 
 #include "readers/mutation_reader.hh"
-#include "readers/mutation_reader_fwd.hh"
+import scylla;
 
 // A mutation reader together with an upper bound on the set of positions of fragments
 // that the reader will return. The upper bound does not need to be exact.

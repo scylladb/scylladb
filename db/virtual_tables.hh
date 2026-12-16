@@ -10,7 +10,7 @@
 #pragma once
 
 import std.compat;
-#include "schema/schema_fwd.hh"
+import scylla;
 
 namespace replica {
 class database;

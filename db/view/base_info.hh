@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "schema/schema_fwd.hh"
 
 namespace db {
 

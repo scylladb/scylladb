@@ -13,7 +13,6 @@
 
 
 #include "data_dictionary/storage_options.hh"
-#include "schema/schema_fwd.hh"
 import scylla;
 #include "sstables/shared_sstable.hh"
 #include "sstables/table_storage_handle.hh"
