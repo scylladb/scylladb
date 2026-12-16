@@ -162,7 +162,7 @@ CREATE TABLE system.alternator_exports (
 ```
 
 **Columns:**
-- `export_id`: The export. The last part of `export_arn` shows it in the format of DynamoDB
+- `export_id`: The export, also the id of its task in the task manager. The last part of `export_arn` shows it in the format of DynamoDB
 - `export_arn`: The ExportArn
 - `client_token`: The ClientToken of the request
 - `request`: The parameters of the request, as JSON

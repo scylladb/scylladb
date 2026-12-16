@@ -502,6 +502,7 @@ public:
             return has_ended() && phase == alternator_export_phase::cleanup;
         }
 
+        // Also the id of the task of the export in the task manager.
         alternator::export_id export_id;
         sstring export_arn;
         sstring client_token;

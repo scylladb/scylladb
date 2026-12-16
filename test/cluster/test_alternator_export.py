@@ -46,6 +46,9 @@ CONVERSION_PAUSE = 'alternator_export_conversion_pause'
 DISK_CHECK_PAUSE = 'snapshot_disk_space_check_pause'
 # An error injection in db/snapshot/cluster_backup.cc that stops the upload of each SSTable file.
 UPLOAD_PAUSE = 'backup_task_pause'
+# An error injection in sstables/storage.cc that stops the open of each SSTable component in object
+# storage, as a stalled S3 endpoint stops a read. Only the abort source of the storage ends the stop.
+OPEN_COMPONENT_PAUSE = 'object_storage_open_component_pause'
 # An error injection in alternator/export_service.cc that fails an export after the upload of its
 # backup.
 FAILURE_AFTER_BACKUP_UPLOAD = 'alternator_export_failure_after_backup_upload'
@@ -192,6 +195,13 @@ async def wait_for_cleanup(manager: ScyllaClusterManager, servers, export_arn):
         status, phase = await export_state(manager, servers, export_arn)
         return status in ('COMPLETED', 'FAILED') and phase != 'CLEANUP' or None
     await wait_for(cleaned_up, time.time() + 60, period=0.5, label=f'the cleanup of export {export_arn}')
+
+
+# Aborts the export through its task in the task manager of the node.
+async def abort_export(manager: ScyllaClusterManager, server, export_arn):
+    tasks = await manager.api.get_tasks(server.ip_addr, 'alternator_exports')
+    task_id = next(t['task_id'] for t in tasks if t['entity'] == export_arn)
+    await manager.api.abort_task(server.ip_addr, task_id)
 
 
 # Waits until one of `servers` entered the error injection `injection`.
@@ -342,6 +352,23 @@ async def test_export_insufficient_disk_space(manager: ScyllaClusterManager, s3_
     for s in servers:
         assert export_id not in await snapshot_tags(manager, s)
     assert backup_objects(s3_storage) == []
+
+
+# Test that an abort ends an export whose conversion is stopped in a read of the backup, as a stalled
+# S3 endpoint stops it. The abort of the conversion reaches the storage of the backup SSTables, so the
+# export fails at once, and does not wait for the read.
+async def test_export_abort_stops_a_stalled_read(manager: ScyllaClusterManager, s3_storage: Storage):
+    servers = await start_cluster(manager, s3_storage, dcs=(1,))
+    table = await create_table_with_items(manager, servers, tablets=2)
+    await manager.api.enable_injection(servers[0].ip_addr, OPEN_COMPONENT_PAUSE, one_shot=False)
+    export_arn = export_table(table, s3_storage.bucket_name)
+    await wait_for_injection(manager, servers, OPEN_COMPONENT_PAUSE)
+    await abort_export(manager, servers[0], export_arn)
+    # The read stays stopped for 5 minutes, unless the abort ends it.
+    desc = await wait_for_export(get_alternator(servers[0].ip_addr), export_arn, timeout=60)
+    assert desc['ExportStatus'] == 'FAILED', desc
+    assert desc['FailureCode'] == 'ExportAborted'
+    await manager.api.disable_injection(servers[0].ip_addr, OPEN_COMPONENT_PAUSE)
 
 
 # Test that the cleanup in S3 of a failed export continues after the export ends. An error injection

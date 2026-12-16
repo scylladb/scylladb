@@ -62,6 +62,9 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
+#include "tasks/task_handler.hh"
+#include "tasks/task_manager.hh"
+#include "tasks/virtual_task_hint.hh"
 #include "tombstone_gc.hh"
 #include "utils/base64.hh"
 #include "utils/chain_abort_source.hh"
@@ -615,9 +618,137 @@ static std::optional<unsigned> data_file_max_parts_per_piece(uint64_t sstables_s
     return s3::maximum_parts_in_piece;
 }
 
+class export_task_module : public tasks::task_manager::module {
+public:
+    explicit export_task_module(tasks::task_manager& tm) noexcept
+        : tasks::task_manager::module(tm, "alternator_exports")
+    {}
+};
+
+// Each export is a virtual task of the task manager, with the export id as its task id. An export
+// runs on the request DC, and its state is in group0, so any node describes it, and aborts it.
+class export_virtual_task : public tasks::task_manager::virtual_task::impl {
+    export_service& _es;
+public:
+    export_virtual_task(tasks::task_manager::module_ptr module, export_service& es)
+        : tasks::task_manager::virtual_task::impl(std::move(module))
+        , _es(es)
+    {}
+    virtual tasks::task_manager::task_group get_group() const noexcept override {
+        return tasks::task_manager::task_group::alternator_export_group;
+    }
+    virtual future<std::optional<tasks::virtual_task_hint>> contains(tasks::task_id task_id) const override {
+        if (!task_id.uuid().is_timestamp() || !co_await _es._sys_ks.local().get_alternator_export(export_id(task_id.uuid()))) {
+            co_return std::nullopt;
+        }
+        co_return tasks::virtual_task_hint{};
+    }
+    virtual future<tasks::is_abortable> is_abortable(tasks::virtual_task_hint) const override {
+        return make_ready_future<tasks::is_abortable>(tasks::is_abortable::yes);
+    }
+    virtual future<std::optional<tasks::task_status>> get_status(tasks::task_id id, tasks::virtual_task_hint) override {
+        auto exp = co_await _es._sys_ks.local().get_alternator_export(export_id(id.uuid()));
+        if (!exp) {
+            co_return std::nullopt;
+        }
+        auto stats = make_stats(*exp);
+        sstring error;
+        if (exp->failure_code) {
+            error = fmt::format("{}: {}", *exp->failure_code, exp->failure_message.value_or(""));
+        }
+        co_return tasks::task_status{
+            .task_id = stats.task_id,
+            .type = stats.type,
+            .kind = stats.kind,
+            .scope = stats.scope,
+            .state = stats.state,
+            .is_abortable = tasks::is_abortable(exp->export_status == export_status::in_progress),
+            .start_time = stats.start_time,
+            .end_time = stats.end_time,
+            .error = error,
+            .parent_id = tasks::task_id::create_null_id(),
+            .sequence_number = stats.sequence_number,
+            .shard = stats.shard,
+            .keyspace = stats.keyspace,
+            .table = stats.table,
+            .entity = stats.entity,
+            .progress_units = "tablets",
+            .progress = co_await get_progress(*exp),
+            .children = {},
+        };
+    }
+    virtual future<std::optional<tasks::task_status>> wait(tasks::task_id id, tasks::virtual_task_hint hint) override {
+        while (true) {
+            auto exp = co_await _es._sys_ks.local().get_alternator_export(export_id(id.uuid()));
+            if (!exp) {
+                co_return std::nullopt;
+            }
+            if (exp->has_ended()) {
+                co_return co_await get_status(id, hint);
+            }
+            co_await sleep_abortable(std::chrono::seconds(1), _es._as);
+        }
+    }
+    // A failure of the abort, for example of its group0 change, reaches the caller.
+    virtual future<> abort(tasks::task_id id, tasks::virtual_task_hint) noexcept override {
+        return _es.abort(export_id(id.uuid()));
+    }
+    virtual future<std::vector<tasks::task_stats>> get_stats() override {
+        auto exports = co_await _es._sys_ks.local().get_alternator_exports();
+        auto oldest = db_clock::now() - get_task_manager().get_user_task_ttl();
+        std::vector<tasks::task_stats> ret;
+        for (const auto& exp : exports) {
+            // A completed export sets completed_at at the end of its conversion, before its finalization.
+            if (!exp.has_ended() || !exp.completed_at || *exp.completed_at >= oldest) {
+                ret.push_back(make_stats(exp));
+            }
+            co_await coroutine::maybe_yield();
+        }
+        co_return ret;
+    }
+private:
+    static tasks::task_manager::task_state get_state(const export_entry& exp) {
+        if (exp.export_status == export_status::completed) {
+            return tasks::task_manager::task_state::done;
+        }
+        if (exp.export_status == export_status::failed) {
+            return tasks::task_manager::task_state::failed;
+        }
+        return tasks::task_manager::task_state::running;
+    }
+    tasks::task_stats make_stats(const export_entry& exp) const {
+        auto [ks, table] = get_export_table_names(exp);
+        return tasks::task_stats{
+            .task_id = tasks::task_id{exp.export_id.uuid()},
+            .type = "alternator_export",
+            .kind = tasks::task_kind::cluster,
+            .scope = "table",
+            .state = get_state(exp),
+            .sequence_number = 0,
+            .keyspace = ks,
+            .table = table,
+            .entity = exp.export_arn,
+            .shard = 0,
+            .start_time = exp.accepted_at,
+            .end_time = exp.has_ended() ? exp.completed_at.value_or(db_clock::time_point{}) : db_clock::time_point{},
+        };
+    }
+    // The tablets of the snapshot that have a data file, of all tablets of the snapshot.
+    future<tasks::task_manager::task::progress> get_progress(const export_entry& exp) const {
+        if (exp.export_status == export_status::completed) {
+            co_return tasks::task_manager::task::progress{.completed = 1, .total = 1};
+        }
+        if (!exp.tablet_count) {
+            co_return tasks::task_manager::task::progress{};
+        }
+        auto converted = co_await get_converted_tablets(_es._sys_ks.local().query_processor(), exp.export_id);
+        co_return tasks::task_manager::task::progress{.completed = double(converted.size()), .total = double(*exp.tablet_count)};
+    }
+};
+
 export_service::export_service(sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks, sharded<db::snapshot_ctl>& snap_ctl,
         sharded<db::cluster_config_manager>& cluster_config, netw::messaging_service& ms, gms::gossiper& gossiper,
-        service::raft_group0_client& group0_client, sharded<service::migration_manager>& mm)
+        service::raft_group0_client& group0_client, sharded<service::migration_manager>& mm, tasks::task_manager& tm)
     : _proxy(proxy)
     , _sys_ks(sys_ks)
     , _snap_ctl(snap_ctl)
@@ -626,6 +757,8 @@ export_service::export_service(sharded<service::storage_proxy>& proxy, sharded<d
     , _gossiper(gossiper)
     , _group0_client(group0_client)
     , _mm(mm)
+    , _tm(tm)
+    , _task_module(make_shared<export_task_module>(tm))
 {
     namespace sm = seastar::metrics;
     _metrics.add_group("alternator", {
@@ -656,6 +789,7 @@ export_service::export_service(sharded<service::storage_proxy>& proxy, sharded<d
 export_service::~export_service() = default;
 
 future<> export_service::start() {
+    _tm.register_module(_task_module->get_name(), _task_module);
     ser::alternator_export_rpc_verbs::register_alternator_export_convert_tablet(&_ms, [this] (export_id export_id,
             uint32_t shard, sstring snapshot_name, int64_t tablet_id, int64_t first_token, int64_t last_token, std::vector<sstring> racks) {
         return container().invoke_on(shard % this_smp_shard_count(), [=, snapshot_name = std::move(snapshot_name), racks = std::move(racks)] (export_service& es) mutable {
@@ -668,6 +802,7 @@ future<> export_service::start() {
         });
     });
     if (this_shard_id() == 0) {
+        _task_module->make_virtual_task<export_virtual_task>(*this);
         _main_loop = main_loop();
     }
     return make_ready_future<>();
@@ -683,6 +818,7 @@ future<> export_service::stop() {
     co_await ser::alternator_export_rpc_verbs::unregister(&_ms);
     co_await std::exchange(_main_loop, make_ready_future<>());
     co_await _gate.close();
+    co_await _task_module->stop();
 }
 
 // The cache of the cluster configuration follows ALTER CLUSTER in the background. A refresh loads the
@@ -757,6 +893,32 @@ future<export_service::accept_result> export_service::accept(export_entry entry)
     // wakes the next wait() when the main loop does not wait now.
     _wakeup.signal();
     co_return accept_result{.export_id = entry.export_id, .request = entry.request, .created = true};
+}
+
+future<> export_service::abort(export_id export_id) {
+    if (this_shard_id() != 0) {
+        co_return co_await container().invoke_on(0, [export_id] (export_service& es) {
+            return es.abort(export_id);
+        });
+    }
+    auto holder = _gate.hold();
+    bool ended = false;
+    bool aborted = co_await update_export(export_id, fmt::format("abort Alternator export {}", export_id), [&ended] (export_entry& e) {
+        if (e.export_status != export_status::in_progress) {
+            ended = e.has_ended();
+            return false;
+        }
+        e.export_status = sstring(export_status::aborting);
+        e.failure_code = "ExportAborted";
+        e.failure_message = "An operator aborted the export through the task manager";
+        return true;
+    });
+    if (ended) {
+        throw tasks::task_not_abortable(tasks::task_id{export_id.uuid()});
+    }
+    if (aborted) {
+        elogger.info("Export {}: aborted through the task manager", export_id);
+    }
 }
 
 future<bool> export_service::update_export(export_id id, std::string description, noncopyable_function<bool(export_entry&)> change) {
@@ -1298,12 +1460,38 @@ class export_coordinator {
         elogger.info("Export {}: released the backup references of {} SSTables", _id, released);
     }
 
-    // Runs `func` with an abort source of its own, which the stop of the node also aborts.
+    // Runs `func` with an abort source that this coordinator aborts when the export starts aborting.
     template <typename Func>
     future<> run_phase(Func func) {
         abort_source as;
         auto stop_sub = utils::chain_abort_source(as, _es._as);
-        co_await func(as);
+        bool done = false;
+        auto watch = [&] () -> future<> {
+            while (!done) {
+                try {
+                    co_await sleep_abortable(check_period(), as);
+                } catch (...) {
+                    co_return;
+                }
+                auto exp = co_await coroutine::as_future(_sys_ks.get_alternator_export(_id));
+                if (exp.failed()) {
+                    exp.ignore_ready_future();
+                    continue;
+                }
+                auto e = exp.get();
+                if (!e || e->export_status != export_status::in_progress) {
+                    as.request_abort();
+                    co_return;
+                }
+            }
+        };
+        auto watcher = watch();
+        auto result = co_await coroutine::as_future(func(as));
+        done = true;
+        // Wakes up the watcher. Does nothing if the watcher already requested the abort.
+        as.request_abort();
+        co_await std::move(watcher);
+        co_await std::move(result);
     }
 
     // The backup phase. Returns the number of tablets of the snapshot.
@@ -1583,8 +1771,8 @@ class export_coordinator {
     // state.
     future<bool> finalize(const export_entry& exp) {
         auto& proxy = _es._proxy.local();
-        // The steps run with the abort source of the node. The completion command applies only to an
-        // export in progress, and fail() deletes the manifests of a failed export.
+        // Not under run_phase(): an abort does not stop the steps below. The completion command
+        // applies only to an export in progress, and fail() deletes the manifests of an aborted export.
         abort_source& as = _es._as;
         // No data file of a present node appears after the listing of data/ below. A node that became
         // absent while it completed the upload of a data file can still add one.
@@ -1911,7 +2099,8 @@ public:
             } catch (const export_failure& e) {
                 failure = export_service::failure{e.code(), e.what()};
             } catch (const abort_requested_exception&) {
-                // Also sleep_aborted. Unless the node stops, the next round reads the export again.
+                // Also sleep_aborted. The export started aborting: the next round reads the export
+                // again.
                 if (_es._as.abort_requested()) {
                     throw;
                 }

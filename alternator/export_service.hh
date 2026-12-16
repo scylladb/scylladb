@@ -37,6 +37,7 @@ class migration_manager;
 }
 namespace netw { class messaging_service; }
 namespace replica { class database; }
+namespace tasks { class task_manager; }
 namespace gms { class gossiper; }
 namespace db {
 class snapshot_ctl;
@@ -49,11 +50,11 @@ namespace alternator {
 // needs exactly one S3 endpoint in object_storage_endpoints. Returns the reason if it is not so.
 std::expected<sstring, sstring> export_s3_endpoint(replica::database& db);
 
-// An Alternator export to S3 (ExportTableToPointInTime) is identified by a time UUID. In the
-// ExportArn and in the S3 keys it is written the way DynamoDB writes export ids: the accept time
-// in milliseconds since the epoch (14 digits), a dash and 8 hex digits, e.g.
-// "01695353076000-06e2188f". The UUID is made of exactly these two parts, so it can be read back
-// from the ARN.
+// An Alternator export to S3 (ExportTableToPointInTime) is identified by a time UUID, which is
+// also the id of its task in the task manager. In the ExportArn and in the S3 keys it is written
+// the way DynamoDB writes export ids: the accept time in milliseconds since the epoch (14
+// digits), a dash and 8 hex digits, e.g. "01695353076000-06e2188f". The UUID is made of exactly
+// these two parts, so it can be read back from the ARN.
 export_id make_export_id(db_clock::time_point accepted_at);
 sstring export_id_to_string(export_id export_id);
 // Returns nullopt for a string of a different shape.
@@ -66,6 +67,8 @@ sstring export_s3_key_prefix(std::string_view s3_prefix, export_id export_id);
 // The key prefix of the backup of an export in the backup bucket: the backup prefix of the
 // configuration (empty if none), then the export id. Without a trailing '/'.
 sstring export_backup_prefix(std::string_view backup_prefix, export_id export_id);
+
+class export_task_module;
 
 // Runs the exports to S3 of Alternator tables.
 //
@@ -120,6 +123,8 @@ private:
     gms::gossiper& _gossiper;
     service::raft_group0_client& _group0_client;
     sharded<service::migration_manager>& _mm;
+    tasks::task_manager& _tm;
+    shared_ptr<export_task_module> _task_module;
     abort_source _as;
     gate _gate;
 
@@ -166,16 +171,17 @@ private:
     } _stats;
     seastar::metrics::metric_groups _metrics;
 
+    friend class export_virtual_task;
     friend class export_coordinator;
 
 public:
     export_service(sharded<service::storage_proxy>& proxy, sharded<db::system_keyspace>& sys_ks, sharded<db::snapshot_ctl>& snap_ctl,
             sharded<db::cluster_config_manager>& cluster_config, netw::messaging_service& ms, gms::gossiper& gossiper,
-            service::raft_group0_client& group0_client, sharded<service::migration_manager>& mm);
+            service::raft_group0_client& group0_client, sharded<service::migration_manager>& mm, tasks::task_manager& tm);
     ~export_service();
 
-    // Registers the RPC verbs, and starts the coordinators of the exports of this node. Called on
-    // every shard.
+    // Registers the RPC verbs and the task manager module, and starts the coordinators of the
+    // exports of this node. Called on every shard.
     future<> start();
     future<> stop();
 
@@ -197,6 +203,11 @@ public:
     // Writes the empty object `_started` to the export directory, as DynamoDB does. A failure is
     // logged: the finalization writes the object if it is missing.
     future<> write_started(const export_entry& entry);
+
+    // Starts the abort of an export in progress: the export ends as FAILED, with the failure code
+    // ExportAborted. Does nothing if the export is already aborting. Throws tasks::task_not_abortable
+    // if the export already ended.
+    future<> abort(export_id export_id);
 
 private:
     // Deletes the local snapshot of an export, as the clear_snapshot_directory verb does. It searches only
