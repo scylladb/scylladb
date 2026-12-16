@@ -470,6 +470,9 @@ they should be easy to detect. Here is a list of these unimplemented features:
   If a DC is added after a table is created, the table won't be visible from
   the new DC and changing that requires a CQL "ALTER KEYSPACE" statement to
   modify the table's replication strategy.
+  To add a DC, follow
+  [Adding a New Data Center Into an Existing ScyllaDB Cluster](../operating-scylla/procedures/cluster-management/add-dc-to-existing-dc.rst).
+  LWT isolates a write only from the other writes in the same DC.
   <https://github.com/scylladb/scylla/issues/5062>
 
 * Recently DynamoDB added support, in addition to the DynamoDB Streams API,
