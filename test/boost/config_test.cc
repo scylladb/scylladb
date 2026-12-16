@@ -1301,6 +1301,42 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_update_changes_only_crede
     }
 }
 
+// A reload of scylla.yaml or an UPDATE of system.config that changes more than the credentials
+// of an endpoint is refused and leaves the value as it was.
+SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_live_update_changes_only_credentials) {
+    tests::tmp_unset_env no_region_env("AWS_DEFAULT_REGION");
+    auto cfg_ptr = std::make_unique<config>();
+    config& cfg = *cfg_ptr;
+    auto yaml = [] (std::string_view region, std::string_view role) {
+        return seastar::format("object_storage_endpoints:\n"
+                               "  - name: store\n"
+                               "    uri: https://s3.us-east-1.amazonaws.com\n"
+                               "    aws_region: {}\n"
+                               "    iam_role_arn: {}\n", region, role);
+    };
+    auto store = [&] {
+        BOOST_REQUIRE_EQUAL(cfg.object_storage_endpoints().size(), 1);
+        return cfg.object_storage_endpoints().front().get_s3_storage();
+    };
+    cfg.read_from_yaml(yaml("us-east-1", "first"), throw_on_error);
+
+    std::vector<sstring> errors;
+    cfg.read_from_yaml(yaml("eu-west-1", "first"), [&] (const sstring&, const sstring& msg, std::optional<utils::config_file::value_status>) {
+        errors.push_back(msg);
+    });
+    BOOST_REQUIRE_EQUAL(errors.size(), 1);
+    BOOST_CHECK_NE(errors[0].find("changes its type, address or region"), sstring::npos);
+    BOOST_CHECK_EQUAL(store().region, "us-east-1");
+
+    cfg.read_from_yaml(yaml("us-east-1", "second"), throw_on_error);
+    BOOST_CHECK_EQUAL(store().iam_role_arn, "second");
+
+    BOOST_REQUIRE_THROW(cfg.object_storage_endpoints.set_value(
+            R"([{"name": "store", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "eu-west-1"}])",
+            utils::config_file::config_source::CQL), std::invalid_argument);
+    BOOST_CHECK_EQUAL(store().region, "us-east-1");
+}
+
 // Checks that a config that isn't broadcast to all shards can be used on a
 // shard other than 0, even after another config was broadcast on that shard.
 SEASTAR_THREAD_TEST_CASE(test_config_not_broadcast_on_other_shard) {

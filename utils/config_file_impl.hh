@@ -370,7 +370,7 @@ void utils::config_file::named_value<T>::set_value(const YAML::Node& node, confi
     if (previous_src == config_source::SettingsFile && _liveness != liveness::LiveUpdate) {
         return;
     }
-    (*this)(node.as<T>());
+    (*this)(node.as<T>(), config_source::SettingsFile);
     _source = config_source::SettingsFile;
 }
 
