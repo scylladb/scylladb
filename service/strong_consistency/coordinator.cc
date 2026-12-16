@@ -17,13 +17,12 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/serving_set.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "gms/gossiper.hh"
 #include "utils/chain_abort_source.hh"
 #include "utils/histogram_metrics_helper.hh"
-import scylla;
 #include "tracing/trace_state.hh"
 
 

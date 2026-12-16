@@ -38,7 +38,6 @@
 import scylla;
 #include "utils/assert.hh"
 #include "utils/to_string.hh"
-#include "utils/error_injection.hh"
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"

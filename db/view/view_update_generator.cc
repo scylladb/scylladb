@@ -12,7 +12,7 @@
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "view_update_generator.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "db/view/view_updating_consumer.hh"
 #include "sstables/sstables.hh"
 #include "sstables/progress_monitor.hh"

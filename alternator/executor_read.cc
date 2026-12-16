@@ -40,7 +40,6 @@
 #include "cql3/statements/index_target.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/error_injection.hh"
 #include "utils/base64.hh"
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"

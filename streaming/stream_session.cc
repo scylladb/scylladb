@@ -30,7 +30,6 @@ import scylla;
 #include "readers/generating.hh"
 #include "service/topology_guard.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
 #include "db/config.hh"
 #include "idl/streaming.dist.hh"
 

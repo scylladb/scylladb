@@ -24,7 +24,7 @@
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/base64.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/hashers.hh"
 #include "utils/rjson.hh"
 #include "utils/s3/aws_error.hh"
@@ -33,7 +33,6 @@
 #include <seastar/testing/test_fixture.hh>
 
 #include "utils/base64.hh"
-import scylla;
 #include "utils/hashers.hh"
 
 #include "replica/database.hh"

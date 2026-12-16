@@ -33,9 +33,8 @@ import std.compat;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
-#include "utils/error_injection.hh"
-#include "utils/exceptions.hh"
 import scylla;
+#include "utils/exceptions.hh"
 #include "utils/chain_abort_source.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"

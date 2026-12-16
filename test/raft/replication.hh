@@ -16,13 +16,12 @@
 #include "serializer.hh"
 #include "serializer_impl.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/xx_hasher.hh"
 #include "utils/to_string.hh"
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"
-import scylla;
 import fmt;
 import std.compat;
 

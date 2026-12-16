@@ -9,7 +9,7 @@
  */
 
 #include "error_injection_fcts.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "types/list.hh"
 
 namespace cql3

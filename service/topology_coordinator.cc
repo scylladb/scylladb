@@ -51,7 +51,6 @@
 #include "topology_mutation.hh"
 import scylla;
 #include "utils/chain_abort_source.hh"
-#include "utils/error_injection.hh"
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"

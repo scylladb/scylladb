@@ -21,7 +21,6 @@
 #include "db/consistency_level_type.hh"
 #include "db/system_keyspace.hh"
 #include "exceptions/exceptions.hh"
-#include "utils/error_injection.hh"
 import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "service/migration_manager.hh"

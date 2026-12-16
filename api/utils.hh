@@ -12,7 +12,6 @@ import std.compat;
 
 #include "gms/inet_address.hh"
 import scylla;
-#include "utils/from_chars_exactly.hh"
 import fmt;
 
 namespace api {

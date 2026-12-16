@@ -17,7 +17,6 @@ import scylla;
 #include "exceptions/exceptions.hh"
 #include "service/strong_consistency/coordinator.hh"
 #include "transport/messages/result_message.hh"
-#include "utils/error_injection.hh"
 
 namespace cql3::statements::strong_consistency {
 

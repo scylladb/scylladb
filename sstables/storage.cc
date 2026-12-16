@@ -22,9 +22,8 @@
 #include "sstables/integrity_checked_file_impl.hh"
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
-#include "utils/lister.hh"
 import scylla;
+#include "utils/lister.hh"
 #include "utils/memory_data_sink.hh"
 #include "utils/s3/client.hh"
 #include "utils/exceptions.hh"

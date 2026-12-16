@@ -8,7 +8,7 @@
 #include "fsm.hh"
 #include "raft/raft.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import scylla;
 import std.compat;
 
 namespace raft {

@@ -13,7 +13,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/pretty_printers.hh"
 #include "replica/compaction_group.hh"
 

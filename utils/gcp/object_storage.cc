@@ -20,12 +20,11 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 
 #include "utils/rest/client.hh"
 #include "utils/exponential_backoff_retry.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/exceptions.hh"
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/object_storage_metrics.hh"
-import scylla;
 #include "utils/assert.hh"
 import boost;
 import std.compat;

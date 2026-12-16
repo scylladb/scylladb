@@ -38,7 +38,6 @@
 #include "types/map.hh"
 #include "types/types.hh"
 #include "utils/build_id.hh"
-#include "utils/error_injection.hh"
 import scylla;
 #include "replica/exceptions.hh"
 #include "service/paxos/paxos_state.hh"

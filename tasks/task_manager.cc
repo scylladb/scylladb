@@ -18,7 +18,6 @@ import scylla;
 #include "tasks/task_handler.hh"
 #include "task_manager.hh"
 #include "tasks/virtual_task_hint.hh"
-#include "utils/error_injection.hh"
 #include "idl/tasks.dist.hh"
 #include <time.h>
 

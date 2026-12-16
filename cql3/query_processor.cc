@@ -29,7 +29,7 @@
 #include "db/config.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "utils/hashers.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"
 #include "audit/audit.hh"

@@ -20,7 +20,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "utils/labels.hh"
-#include "utils/error_injection.hh"
 import fmt;
 import boost;
 

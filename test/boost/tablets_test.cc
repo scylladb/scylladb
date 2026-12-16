@@ -44,7 +44,6 @@ import scylla;
 #include "locator/load_sketch.hh"
 #include "locator/snitch_base.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/error_injection.hh"
 #include "utils/to_string.hh"
 #include "service/topology_coordinator.hh"
 #include "service/topology_state_machine.hh"

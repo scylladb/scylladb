@@ -19,7 +19,7 @@
 #include "service/storage_proxy.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_builder.hh"
-#include "utils/error_injection.hh"
+import scylla;
 import fmt;
 
 BOOST_AUTO_TEST_SUITE(storage_proxy_test)

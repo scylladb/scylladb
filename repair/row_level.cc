@@ -57,7 +57,6 @@ import scylla;
 #include "repair/incremental.hh"
 #include "compaction/compaction_manager.hh"
 #include "utils/xx_hasher.hh"
-#include "utils/error_injection.hh"
 #include "locator/tablets.hh"
 #include "gms/feature_service.hh"
 #include "db/hints/sync_point.hh"

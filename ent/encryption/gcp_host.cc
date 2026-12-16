@@ -21,13 +21,12 @@
 #include "symmetric_key.hh"
 #include "key_cache.hh"
 #include "utils.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/exceptions.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/hash.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-import scylla;
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/gcp/gcp_credentials.hh"

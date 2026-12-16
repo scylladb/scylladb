@@ -18,8 +18,7 @@
 #include "gms/gossiper.hh"
 #include "replica/database.hh"
 #include "schema/schema_builder.hh"
-
-#include "utils/error_injection.hh"
+import scylla;
 
 #include "db/schema_tables.hh"
 #include "service/migration_manager.hh"

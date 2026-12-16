@@ -1,9 +1,11 @@
 // Copyright (C) 2025-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-#pragma once
+export module scylla:utils.from_chars_exactly;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -22,3 +24,5 @@ from_chars_exactly(std::string_view str, std::invocable<std::string_view> auto&&
 }
 
 }
+
+} // export

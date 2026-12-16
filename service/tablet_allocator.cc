@@ -23,7 +23,6 @@
 #include "service/topology_state_machine.hh"
 import scylla;
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
 #include "utils/stall_free.hh"
 #include "utils/div_ceil.hh"
 #include "db/config.hh"

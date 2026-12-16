@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/error_injection.hh"
+import scylla;
 
 // Waits until enter_count for the named injection reaches the given threshold.
 // A replacement for busy-loop polling in unit tests. Throws if the threshold

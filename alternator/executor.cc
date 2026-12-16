@@ -47,7 +47,6 @@ import scylla;
 #include "service/storage_proxy.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
-#include "utils/error_injection.hh"
 #include "db/schema_tables.hh"
 #include "utils/rjson.hh"
 #include "alternator/extract_from_attrs.hh"

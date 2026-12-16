@@ -15,7 +15,7 @@
 #include "db/config.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/object_storage_client.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
 #include "utils/upload_progress.hh"

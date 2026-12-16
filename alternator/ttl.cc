@@ -41,7 +41,6 @@ import scylla;
 #include "db/config.hh"
 #include "db/tags/utils.hh"
 #include "utils/labels.hh"
-#include "utils/error_injection.hh"
 
 #include "ttl.hh"
 import std.compat;

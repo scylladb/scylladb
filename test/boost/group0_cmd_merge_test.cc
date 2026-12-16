@@ -20,13 +20,12 @@
 #include "service/raft/group0_state_machine_merger.hh"
 #include "idl/group0_state_machine.dist.hh"
 #include "idl/group0_state_machine.dist.impl.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 import std.compat;
-import scylla;
 #include "replica/database.hh"
 import fmt;
 

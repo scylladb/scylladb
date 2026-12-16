@@ -10,7 +10,6 @@ import std.compat;
 
 #include "utils/disk_space_monitor.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
 import scylla;
 
 using namespace std::chrono_literals;

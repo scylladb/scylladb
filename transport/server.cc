@@ -60,7 +60,6 @@ import scylla;
 #include "utils/labels.hh"
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
-#include "utils/error_injection.hh"
 #include "audit/audit.hh"
 #include <cassert>
 import std.compat;

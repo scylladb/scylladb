@@ -8,7 +8,7 @@
 #include "server.hh"
 
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/exceptions.hh"
 
 #include "fsm.hh"

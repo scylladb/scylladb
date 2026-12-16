@@ -42,7 +42,7 @@
 #include "compaction/compaction_manager.hh"
 #include "tasks/types.hh"
 #include "cql3/untyped_result_set.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/http.hh"
@@ -51,7 +51,6 @@
 #include "utils/azure/identity/service_principal_credentials.hh"
 #include "replica/database.hh"
 #include "service/client_state.hh"
-import scylla;
 #include "cql3/query_processor.hh"
 #include "debug.hh"
 

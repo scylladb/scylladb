@@ -18,7 +18,7 @@ import std.compat;
 #include "schema/schema_builder.hh"
 #include "types/set.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/UUID_gen.hh"
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"

@@ -23,7 +23,6 @@
 #include "db/large_data_handler.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
-#include "utils/error_injection.hh"
 import scylla;
 import boost;
 

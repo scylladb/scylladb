@@ -17,7 +17,7 @@
 #include "service/query_state.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "service/strong_consistency/coordinator.hh"
-#include "utils/error_injection.hh"
+import scylla;
 
 namespace cql3::statements::strong_consistency {
 future<::shared_ptr<cql_transport::messages::result_message>> redirect_statement(query_processor& qp,

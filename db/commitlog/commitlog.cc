@@ -28,7 +28,6 @@ import scylla;
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 #include "utils/labels.hh"
-#include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 import fmt;
 import boost;

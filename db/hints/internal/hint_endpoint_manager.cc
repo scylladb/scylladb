@@ -19,7 +19,6 @@ import scylla;
 #include "replica/database.hh"
 #include "utils/assert.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
 #include "utils/runtime.hh"
 import std.compat;
 

@@ -16,11 +16,10 @@
 #include "replica/database.hh"
 #include "service/migration_manager.hh"
 #include "db/system_keyspace.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "schema/schema_registry.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
-import scylla;
 
 using namespace std::chrono_literals;
 

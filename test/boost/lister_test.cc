@@ -17,7 +17,7 @@ import std.compat;
 
 #include "utils/assert.hh"
 #include "utils/lister.hh"
-#include "utils/error_injection.hh"
+import scylla;
 
 import fmt;
 class expected_exception : public std::exception {

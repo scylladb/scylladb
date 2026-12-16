@@ -16,7 +16,7 @@
 #include "test/lib/cql_test_env.hh"
 
 #include "transport/messages/result_message.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "db/config.hh"
 import std.compat;
 

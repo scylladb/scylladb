@@ -13,7 +13,6 @@
 import scylla;
 #include "service/raft/raft_state_machine.hh"
 #include "service/raft/group0_fwd.hh"
-#include "utils/error_injection.hh"
 #include "idl/raft.dist.hh"
 
 namespace service {

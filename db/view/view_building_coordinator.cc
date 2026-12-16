@@ -24,7 +24,6 @@
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "utils/assert.hh"
 #include "idl/view.dist.hh"
-#include "utils/error_injection.hh"
 import scylla;
 import std.compat;
 

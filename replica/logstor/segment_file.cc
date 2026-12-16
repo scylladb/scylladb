@@ -14,7 +14,7 @@
 #include "replica/logstor/ondisk.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "utils/lister.hh"
 import std.compat;
 

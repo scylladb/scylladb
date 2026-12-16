@@ -38,7 +38,6 @@ import scylla;
 #include "reader_concurrency_semaphore_group.hh"
 #include "replica/querier.hh"
 #include "cache_temperature.hh"
-#include "utils/error_injection.hh"
 #include "readers/multishard_fwd.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"

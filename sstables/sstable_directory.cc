@@ -15,7 +15,6 @@ import scylla;
 #include "sstable_directory.hh"
 #include "utils/assert.hh"
 #include "utils/lister.hh"
-#include "utils/error_injection.hh"
 #include "utils/directories.hh"
 #include "utils/s3/client.hh"
 #include "replica/database.hh"

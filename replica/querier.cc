@@ -12,7 +12,6 @@
 #include "reader_concurrency_semaphore.hh"
 #include "schema/schema.hh"
 import scylla;
-#include "utils/error_injection.hh"
 
 namespace replica {
 

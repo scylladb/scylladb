@@ -10,7 +10,6 @@
 #include "utils/assert.hh"
 
 #include "schema_registry.hh"
-#include "utils/error_injection.hh"
 import scylla;
 #include "utils/exceptions.hh"
 #include "db/schema_tables.hh"

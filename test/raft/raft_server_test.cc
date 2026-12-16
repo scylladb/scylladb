@@ -1,8 +1,7 @@
 #include "raft/raft.hh"
 #include "replication.hh"
-#include "utils/error_injection.hh"
-#include "test/lib/error_injection.hh"
 import scylla;
+#include "test/lib/error_injection.hh"
 import std.compat;
 import fmt;
 

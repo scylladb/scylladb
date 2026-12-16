@@ -19,7 +19,6 @@ import scylla;
 #include "schema/schema_builder.hh"
 #include "tasks/task_manager.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/error_injection.hh"
 #include "transport/messages/result_message.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"

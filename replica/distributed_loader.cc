@@ -9,7 +9,7 @@
 #include "db/view/view_building_worker.hh"
 #include "sstables/shared_sstable.hh"
 #include "utils/assert.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "distributed_loader.hh"
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"

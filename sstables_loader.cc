@@ -23,7 +23,7 @@
 #include "locator/network_topology_strategy.hh"
 #include "message/messaging_service.hh"
 #include "service/storage_service.hh"
-#include "utils/error_injection.hh"
+import scylla;
 #include "sstables_loader_helpers.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/snapshot/cluster_backup.hh"

@@ -27,7 +27,6 @@ import scylla;
 #include "locator/token_metadata.hh"
 #include "utils/assert.hh"
 #include "utils/exceptions.hh"
-#include "utils/error_injection.hh"
 #include "idl/gossip.dist.hh"
 #include <csignal>
 #include "build_mode.hh"

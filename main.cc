@@ -53,7 +53,6 @@ import scylla;
 #include "db/hints/manager.hh"
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/view/view_builder.hh"
-#include "utils/error_injection.hh"
 #include "utils/runtime.hh"
 #include "utils/directories.hh"
 #include "debug.hh"
