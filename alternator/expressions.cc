@@ -21,6 +21,7 @@
 #include <seastar/util/log.hh>
 
 #include <functional>
+#include <ranges>
 #include <unordered_map>
 
 namespace alternator {
@@ -325,6 +326,21 @@ void resolve_update_expression(parsed::update_expression& ue,
     }
 }
 
+// Comparing an attribute to itself is not allowed. Only the first operand is
+// compared to the others, so "a IN (b, b)" is fine but "a IN (b, a)" is not.
+static void check_distinct_first_operand(const std::vector<parsed::value>& operands) {
+    if (operands.empty() || !operands.front().is_path()) {
+        return;
+    }
+    const auto& first = std::get<parsed::path>(operands.front()._value);
+    for (const parsed::value& v : operands | std::views::drop(1)) {
+        if (v.is_path() && std::get<parsed::path>(v._value) == first) {
+            throw api_error::validation(fmt::format(
+                    "The first operand must be distinct from the remaining operands for this operator or function: {}", first));
+        }
+    }
+}
+
 static void resolve_primitive_condition(parsed::primitive_condition& pc,
         const rjson::value* expression_attribute_names,
         const rjson::value* expression_attribute_values,
@@ -334,7 +350,14 @@ static void resolve_primitive_condition(parsed::primitive_condition& pc,
         resolve_value(value,
                 expression_attribute_names, expression_attribute_values,
                 used_attribute_names, used_attribute_values);
+        // Other functions either take just one parameter or aren't allowed in
+        // a condition, and using them wrongly is reported when they are called.
+        if (auto* f = std::get_if<parsed::value::function_call>(&value._value);
+                f && (f->_function_name == "contains" || f->_function_name == "begins_with" || f->_function_name == "attribute_type")) {
+            check_distinct_first_operand(f->_parameters);
+        }
     }
+    check_distinct_first_operand(pc._values);
 }
 
 void resolve_condition_expression(parsed::condition_expression& ce,
