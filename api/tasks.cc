@@ -61,8 +61,9 @@ static future<tasks::task_manager::task_ptr> upgrade_sstables(sharded<replica::d
 
     apilog.info("upgrade_sstables: keyspace={} tables={} exclude_current_version={}", keyspace, table_infos, exclude_current_version);
 
+    const compaction::sstable_upgrade_filter filter{.all = !exclude_current_version, .outdated_sstable_version = exclude_current_version};
     auto& compaction_module = db.local().get_compaction_manager().get_task_manager_module();
-    return compaction_module.start_upgrade_sstables_keyspace_compaction(db, std::move(keyspace), std::move(table_infos), exclude_current_version);
+    return compaction_module.start_upgrade_sstables_keyspace_compaction(db, std::move(keyspace), std::move(table_infos), filter);
 }
 
 static future<tasks::task_manager::task_ptr> force_keyspace_cleanup(http_context& ctx, sharded<replica::database>& db, std::unique_ptr<http::request> req) {

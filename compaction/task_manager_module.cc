@@ -793,15 +793,15 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_table_offstrate
     });
 }
 
-static future<> run_upgrade_sstables_keyspace_compaction(sharded<replica::database>& db, std::string keyspace, lw_shared_ptr<std::vector<table_info>> tables, bool exclude_current_version, tasks::task_info task_info) {
+static future<> run_upgrade_sstables_keyspace_compaction(sharded<replica::database>& db, std::string keyspace, lw_shared_ptr<std::vector<table_info>> tables, sstable_upgrade_filter filter, tasks::task_info task_info) {
     co_await db.invoke_on_all([&] (replica::database& local_db) -> future<> {
         auto& module = local_db.get_compaction_manager().get_task_manager_module();
-        auto task = co_await module.start_shard_upgrade_sstables_compaction(local_db, keyspace, *tables, exclude_current_version, task_info);
+        auto task = co_await module.start_shard_upgrade_sstables_compaction(local_db, keyspace, *tables, filter, task_info);
         co_await task->done();
     });
 }
 
-future<tasks::task_manager::task_ptr> task_manager_module::start_upgrade_sstables_keyspace_compaction(sharded<replica::database>& db, std::string keyspace, std::vector<table_info> table_infos, bool exclude_current_version) {
+future<tasks::task_manager::task_ptr> task_manager_module::start_upgrade_sstables_keyspace_compaction(sharded<replica::database>& db, std::string keyspace, std::vector<table_info> table_infos, sstable_upgrade_filter filter) {
     auto tables = make_lw_shared<std::vector<table_info>>(std::move(table_infos));
     tasks::task_manager::task_builder task_builder{shared_from_this(), upgrade_sstables_compaction_task_type};
     task_builder.set_sequence_number(new_sequence_number())
@@ -814,24 +814,24 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_upgrade_sstable
                 .set_workload_fn([&db, keyspace, tables] () -> future<std::optional<double>> {
                     co_return co_await get_keyspace_task_workload(db, keyspace, *tables);
                 });
-    return std::move(task_builder).build([&db, keyspace = std::move(keyspace), tables, exclude_current_version] (tasks::task_manager::task::impl& self) {
-        return run_upgrade_sstables_keyspace_compaction(db, keyspace, tables, exclude_current_version, self.info());
+    return std::move(task_builder).build([&db, keyspace = std::move(keyspace), tables, filter] (tasks::task_manager::task::impl& self) {
+        return run_upgrade_sstables_keyspace_compaction(db, keyspace, tables, filter, self.info());
     });
 }
 
-static future<> run_shard_upgrade_sstables_compaction(task_manager_module& module, replica::database& db, std::string keyspace, lw_shared_ptr<std::vector<table_info>> tables, bool exclude_current_version, tasks::task_info task_info) {
+static future<> run_shard_upgrade_sstables_compaction(task_manager_module& module, replica::database& db, std::string keyspace, lw_shared_ptr<std::vector<table_info>> tables, sstable_upgrade_filter filter, tasks::task_info task_info) {
     seastar::condition_variable cv;
     current_task_type current_task;
     compaction_turn turn{cv, current_task};
     std::vector<table_tasks_info> table_tasks;
     for (auto& ti : *tables) {
-        table_tasks.emplace_back(co_await module.start_table_upgrade_sstables_compaction(db, keyspace, ti, turn, exclude_current_version, task_info), ti);
+        table_tasks.emplace_back(co_await module.start_table_upgrade_sstables_compaction(db, keyspace, ti, turn, filter, task_info), ti);
     }
 
     co_await run_table_tasks(db, std::move(table_tasks), cv, current_task, false);
 }
 
-future<tasks::task_manager::task_ptr> task_manager_module::start_shard_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const std::vector<table_info>& table_infos, bool exclude_current_version, tasks::task_info parent_info) {
+future<tasks::task_manager::task_ptr> task_manager_module::start_shard_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const std::vector<table_info>& table_infos, sstable_upgrade_filter filter, tasks::task_info parent_info) {
     auto tables = make_lw_shared<std::vector<table_info>>(table_infos);
     tasks::task_manager::task_builder task_builder{shared_from_this(), upgrade_sstables_compaction_task_type};
     task_builder.set_scope("shard")
@@ -841,12 +841,12 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_shard_upgrade_s
                 .set_workload_fn([&db, keyspace, tables] () -> future<std::optional<double>> {
                     co_return co_await get_shard_task_workload(db, keyspace, *tables);
                 });
-    return std::move(task_builder).build([this, &db, keyspace = std::move(keyspace), tables, exclude_current_version] (tasks::task_manager::task::impl& self) {
-        return run_shard_upgrade_sstables_compaction(*this, db, keyspace, tables, exclude_current_version, self.info());
+    return std::move(task_builder).build([this, &db, keyspace = std::move(keyspace), tables, filter] (tasks::task_manager::task::impl& self) {
+        return run_shard_upgrade_sstables_compaction(*this, db, keyspace, tables, filter, self.info());
     });
 }
 
-static future<> run_table_upgrade_sstables_compaction(replica::database& db, std::string keyspace, lw_shared_ptr<table_info> ti, compaction_turn& turn, bool exclude_current_version, tasks::task_info task_info) {
+static future<> run_table_upgrade_sstables_compaction(replica::database& db, std::string keyspace, lw_shared_ptr<table_info> ti, compaction_turn& turn, sstable_upgrade_filter filter, tasks::task_info task_info) {
     co_await wait_for_your_turn(turn.cv, turn.current_task, task_info.get_id());
     auto get_owned_ranges = [&] (std::string_view keyspace_name) -> future<owned_ranges_ptr> {
         const auto& ks = db.find_keyspace(keyspace_name);
@@ -860,12 +860,12 @@ static future<> run_table_upgrade_sstables_compaction(replica::database& db, std
     co_await run_on_table("upgrade_sstables", db, keyspace, *ti, [&] (replica::table& t) -> future<> {
         return t.parallel_foreach_compaction_group_view([&] (compaction::compaction_group_view& ts) -> future<> {
             auto lock_holder = co_await t.get_compaction_manager().get_incremental_repair_read_lock(ts, "upgrade_sstables_compaction");
-            co_await t.get_compaction_manager().perform_sstable_upgrade(owned_ranges_ptr, ts, exclude_current_version, task_info);
+            co_await t.get_compaction_manager().perform_sstable_upgrade(owned_ranges_ptr, ts, filter, task_info);
         });
     });
 }
 
-future<tasks::task_manager::task_ptr> task_manager_module::start_table_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const table_info& info, compaction_turn& turn, bool exclude_current_version, tasks::task_info parent_info) {
+future<tasks::task_manager::task_ptr> task_manager_module::start_table_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const table_info& info, compaction_turn& turn, sstable_upgrade_filter filter, tasks::task_info parent_info) {
     auto ti = make_lw_shared<table_info>(info);
     tasks::task_manager::task_builder task_builder{shared_from_this(), upgrade_sstables_compaction_task_type};
     task_builder.set_scope("table")
@@ -876,8 +876,8 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_table_upgrade_s
                 .set_workload_fn([&db, keyspace, ti] () -> future<std::optional<double>> {
                     co_return co_await get_table_task_workload(db, keyspace, *ti);
                 });
-    return std::move(task_builder).build([&db, keyspace = std::move(keyspace), ti, &turn, exclude_current_version] (tasks::task_manager::task::impl& self) {
-        return run_table_upgrade_sstables_compaction(db, keyspace, ti, turn, exclude_current_version, self.info());
+    return std::move(task_builder).build([&db, keyspace = std::move(keyspace), ti, &turn, filter] (tasks::task_manager::task::impl& self) {
+        return run_table_upgrade_sstables_compaction(db, keyspace, ti, turn, filter, self.info());
     });
 }
 
