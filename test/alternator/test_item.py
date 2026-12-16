@@ -854,21 +854,18 @@ def test_key_empty_string_value(test_table):
 
 def test_key_empty_bytes_value(test_table_b, test_table_sb):
     p = random_string()
-    # Interestingly, Scylla reports an "empty string" in the bytes case as well,
-    # while DynamoDB complains more accurately about an "empty binary value".
-    # Let's just accept both.
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         test_table_b.put_item(Item={'p': b''})
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         test_table_sb.put_item(Item={'p': p, 'c': b''})
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         test_table_b.update_item(Key={'p': b''}, AttributeUpdates={'x': {'Value': 3, 'Action': 'PUT'}})
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         test_table_sb.update_item(Key={'p': p, 'c': b''}, AttributeUpdates={'x': {'Value': 3, 'Action': 'PUT'}})
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         with test_table_b.batch_writer() as batch:
             batch.put_item({'p': b''})
-    with pytest.raises(ClientError, match='ValidationException.*empty'):
+    with pytest.raises(ClientError, match='ValidationException.*empty binary'):
         with test_table_sb.batch_writer() as batch:
             batch.put_item({'p': p, 'c': b''})
 

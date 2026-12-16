@@ -276,10 +276,10 @@ def test_create_table_already_exists(dynamodb, test_table):
 # If BillingMode is outright missing, it defaults (as original
 # DynamoDB did) to PROVISIONED so ProvisionedThroughput is allowed.
 def test_create_table_billing_mode_errors(dynamodb, test_table):
-    with pytest.raises(ClientError, match='ValidationException'):
+    with pytest.raises(ClientError, match='ValidationException.*unknown'):
         create_table(dynamodb, unique_table_name(), BillingMode='unknown')
     # billing mode is case-sensitive
-    with pytest.raises(ClientError, match='ValidationException'):
+    with pytest.raises(ClientError, match='ValidationException.*pay_per_request'):
         create_table(dynamodb, unique_table_name(), BillingMode='pay_per_request')
     # PAY_PER_REQUEST cannot come with a ProvisionedThroughput:
     with pytest.raises(ClientError, match='ValidationException'):

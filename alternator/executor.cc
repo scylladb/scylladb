@@ -1480,7 +1480,7 @@ static billing_mode_type verify_billing_mode(const rjson::value& request) {
         }
         return billing_mode_type{true, *rcu, *wcu};
     } else {
-        throw api_error::validation("Unknown BillingMode={}. Must be PAY_PER_REQUEST or PROVISIONED.");
+        throw api_error::validation(fmt::format("Unknown BillingMode={}. Must be PAY_PER_REQUEST or PROVISIONED.", billing_mode));
     }
     return billing_mode_type();
 }
@@ -2268,7 +2268,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             std::string_view index_name = rjson::to_string_view(*index_name_v);
             auto [it, added] = index_names.emplace(index_name);
             if (!added) {
-                throw api_error::validation(fmt::format("Duplicate IndexName '{}', ", index_name));
+                throw api_error::validation(fmt::format("Duplicate IndexName '{}'", index_name));
             }
             std::string vname(lsi_name(table_name, index_name));
             elogger.trace("Adding LSI {}", index_name);
@@ -2325,7 +2325,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             std::string_view index_name = rjson::to_string_view(*index_name_v);
             auto [it, added] = index_names.emplace(index_name);
             if (!added) {
-                throw api_error::validation(fmt::format("Duplicate IndexName '{}', ", index_name));
+                throw api_error::validation(fmt::format("Duplicate IndexName '{}'", index_name));
             }
             std::string vname(view_name(table_name, index_name));
             elogger.trace("Adding GSI {}", index_name);
@@ -2397,7 +2397,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
             // of the index name but its sum with the base table name.
             validate_table_name(index_name, "VectorIndexes IndexName");
             if (!index_names.emplace(index_name).second) {
-                throw api_error::validation(fmt::format("Duplicate IndexName '{}', ", index_name));
+                throw api_error::validation(fmt::format("Duplicate IndexName '{}'", index_name));
             }
             const rjson::value* vector_attribute_v = rjson::find(v, "VectorAttribute");
             if (!vector_attribute_v || !vector_attribute_v->IsObject()) {
@@ -3729,7 +3729,8 @@ static void validate_value_if_index_key(
     std::string_view value_content = rjson::to_string_view(value.MemberBegin()->value);
     if (value_content.empty()) {
         throw api_error::validation(fmt::format(
-            "GSI or LSI key attribute {} cannot be set to an empty string", to_string_view(attribute)));
+            "GSI or LSI key attribute {} cannot be set to an empty {}",
+            to_string_view(attribute), value_type == "B" ? "binary value" : "string"));
     }
 }
 
@@ -3817,7 +3818,8 @@ static void validate_value_if_search_schema_attribute(
     }
     if (it->second.is_hash && rjson::to_string_view(value.MemberBegin()->value).empty()) {
         throw api_error::validation(fmt::format(
-            "SearchSchema HASH attribute {} cannot be set to an empty string", to_string_view(attribute)));
+            "SearchSchema HASH attribute {} cannot be set to an empty {}",
+            to_string_view(attribute), value_type == "B" ? "binary value" : "string"));
     }
 }
 
