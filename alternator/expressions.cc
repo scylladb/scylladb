@@ -124,6 +124,65 @@ void condition_expression::append(condition_expression&& a, char op) {
     }, _expression);
 }
 
+void set_rhs::set_operator(char op, value&& v2) {
+    if (_op != 'v') {
+        throw expressions_syntax_error("The value in a SET action may have only one '+' or '-' operator");
+    }
+    _op = op;
+    _v2 = std::move(v2);
+}
+
+// When a condition begins with "(", the parser can't know yet if the
+// parentheses enclose an entire condition, as in "(a = :v)", or just the first
+// operand of a comparison, as in "(a) = :v". Only what follows the ")" tells
+// them apart, and what is inside can be nested arbitrarily deep. So the parser
+// parses what is inside as a condition, and for this the grammar must accept a
+// single value, such as "a", as a condition. If a comparison follows the ")",
+// the parser calls keep_single_value(), because then the parentheses must have
+// enclosed just a value. keep_single_value() throws if they enclosed anything
+// else, as in "(a = :v) = :v", "(a AND b) = :v" or "(NOT a) = :v". Otherwise,
+// it replaces the condition by a primitive_condition with this value, to which
+// the parser then adds the comparison's operator and its other operands.
+// The parser wraps even a single condition in condition_lists with just one
+// condition, so we need to look through them. We check _has_not and not
+// _negated, because in "(NOT NOT a) = :v" the two NOTs cancel each other.
+void condition_expression::keep_single_value() {
+    condition_expression* e = this;
+    while (!e->_has_not && std::holds_alternative<condition_list>(e->_expression) &&
+            std::get<condition_list>(e->_expression).conditions.size() == 1) {
+        e = &std::get<condition_list>(e->_expression).conditions.front();
+    }
+    auto* p = std::get_if<primitive_condition>(&e->_expression);
+    if (e->_has_not || !p || p->_op != primitive_condition::type::VALUE) {
+        throw expressions_syntax_error("An operand of a comparison must be a value, not a condition");
+    }
+    _expression = primitive_condition(std::move(*p));
+}
+
+// The grammar accepts a single value, such as "a", as a condition, because when
+// it is inside parentheses, it may turn out to be the first operand of a
+// comparison, as in "(a) = :v" (see keep_single_value() above). But if no
+// comparison follows, the single value remains a condition, as in "a", "(a)"
+// or "a AND b = :v", and a single value is a valid condition only if it is a
+// function call, such as "attribute_exists(a)". This can't be checked when the
+// value is parsed, because the comparison which may follow is only seen later.
+// So check_single_values() checks the entire condition after it was parsed,
+// and throws if it finds a single value which isn't a function call.
+void condition_expression::check_single_values() const {
+    std::visit(overloaded_functor {
+        [&] (const condition_list& x) {
+            for (const condition_expression& e : x.conditions) {
+                e.check_single_values();
+            }
+        },
+        [&] (const primitive_condition& x) {
+            if (x._op == primitive_condition::type::VALUE && !x._values.front().is_func()) {
+                throw expressions_syntax_error("Single value must be a function");
+            }
+        }
+    }, _expression);
+}
+
 void path::check_depth_limit() {
     if (1 + _operators.size() > depth_limit) {
         throw expressions_syntax_error(format("Document path exceeded {} nesting levels", depth_limit));

@@ -753,6 +753,47 @@ def test_deeply_nested_expression_5(test_table_s):
                 ConditionExpression=condition,
                 ExpressionAttributeValues={':val': 2})
 
+# Parentheses around an operand, as in "a < (((b)))", or around the right-hand
+# side of SET, as in "SET z = (((:val)))", are parsed recursively, so check
+# that very many of them are rejected cleanly and don't crash Scylla. DynamoDB
+# refuses these because it allows only one pair of parentheses around the same
+# operand. Scylla allows more, but refuses this case because the recursion is
+# deeper than MAX_DEPTH.
+def test_deeply_nested_expression_6(test_table_s):
+    p = random_string()
+    depth = 2000
+    condition = 'a < ' + '('*depth + 'b' + ')'*depth
+    assert len(condition) < 4096
+    with pytest.raises(ClientError, match='ValidationException.*ConditionExpression'):
+        test_table_s.update_item(Key={'p': p},
+            UpdateExpression='SET z = :val',
+                ConditionExpression=condition,
+                ExpressionAttributeValues={':val': 2})
+    update = 'SET z = ' + '('*depth + ':val' + ')'*depth
+    assert len(update) < 4096
+    with pytest.raises(ClientError, match='ValidationException.*UpdateExpression'):
+        test_table_s.update_item(Key={'p': p}, UpdateExpression=update,
+                ExpressionAttributeValues={':val': 2})
+    update = 'SET z = :val + ' + '('*depth + ':val' + ')'*depth
+    assert len(update) < 4096
+    with pytest.raises(ClientError, match='ValidationException.*UpdateExpression'):
+        test_table_s.update_item(Key={'p': p}, UpdateExpression=update,
+                ExpressionAttributeValues={':val': 2})
+
+# Continuing the previous test: Alternator allows any number of parentheses
+# around an operand, up to MAX_DEPTH (400). Check that 300 of them work. This
+# is a Scylla-only test because DynamoDB allows only one pair of parentheses
+# around the same operand.
+def test_deeply_nested_expression_6a(test_table_s, scylla_only):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1})
+    depth = 300
+    test_table_s.update_item(Key={'p': p},
+        UpdateExpression='SET z = ' + '('*depth + 'a' + ')'*depth + ' + ' + '('*depth + ':val' + ')'*depth,
+        ConditionExpression='('*depth + 'a' + ')'*depth + ' < ' + '('*depth + ':val' + ')'*depth,
+        ExpressionAttributeValues={':val': 2})
+    assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']['z'] == 3
+
 # TODO: additional expression limits documented in DynamoDB's documentation
 # that we should test here:
 # * a limit on the length of attribute or value references (#name or :val) -

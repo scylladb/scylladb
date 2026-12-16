@@ -71,6 +71,19 @@ def test_table_sn_with_data(test_table_sn):
             batch.put_item(item)
     yield test_table_sn, p, items
 
+# DynamoDB allows only one pair of parentheses around the same operand, and
+# refuses more with an error about "redundant parentheses". Alternator allows
+# any number of them, as documented in docs/alternator/compatibility.md, so
+# this test is Scylla-only. The parser is the same as for ConditionExpression,
+# where we test this more thoroughly, but here we check that the filter works.
+def test_filter_expression_nested_parentheses(test_table_sn_with_data, scylla_only):
+    table, p, items = test_table_sn_with_data
+    i = items[3]['i']
+    for f in ['((i)) = ((:i))', '(((i) = ((:i))))', '((i)) BETWEEN ((:i)) AND (((:i)))', '((i)) IN (((:i)))']:
+        got_items = full_query(table, KeyConditionExpression='p=:p', FilterExpression=f,
+            ExpressionAttributeValues={':p': p, ':i': i})
+        assert multiset(got_items) == multiset([item for item in items if item['i'] == i])
+
 # FilterExpression cannot be used to filter on the partition key - the user
 # must use KeyCondition or KeyConditionExpression instead. In the first test
 # we don't use a KeyCondition at all and get a generic error message about
