@@ -9,13 +9,9 @@
  */
 
 #pragma once
-
-
-
-#include "auth/permission.hh"
+import scylla;
 #include "auth/resource.hh"
 #include "service/raft/group0_fwd.hh"
-import scylla;
 import std.compat;
 
 namespace auth {

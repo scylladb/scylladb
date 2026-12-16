@@ -11,7 +11,6 @@
 #include <ldap.h>
 
 #include "common.hh"
-#include "auth/config.hh"
 import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "db/config.hh"

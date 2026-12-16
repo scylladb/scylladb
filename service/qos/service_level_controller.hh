@@ -7,9 +7,6 @@
  */
 
 #pragma once
-
-
-#include "auth/authenticated_user.hh"
 import scylla;
 #include "auth/service.hh"
 #include "cql3/description.hh"

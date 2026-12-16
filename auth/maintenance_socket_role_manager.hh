@@ -12,6 +12,7 @@
 #include "auth/resource.hh"
 #include "auth/role_manager.hh"
 #include "auth/standard_role_manager.hh"
+import scylla;
 
 namespace cql3 {
 class query_processor;
@@ -23,8 +24,6 @@ class raft_group0_client;
 }
 
 namespace auth {
-
-struct config;
 
 // This role manager is used by the maintenance socket. It has disabled all role management operations
 // in maintenance mode. In normal mode it delegates all operations to a standard_role_manager,

@@ -9,7 +9,7 @@
 #include "audit/audit.hh"
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"
-#include "auth/authenticated_user.hh"
+import scylla;
 #include "utils/rjson.hh"
 #include "db/config.hh"
 #include "locator/token_metadata.hh"

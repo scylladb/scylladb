@@ -11,6 +11,7 @@
 
 #include "auth/authenticator.hh"
 import boost;
+import scylla;
 
 namespace cql3 {
 
@@ -26,7 +27,6 @@ class raft_group0_client;
 namespace auth {
 
 class cache;
-struct config;
 
 class certificate_authenticator : public authenticator {
     enum class query_source;

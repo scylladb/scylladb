@@ -27,7 +27,7 @@
 #include "alternator/consumed_capacity.hh"
 #include "alternator/serialization.hh"
 #include "alternator/attribute_path.hh"
-#include "auth/permission.hh"
+import scylla;
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
 #include "db/tags/utils.hh"
@@ -39,7 +39,6 @@
 #include "index/secondary_index.hh"
 #include "cql3/statements/index_target.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/base64.hh"
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"

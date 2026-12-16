@@ -14,6 +14,7 @@
 #include "auth/passwords.hh"
 #include "auth/cache.hh"
 #include "service/raft/raft_group0_client.hh"
+import scylla;
 
 namespace cql3 {
 
@@ -26,8 +27,6 @@ class migration_manager;
 }
 
 namespace auth {
-
-struct config;
 
 extern const std::string_view password_authenticator_name;
 

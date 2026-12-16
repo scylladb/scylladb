@@ -12,6 +12,7 @@
 
 #include "auth/authenticator.hh"
 #include "auth/cache.hh"
+import scylla;
 
 namespace cql3 {
 class query_processor;
@@ -23,8 +24,6 @@ class raft_group0_client;
 }
 
 namespace auth {
-
-struct config;
 
 /// Delegates authentication to saslauthd.  When this class is asked to authenticate, it passes the credentials
 /// to saslauthd, gets its response, and allows or denies authentication based on that response.

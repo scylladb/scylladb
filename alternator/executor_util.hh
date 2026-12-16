@@ -20,7 +20,6 @@
 #include "utils/rjson.hh"
 import scylla;
 #include "types/types.hh"
-#include "auth/permission.hh"
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"
 #include "audit/audit_info.hh"

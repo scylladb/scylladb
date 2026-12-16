@@ -6,10 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:auth.config;
 
 import std.compat;
-import scylla;
+import seastar;
+import :utils.observable;
+import :utils.serialized_action;
+import :utils.updateable_value;
+import :utils.phased_barrier;
+import :utils.pluggable;
+
+export {
 
 namespace auth {
 
@@ -28,3 +35,5 @@ struct config {
 };
 
 }
+
+} // export

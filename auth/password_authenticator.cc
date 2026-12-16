@@ -9,15 +9,10 @@
  */
 
 #include "auth/password_authenticator.hh"
-
-
-
-#include "auth/authenticated_user.hh"
+import scylla;
 #include "auth/authentication_options.hh"
 #include "auth/common.hh"
-#include "auth/config.hh"
 #include "auth/passwords.hh"
-import scylla;
 #include "auth/roles-metadata.hh"
 #include "cql3/untyped_result_set.hh"
 #include "service/migration_manager.hh"

@@ -18,7 +18,6 @@ import scylla;
 #include "auth/authenticator.hh"
 #include "auth/password_authenticator.hh"
 #include "auth/service.hh"
-#include "auth/authenticated_user.hh"
 
 #include "db/config.hh"
 #include "replica/database.hh"

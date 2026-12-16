@@ -7,7 +7,7 @@
  */
 
 #include "auth/common.hh"
-#include "auth/config.hh"
+import scylla;
 #include "auth/standard_role_manager.hh"
 #include "auth/ldap_role_manager.hh"
 #include "auth/password_authenticator.hh"

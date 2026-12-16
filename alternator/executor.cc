@@ -9,7 +9,7 @@
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "alternator/consumed_capacity.hh"
-#include "auth/permission.hh"
+import scylla;
 #include "auth/resource.hh"
 #include "cdc/log.hh"
 #include "cdc/cdc_options.hh"
@@ -17,7 +17,6 @@
 #include "auth/service.hh"
 #include "cql3/cql3_type.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/view/view.hh"
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"

@@ -36,7 +36,6 @@
 #include "types/vector.hh"
 #include "db/config.hh"
 import scylla;
-#include "auth/authenticated_user.hh"
 #include "service/client_state.hh"
 #include "cql3/cql_config.hh"
 #include "test/lib/exception_utils.hh"

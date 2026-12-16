@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "auth/authenticated_user.hh"
+import scylla;
 #include "auth/authenticator.hh"
 #include "auth/cache.hh"
 #include "auth/common.hh"

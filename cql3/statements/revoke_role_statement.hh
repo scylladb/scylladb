@@ -11,7 +11,6 @@
 #pragma once
 
 #include "cql3/statements/authorization_statement.hh"
-#include "cql3/role_name.hh"
 import scylla;
 
 namespace cql3 {

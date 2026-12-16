@@ -9,8 +9,7 @@
  */
 
 #include "auth/authenticator.hh"
-
-#include "auth/authenticated_user.hh"
+import scylla;
 
 const sstring auth::authenticator::USERNAME_KEY("username");
 const sstring auth::authenticator::PASSWORD_KEY("password");

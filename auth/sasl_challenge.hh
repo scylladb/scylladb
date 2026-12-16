@@ -11,8 +11,6 @@
 #pragma once
 
 import std.compat;
-
-#include "auth/authenticated_user.hh"
 import scylla;
 
 namespace auth {

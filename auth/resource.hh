@@ -9,12 +9,8 @@
  */
 
 #pragma once
-
-
-
-#include "auth/permission.hh"
-#include "cql3/functions/function.hh"
 import scylla;
+#include "cql3/functions/function.hh"
 #include "cql3/cql3_type.hh"
 import fmt;
 import std.compat;

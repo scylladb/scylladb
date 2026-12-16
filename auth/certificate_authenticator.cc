@@ -9,10 +9,9 @@
 
 #include "auth/certificate_authenticator.hh"
 #include "auth/cache.hh"
-#include "auth/config.hh"
+import scylla;
 
 #include "utils/to_string.hh"
-import scylla;
 #include "cql3/query_processor.hh"
 import boost;
 

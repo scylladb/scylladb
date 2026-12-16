@@ -7,7 +7,7 @@
  */
 
 #include "auth/standard_role_manager.hh"
-#include "auth/config.hh"
+import scylla;
 
 #include "service/raft/raft_group0_client.hh"
 #undef SEASTAR_TESTING_MAIN

@@ -9,11 +9,9 @@
  */
 
 #include "auth/transitional.hh"
-#include "auth/authenticated_user.hh"
-#include "auth/config.hh"
+import scylla;
 #include "auth/default_authorizer.hh"
 #include "auth/password_authenticator.hh"
-#include "auth/permission.hh"
 #include "service/raft/raft_group0_client.hh"
 
 namespace auth {

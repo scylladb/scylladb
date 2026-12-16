@@ -11,12 +11,9 @@ import std.compat;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/test_utils.hh"
-
-#include "auth/authenticated_user.hh"
-#include "auth/permission.hh"
+import scylla;
 #include "auth/service.hh"
 #include "db/config.hh"
-import scylla;
 #include "service/client_state.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"

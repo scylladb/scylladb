@@ -11,10 +11,9 @@
 #include "auth/saslauthd_authenticator.hh"
 
 import std.compat;
-#include "auth/config.hh"
+import scylla;
 #include "common.hh"
 #include "cql3/query_processor.hh"
-import scylla;
 
 namespace auth {
 

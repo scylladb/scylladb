@@ -11,8 +11,7 @@
 
 #include "auth/certificate_authenticator.hh"
 #include "auth/password_authenticator.hh"
-#include "auth/authenticated_user.hh"
-#include "auth/config.hh"
+import scylla;
 
 namespace auth {
 

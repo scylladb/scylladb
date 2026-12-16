@@ -9,10 +9,8 @@
  */
 
 #pragma once
-
-#include "cql3/role_name.hh"
-#include "cql3/statements/authorization_statement.hh"
 import scylla;
+#include "cql3/statements/authorization_statement.hh"
 
 namespace cql3 {
 

@@ -52,7 +52,6 @@ import scylla;
 #include "utils/directories.hh"
 #include "debug.hh"
 #include "auth/common.hh"
-#include "auth/config.hh"
 #include "init.hh"
 #include "release.hh"
 #include "repair/repair.hh"

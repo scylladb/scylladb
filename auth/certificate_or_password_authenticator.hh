@@ -12,6 +12,7 @@
 import std.compat;
 
 #include "auth/authenticator.hh"
+import scylla;
 
 namespace cql3 {
 class query_processor;
@@ -27,7 +28,6 @@ namespace auth {
 class certificate_authenticator;
 class password_authenticator;
 class cache;
-struct config;
 
 ///
 /// An authenticator that accepts either a TLS client certificate **or** a

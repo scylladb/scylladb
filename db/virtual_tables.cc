@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "auth/authenticated_user.hh"
+import scylla;
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "cdc/metadata.hh"
@@ -38,7 +35,6 @@
 #include "types/map.hh"
 #include "types/types.hh"
 #include "utils/build_id.hh"
-import scylla;
 #include "replica/exceptions.hh"
 #include "service/paxos/paxos_state.hh"
 #include "idl/storage_proxy.dist.hh"

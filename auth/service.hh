@@ -13,15 +13,13 @@
 #include "auth/authenticator.hh"
 #include "auth/authorizer.hh"
 #include "auth/command_desc.hh"
-#include "auth/permission.hh"
+import scylla;
 #include "auth/cache.hh"
 #include "auth/role_manager.hh"
 #include "auth/common.hh"
 #include "cql3/description.hh"
-import scylla;
 #include "service/raft/group0_fwd.hh"
 #include "service/maintenance_mode.hh"
-#include "auth/config.hh"
 import std.compat;
 
 namespace cql3 {

@@ -12,7 +12,6 @@
 import std.compat;
 #include "tracing/tracing.hh"
 import scylla;
-#include "auth/authenticated_user.hh"
 #include "types/types.hh"
 #include "inet_address_vectors.hh"
 

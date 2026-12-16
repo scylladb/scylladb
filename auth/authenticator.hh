@@ -10,22 +10,19 @@
 
 #pragma once
 
-
-
 #include "auth/authentication_options.hh"
 #include "auth/resource.hh"
 #include "auth/sasl_challenge.hh"
 
 #include "service/raft/group0_fwd.hh"
 import std.compat;
+import scylla;
 
 namespace db {
     class config;
 }
 
 namespace auth {
-
-class authenticated_user;
 
 // Query alt name info as a single (subject style) string
 using alt_name_func = std::function<future<std::string>()>;

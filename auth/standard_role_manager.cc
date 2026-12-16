@@ -11,14 +11,13 @@
 
 
 #include "auth/common.hh"
-#include "auth/config.hh"
+import scylla;
 #include "auth/role_manager.hh"
 #include "auth/roles-metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/description.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
-import scylla;
 #include "db/system_keyspace.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/migration_manager.hh"

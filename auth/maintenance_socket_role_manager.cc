@@ -10,9 +10,8 @@
 
 import std.compat;
 #include "auth/cache.hh"
-#include "auth/config.hh"
-#include "cql3/description.hh"
 import scylla;
+#include "cql3/description.hh"
 
 namespace auth {
 

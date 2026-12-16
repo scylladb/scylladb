@@ -13,6 +13,7 @@
 #include "auth/authenticator.hh"
 #include "auth/authorizer.hh"
 #include "auth/cache.hh"
+import scylla;
 
 namespace cql3 {
 class query_processor;
@@ -24,8 +25,6 @@ class migration_manager;
 }
 
 namespace auth {
-
-struct config;
 
 ///
 /// Transitional authenticator that allows anonymous access when credentials are not provided

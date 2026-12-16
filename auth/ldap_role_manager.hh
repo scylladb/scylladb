@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-
 #pragma once
 
 import std.compat;
@@ -14,10 +13,9 @@ import std.compat;
 #include "ent/ldap/ldap_connection.hh"
 #include "standard_role_manager.hh"
 #include "auth/cache.hh"
+import scylla;
 
 namespace auth {
-
-struct config;
 
 /// Queries an LDAP server for roles.
 ///

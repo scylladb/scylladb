@@ -13,9 +13,7 @@
 #include "auth/command_desc.hh"
 import scylla;
 #include "timeout_config.hh"
-#include "auth/authenticated_user.hh"
 #include "auth/authenticator.hh"
-#include "auth/permission.hh"
 #include "client_data.hh"
 
 #include "transport/cql_protocol_extension.hh"

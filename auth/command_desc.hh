@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "auth/permission.hh"
+import scylla;
 
 namespace auth {
 

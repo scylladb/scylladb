@@ -8,11 +8,12 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:cql3.role_name;
 
 import std.compat;
+import :seastarx;
 
-import scylla;
+export {
 
 namespace cql3 {
 
@@ -32,3 +33,5 @@ public:
 std::ostream& operator<<(std::ostream&, const role_name&);
 
 }
+
+} // export

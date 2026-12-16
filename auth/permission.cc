@@ -8,10 +8,15 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include "auth/permission.hh"
+module;
 
 import std.compat;
 import boost;
+
+module scylla:auth.permission_impl;
+
+import :auth.permission;
+import :seastarx;
 
 const auth::permission_set auth::permissions::ALL = auth::permission_set::of<
         auth::permission::CREATE,

@@ -12,8 +12,6 @@ import std.compat;
 import scylla;
 
 #include "absl-flat_hash_map.hh"
-
-#include "auth/permission.hh"
 #include "auth/common.hh"
 #include "auth/resource.hh"
 #include "auth/role_or_anonymous.hh"
