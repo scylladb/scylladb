@@ -213,6 +213,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         db_clock::time_point counted_at;
         uint64_t never_hit = 0;
         std::vector<uint64_t> buckets;
+        // The pages which never_hit counts, by how long ago they were cached,
+        // in the same buckets.
+        std::vector<uint64_t> never_hit_buckets;
     };
     // The histogram of the pages, as of the start of the hand's current
     // pass (or of the count when the node started), and the histogram of
@@ -389,6 +392,72 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         void release() noexcept;
     };
 
+    // Whether pages are evicted by the compactions of all of this shard's
+    // pagecache sstables (see compact_pages()), rather than by the hand.
+    bool _evicts_by_compaction = false;
+    // The cached pages of each user sstable, and their bytes, whose sum is
+    // _bytes - so that evicting an sstable doesn't need to read its pages to
+    // find out how many bytes it evicts. An sstable takes some tens of bytes
+    // here, however many pages it has. Kept only for _evicts_by_compaction.
+    struct page_count {
+        uint64_t bytes = 0;
+        uint64_t pages = 0;
+        void add(const page_count& c) noexcept {
+            bytes += c.bytes;
+            pages += c.pages;
+        }
+        void subtract(const page_count& c) noexcept {
+            bytes -= std::min(bytes, c.bytes);
+            pages -= std::min(pages, c.pages);
+        }
+    };
+    using page_counts = std::unordered_map<utils::UUID, page_count>;
+    page_counts _counts;
+    // While the pages are being counted - by an eviction pass, or by
+    // recount_cache() - those cached since it started, which are added to its
+    // count when it ends.
+    std::optional<page_counts> _counts_added;
+    // An eviction pass: a compaction of all of this shard's pagecache
+    // sstables which doesn't write the pages which it evicts to its output
+    // (see compact_pages()).
+    struct eviction_pass {
+        // Whether the cache was over its limit when the pass started.
+        // Otherwise, the pass evicts nothing.
+        bool evicts;
+        // Evicts the pages which were never hit and were cached before
+        // never_hit_cutoff, and those last hit before hit_cutoff - until
+        // the cache is at its eviction_target().
+        db_clock::time_point never_hit_cutoff;
+        db_clock::time_point hit_cutoff;
+        // Before all of the cache's writes since the pass started, and after
+        // all those whose pages the pass reads.
+        api::timestamp_type started_ts;
+        // _never_hit_bytes_added when the pass started.
+        uint64_t never_hit_bytes_added;
+        // The pages which the pass kept, and the histogram of their ages,
+        // for choosing the cutoffs of the next pass.
+        page_counts kept;
+        // The bytes of all the pages which the pass kept, also of sstables
+        // which were evicted later in the pass: these pages are in the
+        // compaction's output too, and take disk space.
+        uint64_t written_bytes = 0;
+        age_histogram ages;
+        page_count evicted;
+        // The sstables which were evicted during the pass, which drops their
+        // pages.
+        std::unordered_set<utils::UUID> evicted_sstables;
+        // Whether the pass read all the pages.
+        bool finished = false;
+    };
+    std::optional<eviction_pass> _eviction_pass;
+    // How many of the last eviction passes, in a row, left the cache over its
+    // limit.
+    unsigned _insufficient_passes = 0;
+    // The reader of an eviction pass, and the reader of pagecache_hits which
+    // it uses.
+    class evicting_reader;
+    class page_hits_reader;
+
     // Whether hits are recorded in the background (see
     // record_hits_in_background()), the background writes of hits, and how
     // many of them are in progress, which is limited.
@@ -523,6 +592,16 @@ public:
     // of the configured size - or less, while the local disk is almost full.
     // For metrics, and tests.
     uint64_t limit() const noexcept;
+    // Makes the cache evict pages by compaction, rather than by the hand (see
+    // compact_pages()). Called by start(), and by tests.
+    void evict_by_compaction() noexcept {
+        _evicts_by_compaction = true;
+    }
+    // Whether the cache is compacting all of this shard's pagecache sstables
+    // (see maybe_compact_pages()). For tests.
+    bool compacting_pages() const noexcept {
+        return _compacting_pages;
+    }
     // Whether this shard's bytes were counted since the cache started (see
     // recount_cache()). For tests.
     bool bytes_counted() const noexcept {
@@ -642,7 +721,8 @@ public:
     // starts a pass, and by tests.
     future<> flush_evictions();
     // Starts a compaction of all of this shard's pagecache sstables, in the
-    // background, if they take much more disk space than their pages need,
+    // background, if the cache is larger than its limit, and evicts pages by
+    // compaction, if they take much more disk space than their pages need,
     // or if the cache changed little for a while and its pages are spread
     // over several sstable runs (see the comment in the .cc file). Returns
     // whether the cache is then compacting them. Called by the background
@@ -650,6 +730,19 @@ public:
     bool maybe_compact_pages();
 private:
     future<> compact_pages();
+    // Chooses the cutoffs of an eviction pass which starts.
+    void choose_cutoffs(eviction_pass& pass);
+    // Whether an eviction pass evicts a page, given when it was last hit, and
+    // when it was cached.
+    bool should_evict(const eviction_pass& pass, std::optional<db_clock::time_point> last_hit, db_clock::time_point cached_at) const;
+    // Counts a page of an sstable which was added to the cache.
+    void add_page_bytes(utils::UUID sstable, uint64_t size, bool never_hit);
+    // Replaces the count of the cache's pages by the given count, and the
+    // pages which were cached since it started.
+    void replace_counts(page_counts counts);
+    // Stops counting an sstable's pages, and returns how many there were.
+    page_count forget_sstable(utils::UUID sstable);
+    static void add_never_hit_to_histogram(age_histogram& h, db_clock::time_point cached_at, uint64_t size);
     // Set the settings of every shard's cache, from shard 0 (see
     // plug_cluster_config()).
     future<> set_size_in_mb(uint64_t size_in_mb);

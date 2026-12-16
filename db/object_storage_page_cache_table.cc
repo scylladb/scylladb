@@ -749,8 +749,9 @@ static int64_t estimator_time(db_clock::time_point t) {
 uint64_t object_storage_page_cache_table::estimated_size() const noexcept {
     // Whenever the cache is larger than its limit, the hand evicts it to 90%
     // of the limit (see evict_if_needed()), so a full cache holds 90% to 100%
-    // of its limit - 95% on average.
-    return limit() / 20 * 19;
+    // of its limit - 95% on average. If it evicts by compaction, it evicts to
+    // 75% of the limit (see eviction_target()) - 87.5% on average.
+    return _evicts_by_compaction ? limit() / 8 * 7 : limit() / 20 * 19;
 }
 
 void object_storage_page_cache_table::note_reference(sstables::sstable_id sst, sstables::component_type component,
@@ -880,11 +881,7 @@ void object_storage_page_cache_table::count_cached_page(sstables::sstable_id sst
     count_written_page(this_shard(), sst.uuid(), component_name, int64_t(offset), int32_t(size), last_hit);
     // A page which was already cached is counted twice, until the bytes are
     // recounted.
-    _bytes += size;
-    _bytes_added += size;
-    if (!last_hit) {
-        _never_hit_bytes_added += size;
-    }
+    add_page_bytes(sst.uuid(), size, !last_hit);
     if (over_limit()) {
         _eviction_needed.signal();
     }
@@ -1017,6 +1014,7 @@ class object_storage_page_cache_table::copied_pages_writer_impl : public sstable
     // The bytes of the pages written, which are counted in the cache's
     // bytes, but not cached unless finish() succeeds.
     uint64_t _bytes = 0;
+    uint64_t _pages = 0;
     bool _finished = false;
 public:
     copied_pages_writer_impl(object_storage_page_cache_table& cache, gate::holder operation,
@@ -1073,6 +1071,7 @@ public:
         _cache.note_copy(_sst, _component, offset, size, last_hit);
         _cache.count_cached_page(_sst, _component_name, offset, size, last_hit);
         _bytes += size;
+        _pages++;
         co_return true;
     }
 
@@ -1110,6 +1109,13 @@ private:
     void uncount() noexcept {
         if (!_finished) {
             _cache._bytes -= std::min(_cache._bytes, _bytes);
+            for (auto* counts : {&_cache._counts, _cache._counts_added ? &*_cache._counts_added : nullptr}) {
+                if (counts) {
+                    if (auto it = counts->find(_sst.uuid()); it != counts->end()) {
+                        it->second.subtract({_bytes, _pages});
+                    }
+                }
+            }
         }
         _hits_hold.release();
     }
@@ -1827,6 +1833,17 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
         co_return;
     }
     auto count_lock = co_await get_shared_lock(_count_lock);
+    if (_evicts_by_compaction) {
+        // Pages which are cached meanwhile are counted, although they may be
+        // deleted here, until the next pass counts the pages.
+        _stats.sstable_evictions += forget_sstable(sst.uuid()).pages;
+        for (const auto& component : cached_component_names()) {
+            co_await apply(component_deletion(this_shard(), sst.uuid(), component));
+        }
+        _pages_evicted = true;
+        co_await apply(hits_sstable_deletion(this_shard(), sst.uuid()));
+        co_return;
+    }
     // Another eviction of the sstable may be running - say, when ALTER
     // KEYSPACE removed the 'disk_cache' option of its keyspace, added it, and
     // removed it again (see sstables_manager::evict_table_from_page_cache()).
@@ -2130,11 +2147,7 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                     hits_write_hold hold(*this);
                     co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, r.size, r.last_hit));
                 }
-                _bytes += r.size;
-                _bytes_added += r.size;
-                if (!r.last_hit) {
-                    _never_hit_bytes_added += r.size;
-                }
+                add_page_bytes(sst.uuid(), r.size, !r.last_hit);
                 count_written_page(this_shard(), sst.uuid(), component, offset, r.size, r.last_hit);
                 // The estimate of the old shard has the page, so this shard's
                 // does too - or else its first read here would count as a miss
@@ -2157,11 +2170,7 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                     hits_write_hold hold(*this);
                     co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, size, std::nullopt));
                 }
-                _bytes += size;
-                _bytes_added += size;
-                if (!last_hit) {
-                    _never_hit_bytes_added += size;
-                }
+                add_page_bytes(sst.uuid(), size, !last_hit);
                 count_written_page(this_shard(), sst.uuid(), component, offset, size, last_hit);
                 if (auto c = component_type_of(component)) {
                     note_copy(sst, *c, offset, size, last_hit);
@@ -2225,11 +2234,66 @@ void object_storage_page_cache_table::add_to_histogram(age_histogram& h, std::op
     counter = size >= 0 ? counter + size : counter - std::min<uint64_t>(counter, -size);
 }
 
+void object_storage_page_cache_table::add_never_hit_to_histogram(age_histogram& h, db_clock::time_point cached_at, uint64_t size) {
+    h.never_hit += size;
+    if (!h.never_hit_buckets.empty()) {
+        h.never_hit_buckets[age_bucket(std::chrono::duration_cast<std::chrono::milliseconds>(h.counted_at - cached_at).count())] += size;
+    }
+}
+
+void object_storage_page_cache_table::add_page_bytes(utils::UUID sstable, uint64_t size, bool never_hit) {
+    _bytes += size;
+    _bytes_added += size;
+    if (never_hit) {
+        _never_hit_bytes_added += size;
+    }
+    _counts[sstable].add({size, 1});
+    if (_counts_added) {
+        (*_counts_added)[sstable].add({size, 1});
+    }
+}
+
+void object_storage_page_cache_table::replace_counts(page_counts counts) {
+    if (_counts_added) {
+        for (const auto& [sstable, added] : *_counts_added) {
+            counts[sstable].add(added);
+        }
+        _counts_added.reset();
+    }
+    _bytes = 0;
+    for (const auto& [sstable, count] : counts) {
+        _bytes += count.bytes;
+    }
+    _counts = std::move(counts);
+}
+
+object_storage_page_cache_table::page_count object_storage_page_cache_table::forget_sstable(utils::UUID sstable) {
+    page_count count;
+    if (auto it = _counts.find(sstable); it != _counts.end()) {
+        count = it->second;
+        _bytes -= std::min(_bytes, count.bytes);
+        _counts.erase(it);
+    }
+    if (_counts_added) {
+        _counts_added->erase(sstable);
+    }
+    if (_eviction_pass) {
+        _eviction_pass->kept.erase(sstable);
+        _eviction_pass->evicted_sstables.insert(sstable);
+    }
+    return count;
+}
+
+// The time of a timestamp of next_timestamp().
+static db_clock::time_point time_of(api::timestamp_type ts) {
+    return db_clock::time_point(std::chrono::duration_cast<db_clock::duration>(std::chrono::microseconds(ts)));
+}
+
 future<> object_storage_page_cache_table::recount_cache() {
     auto range = this_shard_token_range();
     auto first = range.start()->value().raw();
     auto last = range.end()->value().raw();
-    static const auto query = fmt::format("SELECT size, last_hit FROM {}.{} "
+    static const auto query = fmt::format("SELECT sstable, size, last_hit, writetime(size) AS cached_at FROM {}.{} "
             "WHERE token(shard, sstable) >= ? AND token(shard, sstable) <= ?", SYSTEM_CACHE, PAGECACHE_HITS);
     // Pages evicted during the count would be subtracted from _bytes, which
     // the count then replaces - with a count which may include them. So the
@@ -2240,13 +2304,25 @@ future<> object_storage_page_cache_table::recount_cache() {
     auto added_before = _bytes_added;
     uint64_t bytes = 0;
     uint64_t rows = 0;
-    age_histogram ages{.counted_at = db_clock::now(), .buckets = std::vector<uint64_t>(age_buckets)};
+    age_histogram ages{.counted_at = db_clock::now(), .buckets = std::vector<uint64_t>(age_buckets),
+            .never_hit_buckets = std::vector<uint64_t>(age_buckets)};
+    page_counts counts;
+    _counts_added.emplace();
+    auto counts_done = defer([this] () noexcept { _counts_added.reset(); });
     co_await _qp.query_internal(query, db::consistency_level::ONE, {first, last},
             cql3::query_processor::default_internal_page_size, [&] (const cql3::untyped_result_set_row& row) {
         auto size = row.get_or<int32_t>("size", 0);
         bytes += size;
         rows++;
-        add_to_histogram(ages, row.get_opt<db_clock::time_point>("last_hit"), size);
+        if (size) {
+            counts[row.get_as<utils::UUID>("sstable")].add({uint64_t(size), 1});
+        }
+        auto last_hit = row.get_opt<db_clock::time_point>("last_hit");
+        if (last_hit || !row.has("cached_at")) {
+            add_to_histogram(ages, last_hit, size);
+        } else {
+            add_never_hit_to_histogram(ages, time_of(row.get_as<int64_t>("cached_at")), size);
+        }
         return make_ready_future<stop_iteration>(stop_iteration::no);
     });
     co_await utils::get_local_injector().inject("object_storage_page_cache_counted",
@@ -2256,6 +2332,7 @@ future<> object_storage_page_cache_table::recount_cache() {
     // evict a little earlier, while not counting it at all could let the
     // cache grow beyond its limit. They were cached after the count started,
     // so they weren't hit since.
+    replace_counts(std::move(counts));
     _bytes = bytes + (_bytes_added - added_before);
     _bytes_counted = true;
     add_to_histogram(ages, std::nullopt, _bytes_added - added_before);
@@ -2348,6 +2425,7 @@ db_clock::time_point object_storage_page_cache_table::eviction_cutoff(uint64_t t
 void object_storage_page_cache_table::start(scheduling_group sg) {
     register_metrics();
     record_hits_in_background();
+    evict_by_compaction();
     _clearing_clean_shutdown = true;
     _evictor = with_scheduling_group(sg, [this] { return evict_in_background(); });
 }
@@ -2536,11 +2614,13 @@ future<> object_storage_page_cache_table::evict_in_background() {
             // not full.
             try {
                 co_await _eviction_needed.wait(compaction_check_period(), [this] {
-                    return _stopping || _recount_needed || over_limit();
+                    // A pass which evicts pages by compaction wakes the fiber
+                    // when it ends.
+                    return _stopping || ((_recount_needed || over_limit()) && !(_evicts_by_compaction && _compacting_pages));
                 });
             } catch (const condition_variable_timed_out&) {
             }
-            if (!_stopping && std::exchange(_recount_needed, false)) {
+            if (!_stopping && !(_evicts_by_compaction && _compacting_pages) && std::exchange(_recount_needed, false)) {
                 try {
                     co_await recount_cache();
                 } catch (...) {
@@ -2852,11 +2932,7 @@ future<> object_storage_page_cache_table::reconcile() {
             co_await apply(hits_mutation(this_shard(), sst, component, offset, size, std::nullopt));
         }
         count_written_page(this_shard(), sst, component, offset, size, last_hit);
-        _bytes += size;
-        _bytes_added += size;
-        if (!last_hit) {
-            _never_hit_bytes_added += size;
-        }
+        add_page_bytes(sst, size, !last_hit);
         found_pages++;
         found_bytes += size;
     };
@@ -2995,8 +3071,10 @@ future<> object_storage_page_cache_table::flush_evictions() {
 // sstables took after the last such compaction (_disk_overhead) - the
 // overhead of the pages' rows, which is larger for smaller pages. That
 // overhead is the size of the sstable run which the compaction wrote, over
-// the bytes counted when it started: the pages cached during the compaction
-// are in neither, and the pages evicted during it are in both. The cache
+// the bytes of the pages which it wrote (eviction_pass::written_bytes) - or,
+// if the cache evicts pages with a hand rather than by compaction, over the
+// bytes counted when it started: the pages cached during the compaction are
+// in neither, and the pages evicted during it are in both. The cache
 // doesn't compact for less than min_garbage_of_limit of its limit of
 // garbage, which in a small cache could be just the fixed sizes of its
 // sstables' components.
@@ -3067,17 +3145,20 @@ bool object_storage_page_cache_table::maybe_compact_pages() {
     }
     auto& table = _db.find_column_family(SYSTEM_CACHE, PAGECACHE);
     auto [disk, runs] = disk_space_by_run(table);
-    if (runs.empty()) {
+    // The pages which need to be evicted may all be in the memtable, which
+    // compact_pages() flushes.
+    bool evict = _evicts_by_compaction && over_limit();
+    if (runs.empty() && !evict) {
         return false;
     }
-    auto largest_run = std::ranges::max(runs | std::views::values);
+    auto largest_run = runs.empty() ? 0 : std::ranges::max(runs | std::views::values);
     auto needed = _bytes * _disk_overhead;
     bool too_large = disk > needed * _space_amplification_limit && disk - needed >= limit() * min_garbage_of_limit;
     bool spread = now - _quiet_since >= quiet_period() && disk - largest_run >= disk * spread_fraction;
-    if (!too_large && !spread) {
+    if (!too_large && !spread && !evict) {
         return false;
     }
-    if (!_disk_full) {
+    if (!_disk_full && !evict) {
         auto id = table.schema()->id();
         auto compacting = table.get_compaction_manager().get_compactions([id] (const compaction::compaction_group_view* v) {
             return v->schema()->id() == id;
@@ -3090,7 +3171,10 @@ bool object_storage_page_cache_table::maybe_compact_pages() {
     if (!operation) {
         return false;
     }
-    if (too_large) {
+    if (evict) {
+        pclogger.info("The object storage page cache holds {} bytes of pages, more than its limit of {}: compacting its sstables, "
+                "of {} bytes, to evict pages", _bytes, limit(), disk);
+    } else if (too_large) {
         pclogger.info("The object storage page cache's sstables take {} bytes on disk, for {} bytes of pages: compacting them",
                 disk, _bytes);
     } else {
@@ -3099,6 +3183,7 @@ bool object_storage_page_cache_table::maybe_compact_pages() {
     }
     _compacting_pages = true;
     (void)[] (object_storage_page_cache_table& cache, gate::holder) -> future<> {
+        bool failed = false;
         try {
             co_await cache.compact_pages();
         } catch (...) {
@@ -3107,14 +3192,435 @@ bool object_storage_page_cache_table::maybe_compact_pages() {
             } else {
                 pclogger.warn("Failed to compact the object storage page cache's sstables: {}", std::current_exception());
             }
+            failed = true;
+        }
+        // Don't retry in a tight loop, as the background fiber would if the
+        // cache is over its limit.
+        for (int i = 0; i < 100 && failed && cache._evicts_by_compaction && !cache._stopping; i++) {
+            co_await sleep(std::chrono::milliseconds(100));
         }
         cache._compacting_pages = false;
+        if (!cache._stopping) {
+            cache._eviction_needed.signal();
+        }
     }(*this, std::move(*operation));
     return true;
 }
 
+// Reads the rows of pagecache_hits of an sstable's component, in offset order,
+// for an eviction pass.
+class object_storage_page_cache_table::page_hits_reader {
+    replica::table& _table;
+    schema_ptr _schema;
+    const column_definition& _last_hit_column;
+    // The ranges which the mutation reader reads, which must live as long as
+    // it does.
+    dht::partition_range _range;
+    query::partition_slice _slice;
+    reader_permit _permit;
+    mutation_reader _reader;
+    tombstone _partition_tombstone;
+    tombstone _range_tombstone;
+public:
+    struct row {
+        int64_t offset;
+        std::optional<db_clock::time_point> last_hit;
+        // The last write of the row.
+        api::timestamp_type timestamp;
+    };
+
+    page_hits_reader(replica::database& db, utils::UUID sstable, const sstring& component)
+        : _table(db.find_column_family(SYSTEM_CACHE, PAGECACHE_HITS))
+        , _schema(_table.schema())
+        , _last_hit_column(*_schema->get_column_definition("last_hit"))
+        , _range(dht::partition_range::make_singular(dht::decorate_key(*_schema, cache_partition_key(*_schema, this_shard(), sstable))))
+        , _slice(partition_slice_builder(*_schema).with_range(query::clustering_range::make_singular(
+                clustering_key_prefix::from_exploded(*_schema, {data_value(component).serialize_nonnull()}))).build())
+        , _permit(db.object_storage_page_cache_semaphore().make_tracking_only_permit(_schema, "object_storage_page_cache_evict", db::no_timeout, {}))
+        , _reader(_table.make_mutation_reader(_schema, _permit, _range, _slice, nullptr,
+                streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
+    {}
+    // The mutation reader refers to _range and _slice.
+    page_hits_reader(page_hits_reader&&) = delete;
+
+    // Returns the next row which no tombstone deletes, or nothing after the
+    // last one.
+    future<std::optional<row>> next() {
+        while (auto mf = co_await _reader()) {
+            if (mf->is_partition_start()) {
+                _partition_tombstone = mf->as_partition_start().partition_tombstone();
+            } else if (mf->is_range_tombstone_change()) {
+                _range_tombstone = mf->as_range_tombstone_change().tombstone();
+            } else if (mf->is_clustering_row()) {
+                const auto& cr = mf->as_clustering_row();
+                auto t = std::max({_partition_tombstone, _range_tombstone, cr.tomb().tomb()});
+                row r{.timestamp = api::missing_timestamp};
+                if (cr.marker().is_live(t, gc_clock::now())) {
+                    r.timestamp = cr.marker().timestamp();
+                }
+                if (auto* cell = cr.cells().find_cell(_last_hit_column.id)) {
+                    auto last_hit = cell->as_atomic_cell(_last_hit_column);
+                    if (last_hit.is_live(t, false)) {
+                        r.last_hit = value_cast<db_clock::time_point>(timestamp_type->deserialize_value(last_hit.value()));
+                        r.timestamp = std::max(r.timestamp, last_hit.timestamp());
+                    }
+                }
+                if (r.timestamp != api::missing_timestamp) {
+                    r.offset = value_cast<int64_t>(long_type->deserialize_value(cr.key().get_component(*_schema, 1)));
+                    co_return r;
+                }
+            }
+        }
+        co_return std::nullopt;
+    }
+
+    future<> close() noexcept {
+        return _reader.close();
+    }
+};
+
+// Wraps the reader of the input of a compaction of all of this shard's
+// pagecache sstables, and drops the pages which the eviction pass evicts (see
+// compact_pages()). It also counts the pages which it keeps.
+//
+// A page's row in pagecache has its size, and when it was cached. When it was
+// last hit is in pagecache_hits: a partition of pagecache has the pages of a
+// component of an sstable, in offset order, so for each partition, the reader
+// also reads the component's rows in pagecache_hits, in the same order. A
+// page which has no row there - as a crash may leave - was never hit.
+class object_storage_page_cache_table::evicting_reader : public mutation_reader::impl {
+    object_storage_page_cache_table& _cache;
+    eviction_pass& _pass;
+    mutation_reader _reader;
+    const column_definition& _page_column;
+    // The current partition: the sstable and the component, the tombstone
+    // which deletes its older pages, and the next of its rows in
+    // pagecache_hits.
+    utils::UUID _sstable;
+    sstring _component;
+    tombstone _partition_tombstone;
+    std::unique_ptr<page_hits_reader> _hits;
+    std::optional<page_hits_reader::row> _next_hits;
+    // Deletions of rows in pagecache_hits, which are applied together.
+    static constexpr size_t max_deletions = 1000;
+    std::optional<mutation> _deletions;
+    size_t _deletions_size = 0;
+public:
+    evicting_reader(object_storage_page_cache_table& cache, eviction_pass& pass, mutation_reader reader)
+        : impl(reader.schema(), reader.permit())
+        , _cache(cache)
+        , _pass(pass)
+        , _reader(std::move(reader))
+        , _page_column(*_schema->get_column_definition("page"))
+    {}
+
+    virtual future<> fill_buffer() override {
+        while (!is_buffer_full() && !is_end_of_stream()) {
+            auto mf = co_await _reader();
+            if (!mf) {
+                _end_of_stream = true;
+                _pass.finished = true;
+            } else if (mf->is_partition_start()) {
+                if (co_await start_partition(mf->as_partition_start())) {
+                    push_mutation_fragment(std::move(*mf));
+                } else {
+                    co_await _reader.next_partition();
+                }
+            } else if (mf->is_clustering_row()) {
+                if (co_await keep(mf->as_clustering_row())) {
+                    push_mutation_fragment(std::move(*mf));
+                }
+            } else {
+                if (mf->is_end_of_partition()) {
+                    co_await end_partition();
+                }
+                push_mutation_fragment(std::move(*mf));
+            }
+        }
+    }
+
+    virtual future<> next_partition() override {
+        clear_buffer_to_next_partition();
+        if (is_buffer_empty() && !is_end_of_stream()) {
+            co_await close_hits();
+            co_await _reader.next_partition();
+        }
+    }
+    virtual future<> fast_forward_to(const dht::partition_range&) override {
+        return make_exception_future<>(make_backtraced_exception_ptr<std::bad_function_call>());
+    }
+    virtual future<> fast_forward_to(position_range) override {
+        return make_exception_future<>(make_backtraced_exception_ptr<std::bad_function_call>());
+    }
+    virtual future<> close() noexcept override {
+        co_await close_hits();
+        co_await _reader.close();
+    }
+private:
+    // Returns whether the partition's pages may be kept.
+    future<bool> start_partition(const partition_start& ps) {
+        auto key = ps.key().key().explode(*_schema);
+        _sstable = value_cast<utils::UUID>(uuid_type->deserialize(key[1]));
+        // The pages of shards which no longer exist are in the last shard's
+        // sstables, and of no use to any shard (see this_shard_token_range()).
+        if (value_cast<int16_t>(short_type->deserialize(key[0])) != this_shard() || _pass.evicted_sstables.contains(_sstable)) {
+            co_return false;
+        }
+        _component = value_cast<sstring>(utf8_type->deserialize(key[2]));
+        _partition_tombstone = ps.partition_tombstone();
+        _hits = std::make_unique<page_hits_reader>(_cache._db, _sstable, _component);
+        _next_hits = co_await _hits->next();
+        co_return true;
+    }
+
+    // Returns whether the page is kept, or deleted already - then the
+    // compaction drops it.
+    future<bool> keep(const clustering_row& row) {
+        auto t = std::max(_partition_tombstone, row.tomb().tomb());
+        auto* cell = row.cells().find_cell(_page_column.id);
+        if (!cell) {
+            co_return true;
+        }
+        auto page = cell->as_atomic_cell(_page_column);
+        if (!page.is_live(t, false)) {
+            co_return true;
+        }
+        const uint64_t size = page.value().size_bytes();
+        const auto cached_at = time_of(page.timestamp());
+        const auto offset = value_cast<int64_t>(long_type->deserialize_value(row.key().get_component(*_schema, 0)));
+        co_await skip_hits_before(offset);
+        std::optional<db_clock::time_point> last_hit;
+        bool has_row = _next_hits && _next_hits->offset == offset;
+        if (has_row) {
+            last_hit = _next_hits->last_hit;
+            _next_hits = co_await _hits->next();
+        }
+        if (_pass.evicted_sstables.contains(_sstable)) {
+            // Evicted since the partition started, and not counted anymore.
+            co_return false;
+        }
+        if (!_cache.should_evict(_pass, last_hit, cached_at)) {
+            _pass.kept[_sstable].add({size, 1});
+            _pass.written_bytes += size;
+            if (last_hit) {
+                add_to_histogram(_pass.ages, last_hit, size);
+            } else {
+                add_never_hit_to_histogram(_pass.ages, cached_at, size);
+            }
+            co_return true;
+        }
+        _pass.evicted.add({size, 1});
+        _cache._bytes -= std::min(_cache._bytes, size);
+        if (auto it = _cache._counts.find(_sstable); it != _cache._counts.end()) {
+            it->second.subtract({size, 1});
+        }
+        _cache._stats.capacity_evictions++;
+        if (!last_hit) {
+            _cache._stats.never_hit_evictions++;
+        }
+        if (has_row) {
+            co_await delete_hits(offset);
+        }
+        co_return false;
+    }
+
+    future<> end_partition() {
+        co_await skip_hits_before(std::nullopt);
+        co_await apply_deletions();
+        co_await close_hits();
+    }
+
+    // Passes the rows of pagecache_hits before the given offset, or all of
+    // the rest, which have no page among those which the pass reads. Deletes
+    // those which were written before the pass started: their page was lost
+    // in a crash, or evicted before its hit was recorded. (Unless the page is
+    // still being written, as its row is written first. Then it has no row,
+    // which only makes it a page which was never hit.)
+    future<> skip_hits_before(std::optional<int64_t> offset) {
+        while (_next_hits && (!offset || _next_hits->offset < *offset)) {
+            if (_next_hits->timestamp < _pass.started_ts) {
+                co_await delete_hits(_next_hits->offset);
+            }
+            _next_hits = co_await _hits->next();
+        }
+    }
+
+    // Deletes a page's row in pagecache_hits - unless it was written again
+    // since the pass started, as when the page was cached again.
+    future<> delete_hits(int64_t offset) {
+        auto s = hits_schema();
+        if (!_deletions) {
+            _deletions.emplace(s, cache_partition_key(*s, this_shard(), _sstable));
+        }
+        _deletions->partition().apply_delete(*s, cache_clustering_key(*s, _component, offset), tombstone(_pass.started_ts, gc_clock::now()));
+        if (++_deletions_size >= max_deletions) {
+            co_await apply_deletions();
+        }
+    }
+
+    future<> apply_deletions() {
+        if (_deletions && !_cache.put_page_would_wait()) {
+            co_await _cache.apply(std::move(*_deletions));
+        }
+        // If the write would wait for memory - which may be freed only once
+        // this pass frees disk space - the rows stay, without pages, until
+        // the next pass.
+        _deletions.reset();
+        _deletions_size = 0;
+    }
+
+    future<> close_hits() noexcept {
+        _next_hits.reset();
+        if (auto hits = std::exchange(_hits, nullptr)) {
+            co_await hits->close();
+        }
+    }
+};
+
+void object_storage_page_cache_table::choose_cutoffs(eviction_pass& pass) {
+    // First the pages which were never hit, from the one cached longest ago,
+    // and then those which were hit, from the one last hit longest ago -
+    // according to the histogram of the previous pass.
+    auto target = eviction_target();
+    auto to_free = _bytes - std::min(_bytes, target);
+    // The pages cached without a hit since the histogram was built, which it
+    // doesn't have.
+    auto added_never_hit = _never_hit_bytes_added - _never_hit_bytes_added_at_ages;
+    bool overflowed = _stats.overflow_unwritten_pages != _overflow_unwritten_at_pass_start;
+    _overflow_unwritten_at_pass_start = _stats.overflow_unwritten_pages;
+    pass.never_hit_cutoff = db_clock::time_point::max();
+    if (_insufficient_passes >= 2 && hit_bytes(_ages) > target) {
+        // The last passes evicted too little, because pages were hit after
+        // the histograms were built. So this pass evicts pages regardless
+        // of their hits, to keep the cache within its limit even if all of
+        // its pages are hit all the time.
+        pass.hit_cutoff = db_clock::time_point::max();
+    } else if (_ages.never_hit + added_never_hit >= to_free
+            || (overflowed && _ages.never_hit + added_never_hit >= _bytes - std::min(_bytes, limit()))) {
+        // Evicting only pages which were never hit is enough. Also when
+        // they are only enough to bring the cache to its limit, while they
+        // were cached faster than they were evicted, so that some weren't
+        // cached (see do_put_page()) - say, by a scan: more such pages would
+        // take the place of the pages which were hit.
+        pass.hit_cutoff = db_clock::time_point::min();
+        uint64_t bytes = 0;
+        for (size_t i = _ages.never_hit_buckets.size(); i-- > 0;) {
+            bytes += _ages.never_hit_buckets[i];
+            if (bytes >= to_free) {
+                pass.never_hit_cutoff = _ages.counted_at - std::chrono::milliseconds(age_bucket_start(i)) + std::chrono::milliseconds(1);
+                break;
+            }
+        }
+    } else {
+        pass.hit_cutoff = eviction_cutoff(to_free - added_never_hit);
+    }
+    _cutoff = pass.hit_cutoff;
+    set_keeps_hits_since();
+}
+
+bool object_storage_page_cache_table::should_evict(const eviction_pass& pass, std::optional<db_clock::time_point> last_hit,
+        db_clock::time_point cached_at) const {
+    // The limit may change during the pass - with the configured size, or
+    // with the local disk's free space.
+    if (!pass.evicts || _bytes <= eviction_target()) {
+        return false;
+    }
+    return last_hit ? *last_hit < pass.hit_cutoff : cached_at < pass.never_hit_cutoff;
+}
+
+// Compacts all of this shard's pagecache sstables - and, if
+// _evicts_by_compaction, also evicts pages: the compaction doesn't write
+// them to its output (see evicting_reader).
+//
+// Evicting a page this way needs no tombstone: if another sstable has an older
+// copy of the page, which the compaction doesn't read, the page stays in the
+// cache, which is harmless, because a page never changes. So unlike the
+// hand's evictions, which take another compaction to free disk space, the
+// compaction frees the space of the evicted pages as it goes: once it has
+// read whole sstables of about 1 GB, it releases them (see
+// compaction_descriptor::filter).
+//
+// Such a compaction rewrites the pages which it keeps, so to rewrite each page
+// fewer times, it evicts more pages than the hand does at a time: the cache
+// shrinks to eviction_target(), and then grows to its limit, before the
+// next compaction.
 future<> object_storage_page_cache_table::compact_pages() {
     auto& table = _db.find_column_family(SYSTEM_CACHE, PAGECACHE);
+    if (_evicts_by_compaction) {
+        auto started = std::chrono::steady_clock::now();
+        // The pages cached from now on are added to the pass's count. Those
+        // cached before the memtable is sealed below are also read by the
+        // pass, so they are counted twice, until the next pass.
+        _counts_added.emplace();
+        auto pass_done = defer([this] () noexcept {
+            _counts_added.reset();
+            _eviction_pass.reset();
+        });
+        // Set before the flush, so that the pass drops the pages of an
+        // sstable which is evicted from now on.
+        _eviction_pass.emplace(eviction_pass{
+            .evicts = over_limit(),
+            .started_ts = next_timestamp(),
+            .never_hit_bytes_added = _never_hit_bytes_added,
+            .ages = age_histogram{.counted_at = db_clock::now(), .buckets = std::vector<uint64_t>(age_buckets),
+                    .never_hit_buckets = std::vector<uint64_t>(age_buckets)},
+        });
+        auto& pass = *_eviction_pass;
+        // The compaction reads only sstables.
+        _pages_evicted = true;
+        co_await flush_evictions();
+        // A hit of a page is recorded again after a pass starts. If the
+        // filter can't be allocated, it stays empty, and the hits are
+        // recorded every time.
+        try {
+            co_await reset_hit_filter();
+        } catch (...) {
+            pclogger.warn("Failed to allocate the filter of the pages hit in a pass of the object storage page cache, "
+                    "which records every hit until the next pass: {}", std::current_exception());
+        }
+        if (_stopping) {
+            co_return;
+        }
+        if (pass.evicts) {
+            choose_cutoffs(pass);
+        }
+        auto disk_before = disk_space_by_run(table).first;
+        // It frees disk space, so it doesn't wait for the maintenance slot,
+        // which a user's major compaction may hold for hours. The cache runs
+        // only one such compaction at a time.
+        co_await table.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false, {
+            .postpone = compaction::postpone_smaller_compactions::no,
+            .take_slot = compaction::take_maintenance_slot::no,
+            .filter = [this, &pass] (mutation_reader reader) {
+                return make_mutation_reader<evicting_reader>(*this, pass, std::move(reader));
+            },
+        });
+        if (_stopping) {
+            co_return;
+        }
+        if (!pass.finished) {
+            // The compaction was stopped, or didn't start, as when the
+            // compaction manager is disabled. The pages which it already
+            // dropped from the sstables which it didn't replace are back, but
+            // aren't counted until the next pass.
+            throw std::runtime_error("the compaction didn't complete");
+        }
+        auto [disk, runs] = disk_space_by_run(table);
+        if (pass.written_bytes && !runs.empty()) {
+            // The pages take at least their own size.
+            _disk_overhead = std::max(1.0, double(std::ranges::max(runs | std::views::values)) / pass.written_bytes);
+        }
+        replace_counts(std::move(pass.kept));
+        _ages = std::move(pass.ages);
+        _never_hit_bytes_added_at_ages = pass.never_hit_bytes_added;
+        if (pass.evicts) {
+            _insufficient_passes = over_limit() ? _insufficient_passes + 1 : 0;
+        }
+        pclogger.info("Compacted the object storage page cache's sstables from {} to {} bytes, and evicted {} pages, of {} bytes, in {:.1f} seconds: "
+                "the cache holds {} bytes of pages", disk_before, disk, pass.evicted.pages, pass.evicted.bytes,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(), _bytes);
+        co_return;
+    }
     // Flush pagecache, also if no pages were evicted since it was last
     // flushed: the compaction must compact the deletions in its memtable
     // with the pages which they delete, and its output must hold the pages
@@ -3144,11 +3650,18 @@ uint64_t object_storage_page_cache_table::eviction_target() const noexcept {
     if (!(_size_known || _disk_limit) || !limit()) {
         return std::numeric_limits<uint64_t>::max();
     }
+    if (_evicts_by_compaction) {
+        // See compact_pages(). With each pass, the cache's size goes from its
+        // limit to this, so each page evicted costs writing 3 pages which are
+        // kept.
+        return limit() / 4 * 3;
+    }
     return limit() / 10 * 9;
 }
 
 future<> object_storage_page_cache_table::evict_if_needed() {
-    if (!over_limit()) {
+    if (!over_limit() || _evicts_by_compaction) {
+        // If pages are evicted by compaction, maybe_compact_pages() starts it.
         co_return;
     }
     auto count_lock = co_await get_shared_lock(_count_lock);
