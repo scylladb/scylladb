@@ -2128,12 +2128,46 @@ def test_table_stream_with_result(dynamodb, dynamodbstreams):
 # doing an UpdateTable to a table - because before this wait finishes we are
 # not allowed to update the same table again or delete it.
 def wait_for_status_active(table):
-    for i in range(60):
+    deadline = time.time() + 60
+    while time.time() < deadline:
         desc = table.meta.client.describe_table(TableName=table.name)
         if desc['Table']['TableStatus'] == 'ACTIVE':
             return
-        time.sleep(1)
+        time.sleep(0.1)
     pytest.fail("wait_for_status_active() timed out")
+
+# When UpdateTable enables a stream on an existing table, the stream may be
+# created only some time after UpdateTable returns. Until then, the table's
+# status must be UPDATING, not ACTIVE. So an application that waits for the
+# table to be ACTIVE can then read LatestStreamArn.
+# Reproduces SCYLLADB-7497 (with tablets).
+# The table's WarmThroughput isn't changing, so its status remains ACTIVE
+# also while the table is UPDATING.
+def test_enable_stream_table_status(dynamodb):
+    with create_stream_test_table(dynamodb) as table:
+        wait_for_status_active(table)
+        # Check the response of UpdateTable: either the stream is ready, or
+        # the table isn't ACTIVE.
+        desc = table.meta.client.update_table(TableName=table.name,
+            StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})['TableDescription']
+        assert desc['TableStatus'] == 'UPDATING' or 'LatestStreamArn' in desc
+        # Check that the WarmThroughput is ACTIVE. Alternator's UpdateTable
+        # response includes WarmThroughput only if the request set it.
+        if 'WarmThroughput' in desc:
+            assert desc['WarmThroughput']['Status'] == 'ACTIVE'
+        # Check that when DescribeTable says that the table is ACTIVE, it
+        # also returns LatestStreamArn, and that the WarmThroughput is
+        # always ACTIVE.
+        deadline = time.time() + 60
+        while True:
+            desc = table.meta.client.describe_table(TableName=table.name)['Table']
+            assert desc['TableStatus'] in ['ACTIVE', 'UPDATING']
+            assert desc['WarmThroughput']['Status'] == 'ACTIVE'
+            if desc['TableStatus'] == 'ACTIVE':
+                assert 'LatestStreamArn' in desc
+                break
+            assert time.time() < deadline
+            time.sleep(0.1)
 
 # Test that in a table with Streams enabled, LatestStreamArn is returned
 # by CreateTable, DescribeTable and UpdateTable, and is the same ARN as

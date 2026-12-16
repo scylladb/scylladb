@@ -1525,10 +1525,23 @@ async def test_deferred_stream_enablement_on_tablets(manager: ScyllaClusterManag
         try:
             # create_table enables Streams immediately, so to test deferred
             # Streams enablement, we need to use update_table.
-            table.update(StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+            # The update also sets a WarmThroughput. Alternator has nothing
+            # to pre-warm, so its status is ACTIVE even while the table is
+            # UPDATING: the status describes only the warm throughput.
+            desc = table.meta.client.update_table(TableName=table.name,
+                StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'},
+                WarmThroughput={'ReadUnitsPerSecond': 15000})['TableDescription']
+            # Check that the response of UpdateTable says that the table is
+            # UPDATING, not ACTIVE (SCYLLADB-7497), and its WarmThroughput
+            # is ACTIVE.
+            assert desc['TableStatus'] == 'UPDATING'
+            assert desc['WarmThroughput']['Status'] == 'ACTIVE'
             # Verify ENABLING state: StreamSpecification is present but
-            # LatestStreamArn is not (CDC log table does not exist yet).
+            # LatestStreamArn is not (CDC log table does not exist yet), and
+            # the table is UPDATING, not ACTIVE (SCYLLADB-7497).
             desc = table.meta.client.describe_table(TableName=table.name)['Table']
+            assert desc['TableStatus'] == 'UPDATING'
+            assert desc['WarmThroughput']['Status'] == 'ACTIVE'
             assert 'StreamSpecification' in desc
             assert desc['StreamSpecification']['StreamEnabled'] == True
             assert desc['StreamSpecification']['StreamViewType'] == 'KEYS_ONLY'
@@ -1562,7 +1575,8 @@ async def test_deferred_stream_enablement_on_tablets(manager: ScyllaClusterManag
     try:
         async def check_stream_enabled():
             desc = table.meta.client.describe_table(TableName=table.name)['Table']
-            if 'LatestStreamArn' in desc:
+            if desc['TableStatus'] == 'ACTIVE':
+                assert 'LatestStreamArn' in desc
                 return True
             return None
         await wait_for(check_stream_enabled, time.time() + 60, period=0.1)
