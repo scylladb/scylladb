@@ -2721,7 +2721,9 @@ async def test_cache_compacts_evicted_pages(manager: ScyllaClusterManager, objec
                            from_mark=mark, timeout=60)
         async def compacted():
             cached_bytes = await page_cache_metric(manager, server, 'bytes')
-            return True if await cache_table_disk_space(manager, server) < 1.2 * cached_bytes else None
+            # The cache may have compacted its sstables before the last pages
+            # were deleted. If these are less than 1 MB, they may stay on disk.
+            return True if await cache_table_disk_space(manager, server) < 1.2 * cached_bytes + 2**20 else None
         await wait_for(compacted, time.time() + 60)
         assert cached_pages(cql) == pages
 
