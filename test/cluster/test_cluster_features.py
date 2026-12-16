@@ -9,7 +9,7 @@ Tests the cluster feature functionality.
 import logging
 import asyncio
 import time
-from typing import Set, Optional, List
+from typing import Optional, List
 
 from cassandra.cluster import Session  # type: ignore # pylint: disable=no-name-in-module
 from cassandra.pool import Host        # type: ignore # pylint: disable=no-name-in-module
@@ -32,15 +32,12 @@ TEST_FEATURE_ENABLE_ERROR_INJECTION = "features_enable_test_feature"
 ERROR_INJECTIONS_AT_STARTUP_CONFIG_KEY = "error_injections_at_startup"
 
 
-async def get_error_injections_enabled_at_startup(manager: ScyllaClusterManager, srv: ServerInfo) -> Set[str]:
-    # TODO: An "error injection enabled at startup" might not be a string, but a dictionary
-    #       with some options. The tests in this module only use strings, but it's worth
-    #       keeping that in mind here in case dicts start being used.
+async def get_error_injections_enabled_at_startup(manager: ScyllaClusterManager, srv: ServerInfo) -> list:
+    # An entry is either a name or a dict with a name and a value (test.py adds one by default).
     config = await manager.server_get_config(srv.server_id)
     injections = config.get(ERROR_INJECTIONS_AT_STARTUP_CONFIG_KEY) or []
     assert isinstance(injections, list)
-    assert all(isinstance(inj, str) for inj in injections)
-    return set(injections)
+    return injections
 
 
 async def change_support_for_test_feature_and_restart(manager: ScyllaClusterManager, srvs: [ServerInfo], enable: bool, expected_error: Optional[str] = None) -> None:
@@ -51,11 +48,10 @@ async def change_support_for_test_feature_and_restart(manager: ScyllaClusterMana
 
     async def adjust_feature_in_config(manager: ScyllaClusterManager, srv: ServerInfo, enable: bool):
         injections = await get_error_injections_enabled_at_startup(manager, srv)
+        injections = [inj for inj in injections if inj != TEST_FEATURE_ENABLE_ERROR_INJECTION]
         if enable:
-            injections.add(TEST_FEATURE_ENABLE_ERROR_INJECTION)
-        else:
-            injections.remove(TEST_FEATURE_ENABLE_ERROR_INJECTION)
-        await manager.server_update_config(srv.server_id, ERROR_INJECTIONS_AT_STARTUP_CONFIG_KEY, list(injections))
+            injections.append(TEST_FEATURE_ENABLE_ERROR_INJECTION)
+        await manager.server_update_config(srv.server_id, ERROR_INJECTIONS_AT_STARTUP_CONFIG_KEY, injections)
 
     await asyncio.gather(*(manager.server_stop(srv.server_id, convict=False) for srv in srvs))
     await asyncio.gather(*(adjust_feature_in_config(manager, srv, enable) for srv in srvs))
