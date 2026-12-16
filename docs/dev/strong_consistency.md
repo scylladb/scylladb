@@ -1246,6 +1246,16 @@ which names the children. The update which records the children has to advance t
 version, because the token metadata takes its version from the topology, and the barrier does not
 wait for a request which holds the current version.
 
+**A request which resolved the parent is not left without it.** A request pins the token
+metadata version it resolved its group from, and it may reach the parent after the tablet map
+which finalizes the split has taken the parent out of the map. So when the map stops naming a
+parent which hands off its requests, the replica deletes the parent only once every token
+metadata version older than the current one is released (`groups_manager::retire_resized_group()`).
+Until then the parent hands such a request off like any other. A request which waits in the parent
+for the leadership to change holds no tablet map, so the deletion does not wait for it. The
+deletion aborts the server of the parent, which ends the wait, and the request starts over from
+the current map, which names the children.
+
 # Leader placement
 
 Reads and writes for a strongly consistent tablet go through the leader of its Raft group,

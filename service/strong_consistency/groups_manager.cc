@@ -622,15 +622,39 @@ void groups_manager::schedule_raft_groups_deletion(group_deletion_reason reason)
     for (auto it = _raft_groups.begin(); it != _raft_groups.end(); ) {
         const auto next = std::next(it);
         auto& [group_id, group_state] = *it;
-        if (shutdown || !group_state.has_tablet) {
+        if (!shutdown && !group_state.has_tablet && _resize_tracker.should_handoff_requests(group_id)) {
+            if (!group_state.retiring) {
+                logger.debug("Deferring the deletion of raft group {}, which a resize replaced or whose table was "
+                        "dropped, until no request can resolve it.", group_id);
+                group_state.retiring = true;
+                (void)with_gate(_retirements, [this, group_id] {
+                    return retire_resized_group(group_id);
+                });
+            }
+        } else if (shutdown || !group_state.has_tablet) {
             if (!group_state.gate->is_closed()) {
                 logger.debug("Deleting raft group {} because {}.", group_id,
-                        shutdown ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
+                        shutdown ? "the node is shutting down" : "its tablet left this shard or its table was dropped");
             }
             schedule_raft_group_deletion(group_id, group_state, reason);
         }
         it = next;
     }
+}
+
+future<> groups_manager::retire_resized_group(raft::group_id id) {
+    logger.info("retire_resized_group(): group id {}: waiting until no request can resolve it", id);
+    const shared_future<> stale_versions(_db.get_shared_token_metadata().stale_versions_in_use());
+    auto f = co_await coroutine::as_future(stale_versions.get_future(_as));
+    // We check the abort source as well, because the wait may complete just as the manager starts
+    // stopping, and the shard deletes every group when it stops.
+    if (f.failed() || _as.abort_requested()) {
+        f.ignore_ready_future();
+        co_return;
+    }
+    // Until the shard stops, nothing else deletes a parent which hands off its requests.
+    logger.debug("Deleting raft group {} because a resize replaced it or its table was dropped.", id);
+    schedule_raft_group_deletion(id, _raft_groups.at(id), group_deletion_reason::tablet_left);
 }
 
 future<> groups_manager::wait_for_groups_to_start(lowres_clock::time_point timeout) {
@@ -1808,6 +1832,10 @@ future<> groups_manager::stop_shard() {
         co_return;
     }
     logger.info("stop_shard() enter");
+
+    // The deferred deletions of resized parents return without deleting them, because `_as` is
+    // requested already.
+    co_await _retirements.close();
 
     // The segments must survive so replay can recover the log.
     schedule_raft_groups_deletion(group_deletion_reason::node_shutdown);

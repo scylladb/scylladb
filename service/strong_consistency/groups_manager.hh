@@ -191,6 +191,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
         lw_shared_ptr<abort_source> migration_rpc_as;
+
+        // Set once the tablet map no longer names this parent of a resize, and its deletion
+        // waits for the requests which may still resolve it. It is never cleared, because no
+        // tablet map names the parent again.
+        bool retiring = false;
     };
 
     netw::messaging_service& _ms;
@@ -217,6 +222,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     bool _started = false;
     // Requested on every shard by stop_all_shards() before it does anything else.
     abort_source _as;
+    // Each deferred deletion of a resized parent holds it, and the shard closes it when it stops.
+    // No deferred deletion starts after the close, because none starts once `_as` is requested.
+    gate _retirements;
 
     tablet_group_leader_cache _leader_cache;
 
@@ -294,7 +302,16 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     void schedule_raft_group_deletion(raft::group_id group_id, raft_group_state& group_state,
         group_deletion_reason reason);
 
+    // Schedules the deletion of every group this shard no longer hosts, or of every group at
+    // node_shutdown. At tablet_left, the deletion of a parent which hands off its requests waits
+    // for the requests which may still resolve it.
     void schedule_raft_groups_deletion(group_deletion_reason reason);
+
+    // Deletes the parent `id` of a resize once every token metadata version older than the current
+    // one is released, because a request on this shard may resolve the parent until then. Returns
+    // without deleting the parent if the manager stops meanwhile, because the shard deletes every
+    // group when it stops.
+    future<> retire_resized_group(raft::group_id id);
 
     // Queues a start or deletion of the group's raft::server behind the
     // previous one; at most one control operation runs per group. `op` is
