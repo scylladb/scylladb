@@ -15,7 +15,6 @@
 #include "db/operation_type.hh"
 #include "locator/host_id.hh"
 import scylla;
-#include "bytes_fwd.hh"
 import std.compat;
 
 namespace exceptions {

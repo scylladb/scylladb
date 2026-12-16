@@ -10,8 +10,7 @@
 #pragma once
 
 import std.compat;
-
-#include "../../bytes.hh"
+import scylla;
 
 #include "symmetric_key.hh"
 import fmt;

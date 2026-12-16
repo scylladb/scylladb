@@ -12,10 +12,9 @@ import std.compat;
 
 #include "utils/UUID.hh"
 #include "db_clock.hh"
-#include "bytes.hh"
+import scylla;
 #include "duration.hh"
 #include "marshal_exception.hh"
-import scylla;
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"
 #include "utils/managed_bytes.hh"

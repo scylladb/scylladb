@@ -10,8 +10,7 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
+import scylla;
 #include "fragment_range.hh"
 import std.compat;
 

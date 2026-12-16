@@ -9,8 +9,7 @@
  */
 
 #include "exceptions.hh"
-
-#include "bytes.hh"
+import scylla;
 import fmt;
 import std.compat;
 

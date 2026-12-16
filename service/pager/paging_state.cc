@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "bytes.hh"
+import scylla;
 #include "keys/keys.hh"
 #include "paging_state.hh"
 #include "idl/paging_state.dist.hh"

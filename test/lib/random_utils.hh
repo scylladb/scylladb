@@ -11,8 +11,7 @@ import std.compat;
 
 #include <seastar/testing/random.hh>
 #include <seastar/testing/test_runner.hh>
-
-#include "bytes.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "utils/preempt.hh"
 

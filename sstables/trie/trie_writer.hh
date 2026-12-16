@@ -31,10 +31,8 @@
 // can get catastrophically bad for long keys.
 
 #pragma once
-
-#include "bytes.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "common.hh"
 #include "writer_node.impl.hh"
 import std.compat;

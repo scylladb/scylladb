@@ -11,7 +11,6 @@
 #pragma once
 
 import scylla;
-#include "bytes.hh"
 
 import std.compat;
 import fmt;

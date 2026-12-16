@@ -31,8 +31,7 @@
 //
 
 #pragma once
-
-#include "bytes.hh"
+import scylla;
 
 import std.compat;
 

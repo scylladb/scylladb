@@ -10,8 +10,7 @@
 #pragma once
 
 import std.compat;
-
-#include "../../bytes.hh"
+import scylla;
 import fmt;
 
 class service_set;

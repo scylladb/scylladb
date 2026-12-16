@@ -10,8 +10,7 @@
 
 #include "utils/assert.hh"
 import std.compat;
-
-#include "bytes.hh"
+import scylla;
 #include "types/user.hh"
 
 namespace data_dictionary {

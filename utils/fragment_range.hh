@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "marshal_exception.hh"
-#include "bytes.hh"
+import scylla;
 #include "utils/bit_cast.hh"
 
 /// Fragmented buffer

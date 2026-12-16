@@ -10,8 +10,7 @@
 #include "alternator/error.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
-
-#include "bytes.hh"
+import scylla;
 #include "cql3/result_set.hh"
 #include "cql3/selection/selection.hh"
 #include "db_clock.hh"

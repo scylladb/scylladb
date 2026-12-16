@@ -12,7 +12,6 @@
 
 import scylla;
 #include "locator/tablet_types.hh"
-#include "bytes_fwd.hh"
 import std.compat;
 
 namespace cql_transport {

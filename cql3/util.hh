@@ -17,7 +17,6 @@ import std.compat;
 #include "cql3/dialect.hh"
 #include "types/types.hh"
 import scylla;
-#include "utils/mutable_view.hh"
 
 namespace utils {
 template <mutable_view> class chunked_string_basic_view;

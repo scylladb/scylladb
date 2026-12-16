@@ -9,8 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include "vint-serialization.hh"
-
-#include "bytes.hh"
+import scylla;
 
 #include <boost/test/unit_test.hpp>
 

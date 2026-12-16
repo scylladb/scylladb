@@ -10,8 +10,7 @@
 #pragma once
 
 import std.compat;
-
-#include "../../bytes.hh"
+import scylla;
 
 // forward declare openssl evp.
 import fmt;

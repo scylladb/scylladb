@@ -33,7 +33,7 @@
 #include <seastar/testing/test_fixture.hh>
 
 #include "utils/base64.hh"
-#include "bytes.hh"
+import scylla;
 #include "utils/hashers.hh"
 
 #include "replica/database.hh"

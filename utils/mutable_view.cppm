@@ -6,11 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.mutable_view;
 
 import std.compat;
+import :seastarx;
 
-import scylla;
+export {
 
 enum class mutable_view { no, yes, };
 
@@ -67,3 +68,5 @@ public:
         return std::span<CharT>(_begin, _end);
     }
 };
+
+} // export

@@ -7,6 +7,7 @@
  */
 
 #include "base64.hh"
+import scylla;
 import std.compat;
 
 // Arrays for quickly converting to and from an integer between 0 and 63,

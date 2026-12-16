@@ -30,7 +30,7 @@
 #include "gcp_host.hh"
 #include "azure_key_provider.hh"
 #include "azure_host.hh"
-#include "bytes.hh"
+import scylla;
 #include "utils/unqualified_name.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"
@@ -47,7 +47,6 @@
 #include "utils/UUID_gen.hh"
 #include "init.hh"
 #include "key_cache.hh"
-import scylla;
 #include "utils/assert.hh"
 import fmt;
 import std.compat;

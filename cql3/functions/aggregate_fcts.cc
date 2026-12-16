@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "bytes.hh"
+import scylla;
 #include "cql3/description.hh"
 #include "types/types.hh"
 #include "types/tuple.hh"

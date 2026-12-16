@@ -5,8 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module scylla:bytes_impl;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
 
-#include "bytes.hh"
 import fmt;
 
 static inline int8_t hex_to_int(unsigned char c) {

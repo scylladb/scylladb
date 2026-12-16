@@ -9,7 +9,6 @@
 #pragma once
 
 import scylla;
-#include "bytes.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/fragment_range.hh"
 #include "schema/schema_fwd.hh"

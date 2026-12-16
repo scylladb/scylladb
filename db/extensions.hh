@@ -10,8 +10,7 @@
 #pragma once
 
 import std.compat;
-
-#include "bytes_fwd.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 
 namespace sstables {

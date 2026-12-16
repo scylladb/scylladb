@@ -22,7 +22,6 @@
 import scylla;
 #include "db/per_partition_rate_limit_info.hh"
 #include "query_id.hh"
-#include "bytes.hh"
 import fmt;
 import std.compat;
 

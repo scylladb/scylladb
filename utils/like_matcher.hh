@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
+import scylla;
 import std.compat;
 
 /// Implements <code>text LIKE pattern</code>.

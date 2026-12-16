@@ -6,10 +6,7 @@
  */
 
 #pragma once
-
-
-
-#include "bytes_fwd.hh"
+import scylla;
 #include "cdc/cdc_options.hh"
 #include "gc_clock.hh"
 #include "schema/schema.hh"

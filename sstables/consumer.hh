@@ -10,10 +10,9 @@
 
 #include "vint-serialization.hh"
 #include "sstables/progress_monitor.hh"
-#include "bytes.hh"
+import scylla;
 #include "reader_permit.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-import scylla;
 #include "exceptions.hh"
 import std.compat;
 

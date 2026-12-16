@@ -9,16 +9,13 @@
  */
 
 #pragma once
-
-
-#include "bytes_fwd.hh"
+import scylla;
 #include "keys/keys.hh"
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"
 #include "mutation/position_in_partition.hh"
 #include "locator/host_id.hh"
 #include "service/pager/query_plan.hh"
-import scylla;
 import std.compat;
 
 namespace service {

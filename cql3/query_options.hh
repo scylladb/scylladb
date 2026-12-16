@@ -11,13 +11,12 @@
 #pragma once
 
 #include "mutation/timestamp.hh"
-#include "bytes.hh"
+import scylla;
 #include "db/consistency_level_type.hh"
 #include "db/timeout_clock.hh"
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
 #include "utils/result.hh"
-import scylla;
 #include "service/storage_proxy_fwd.hh"
 #include "locator/tablet_types.hh"
 import std.compat;

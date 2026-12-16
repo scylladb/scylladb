@@ -9,12 +9,11 @@
 #pragma once
 
 import std.compat;
-#include "bytes.hh"
+import scylla;
 #include "utils/managed_bytes.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
 #include "utils/updateable_value.hh"
-import scylla;
 
 class schema;
 class rows_entry;

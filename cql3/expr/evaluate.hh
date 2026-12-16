@@ -5,8 +5,7 @@
 
 #include "collection_cell_metadata.hh"
 #include "expression.hh"
-
-#include "bytes.hh"
+import scylla;
 
 namespace cql3 {
 

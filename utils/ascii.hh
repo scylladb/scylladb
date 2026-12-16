@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
+import scylla;
 #include "utils/managed_bytes_fwd.hh"
 import std.compat;
 

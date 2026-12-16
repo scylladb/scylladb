@@ -9,6 +9,7 @@
  */
 
 #include "vint-serialization.hh"
+import scylla;
 
 import std.compat;
 

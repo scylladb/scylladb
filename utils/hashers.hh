@@ -9,9 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "bytes_fwd.hh"
-#include "managed_bytes_fwd.hh"
 import scylla;
+#include "managed_bytes_fwd.hh"
 
 template<typename H>
 concept HasherReturningBytes = HasherReturning<H, bytes>;

@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "bytes.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "replica/database_fwd.hh"
 #include "keys/keys.hh"

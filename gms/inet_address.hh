@@ -9,9 +9,9 @@
 #pragma once
 
 import std.compat;
+import scylla;
 
 import fmt;
-#include "bytes_fwd.hh"
 
 namespace gms {
 

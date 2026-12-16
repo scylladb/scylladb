@@ -8,8 +8,7 @@
 #pragma once
 
 import std.compat;
-
-#include "bytes.hh"
+import scylla;
 #include "schema/schema.hh"
 #include "serializer_impl.hh"
 #include "tombstone_gc_options.hh"

@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "bytes_fwd.hh"
-#include "types/types.hh"
 import scylla;
+#include "types/types.hh"
 
 #include <byteswap.h>
 #include "utils/assert.hh"

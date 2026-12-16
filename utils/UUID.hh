@@ -11,10 +11,8 @@
 // This class is the parts of java.util.UUID that we need
 
 import std.compat;
-
-#include "bytes_fwd.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "utils/serialization.hh"
 import fmt;
 

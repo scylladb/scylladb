@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "bytes.hh"
 import scylla;
 import std.compat;
 #include "mutation/atomic_cell.hh"
