@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -124,9 +125,9 @@ struct in_memory_target_config {
     std::shared_ptr<in_memory_test_storage> storage;
 };
 
-// Configuration for the S3 target of either pipeline. The sink writes the object with
-// `s3::client::make_upload_jumbo_sink`, the source reads it with
-// `s3::client::make_chunked_download_source`; see utils/s3/client.hh for the object size limits.
+// Configuration for the S3 target of either pipeline. The sink writes the object with one multipart
+// upload (`s3::client::make_upload_sink_and_get_etag`), or in pieces (see `max_parts_per_piece`). The
+// source reads it with `s3::client::make_chunked_download_source`.
 // `as`, if set, is handed to the S3 client by both pipelines:
 //  - source: an abort makes `read_all()` fail with an exception; the items of the data already
 //    read (one download buffer, or what it decompresses to) can still reach the callback before
@@ -138,6 +139,11 @@ struct s3_target_config {
     shared_ptr<s3::client> client;
     sstring object_name;
     abort_source *as = nullptr;
+    // One multipart upload has at most s3::maximum_parts_in_piece parts of s3::minimum_part_size, about
+    // 48 GiB. If this is set, the sink writes the object with `s3::client::make_upload_jumbo_sink_and_get_etag`
+    // instead: in temporary piece objects of this many parts, which S3 then copies into the object. So the
+    // object can be larger, and a part still holds s3::minimum_part_size of memory.
+    std::optional<unsigned> max_parts_per_piece = std::nullopt;
 };
 
 // Create sink pipeline for a single file. Depending on the configuration:

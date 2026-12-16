@@ -223,7 +223,8 @@ public:
     // A snapshot_tables topology request of one datacenter (db::snapshot_options::dc) has a
     // column in system.topology_requests that older nodes do not know.
     gms::feature snapshot_of_one_dc { *this, "SNAPSHOT_OF_ONE_DC"sv };
-    // The export of an Alternator table to S3: its group0 tables, which older nodes do not know.
+    // The export of an Alternator table to S3: its group0 tables and its verbs, which older nodes
+    // do not know.
     gms::feature alternator_export { *this, "ALTERNATOR_EXPORT"sv };
 
     // Features created at run time rather than declared above: one per cluster config
