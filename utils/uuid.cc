@@ -5,11 +5,17 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
+module scylla:utils.uuid_impl;
+import :utils.serialization;
+import :utils.UUID;
 
-
-#include "UUID.hh"
 import std.compat;
-import scylla;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :utils.result;
+import :marshal_exception;
+import :utils.overloaded_functor;
 import boost;
 
 import fmt;

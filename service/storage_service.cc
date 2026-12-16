@@ -44,7 +44,6 @@ import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "service/topology_state_machine.hh"
 #include "utils/assert.hh"
-#include "utils/UUID.hh"
 #include "utils/to_string.hh"
 #include "gms/inet_address.hh"
 #include "utils/log.hh"

@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "utils/serialization.hh"
 import xxhash;
 import std.compat;
 

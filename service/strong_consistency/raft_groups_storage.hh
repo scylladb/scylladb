@@ -9,7 +9,6 @@
 
 #include "raft/raft.hh"
 #include "mutation/timestamp.hh"
-#include "utils/UUID.hh"
 import scylla;
 
 

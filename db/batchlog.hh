@@ -9,7 +9,7 @@
 #pragma once
 
 #include "mutation/mutation.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 namespace db {
 

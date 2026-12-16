@@ -9,7 +9,7 @@
 #pragma once
 
 #include "db/system_keyspace.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/pluggable.hh"
 
 class reader_concurrency_semaphore;

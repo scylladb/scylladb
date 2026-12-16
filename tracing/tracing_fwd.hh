@@ -13,10 +13,8 @@
 // that are needed by reader_permit.hh, query/query-request.hh, and
 // other widely-included headers.  Does NOT pull in the heavy tracing
 // machinery (sharded<tracing>, reactor, metrics, ...).
-
-#include "utils/UUID.hh"
-#include "enum_set.hh"
 import scylla;
+#include "enum_set.hh"
 import fmt;
 import std.compat;
 

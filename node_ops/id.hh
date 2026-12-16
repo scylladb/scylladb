@@ -7,7 +7,6 @@
  */
 
 #pragma once
-
-#include "utils/UUID.hh"
+import scylla;
 
 using node_ops_id = utils::tagged_uuid<struct node_ops_id_tag>;

@@ -14,7 +14,7 @@
  
 #include "schema/schema_builder.hh"
 #include "compaction/compaction_strategy.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 namespace data_dictionary {
 class database;

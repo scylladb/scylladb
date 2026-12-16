@@ -15,7 +15,7 @@
 #include "concrete_types.hh"
 #include "types/types.hh"
 #include "utils/assert.hh"
-#include "utils/serialization.hh"
+import scylla;
 #include "vint-serialization.hh"
 #include <ctime>
 #include <cstdlib>

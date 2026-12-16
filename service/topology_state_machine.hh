@@ -12,7 +12,7 @@
 #include "cdc/generation_id.hh"
 #include "dht/token.hh"
 #include "raft/raft.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "service/session.hh"
 #include "mutation/canonical_mutation.hh"
 #include "replica/database_fwd.hh"

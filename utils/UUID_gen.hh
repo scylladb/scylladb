@@ -10,11 +10,9 @@
  */
 
 #include "utils/assert.hh"
+import scylla;
 
 import std.compat;
-
-#include "UUID.hh"
-import scylla;
 #include "db_clock.hh"
 
 namespace utils {

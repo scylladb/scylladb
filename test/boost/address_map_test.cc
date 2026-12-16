@@ -13,7 +13,7 @@ import std.compat;
 
 #include "service/address_map.hh"
 #include "gms/inet_address.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 using namespace service;
 using namespace std::chrono_literals;

@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/UUID.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "query/query_id.hh"
 #include "locator/host_id.hh"

@@ -12,7 +12,7 @@
 
 #include "types/types.hh"
 #include "native_scalar_function.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 namespace cql3 {
 

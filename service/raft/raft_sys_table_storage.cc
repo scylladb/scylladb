@@ -12,7 +12,7 @@
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "raft/raft.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 #include "serializer.hh"
 #include "idl/raft_storage.dist.hh"

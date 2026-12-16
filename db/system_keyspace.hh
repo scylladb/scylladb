@@ -14,7 +14,7 @@
 #include "gms/generation-number.hh"
 #include "gms/loaded_endpoint_state.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "query/query-result-set.hh"
 #include "db_clock.hh"
 #include "mutation_query.hh"
@@ -25,7 +25,6 @@
 #include "auth_version.hh"
 #include "db/view/view_building_state.hh"
 #include "service/topology_state_machine_fwd.hh"
-import scylla;
 import std.compat;
 
 class canonical_mutation;

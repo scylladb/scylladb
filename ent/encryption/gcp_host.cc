@@ -27,13 +27,12 @@
 #include "utils/hash.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"
-import scylla;
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;

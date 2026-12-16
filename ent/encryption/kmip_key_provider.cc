@@ -8,8 +8,7 @@
  */
 
 import std.compat;
-
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/UUID_gen.hh"
 
 #include "kmip_key_provider.hh"

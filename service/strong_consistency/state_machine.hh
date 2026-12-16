@@ -15,7 +15,7 @@
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "utils/loading_cache.hh"
 #include "utils/estimated_histogram.hh"
-#include "utils/UUID.hh"
+import scylla;
 import std.compat;
 
 namespace db {

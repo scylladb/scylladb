@@ -26,7 +26,7 @@
 #include "utils/http.hh"
 #include "utils/pretty_printers.hh"
 #include "utils/rjson.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "locator/token_metadata.hh"
 #include <string.h> // strerror_r()
 import fmt;

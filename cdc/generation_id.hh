@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "db_clock.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 namespace cdc {
 

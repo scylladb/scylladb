@@ -49,10 +49,9 @@
 #include "service/hints_batchlog_flusher.hh"
 #include "db/view/view_building_coordinator.hh"
 #include "topology_mutation.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/chain_abort_source.hh"
 #include "utils/error_injection.hh"
-import scylla;
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"

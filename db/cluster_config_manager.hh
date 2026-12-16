@@ -14,7 +14,6 @@
 #include "schema/schema_fwd.hh"
 #include "service/migration_listener.hh"
 import scylla;
-#include "utils/UUID.hh"
 #include "utils/config_file.hh"
 #include "utils/hash.hh"
 import abseil;

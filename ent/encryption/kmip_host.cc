@@ -30,10 +30,9 @@
 #include "key_cache.hh"
 #include "utils/hash.hh"
 #include "utils/loading_cache.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/UUID_gen.hh"
 #include "utils/http.hh"
-import scylla;
 #include "db/config.hh"
 
 using namespace std::chrono_literals;

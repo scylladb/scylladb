@@ -47,7 +47,6 @@ public:
 
 // rapidjson is configured (see utils/rjson_config.hh) to throw rjson::error
 // on assertion failures instead of calling assert().
-#include "utils/UUID.hh"
 
 import rapidjson;
 

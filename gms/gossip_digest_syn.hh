@@ -12,7 +12,6 @@
 
 #include "gms/gossip_digest.hh"
 import scylla;
-#include "utils/UUID.hh"
 import fmt;
 
 namespace gms {

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/UUID.hh"
+import scylla;
 
 namespace tasks {
 

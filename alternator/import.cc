@@ -17,7 +17,7 @@
 #include "service/storage_proxy.hh"
 #include "service_permit.hh"
 #include "tracing/trace_state.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/rjson.hh"
 import std.compat;
 

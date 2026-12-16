@@ -21,11 +21,10 @@
 #include "service/migration_listener.hh"
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
 #include "utils/stall_free.hh"
-import scylla;
 #include "utils/div_ceil.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"

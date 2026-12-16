@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/UUID.hh"
+import scylla;
+import seastar;
 
 import std.compat;
 import boost;

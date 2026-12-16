@@ -14,7 +14,7 @@
 #include "dht/i_partitioner_fwd.hh"
 #include "db/view/view_building_state.hh"
 #include "sstables/shared_sstable.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "service/migration_listener.hh"
 import std.compat;
 

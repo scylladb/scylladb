@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "utils/recent_entries_map.hh"
-#include "utils/UUID.hh"
+import scylla;
 
 // Utility struct to ensure that utils::recent_entries_map
 // prevents unnecessary copies of entries.

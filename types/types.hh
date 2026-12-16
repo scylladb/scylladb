@@ -9,10 +9,8 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/UUID.hh"
-#include "db_clock.hh"
 import scylla;
+#include "db_clock.hh"
 #include "duration.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"

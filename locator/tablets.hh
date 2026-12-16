@@ -19,7 +19,6 @@
 #include "schema/schema_fwd.hh"
 import scylla;
 #include "utils/hash.hh"
-#include "utils/UUID.hh"
 #include "raft/raft_fwd.hh"
 import std.compat;
 

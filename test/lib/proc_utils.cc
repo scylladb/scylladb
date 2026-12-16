@@ -9,7 +9,6 @@
 
 import std.compat;
 import scylla;
-#include "utils/UUID.hh"
 #include "test_utils.hh"
 
 static logger proc_logger("docker_service");

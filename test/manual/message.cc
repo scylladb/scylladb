@@ -15,7 +15,7 @@
 #include "gms/gossip_digest_ack2.hh"
 #include "gms/gossip_digest.hh"
 #include "api/api.hh"
-#include "utils/UUID.hh"
+import scylla;
 #include "utils/log.hh"
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"

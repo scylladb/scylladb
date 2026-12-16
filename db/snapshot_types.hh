@@ -14,10 +14,9 @@
 #include "dht/token.hh"
 #include "locator/host_id.hh"
 #include "sstables/types.hh"
-#include "utils/UUID.hh"
+import scylla;
 import fmt;
 import std.compat;
-import scylla;
 
 namespace db {
 
