@@ -210,16 +210,39 @@ value[int depth] returns [parsed::value v]:
       VALREF       { $v.set_valref($VALREF.text); }
     | path         { $v.set_path($path.p); }
     | {depth<MAX_DEPTH}? NAME { $v.set_func_name($NAME.text); }
-     '(' x=value[depth+1]    { $v.add_func_parameter($x.v); }
-     (',' x=value[depth+1]   { $v.add_func_parameter($x.v); })*
+     '(' x=operand[depth+1]    { $v.add_func_parameter($x.v); }
+     (',' x=operand[depth+1]   { $v.add_func_parameter($x.v); })*
      ')'
     ;
 
+// An operand of a function or an operator is a value, optionally enclosed in
+// one pair of parentheses.
+operand[int depth] returns [parsed::value v]:
+      x=value[depth]           { $v = std::move($x.v); }
+    | '(' x=value[depth] ')'   { $v = std::move($x.v); }
+    ;
+
+update_expression_set_second_operand[parsed::set_rhs& rhs]:
+      '+' v=operand[0]  { rhs.set_plus(std::move($v.v)); }
+    | '-' v=operand[0]  { rhs.set_minus(std::move($v.v)); }
+    ;
+
+// The right-hand side of a SET can be "v1", "v1 + v2" or "v1 - v2", where each
+// operand may be enclosed in parentheses, and "v1 + v2" or "v1 - v2" may be
+// enclosed in parentheses as a whole. A parenthesis at the beginning may be
+// either of those, or both of them, e.g., "(v1) + v2", "(v1 + v2)" and
+// "((v1) + v2)", and only what follows v1 tells them apart.
 update_expression_set_rhs returns [parsed::set_rhs rhs]:
-    v=value[0]  { $rhs.set_value(std::move($v.v)); }
-    (   '+' v=value[0]  { $rhs.set_plus(std::move($v.v)); }
-      | '-' v=value[0]  { $rhs.set_minus(std::move($v.v)); }
-    )?
+      v=value[0]  { $rhs.set_value(std::move($v.v)); }
+      update_expression_set_second_operand[rhs]?
+    | '('
+      (   v=value[0]  { $rhs.set_value(std::move($v.v)); }
+          (   ')' update_expression_set_second_operand[rhs]?
+            | update_expression_set_second_operand[rhs] ')'
+          )
+        | '(' v=value[0] ')'  { $rhs.set_value(std::move($v.v)); }
+          update_expression_set_second_operand[rhs] ')'
+      )
     ;
 
 update_expression_set_action returns [parsed::update_expression::action a]:
@@ -255,33 +278,35 @@ projection_expression returns [std::vector<parsed::path> v]:
     (',' p=path { $v.push_back(std::move($p.p)); } )* EOF;
 
 
+// A comparison operator and the operands which follow it. The operand before
+// the operator is already in the given primitive_condition.
+comparison[parsed::primitive_condition& c]:
+         (  '='       { c.set_operator(parsed::primitive_condition::type::EQ); }
+          | '<' '>'   { c.set_operator(parsed::primitive_condition::type::NE); }
+          | '<'       { c.set_operator(parsed::primitive_condition::type::LT); }
+          | '<' '='   { c.set_operator(parsed::primitive_condition::type::LE); }
+          | '>'       { c.set_operator(parsed::primitive_condition::type::GT); }
+          | '>' '='   { c.set_operator(parsed::primitive_condition::type::GE); }
+         )
+         v=operand[0] { c.add_value(std::move($v.v)); }
+       | BETWEEN      { c.set_operator(parsed::primitive_condition::type::BETWEEN); }
+         v=operand[0] { c.add_value(std::move($v.v)); }
+         AND
+         v=operand[0] { c.add_value(std::move($v.v)); }
+       | IN '('       { c.set_operator(parsed::primitive_condition::type::IN); }
+         v=operand[0] { c.add_value(std::move($v.v)); }
+         (',' v=operand[0] { c.add_value(std::move($v.v)); })*
+         ')'
+    ;
+
+// If there is no comparison after the value, the value must be a function, but
+// we can't check this here: In "(a) = :v", the "a" is parsed by this rule, and
+// the comparison is found only after the parenthesis is closed. So this is
+// checked by check_single_values() after the entire expression is parsed.
 primitive_condition returns [parsed::primitive_condition c]:
       v=value[0]      { $c.add_value(std::move($v.v));
                         $c.set_operator(parsed::primitive_condition::type::VALUE); }
-      (  (  '='       { $c.set_operator(parsed::primitive_condition::type::EQ); }
-          | '<' '>'   { $c.set_operator(parsed::primitive_condition::type::NE); }
-          | '<'       { $c.set_operator(parsed::primitive_condition::type::LT); }
-          | '<' '='   { $c.set_operator(parsed::primitive_condition::type::LE); }
-          | '>'       { $c.set_operator(parsed::primitive_condition::type::GT); }
-          | '>' '='   { $c.set_operator(parsed::primitive_condition::type::GE); }
-         )
-         v=value[0]   { $c.add_value(std::move($v.v)); }
-       | BETWEEN      { $c.set_operator(parsed::primitive_condition::type::BETWEEN); }
-         v=value[0]   { $c.add_value(std::move($v.v)); }
-         AND
-         v=value[0]   { $c.add_value(std::move($v.v)); }
-       | IN '('       { $c.set_operator(parsed::primitive_condition::type::IN); }
-         v=value[0]   { $c.add_value(std::move($v.v)); }
-         (',' v=value[0] { $c.add_value(std::move($v.v)); })*
-         ')'
-      )?
-      {
-          // Post-parse check to reject non-function single values
-          if ($c._op == parsed::primitive_condition::type::VALUE &&
-              !$c._values.front().is_func()) {
-              throw expressions_syntax_error("Single value must be a function");
-          }
-      }
+      comparison[c]?
     ;
 
 // The following rules for parsing boolean expressions are verbose and
@@ -302,7 +327,9 @@ boolean_expression_2[int depth] returns [parsed::condition_expression e]:
 	  p=primitive_condition        { $e.set_primitive(std::move($p.c)); }
 	| {depth<MAX_DEPTH}? NOT b=boolean_expression_2[depth+1]   { $e = std::move($b.e); $e.apply_not(); }
 	| {depth<MAX_DEPTH}? '(' b=boolean_expression[depth+1] ')' { $e = std::move($b.e); }
+	  // If a comparison follows, the parentheses enclosed its first operand.
+	  ( { $e.keep_single_value(); } comparison[std::get<parsed::primitive_condition>(e._expression)] )?
     ;
 
 condition_expression returns [parsed::condition_expression e]:
-    boolean_expression[0] { e=std::move($boolean_expression.e); } EOF;
+    boolean_expression[0] { e=std::move($boolean_expression.e); } EOF { e.check_single_values(); };

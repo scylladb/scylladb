@@ -124,6 +124,34 @@ void condition_expression::append(condition_expression&& a, char op) {
     }, _expression);
 }
 
+void condition_expression::keep_single_value() {
+    condition_expression* e = this;
+    while (!e->_has_not && std::holds_alternative<condition_list>(e->_expression) &&
+            std::get<condition_list>(e->_expression).conditions.size() == 1) {
+        e = &std::get<condition_list>(e->_expression).conditions.front();
+    }
+    auto* p = std::get_if<primitive_condition>(&e->_expression);
+    if (e->_has_not || !p || p->_op != primitive_condition::type::VALUE) {
+        throw expressions_syntax_error("An operand of a comparison must be a value, not a condition");
+    }
+    _expression = primitive_condition(std::move(*p));
+}
+
+void condition_expression::check_single_values() const {
+    std::visit(overloaded_functor {
+        [&] (const condition_list& x) {
+            for (const condition_expression& e : x.conditions) {
+                e.check_single_values();
+            }
+        },
+        [&] (const primitive_condition& x) {
+            if (x._op == primitive_condition::type::VALUE && !x._values.front().is_func()) {
+                throw expressions_syntax_error("Single value must be a function");
+            }
+        }
+    }, _expression);
+}
+
 void path::check_depth_limit() {
     if (1 + _operators.size() > depth_limit) {
         throw expressions_syntax_error(format("Document path exceeded {} nesting levels", depth_limit));
