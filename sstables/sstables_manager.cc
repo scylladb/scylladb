@@ -684,8 +684,7 @@ sstable_writer_config sstables_manager::configure_writer(sstring origin) const {
 }
 
 void sstables_manager::notify_components_memory_change() noexcept {
-    _components_memory_changed = true;
-    _components_memory_change_event.signal();
+    _components_memory_change_event.notify();
 }
 
 void sstables_manager::increment_total_reclaimable_memory(sstable* sst) {
@@ -732,8 +731,7 @@ future<> sstables_manager::components_reclaim_reload_fiber() {
     sstlog.trace("components_reloader_fiber start");
 
     while (true) {
-        co_await _components_memory_change_event.when([this] { return _components_memory_changed; });
-        _components_memory_changed = false;
+        co_await _components_memory_change_event.when();
 
         if (_closing) {
             co_return;
