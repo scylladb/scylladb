@@ -149,6 +149,12 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 mkdir -p "$XDG_CACHE_HOME"
 mkdir -p "$XDG_CONFIG_HOME"
 
+# Python interpreters uv downloads to satisfy test/.python-version. Keep
+# them on the host, like the uv package cache under $XDG_CACHE_HOME, so they
+# are not re-downloaded on every run.
+export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/uv/python}"
+mkdir -p "$UV_PYTHON_INSTALL_DIR"
+
 is_podman="$($tool --help | grep -o podman)"
 
 docker_common_args=()
@@ -336,6 +342,8 @@ docker_common_args+=(
        -v "${XDG_CACHE_HOME}:${XDG_CACHE_HOME}" \
        --env XDG_CONFIG_HOME \
        -v "${XDG_CONFIG_HOME}:${XDG_CONFIG_HOME}" \
+       --env UV_PYTHON_INSTALL_DIR \
+       -v "${UV_PYTHON_INSTALL_DIR}:${UV_PYTHON_INSTALL_DIR}" \
        --env CONAN_HOME \
        -v "${CONAN2_REPO}:${CONAN2_REPO}" \
        -w "$PWD" \
