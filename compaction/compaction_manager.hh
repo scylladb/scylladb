@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "sstables/shared_sstable.hh"
-#include "utils/exponential_backoff_retry.hh"
 import scylla;
+#include "utils/exponential_backoff_retry.hh"
 #include "compaction.hh"
 #include "compaction_backlog_manager.hh"
 #include "compaction/compaction_descriptor.hh"

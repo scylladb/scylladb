@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "sstables/shared_sstable.hh"            // sstables::shared_sstable
 #include "sstables/table_storage_handle.hh"
 #include "sstables/version.hh"                   // sstable versions
 #include "data_dictionary/storage_options.hh"

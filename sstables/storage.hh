@@ -14,7 +14,6 @@
 
 #include "data_dictionary/storage_options.hh"
 import scylla;
-#include "sstables/shared_sstable.hh"
 #include "sstables/table_storage_handle.hh"
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"

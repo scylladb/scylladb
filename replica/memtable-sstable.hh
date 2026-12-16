@@ -11,8 +11,7 @@
 // Glue logic for writing memtables to sstables
 
 #pragma once
-
-#include "sstables/shared_sstable.hh"
+import scylla;
 
 class mutation_reader;
 class reader_permit;

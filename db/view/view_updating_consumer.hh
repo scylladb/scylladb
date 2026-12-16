@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "mutation/mutation_fragment.hh"
-#include "sstables/shared_sstable.hh"
 #include "reader_permit.hh"
 #include "db/view/row_locking.hh"
 #include "mutation/mutation.hh"

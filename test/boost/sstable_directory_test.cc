@@ -15,7 +15,7 @@ import boost;
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_fixture.hh>
-#include "sstables/shared_sstable.hh"
+import scylla;
 #include "sstables/sstable_directory.hh"
 #include "replica/distributed_loader.hh"
 #include "replica/global_table_ptr.hh"

@@ -10,7 +10,7 @@
 
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
-#include "sstables/shared_sstable.hh"
+import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"

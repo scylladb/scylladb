@@ -13,7 +13,6 @@
 #include "compaction_strategy_impl.hh"
 #include "incremental_compaction_strategy.hh"
 import scylla;
-#include "sstables/shared_sstable.hh"
 
 namespace compaction {
 

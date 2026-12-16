@@ -5,7 +5,6 @@ import scylla;
 #include "streaming/stream_reason.hh"
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/upgrading_consumer.hh"
-#include "./sstables/shared_sstable.hh"
 
 
 namespace db {

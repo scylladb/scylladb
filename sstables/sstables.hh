@@ -10,10 +10,9 @@
 #pragma once
 
 #include "version.hh"
-#include "shared_sstable.hh"
+import scylla;
 #include "open_info.hh"
 #include "sstables_registry.hh"
-import scylla;
 #include "encoding_stats.hh"
 #include "filter.hh"
 #include "utils/disk-error-handler.hh"

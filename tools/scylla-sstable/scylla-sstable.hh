@@ -12,7 +12,6 @@ import std.compat;
 
 #include "reader_permit.hh"
 import scylla;
-#include "sstables/shared_sstable.hh"
 import boost;
 
 namespace db {

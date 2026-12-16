@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "sstables/shared_sstable.hh"
 import scylla;
+import std.compat;
 
 #include <sys/types.h> // ssize_t
 

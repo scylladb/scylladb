@@ -20,7 +20,7 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/query_state.hh"
-#include "sstables/shared_sstable.hh"
+import scylla;
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
@@ -28,7 +28,6 @@
 #include "db/snapshot/manifest.hh"
 #include "cell_locking.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/checked-file-impl.hh"
 #include "utils/div_ceil.hh"
 #include "view_info.hh"

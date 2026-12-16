@@ -15,7 +15,7 @@
 #include "sstables/processing_result_generator.hh"
 #include "sstables/reversing_source_cursor.hh"
 #include "sstables/sstable_position.hh"
-#include "sstables/shared_sstable.hh"
+import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/types.hh"
 #include "utils/to_string.hh"

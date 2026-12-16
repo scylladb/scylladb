@@ -7,28 +7,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:sstables.shared_sstable;
 
-
-import scylla;
-
+import :seastarx;
 import fmt;
 import boost;
 import std.compat;
 
+export {
+
 namespace sstables {
 
-class sstable;
+extern "C++" class sstable;
 
 // Reference counting hooks for boost::intrusive_ptr. They are defined out of
 // line so that shared_sstable can be used with an incomplete sstable class.
-void intrusive_ptr_add_ref(sstable* sst) noexcept;
-void intrusive_ptr_release(sstable* sst) noexcept;
+extern "C++" void intrusive_ptr_add_ref(sstable* sst) noexcept;
+extern "C++" void intrusive_ptr_release(sstable* sst) noexcept;
 
 using shared_sstable = boost::intrusive_ptr<sstable>;
 using sstable_list = std::unordered_set<shared_sstable>;
 
-std::string to_string(const shared_sstable& sst, bool include_origin = true);
+extern "C++" std::string to_string(const shared_sstable& sst, bool include_origin = true);
 
 } // namespace sstables
 
@@ -47,3 +47,5 @@ inline std::ostream& operator<<(std::ostream& os, const sstables::shared_sstable
 }
 
 } // namespace std
+
+} // export

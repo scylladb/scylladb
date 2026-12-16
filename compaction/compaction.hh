@@ -10,11 +10,10 @@
 #pragma once
 
 #include "readers/combined_reader_stats.hh"
-#include "sstables/shared_sstable.hh"
+import scylla;
 #include "sstables/generation_type.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "mutation/mutation_tombstone_stats.hh"
-import scylla;
 #include "compaction_group_view.hh"
 #include "sstables/basic_info.hh"
 

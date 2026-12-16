@@ -13,7 +13,6 @@ import scylla;
 #include "utils/lsa/chunked_managed_vector.hh"
 #include "reader_permit.hh"
 #include "sstables/types.hh"
-#include "sstables/shared_sstable.hh"
 #include "sstables/mx/parsers.hh"
 #include "utils/managed_vector.hh"
 #include "dht/i_partitioner.hh"

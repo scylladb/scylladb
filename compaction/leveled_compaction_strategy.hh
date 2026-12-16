@@ -14,7 +14,7 @@
 #include "incremental_compaction_strategy.hh"
 #include "compaction_strategy_impl.hh"
 #include "compaction_backlog_manager.hh"
-#include "sstables/shared_sstable.hh"
+import scylla;
 import std.compat;
 
 namespace sstables {

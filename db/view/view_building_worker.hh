@@ -13,7 +13,6 @@
 #include "raft/raft_fwd.hh"
 import scylla;
 #include "db/view/view_building_state.hh"
-#include "sstables/shared_sstable.hh"
 #include "service/migration_listener.hh"
 import std.compat;
 

@@ -14,7 +14,7 @@
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "sstables/sstable_set_impl.hh"
-#include "sstables/shared_sstable.hh"
+import scylla;
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
 #include "sstable_test.hh"
@@ -23,7 +23,6 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/sstable_utils.hh"
-import scylla;
 #include "readers/from_mutations.hh"
 #include "service/storage_service.hh"
 import fmt;

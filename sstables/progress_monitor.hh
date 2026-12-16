@@ -8,9 +8,7 @@
  */
 
 #pragma once
-
-
-#include "shared_sstable.hh"
+import scylla;
 #include "sstables/sstable_position.hh"
 
 namespace sstables {

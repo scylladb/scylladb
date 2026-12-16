@@ -9,7 +9,6 @@
 #pragma once
 
 import std.compat;
-#include "sstables/shared_sstable.hh"
 import scylla;
 
 namespace sstables {
