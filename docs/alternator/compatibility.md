@@ -369,6 +369,13 @@ is different, or can be configured in Alternator:
   this limit defaults to 100 but can be changed with 
   the `alternator_max_items_in_batch_write` configuration parameter.
 
+* DynamoDB limits the size of an item to 400 KB. Alternator does not
+  enforce this limit. It limits only the size of a request, to 16 MB, so
+  a series of UpdateItem requests can make an item grow larger than 16 MB.
+  For performance reasons, keep the size of each item within DynamoDB's
+  limit.
+  <https://github.com/scylladb/scylladb/issues/11880>
+
 * DynamoDB limits the name of tables, GSIs and LSIs, to 255 characters each.
   In Alternator, the limit is different:
     * A table's name is limited to 192 characters.
