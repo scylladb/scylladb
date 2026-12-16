@@ -5163,6 +5163,23 @@ future<> table::flush_memtables(std::optional<db::replay_position> pos) {
     co_await parallel_foreach_compaction_group([pos](auto& cg) { return cg.flush_memtables(pos); });
 }
 
+future<> table::flush_tablet(locator::tablet_id tid) {
+    if (uses_logstor()) {
+        co_return co_await flush_separator();
+    }
+    // There is nothing to flush if the table was stopped.
+    if (_pending_flushes_phaser.is_closed()) {
+        co_return;
+    }
+    auto op = _pending_flushes_phaser.start();
+    auto* sg = _sg_manager->maybe_storage_group_for_id(_schema, tid.value());
+    if (!sg) {
+        co_return;
+    }
+    auto sg_holder = sg->async_gate().hold();
+    co_await sg->flush_memtables();
+}
+
 future<> table::flush_separator() {
     // table::stop() closes the phaser only after it stopped all compaction groups, and
     // compaction_group::stop() flushes the separator buffers of its group, so there is nothing to

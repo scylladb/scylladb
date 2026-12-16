@@ -1229,6 +1229,10 @@ public:
     // Flushes the memtables of the table, or the separator buffers of a logstor table, so that the
     // recent writes of the table reach its storage.
     future<> flush();
+    // Flushes like flush(), but only the memtables of the storage group which owns the tablet `tid`
+    // on this shard. It does nothing if this shard has no storage group for the tablet. A logstor
+    // table flushes its separator buffers as a whole.
+    future<> flush_tablet(locator::tablet_id tid);
     bool needs_flush() const;
     future<> clear(); // discards memtable(s) without flushing them to disk.
     future<db::replay_position> discard_sstables(db_clock::time_point);
