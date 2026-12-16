@@ -12,14 +12,13 @@
 #include "reader_permit.hh"
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
-#include "utils/bptree.hh"
+import scylla;
 #include "utils/logalloc.hh"
 #include "utils/lru.hh"
 #include "utils/error_injection.hh"
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"
 
-import scylla;
 import std.compat;
 
 

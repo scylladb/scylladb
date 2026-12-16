@@ -9,9 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "utils/collection-concepts.hh"
-
 import scylla;
+
 
 namespace utils {
 

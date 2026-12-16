@@ -18,7 +18,7 @@ import boost;
 #endif
 #include "utils/logalloc.hh"
 #include "replica/dirty_memory_manager.hh"
-#include "utils/managed_ref.hh"
+import scylla;
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 #include "utils/log.hh"

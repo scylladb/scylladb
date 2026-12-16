@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/bptree.hh"
+import scylla;
 import fmt;
 
 namespace bplus {

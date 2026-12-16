@@ -7,6 +7,7 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 #include "bytes_ostream.hh"
 #include "utils/digest_algorithm.hh"

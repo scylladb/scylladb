@@ -11,7 +11,7 @@
 
 #include <seastar/testing/thread_test_case.hh>
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import scylla;
 #include "collection_stress.hh"
 #include "bptree_validation.hh"
 #include "tree_test_key.hh"

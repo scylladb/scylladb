@@ -13,8 +13,7 @@
 
 #include "radix_tree_printer.hh"
 #include "collection_stress.hh"
-#include "utils/compact-radix-tree.hh"
-#include "utils/array-search.hh"
+import scylla;
 
 import std.compat;
 

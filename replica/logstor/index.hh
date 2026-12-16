@@ -12,10 +12,9 @@
 #include "types.hh"
 #include "utils/abstract_formatter.hh"
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
+import scylla;
 #include "utils/double-decker.hh"
 #include "utils/logalloc.hh"
-import scylla;
 #include "utils/phased_barrier.hh"
 #include "replica/logstor/cache.hh"
 import std.compat;

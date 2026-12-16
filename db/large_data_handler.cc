@@ -7,7 +7,7 @@
  */
 
 #include "utils/assert.hh"
-#include "utils/allocation_strategy.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/large_data_handler.hh"

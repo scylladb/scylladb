@@ -7,8 +7,7 @@
  */
 
 import std.compat;
-
-#include "utils/allocation_strategy.hh"
+import scylla;
 #include "utils/logalloc.hh"
 #include "utils/log.hh"
 #include "test/perf/perf.hh"

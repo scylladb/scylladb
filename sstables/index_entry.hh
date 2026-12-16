@@ -15,8 +15,6 @@ import scylla;
 #include "sstables/types.hh"
 #include "sstables/shared_sstable.hh"
 #include "sstables/mx/parsers.hh"
-#include "utils/allocation_strategy.hh"
-#include "utils/managed_ref.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/managed_vector.hh"
 #include "dht/i_partitioner.hh"

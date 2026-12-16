@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.managed_ref;
 
-#include "utils/allocation_strategy.hh"
+import :utils.allocation_strategy;
+
+export {
 
 template<typename T>
 requires std::is_nothrow_move_constructible_v<T>
@@ -124,3 +126,5 @@ make_managed(Args&&... args) {
     current_allocator().construct<managed<T>>(&ref._ptr, T(std::forward<Args>(args)...));
     return ref;
 }
+
+} // export

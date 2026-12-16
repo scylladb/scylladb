@@ -7,6 +7,7 @@
  */
 
 #include <sys/mman.h>
+#include <stdlib.h> // posix_memalign()
 
 
 #include "utils/assert.hh"
@@ -69,6 +70,22 @@ void unpoison(const char *addr, size_t size) { }
 namespace bi = boost::intrusive;
 
 standard_allocation_strategy standard_allocation_strategy_instance;
+
+void* standard_allocation_strategy::alloc(migrate_fn, size_t size, size_t alignment) {
+    seastar::memory::on_alloc_point();
+    // ASAN doesn't intercept aligned_alloc() and complains on free().
+    void* ret;
+    // The system posix_memalign will return EINVAL if alignment is not
+    // a multiple of pointer size.
+    if (alignment < sizeof(void*)) {
+        alignment = sizeof(void*);
+    }
+    if (posix_memalign(&ret, alignment, size) != 0) {
+        throw std::bad_alloc();
+    }
+    return ret;
+}
+
 
 namespace {
 

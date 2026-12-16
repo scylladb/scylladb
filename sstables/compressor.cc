@@ -8,6 +8,7 @@
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
+#include <malloc.h>
 #include <lz4.h>
 #include <zlib.h>
 #include <snappy-c.h>

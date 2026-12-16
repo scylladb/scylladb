@@ -6,15 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
-#include "utils/collection-concepts.hh"
-#include "utils/neat-object-id.hh"
-#include "utils/allocation_strategy.hh"
+
+export module scylla:utils.intrusive_btree;
+
+import :utils.collection_concepts;
+import :utils.neat_object_id;
+import :utils.allocation_strategy;
 import fmt;
 import boost;
 import std.compat;
+
+export {
 
 namespace intrusive_b {
 
@@ -41,7 +46,7 @@ class member_hook;
 
 // The LinearThreshold is explained below, see NODE_LINEAR flag
 template <typename Key, member_hook Key::* Hook, typename Compare, size_t NodeSize, size_t LinearThreshold, key_search Search, with_debug Debug> class node;
-template <typename Key, member_hook Key::*, typename Compare, size_t NodeSize, size_t LinearThreshold> class validator;
+extern "C++" template <typename Key, member_hook Key::*, typename Compare, size_t NodeSize, size_t LinearThreshold> class validator;
 
 // For .{do_something_with_data}_and_dispose methods below
 template <typename T>
@@ -704,7 +709,7 @@ public:
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = std::conditional_t<Const, const Key, Key>;
-        using difference_type = ssize_t;
+        using difference_type = std::ptrdiff_t;
         using pointer = value_type*;
         using reference = value_type&;
 
@@ -1063,7 +1068,7 @@ struct searcher<K, Key, Hook, Compare, key_search::linear> {
 template <typename K, typename Key, member_hook Key::* Hook, typename Compare>
 struct searcher<K, Key, Hook, Compare, key_search::binary> {
     static key_index ge(const K& k, const node_base& node, const Compare& cmp, bool& match) {
-        ssize_t s = 0, e = node.num_keys - 1; // signed for below s <= e corner cases
+        std::ptrdiff_t s = 0, e = node.num_keys - 1; // signed for below s <= e corner cases
 
         while (s <= e) {
             key_index i = (s + e) / 2;
@@ -1154,7 +1159,7 @@ class node {
      * here.
      */
     char __room_for_keys[NodeSize * sizeof(member_hook*)];
-    static_assert(offsetof(node_base, keys[NodeSize]) == sizeof(node_base) + NodeSize * sizeof(member_hook*));
+    static_assert(__builtin_offsetof(node_base, keys[NodeSize]) == sizeof(node_base) + NodeSize * sizeof(member_hook*));
 
     /*
      * Leaf nodes don't have kids, so this array is empty for them, but
@@ -1508,7 +1513,7 @@ private:
         _parent.t->do_set_left(*leaf);
 
         key_index src = 0;
-        ssize_t rem = ShatterKeysRemain;
+        std::ptrdiff_t rem = ShatterKeysRemain;
 
         auto adjust_idx = [&] () noexcept {
             if (new_insertion == nullptr && src == idx) {
@@ -2057,7 +2062,6 @@ private:
         }
     }
 
-
     void remove_from_inner(kid_index idx) noexcept {
         /*
          * Removing from inner node is only possible if the
@@ -2240,3 +2244,5 @@ private:
 };
 
 } // namespace
+
+} // export

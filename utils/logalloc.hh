@@ -7,9 +7,9 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 import std.compat;
-#include "allocation_strategy.hh"
 import scylla;
 #include "utils/assert.hh"
 #include "utils/entangled.hh"

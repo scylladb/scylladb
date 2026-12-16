@@ -7,12 +7,11 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 import std.compat;
 #include "utils/assert.hh"
-#include "utils/bptree.hh"
-#include "utils/intrusive-array.hh"
-#include "utils/collection-concepts.hh"
+import scylla;
 
 /*
  * The double-decker is the ordered keeper of key:value pairs having

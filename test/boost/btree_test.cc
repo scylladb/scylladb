@@ -14,7 +14,7 @@
 #include "collection_stress.hh"
 #include "btree_validation.hh"
 #include "tree_test_key.hh"
-#include "utils/intrusive_btree.hh"
+import scylla;
 import fmt;
 import std.compat;
 

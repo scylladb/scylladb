@@ -8,9 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
-
-#include "utils/allocation_strategy.hh"
-#include "utils/intrusive-array.hh"
+import scylla;
 
 import fmt;
 class element {

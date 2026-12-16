@@ -6,18 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.allocation_strategy;
 
-#include <stdlib.h> // posix_memalign()
 import seastar;
 import std.compat;
-#include <malloc.h>
 
-// A function used by compacting collectors to migrate objects during
-// compaction. The function should reconstruct the object located at src
-// in the location pointed by dst. The object at old location should be
-// destroyed. See standard_migrator() above for example. Both src and dst
-// are aligned as requested during alloc()/construct().
+// Declared here rather than by including the C header in the global module
+// fragment: glibc headers there clash with textual includes of the same
+// headers in importers.
+extern "C" std::size_t malloc_usable_size(void* ptr) noexcept;
+
+export {
+
 class migrate_fn_type {
     // Migrators may be registered by thread-local objects. The table of all
     // registered migrators is also thread-local which may cause problems with
@@ -234,20 +234,9 @@ public:
     constexpr standard_allocation_strategy() {
         _preferred_max_contiguous_allocation = 128 * 1024;
     }
-    virtual void* alloc(migrate_fn, size_t size, size_t alignment) override {
-        seastar::memory::on_alloc_point();
-        // ASAN doesn't intercept aligned_alloc() and complains on free().
-        void* ret;
-        // The system posix_memalign will return EINVAL if alignment is not
-        // a multiple of pointer size.
-        if (alignment < sizeof(void*)) {
-            alignment = sizeof(void*);
-        }
-        if (posix_memalign(&ret, alignment, size) != 0) {
-            throw std::bad_alloc();
-        }
-        return ret;
-    }
+    // Defined in utils/logalloc.cc: it calls posix_memalign(), which this
+    // module cannot declare compatibly with all of the C headers that do.
+    virtual void* alloc(migrate_fn, size_t size, size_t alignment) override;
 
     virtual void free(void* obj, size_t size) override {
         ::free(obj);
@@ -366,3 +355,5 @@ decltype(auto) with_allocator(allocation_strategy& alloc, Func&& func) {
     allocator_lock l(alloc);
     return func();
 }
+
+} // export

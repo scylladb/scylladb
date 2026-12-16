@@ -18,11 +18,8 @@ import scylla;
 #include "atomic_cell_or_collection.hh"
 #include "hashing_partition_visitor.hh"
 #include "range_tombstone_list.hh"
-#include "utils/intrusive_btree.hh"
 #include "utils/preempt.hh"
 #include "utils/lru.hh"
-#include "utils/managed_ref.hh"
-#include "utils/compact-radix-tree.hh"
 #include "utils/immutable-collection.hh"
 #include "mutation/compact_and_expire_result.hh"
 

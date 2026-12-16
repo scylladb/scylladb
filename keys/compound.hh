@@ -7,6 +7,7 @@
  */
 
 #pragma once
+#include <sys/types.h>
 
 #include "types/types.hh"
 import std.compat;

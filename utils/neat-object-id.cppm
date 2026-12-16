@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.neat_object_id;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -38,3 +40,5 @@ struct neat_id<true> {
 };
 
 } // namespace
+
+} // export
