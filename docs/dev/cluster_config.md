@@ -247,6 +247,8 @@ Config values are stored and transported as text, regardless of an option's decl
 
 An `integer` or `floating_point` option may also declare a `valid_range` of the matching kind (`integer_range`, `floating_point_range`) that must contain the option's default; a value outside it is rejected the same way. An `integer_range` has inclusive bounds. A `floating_point_range` is an `interval<double>` (`utils/interval.hh`), so each bound may be inclusive, exclusive or absent: `make({0}, {1})` is `[0, 1]`, `make({0, false}, {1})` is `(0, 1]` and `make_starting_with({0})` is any non-negative number. A `floating_point` option rejects `NaN` whether or not it declares a range. The infinities are ordinary values to a range: an option without one accepts them, and a ranged option accepts an infinity only when a bound is that infinity or is absent, so `make_starting_with({0})` admits `Infinity` while `make({0}, {DBL_MAX})` is unbounded but finite.
 
+A `text` option may declare a `text_set`, the list of values it accepts, compared exactly: the way to register an option that selects one of several named alternatives. The error names the accepted values.
+
 For an option whose value cannot be expressed as a registry type, the option may instead declare a per-option parser and validator.
 
 ### Storage Model
@@ -682,7 +684,7 @@ The baseline is per node, because yaml and command-line values differ per node. 
 
 The bindings are an explicit list in the bridge constructor (`bind(cfg.tablets_per_shard_goal)`), one line per option, which keeps each binding typed with its entry's native type. The constructor cross-checks the list against the registry: every `option_kind::db_config` entry must be bound, and every bound entry must be registered as `db_config` with a matching type (and, for an integral entry, a `valid_range` within the entry's type, where an option without one accepts any `int64_t`) and be live-updateable. A mismatch is an internal error at startup.
 
-An entry whose type is not a scalar needs a branch in the binding that converts the stored text to the entry's type. `object_storage_endpoints` is the first one: the registry declares it as text with a custom parser that accepts a JSON list of endpoints, and the binding decodes that list into the entry's `std::vector<object_storage_endpoint_param>`. An override replaces the node's list as a whole.
+An entry whose type is not a scalar needs a branch in the binding that converts the stored text to the entry's type. `object_storage_endpoints` is the first one: the registry declares it as text with a custom parser that accepts a JSON list of endpoints, and the binding decodes that list into the entry's `std::vector<object_storage_endpoint_param>`. An override replaces the node's list as a whole. An entry that is an enumeration, such as `tablets_mode_for_new_keyspaces`, is declared as text with a `text_set` of the names it offers, and the binding looks the name up in the entry's own map; the bridge checks at startup that the entry knows every name in the set.
 
 The value of a structured option is JSON text. The registry parses it strictly (`rjson`, so no YAML flow syntax, no key given twice, no member of the wrong JSON type) and stores its canonical form, the compact print of the parsed document, through the option's `custom_canonicalizer`. The size limit of a text value applies to the canonical text, and readers of the stored value can rely on that form.
 

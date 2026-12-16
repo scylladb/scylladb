@@ -184,6 +184,20 @@ When creating a new keyspace with tablets enabled by default, you can still opt-
 on a per-keyspace basis using ``CREATE KEYSPACE <ks> WITH tablets = {'enabled': false}``,
 unless the :confval:`tablets_mode_for_new_keyspaces` option is set to ``enforced``.
 
+The option can be set for the whole cluster with CQL, which overrides the ``scylla.yaml``
+value of every node, see :ref:`cql-cluster-config-yaml-options`:
+
+.. code:: cql
+
+    ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enforced';
+
+A new cluster created with the installed ``initial-cluster-config.cql`` starts with
+``tablets_mode_for_new_keyspaces`` set to ``enabled``, and with ``enforce_rack_list`` and
+``rf_rack_valid_keyspaces`` (see :ref:`below <keyspace-rf-rack-valid-to-enforce-rack-list>`) set to ``true``,
+see :ref:`cql-cluster-config-initial`. In such a cluster a keyspace that uses tablets has one replica in a rack,
+so the replication factor of a datacenter cannot exceed its number of racks: define a rack for each replica
+before creating keyspaces. A keyspace created with ``tablets = {'enabled': false}`` is not restricted.
+
 Note: The recommended ``NetworkTopologyStrategy`` for keyspaces
 remains *required* even if tablets are disabled.
 
@@ -241,8 +255,26 @@ to ``rf_rack_valid_keyspaces`` option.
 
 To enforce rack list in tablet keyspaces, use ``enforce_rack_list`` option. It can be set only if all tablet keyspaces use
 rack list. To ensure that, follow a procedure of :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`.
-After that restart all nodes in the cluster, with ``enforce_rack_list`` enabled and ``rf_rack_valid_keyspaces`` disabled. Make
-sure to avoid setting or updating replication factor (with CREATE KEYSPACE or ALTER KEYSPACE) while nodes are being restarted.
+After that, set the options for the whole cluster with CQL, see :ref:`cql-cluster-config-yaml-options`. The statement that
+enables ``enforce_rack_list`` is rejected if a tablet keyspace still uses a numeric replication factor, and no restart is needed:
+
+.. code:: cql
+
+    ALTER CLUSTER WITH enforce_rack_list = true;
+    ALTER CLUSTER WITH rf_rack_valid_keyspaces = false;
+
+Each node applies the new value shortly after the statement returns. Make sure to avoid setting or updating replication
+factor (with CREATE KEYSPACE or ALTER KEYSPACE), and adding or removing nodes, from before the statement is executed until every node reports the value,
+with the source ``cluster_config``, in ``system.config``: a statement or a topology change that a node handles before it applied the value is
+checked against the old one, and a keyspace that violates an enabled option prevents nodes from starting.
+
+.. code:: cql
+
+    SELECT name, source, value FROM system.config WHERE name = 'enforce_rack_list';
+
+Alternatively, restart all nodes in the cluster, with ``enforce_rack_list`` enabled and ``rf_rack_valid_keyspaces`` disabled
+in ``scylla.yaml``. Make sure to avoid setting or updating replication factor (with CREATE KEYSPACE or ALTER KEYSPACE) while
+nodes are being restarted. A value set with CQL takes precedence over ``scylla.yaml`` on every node.
 
 .. _tablets-limitations:
 

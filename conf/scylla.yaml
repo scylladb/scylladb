@@ -959,6 +959,11 @@ maintenance_socket: workdir
 #
 # Note that creating keyspaces with tablets enabled or disabled is irreversible.
 # The `tablets` option cannot be changed using `ALTER KEYSPACE`.
+#
+# The tablets_mode_for_new_keyspaces cluster config option, when set, takes
+# precedence over this setting. A cluster created with the installed
+# initial-cluster-config.cql has it set to `enabled`; remove or change it
+# there with CQL (ALTER CLUSTER).
 tablets_mode_for_new_keyspaces: enabled
 
 # Require every tablet-enabled keyspace to be RF-rack-valid.
@@ -971,6 +976,11 @@ tablets_mode_for_new_keyspaces: enabled
 # When set to true, CREATE KEYSPACE and ALTER KEYSPACE statements that
 # would produce an RF-rack-invalid keyspace are rejected.
 # When set to false, such statements are allowed but emit a warning.
+#
+# The rf_rack_valid_keyspaces cluster config option, when set, takes
+# precedence over this setting. A cluster created with the installed
+# initial-cluster-config.cql has it, and enforce_rack_list, set to true;
+# remove or change them there with CQL (ALTER CLUSTER).
 rf_rack_valid_keyspaces: false
 
 #

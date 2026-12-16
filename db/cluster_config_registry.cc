@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <seastar/core/sharded.hh>
 #include <seastar/core/smp.hh>
@@ -68,6 +69,10 @@ config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
+
+// The values of an option that is a default which can also be made mandatory: opt-in,
+// opt-out, or enabled with no way to opt out.
+constexpr std::string_view enforcement_modes[] = {"disabled", "enabled", "enforced"};
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -242,6 +247,45 @@ constexpr std::array registry_options = {
         .default_value = int64_t(10 * 1024 * 1024),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
+    // Migrated from the db::config option of the same name. A CREATE KEYSPACE statement reads
+    // it on the node that coordinates the statement, and the keyspace it creates is the same
+    // on every node, so only the CLUSTER scope makes sense. The db::config entry also has an
+    // unset state, in which the deprecated enable_tablets option decides, and accepts 0, 1
+    // and 2 for the three modes; neither is offered here. Removing the stored value is how a
+    // cluster returns to what scylla.yaml says.
+    option{
+        .name = "tablets_mode_for_new_keyspaces",
+        .description = "Whether new keyspaces use tablets: 'disabled' and 'enabled' set what a keyspace gets when "
+                "CREATE KEYSPACE does not say, 'enforced' also rejects a keyspace created without tablets",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("enabled"),
+        .kind = option_kind::db_config,
+        .valid_range = text_set{enforcement_modes},
+    },
+    // Migrated from the db::config options of the same names. They restrict the replication
+    // of keyspaces, which is the same on every node, so only the CLUSTER scope makes sense.
+    // A node refuses to start when one of them is on and a keyspace violates it, so ALTER
+    // checks the keyspaces before it turns one on.
+    option{
+        .name = "rf_rack_valid_keyspaces",
+        .description = "Require every keyspace that uses tablets to be RF-rack-valid: in each datacenter its replication "
+                "factor is 0, 1 or the number of racks. Deprecated, use enforce_rack_list instead",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+        .kind = option_kind::db_config,
+        // Decides whether CREATE KEYSPACE accepts a replication factor, or rewrites it.
+        .schema_prerequisite = true,
+    },
+    option{
+        .name = "enforce_rack_list",
+        .description = "Require every keyspace that uses tablets to list the racks of its replicas in each datacenter: "
+                "CREATE KEYSPACE turns a numeric replication factor into a rack list, and ALTER KEYSPACE requires rack lists",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+        .kind = option_kind::db_config,
+        // Decides whether CREATE KEYSPACE accepts a replication factor, or rewrites it.
+        .schema_prerequisite = true,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
@@ -287,6 +331,10 @@ constexpr bool has_consistent_range(const option& opt) {
         [&] (const floating_point_range& range) {
             const auto* def = std::get_if<double>(&opt.default_value);
             return def && in_range(range, *def);
+        },
+        [&] (const text_set& set) {
+            const auto* def = std::get_if<std::string_view>(&opt.default_value);
+            return def && std::ranges::contains(set.values, *def);
         },
     }, opt.valid_range);
 }
@@ -453,6 +501,19 @@ std::optional<seastar::sstring> validate_text(std::string_view value) {
     return std::nullopt;
 }
 
+// The checks of every text value, then the option's text_set if it declares one.
+std::optional<seastar::sstring> validate_text(const option& opt, std::string_view value) {
+    if (auto error = validate_text(value)) {
+        return error;
+    }
+    if (const auto* set = opt.valid_text_set()) {
+        if (!std::ranges::contains(set->values, value)) {
+            return fmt::format("expected one of '{}', got '{}'", fmt::join(set->values, "', '"), value);
+        }
+    }
+    return std::nullopt;
+}
+
 // A custom parser replaces validate_text(), so the limits a text value has to keep are
 // checked here as well, on the canonical text: that is what is stored and what DESCRIBE echoes.
 config_value parse_object_storage_endpoints(std::string_view value) {
@@ -570,7 +631,7 @@ std::optional<seastar::sstring> validate_value(const option& opt, std::string_vi
 
     switch (opt.type()) {
     case value_type::text:
-        return validate_text(value);
+        return validate_text(opt, value);
     case value_type::integer:
         return validate_integer(opt, value);
     case value_type::floating_point:

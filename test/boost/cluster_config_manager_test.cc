@@ -327,6 +327,48 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_floating_point_value_out_
     });
 }
 
+namespace {
+
+constexpr std::string_view test_modes[] = {"none", "fast", "small"};
+
+}
+
+// A text option may list the values it accepts. The match is exact, the generic checks of a
+// text value still apply, and the error names the accepted values.
+SEASTAR_TEST_CASE(test_cluster_config_registry_text_set) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        namespace registry = db::cluster_config_registry;
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_mode",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = std::string_view("fast"),
+            .valid_range = registry::text_set{test_modes},
+        }).get();
+        auto clear_test_options = seastar::defer([] noexcept {
+            db::cluster_config_registry::clear_test_only_options_on_all_shards().get();
+        });
+
+        const auto* mode = registry::find("test_mode");
+        BOOST_REQUIRE(mode != nullptr);
+        for (const auto& ok : {"none", "fast", "small"}) {
+            BOOST_REQUIRE(!registry::validate_value(*mode, ok));
+        }
+        // No case folding and no prefixes.
+        for (const auto& bad : {"", "FAST", "fas", "fast ", "slow", "fast*/"}) {
+            BOOST_REQUIRE(registry::validate_value(*mode, bad));
+        }
+        auto error = registry::validate_value(*mode, "slow");
+        BOOST_REQUIRE_EQUAL(std::string_view(*error), "expected one of 'none', 'fast', 'small', got 'slow'");
+
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH test_mode = 'small'").get());
+        BOOST_REQUIRE_EXCEPTION(
+            e.execute_cql("ALTER CLUSTER WITH test_mode = 'slow'").get(),
+            exceptions::invalid_request_exception, [] (const exceptions::invalid_request_exception& ex) {
+            return std::string_view(ex.what()).find("expected one of 'none', 'fast', 'small', got 'slow'") != std::string_view::npos;
+        });
+    });
+}
+
 // The size-based auto repair trigger compares auto_repair_threshold_size_fraction against an
 // unrepaired-to-total ratio that cannot exceed 1, so a larger threshold could never fire;
 // rejecting it at the door beats storing a value that silently does nothing.
@@ -1225,6 +1267,65 @@ SEASTAR_TEST_CASE(test_db_config_backed_option_applies_to_db_config_and_restores
         // The node-local write works again once the override is gone.
         entry(7, config_source::API);
         BOOST_REQUIRE_EQUAL(entry(), 7u);
+    });
+}
+
+// tablets_mode_for_new_keyspaces is a db::config-backed option whose entry is an enumeration,
+// registered at the CLUSTER scope: an override names one of the three modes, CREATE KEYSPACE
+// follows it, the unset state of the entry and its numeric aliases are not offered, and
+// removing the override restores the node's own mode.
+SEASTAR_TEST_CASE(test_tablets_mode_for_new_keyspaces_is_a_db_config_backed_option) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        using config_source = utils::config_file::config_source;
+        using mode = db::tablets_mode_t::mode;
+        auto& entry = e.db_config().tablets_mode_for_new_keyspaces;
+        auto& mgr = e.cluster_config_manager();
+        const sstring dc = e.shared_token_metadata().local().get()->get_topology().get_datacenter();
+
+        auto mode_on_every_shard = [&] (mode expected) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE(smp::submit_to(shard, [&] { return mode(entry()); }).get() == expected);
+            }
+        };
+        auto create_keyspace = [&] (std::string_view name, std::string_view tablets) {
+            return e.execute_cql(seastar::format("CREATE KEYSPACE {} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}{}",
+                    name, tablets));
+        };
+
+        // A distinguishable baseline, as if it came from scylla.yaml.
+        smp::invoke_on_all([&] { entry.restore(mode::disabled, config_source::SettingsFile); }).get();
+        create_keyspace("ks_baseline", "").get();
+        BOOST_REQUIRE(!e.local_db().find_keyspace("ks_baseline").uses_tablets());
+
+        e.execute_cql("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enabled'").get();
+        mgr.local().refresh().get();
+        mode_on_every_shard(mode::enabled);
+        BOOST_REQUIRE(entry.source() == config_source::ClusterConfig);
+        create_keyspace("ks_enabled", "").get();
+        BOOST_REQUIRE(e.local_db().find_keyspace("ks_enabled").uses_tablets());
+        create_keyspace("ks_opted_out", " AND tablets = {'enabled': false}").get();
+        BOOST_REQUIRE(!e.local_db().find_keyspace("ks_opted_out").uses_tablets());
+
+        e.execute_cql("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = 'enforced'").get();
+        mgr.local().refresh().get();
+        mode_on_every_shard(mode::enforced);
+        BOOST_REQUIRE_THROW(create_keyspace("ks_rejected", " AND tablets = {'enabled': false}").get(), exceptions::configuration_exception);
+
+        // Only the CLUSTER scope is registered, and only the names of the three modes are values.
+        BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER DATACENTER \"{}\" WITH tablets_mode_for_new_keyspaces = 'enabled'", dc)).get(),
+                exceptions::invalid_request_exception);
+        for (auto bad : {"'unset'", "'2'", "'on'", "''"}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = {}", bad)).get(),
+                    exceptions::invalid_request_exception);
+        }
+        mode_on_every_shard(mode::enforced);
+
+        e.execute_cql("ALTER CLUSTER WITH tablets_mode_for_new_keyspaces = null").get();
+        mgr.local().refresh().get();
+        mode_on_every_shard(mode::disabled);
+        BOOST_REQUIRE(entry.source() == config_source::SettingsFile);
+        create_keyspace("ks_restored", "").get();
+        BOOST_REQUIRE(!e.local_db().find_keyspace("ks_restored").uses_tablets());
     });
 }
 
