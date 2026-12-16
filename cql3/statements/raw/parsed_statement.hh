@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "cql3/prepare_context.hh"
-#include "cql3/column_specification.hh"
 
 #include "audit/audit_info.hh"
 import std.compat;

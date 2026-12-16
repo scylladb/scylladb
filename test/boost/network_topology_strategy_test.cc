@@ -7,7 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include "db/tablet_options.hh"
 import scylla;
 #include "gms/feature_service.hh"
 #include "inet_address_vectors.hh"

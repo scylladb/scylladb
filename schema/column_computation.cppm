@@ -6,16 +6,33 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:schema.column_computation;
+
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import seastar;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
 import std.compat;
 
-class schema;
-class partition_key;
+export {
+
+extern "C++" class schema;
+extern "C++" class partition_key;
+struct atomic_cell_view;
 
 namespace db::view {
-struct clustering_or_static_row;
-struct view_key_and_action;
+extern "C++" struct clustering_or_static_row;
+extern "C++" struct view_key_and_action;
 }
 
 class column_computation;
@@ -134,3 +151,5 @@ public:
     std::vector<db::view::view_key_and_action> compute_values_with_action(const schema& schema, const partition_key& key,
             const db::view::clustering_or_static_row& row, const std::optional<db::view::clustering_or_static_row>& existing) const;
 };
+
+} // export

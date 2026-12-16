@@ -7,14 +7,10 @@
  */
 
 #pragma once
-
-
-
-#include "compaction_strategy_type.hh"
+import scylla;
 #include "incremental_compaction_strategy.hh"
 #include "compaction_strategy_impl.hh"
 #include "compaction_backlog_manager.hh"
-import scylla;
 import std.compat;
 
 namespace sstables {

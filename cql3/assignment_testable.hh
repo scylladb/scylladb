@@ -9,8 +9,6 @@
  */
 
 #pragma once
-
-#include "column_specification.hh"
 import scylla;
 
 namespace cql3 {

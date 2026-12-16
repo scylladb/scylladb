@@ -13,10 +13,9 @@
 
 #include "db/config.hh"
 #include "schema/schema_builder.hh"
-#include "db/view/base_info.hh"
+import scylla;
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
-import scylla;
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
 #include "keys/clustering_bounds_comparator.hh"

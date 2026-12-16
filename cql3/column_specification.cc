@@ -8,9 +8,14 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
+module;
+
 #include "utils/assert.hh"
-#include "cql3/column_specification.hh"
 #include "cql3/column_identifier.hh"
+
+module scylla:cql3.column_specification_impl;
+
+import :cql3.column_specification;
 
 namespace cql3 {
 

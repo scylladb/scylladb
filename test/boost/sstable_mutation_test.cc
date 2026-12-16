@@ -14,7 +14,6 @@ import scylla;
 
 #include "test/boost/sstable_test.hh"
 #include "sstables/key.hh"
-#include "sstables/compressor.hh"
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
 #include "replica/database.hh"

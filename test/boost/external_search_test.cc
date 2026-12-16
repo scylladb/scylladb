@@ -29,7 +29,7 @@ import std.compat;
 #include <seastar/testing/thread_test_case.hh>
 
 #include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
+import scylla;
 #include "cql3/expr/expression.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include "cql3/statements/external_search/external_function.hh"
@@ -44,7 +44,6 @@ import std.compat;
 #include "schema/schema_builder.hh"
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-import scylla;
 
 
 using namespace cql3;

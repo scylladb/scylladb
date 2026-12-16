@@ -9,16 +9,6 @@
 #pragma once
 import scylla;
 #include "utils/assert.hh"
-
-#include "cql3/column_specification.hh"
-#include "keys/compound.hh"
-#include "sstables/compressor.hh"
-#include "compaction/compaction_strategy_type.hh"
-#include "caching_options.hh"
-#include "column_computation.hh"
-#include "tombstone_gc_options.hh"
-#include "db/tablet_options.hh"
-#include "db/view/base_info.hh"
 import boost;
 import std.compat;
 

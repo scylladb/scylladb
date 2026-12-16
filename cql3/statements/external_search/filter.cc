@@ -7,13 +7,13 @@
  */
 
 #include "cql3/statements/external_search/filter.hh"
+import scylla;
 
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/query_options.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "types/json_utils.hh"
-import scylla;
 
 namespace cql3 {
 

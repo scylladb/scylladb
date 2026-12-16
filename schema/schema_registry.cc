@@ -5,12 +5,10 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/view/base_info.hh"
+import scylla;
 #include "utils/assert.hh"
 
 #include "schema_registry.hh"
-import scylla;
 #include "db/schema_tables.hh"
 #include "view_info.hh"
 #include "replica/database.hh"

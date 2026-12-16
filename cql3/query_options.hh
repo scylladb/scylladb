@@ -25,8 +25,6 @@ namespace cql3 {
 class cql_config;
 extern const cql_config default_cql_config;
 
-class column_specification;
-
 using computed_function_values = std::unordered_map<uint8_t, bytes_opt>;
 
 using unset_bind_variable_vector = utils::small_vector<bool, 16>;
@@ -256,7 +254,6 @@ public:
         }
         return _batch_options->at(i);
     }
-
 
     const std::optional<std::vector<std::string_view>>& get_names() const noexcept {
         return _names;

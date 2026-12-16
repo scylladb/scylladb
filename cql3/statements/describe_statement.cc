@@ -8,10 +8,9 @@
 
 #include "cdc/cdc_options.hh"
 #include "cdc/log.hh"
-#include "cql3/column_specification.hh"
+import scylla;
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
-import scylla;
 #include "index/vector_index.hh"
 #include "schema/schema.hh"
 #include "service/client_state.hh"

@@ -18,7 +18,6 @@ import scylla;
 #include "message/dict_trainer.hh"
 #include "message/advanced_rpc_compressor.hh"
 #include "db/tri_mode_restriction.hh"
-#include "sstables/compressor.hh"
 import std.compat;
 
 namespace boost::program_options {

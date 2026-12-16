@@ -8,7 +8,6 @@
 
 #include "test/lib/scylla_test_case.hh"
 import scylla;
-#include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
 #include "types/json_utils.hh"
 #include "test/lib/exception_utils.hh"

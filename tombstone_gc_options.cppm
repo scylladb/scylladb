@@ -6,11 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:tombstone_gc_options;
 
 import std.compat;
-import scylla;
+import :seastarx;
 import fmt;
+
+export {
 
 enum class tombstone_gc_mode : uint8_t { timeout, disabled, immediate, repair };
 
@@ -37,3 +39,5 @@ public:
 template <> struct fmt::formatter<tombstone_gc_mode> : fmt::formatter<string_view> {
     auto format(tombstone_gc_mode mode, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

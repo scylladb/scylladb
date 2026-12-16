@@ -6,13 +6,35 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-#include <sys/types.h>
-import scylla;
-import seastar;
-import fmt;
-import std.compat;
+module;
+
 #include "utils/assert.hh"
+
+export module scylla:keys.compound;
+
+import :utils.lexicographical_compare;
+import :seastarx;
+import seastar;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
+import fmt;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :types.types;
+import std.compat;
+import :utils.serialization;
+import :utils.UUID;
+import :exceptions.exceptions;
+
+export {
 
 enum class allow_prefixes { no, yes };
 
@@ -260,7 +282,7 @@ public:
         if (_types.size() == 0) {
             return v.empty();
         }
-        return std::distance(begin(v), end(v)) == (ssize_t)_types.size();
+        return std::distance(begin(v), end(v)) == (std::ptrdiff_t)_types.size();
     }
     bool is_empty(managed_bytes_view v) const {
         return v.empty();
@@ -302,3 +324,5 @@ public:
 };
 
 using compound_prefix = compound_type<allow_prefixes::yes>;
+
+} // export

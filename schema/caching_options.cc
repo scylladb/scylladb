@@ -6,10 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "caching_options.hh"
+module;
+
 import std.compat;
-import scylla;
 import boost;
+
+module scylla:schema.caching_options_impl;
+
+import :schema.caching_options;
+import :seastarx;
+import :exceptions.exceptions;
+import :utils.rjson;
 
 caching_options::caching_options(sstring k, sstring r, bool enabled)
         : _key_cache(k), _row_cache(r), _enabled(enabled) {

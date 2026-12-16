@@ -55,7 +55,7 @@ extern "C++" class repair_history_map_ptr;
 
 using per_table_history_maps = std::unordered_map<table_id, repair_history_map_ptr>;
 
-extern "C++" class tombstone_gc_options;
+class tombstone_gc_options;
 
 using gc_time_min_source = std::function<gc_clock::time_point(const table_id&, const db::replay_position&)>;
 

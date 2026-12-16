@@ -64,7 +64,6 @@ import scylla;
 
 #include "cql3/expr/expression.hh"
 #include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
 #include "mutation/async_utils.hh"
 import fmt;
 import boost;

@@ -5,14 +5,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-#include <sys/types.h>
+export module scylla:db.tablet_options;
 
 import std.compat;
+import :seastarx;
 
-import scylla;
+export {
 
-namespace gms { class feature_service; }
+namespace gms { extern "C++" class feature_service; }
 
 namespace db {
 
@@ -31,10 +31,10 @@ struct tablet_options {
 
     using map_type = std::map<sstring, sstring>;
 
-    std::optional<ssize_t> min_tablet_count;
-    std::optional<ssize_t> max_tablet_count;
+    std::optional<std::ptrdiff_t> min_tablet_count;
+    std::optional<std::ptrdiff_t> max_tablet_count;
     std::optional<double> min_per_shard_tablet_count;
-    std::optional<ssize_t> expected_data_size_in_gb;
+    std::optional<std::ptrdiff_t> expected_data_size_in_gb;
     std::optional<bool> pow2_count;
 
     tablet_options() = default;
@@ -52,3 +52,5 @@ struct tablet_options {
 };
 
 } // namespace db
+
+} // export

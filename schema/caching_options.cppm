@@ -6,11 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import std.compat;
-import scylla;
+export module scylla:schema.caching_options;
 
-class schema;
+import std.compat;
+import :seastarx;
+
+export {
+
+extern "C++" class schema;
 
 class caching_options {
     // For Origin, the default value for the row is "NONE". However, since our
@@ -46,3 +49,5 @@ public:
 
     bool operator==(const caching_options& other) const = default;
 };
+
+} // export

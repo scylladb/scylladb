@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "mutation/frozen_mutation.hh"
-#include "db/view/base_info.hh"
 
 namespace db {
 class schema_ctxt;

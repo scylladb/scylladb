@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "column_specification.hh"
+import scylla;
 #include "operation.hh"
 
 namespace cql3 {

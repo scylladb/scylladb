@@ -7,13 +7,11 @@
  */
 
 import std.compat;
-
-#include "keys/compound.hh"
+import scylla;
 #include "db/marshal/type_parser.hh"
 #include "schema/schema_builder.hh"
 #include "tools/utils.hh"
 #include "dht/i_partitioner.hh"
-import scylla;
 #include "ent/encryption/symmetric_key.hh"
 #include "ent/encryption/local_file_provider.hh"
 

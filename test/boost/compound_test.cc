@@ -10,8 +10,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
-
-#include "keys/compound.hh"
+import scylla;
 #include "keys/compound_compat.hh"
 #include "test/boost/range_assert.hh"
 #include "schema/schema_builder.hh"

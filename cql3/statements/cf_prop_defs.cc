@@ -22,7 +22,6 @@ import scylla;
 #include "gms/feature_service.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/per_partition_rate_limit_extension.hh"
-#include "db/tablet_options.hh"
 #include "utils/bloom_calculations.hh"
 #include "db/config.hh"
 #include "cql3/statements/cluster_config_props.hh"

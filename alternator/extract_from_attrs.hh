@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "serialization.hh"
-#include "schema/column_computation.hh"
 #include "db/view/regular_column_transformation.hh"
 
 namespace alternator {

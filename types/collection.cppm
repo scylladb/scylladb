@@ -27,7 +27,7 @@ export {
 
 namespace cql3 {
 
-extern "C++" class column_specification;
+class column_specification;
 
 }
 

@@ -13,6 +13,10 @@ module;
 module scylla:cql3.description_impl;
 
 import :cql3.description;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
 import :utils.log;
 import :types.types;
 

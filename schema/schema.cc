@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import scylla;
-#include "db/tablet_options.hh"
 #include "db/view/view.hh"
 #include "utils/assert.hh"
 #include "cql3/column_identifier.hh"
@@ -24,7 +23,6 @@ import scylla;
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
-#include "tombstone_gc_options.hh"
 #include "db/per_partition_rate_limit_extension.hh"
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"

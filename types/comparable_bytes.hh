@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "keys/compound.hh"
-#include "mutation/position_in_partition.hh"
 import scylla;
+#include "mutation/position_in_partition.hh"
 
 class comparable_bytes;
 using comparable_bytes_opt = std::optional<comparable_bytes>;

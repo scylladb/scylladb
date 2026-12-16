@@ -10,7 +10,6 @@
 import std.compat;
 import scylla;
 #include "transport/messages/result_message_base.hh"
-#include "column_specification.hh"
 #include "query/query-result.hh"
 
 #pragma once

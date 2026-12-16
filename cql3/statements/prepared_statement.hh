@@ -18,7 +18,6 @@ import std.compat;
 namespace cql3 {
 
 class prepare_context;
-class column_specification;
 class cql_statement;
 
 struct cql_metadata_id_type {

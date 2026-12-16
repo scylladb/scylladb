@@ -12,7 +12,7 @@
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"
-#include "sstables/compressor.hh"
+import scylla;
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/metadata_collector.hh"
 #include <seastar/testing/thread_test_case.hh>
@@ -48,7 +48,6 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/gcs_fixture.hh"
-import scylla;
 #include "db/config.hh"
 import fmt;
 import boost;

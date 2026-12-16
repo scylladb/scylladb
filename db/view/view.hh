@@ -12,7 +12,6 @@ import scylla;
 #include "readers/mutation_reader.hh"
 #include "mutation/frozen_mutation.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "db/view/base_info.hh"
 
 class frozen_mutation_and_schema;
 

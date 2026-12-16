@@ -10,8 +10,6 @@
 
 #include "schema.hh"
 import scylla;
-#include "tombstone_gc_options.hh"
-#include "db/view/base_info.hh"
 
 namespace cdc {
 class options;

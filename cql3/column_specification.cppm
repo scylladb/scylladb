@@ -8,12 +8,16 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
-import scylla;
+export module scylla:cql3.column_specification;
+
+import :types.types;
+import :seastarx;
+
+export {
 
 namespace cql3 {
 
-class column_identifier;
+extern "C++" class column_identifier;
 
 class column_specification final {
 public:
@@ -44,3 +48,5 @@ public:
 lw_shared_ptr<column_specification> make_column_spec(std::string_view ks_name, std::string_view cf_name, sstring name, data_type type);
 
 }
+
+} // export

@@ -6,11 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:sstables.compressor;
 
 import std.compat;
+import :seastarx;
 
-import scylla;
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 class compression_parameters;
 
@@ -143,3 +146,5 @@ struct fmt::formatter<compression_parameters> : fmt::formatter<std::string_view>
         return fmt::format_to(ctx.out(), "{}", cp.get_options());
     }
 };
+
+} // export

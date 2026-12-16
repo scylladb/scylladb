@@ -9,7 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "schema/caching_options.hh"
+import scylla;
 
 BOOST_AUTO_TEST_CASE(test_caching_options) {
     using string_map = std::map<sstring, sstring>;

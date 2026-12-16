@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
 
-#include "tombstone_gc_options.hh"
-import scylla;
 import std.compat;
 import boost;
+
+module scylla:tombstone_gc_options_impl;
+
+import :tombstone_gc_options;
+import :seastarx;
+import :exceptions.exceptions;
+import :utils.rjson;
 
 tombstone_gc_options::tombstone_gc_options(const std::map<seastar::sstring, seastar::sstring>& map) {
     for (const auto& x : map) {

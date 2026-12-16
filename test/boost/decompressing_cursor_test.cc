@@ -16,7 +16,7 @@
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/compress.hh"
-#include "sstables/compressor.hh"
+import scylla;
 #include "sstables/file_cursor.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 import std.compat;

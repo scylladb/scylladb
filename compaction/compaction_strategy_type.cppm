@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:compaction.compaction_strategy_type;
 
 import std.compat;
+
+export {
 
 namespace compaction {
 
@@ -32,3 +34,5 @@ struct reshape_config {
 };
 
 }
+
+} // export

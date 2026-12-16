@@ -6,17 +6,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:db.view.base_info;
 
 import std.compat;
-import scylla;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :schema.schema_fwd;
+
+export {
 
 namespace db {
 
 namespace view {
 
 // Part of the view description which depends on the base schema.
-struct base_dependent_view_info {
+extern "C++" struct base_dependent_view_info {
     bool has_computed_column_depending_on_base_non_primary_key;
 
     // True if the partition key columns of the view are the same as the
@@ -29,7 +34,6 @@ struct base_dependent_view_info {
     // succeeding to reliably build the former.
     bool has_base_non_pk_columns_in_view_pk;
 
-
     // A constructor for a base info that can facilitate reads and writes from the materialized view.
     base_dependent_view_info(bool has_computed_column_depending_on_base_non_primary_key,
             bool is_partition_key_permutation_of_base_partition_key,
@@ -39,3 +43,5 @@ struct base_dependent_view_info {
 }
 
 }
+
+} // export

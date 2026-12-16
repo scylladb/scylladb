@@ -5,11 +5,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 #include <cstdlib>
 #include <strings.h>
-import scylla;
-#include "db/tablet_options.hh"
 #include "gms/feature_service.hh"
+
+module scylla:db.tablet_options_impl;
+
+import :db.tablet_options;
+import :exceptions.exceptions;
+import :utils.log;
 
 extern logging::logger dblog;
 

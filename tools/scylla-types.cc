@@ -5,10 +5,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "keys/compound.hh"
 import scylla;
 #include "types/json_utils.hh"
 #include "db/marshal/type_parser.hh"

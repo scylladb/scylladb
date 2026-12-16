@@ -11,8 +11,8 @@
 #pragma once
 
 #include "castas_fcts.hh"
-#include "native_scalar_function.hh"
 import scylla;
+#include "native_scalar_function.hh"
 
 namespace cql3 {
 

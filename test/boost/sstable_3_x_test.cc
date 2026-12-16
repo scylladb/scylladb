@@ -16,7 +16,7 @@ import fmt;
 
 #include "sstables/sstables.hh"
 #include "compaction/compaction_manager.hh"
-#include "sstables/compressor.hh"
+import scylla;
 #include "mutation/counters.hh"
 #include "schema/schema_builder.hh"
 #include "test/boost/sstable_test.hh"
@@ -27,7 +27,6 @@ import fmt;
 #include "test/lib/test_utils.hh"
 #include "sstables/types.hh"
 #include "keys/keys.hh"
-import scylla;
 #include "partition_slice_builder.hh"
 #include "schema/schema.hh"
 #include "encoding_stats.hh"

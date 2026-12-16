@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "compaction_strategy_type.hh"
 #include "compaction_group_view.hh"
 #include "strategy_control.hh"
 

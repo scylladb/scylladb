@@ -21,7 +21,6 @@ class schema;
 namespace cql3 {
 
 class column_identifier;
-class column_specification;
 namespace functions { class function_call; }
 
 /**

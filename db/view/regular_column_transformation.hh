@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "schema/column_computation.hh"
 import scylla;
 import std.compat;
 

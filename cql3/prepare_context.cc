@@ -13,7 +13,6 @@ import scylla;
 
 #include "cql3/prepare_context.hh"
 #include "cql3/column_identifier.hh"
-#include "cql3/column_specification.hh"
 
 namespace cql3 {
 

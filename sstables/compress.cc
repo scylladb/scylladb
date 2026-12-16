@@ -9,9 +9,8 @@
 
 
 #include "compress.hh"
-#include "compressor.hh"
-#include "framed_chunk.hh"
 import scylla;
+#include "framed_chunk.hh"
 #include "unimplemented.hh"
 #include "sstables/stats.hh"
 #include "sstables/checksum_utils.hh"
