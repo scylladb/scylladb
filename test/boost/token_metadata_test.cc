@@ -624,3 +624,55 @@ SEASTAR_THREAD_TEST_CASE(test_update_normal_tokens_of_many_nodes) {
     BOOST_REQUIRE(!tm.is_normal_token_owner(e3_id));
     BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t4, t5, t6}));
 }
+
+// Clones share the token ring, but changing or clearing one leaves the others alone.
+SEASTAR_THREAD_TEST_CASE(test_clones_do_not_see_token_changes) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto t1 = dht::token::from_int64(10);
+    const auto t2 = dht::token::from_int64(20);
+    const auto t3 = dht::token::from_int64(30);
+    const endpoint_dc_rack dc_rack{"dc1", "rack1"};
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto tmptr = stm.make_token_metadata_ptr();
+    auto& tm = *tmptr;
+    tm.update_topology(e1_id, dc_rack, node::state::normal);
+    tm.update_topology(e2_id, dc_rack, node::state::normal);
+    tm.update_normal_tokens({t1, t2}, e1_id).get();
+
+    auto require_unchanged = [&] (const token_metadata& tm) {
+        BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2}));
+        BOOST_REQUIRE(tm.get_endpoint(t2) == e1_id);
+        BOOST_REQUIRE(!tm.get_endpoint(t3));
+        BOOST_REQUIRE(tm.is_normal_token_owner(e1_id));
+        BOOST_REQUIRE(!tm.is_normal_token_owner(e2_id));
+    };
+
+    auto clone = tm.clone_async().get();
+    auto clone2 = tm.clone_async().get();
+    require_unchanged(clone);
+
+    // Change a clone.
+    clone.update_normal_tokens({t2, t3}, e2_id).get();
+    BOOST_REQUIRE(std::ranges::equal(clone.sorted_tokens(), std::vector{t1, t2, t3}));
+    BOOST_REQUIRE(clone.get_endpoint(t2) == e2_id);
+    require_unchanged(tm);
+    require_unchanged(clone2);
+
+    // Clear a clone which still shares the ring.
+    auto clone3 = tm.clone_async().get();
+    clone3.clear_gently().get();
+    require_unchanged(tm);
+
+    // Change the original.
+    tm.remove_endpoint(e1_id).get();
+    BOOST_REQUIRE(tm.sorted_tokens().empty());
+    require_unchanged(clone2);
+
+    clone.clear_gently().get();
+    clone2.clear_gently().get();
+}
