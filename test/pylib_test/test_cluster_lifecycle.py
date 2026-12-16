@@ -27,8 +27,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from test.pylib import runner
-from test.pylib.runner import CLUSTER_KEY, recycle_leftover_clusters
+from test.pylib import cluster_plugin, runner
+from test.pylib.cluster_plugin import CLUSTER_KEY, recycle_leftover_clusters
 
 pytest_plugins = ["pytester"]
 
@@ -134,8 +134,27 @@ def test_leftover_clusters_are_recycled_at_session_finish(pytester: pytest.Pytes
     assert (shared.stops, shared.recycles) == (1, 1)
 
 
+def test_runner_sweep_hook_runs_the_cluster_plugin_sweep(pytester: pytest.Pytester) -> None:
+    """The hook that the runner calls at session finish reaches the cluster plugin's sweep and gives the number of clusters it disposed of."""
+
+    pytester.makeini("[pytest]\nasyncio_default_fixture_loop_scope = session\n")
+    [item] = pytester.getitems("def test_a(): pass")
+    leftover = StubCluster()
+    item.stash[CLUSTER_KEY] = leftover
+    pluginmanager = pytest.PytestPluginManager()
+    runner.pytest_addhooks(pluginmanager)
+    pluginmanager.register(cluster_plugin)
+
+    # Fails if the plugin has a hook that no specification declares, as after a rename of one of the two.
+    pluginmanager.check_pending()
+    swept = pluginmanager.hook.pytest_testpy_sweep_leftovers(session=SimpleNamespace(items=[item]))
+
+    assert swept == [1]
+    assert (leftover.stops, leftover.recycles) == (1, 1)
+
+
 # Registers the real module-scoped scylla_cluster fixture, its cluster factory
-# and the report hook, with just enough of test.py's options, stash entries
+# and the report hooks, with just enough of test.py's options, stash entries
 # and fixtures around them to run without a suite.
 HARNESS_CONFTEST = textwrap.dedent("""\
     import logging
@@ -144,8 +163,12 @@ HARNESS_CONFTEST = textwrap.dedent("""\
 
     import pytest
 
-    from test.pylib.runner import (BUILD_MODE, TEST_SUITE, coverage_env, pytest_runtest_makereport, scylla_cluster,
-                                   testpy_cluster_factory)
+    from test.pylib import cluster_plugin
+    from test.pylib.runner import BUILD_MODE, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport
+
+    def pytest_configure(config):
+        # Not in pytest_plugins, which warns about a plugin module that is imported already.
+        config.pluginmanager.register(cluster_plugin)
 
     def pytest_addoption(parser):
         parser.addoption("--tmpdir")
@@ -181,11 +204,10 @@ HARNESS_CONFTEST = textwrap.dedent("""\
 
 
 class LogWritingCluster:
-    """Stands in for ScyllaCluster: one server, whose directory and log are named after the module, and a record of
-    the server logs already on disk when each cluster is created."""
+    """Stands in for ScyllaCluster: one server, whose directory and log are named after the module.
 
-    save_log_on_success = False
-
+    Records the cluster's lifecycle calls, and the server logs already on disk when each cluster is created.
+    """
     def __init__(self, events: list[str], exit_status: int | None, logger, vardir: pathlib.Path, **kwargs) -> None:
         self.events = events
         self.exit_status = exit_status
@@ -205,19 +227,31 @@ class LogWritingCluster:
 
     @asynccontextmanager
     async def run_in_thread(self) -> AsyncIterator[LogWritingCluster]:
-        yield self
+        self.events.append(f"start the thread of {self.name}")
+        try:
+            yield self
+        finally:
+            self.events.append(f"stop the thread of {self.name}")
 
     async def recycle(self) -> None:
+        self.events.append(f"recycle {self.name}")
         for server in self.running.values():
             server.cmd.returncode = -signal.SIGKILL if self.exit_status is None else self.exit_status
 
 
-def run_with_stub_clusters(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, exit_status: int | None = None,
-                           **modules: str) -> tuple[pytest.RunResult, list[str], pathlib.Path]:
-    """Run the modules against the harness, with every server ending with exit_status when recycled, or with
-    SIGKILL's if it is None; return the result, the cluster events and the failed_test dir."""
+def run_with_stub_clusters(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    *options: str,
+    exit_status: int | None = None,
+    **modules: str,
+) -> tuple[pytest.RunResult, list[str], pathlib.Path]:
+    """Run the modules against the harness with the options; return the result, the cluster events and the failed_test dir.
+
+    Every server ends with exit_status when recycled, or with SIGKILL's if it is None.
+    """
     events = []
-    monkeypatch.setattr(runner, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
+    monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
     pytester.makeconftest(HARNESS_CONFTEST)
     pytester.makeini(
         "[pytest]\n"
@@ -228,15 +262,16 @@ def run_with_stub_clusters(pytester: pytest.Pytester, monkeypatch: pytest.Monkey
     pytester.makepyfile(**modules)
     tmpdir = pytester.path / "testlog"
     (tmpdir / "pytest_tests_logs").mkdir(parents=True)
-    return pytester.runpytest(f"--tmpdir={tmpdir}"), events, tmpdir / "dev" / "failed_test"
+    return pytester.runpytest(f"--tmpdir={tmpdir}", *options), events, tmpdir / "dev" / "failed_test"
 
 
 def test_failed_teardown_keeps_the_logs_of_a_recycled_cluster(pytester: pytest.Pytester,
                                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    """A module whose last teardown fails after its cluster was recycled gets
-    the server log in failed_test/; a passing module's cluster is deleted
-    before the next module's cluster is created, and the failed one after
-    its log is copied."""
+    """A module whose last teardown fails after its cluster was recycled gets the server log in failed_test/.
+
+    A passing module's cluster is deleted before the next module's cluster is created, and the failed one after its log
+    is copied. A cluster's thread runs from before its server is added until the cluster is recycled.
+    """
     result, events, failed_test_dir = run_with_stub_clusters(
         pytester, monkeypatch,
         test_a="def test_a(scylla_cluster): pass\n",
@@ -256,7 +291,10 @@ def test_failed_teardown_keeps_the_logs_of_a_recycled_cluster(pytester: pytest.P
     assert sorted(p.name for p in failed_test_dir.iterdir()) == ["test_b"]
     assert (failed_test_dir / "test_b" / "test_b.log").read_text() == "server log\n"
     assert "deliberate teardown failure" in (failed_test_dir / "test_b" / "stacktrace.txt").read_text()
-    assert events == ["create test_a next to []", "create test_b next to []"]
+    assert events == [
+        "start the thread of test_a", "create test_a next to []", "stop the thread of test_a", "recycle test_a",
+        "start the thread of test_b", "create test_b next to []", "stop the thread of test_b", "recycle test_b",
+    ]
     assert sorted(p.name for p in failed_test_dir.parent.iterdir()) == ["failed_test"]
 
 
@@ -274,3 +312,15 @@ def test_module_whose_server_exited_on_its_own_fails(pytester: pytest.Pytester,
     result.stdout.fnmatch_lines(["E *RuntimeError: namespace(*) exited with status code -6"])
     assert (failed_test_dir / "test_c" / "test_c.log").read_text() == "server log\n"
     assert sorted(p.name for p in failed_test_dir.parent.iterdir()) == ["failed_test"]
+
+
+def test_save_log_on_success_keeps_the_files_of_a_recycled_cluster(pytester: pytest.Pytester,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """With --save-log-on-success, a passing module's recycled cluster keeps its server directory and log.
+
+    The first test above is the twin without the option.
+    """
+    result, _, failed_test_dir = run_with_stub_clusters(pytester, monkeypatch, "--save-log-on-success", test_a="def test_a(scylla_cluster): pass\n")
+
+    result.assert_outcomes(passed=1)
+    assert sorted(p.name for p in failed_test_dir.parent.iterdir()) == ["test_a", "test_a.log"]

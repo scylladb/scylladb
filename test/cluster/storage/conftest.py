@@ -15,7 +15,7 @@ from typing import Callable
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 
-from test.cluster.conftest import PHASE_REPORT_KEY
+from test.pylib.runner import PHASE_REPORT_KEY
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely
 

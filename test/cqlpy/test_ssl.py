@@ -46,7 +46,7 @@ if TEST_RUNNER != "runpy":
             yield cluster
             processes = [(server, server.cmd) for server in cluster.running.values() if server.cmd]
 
-        # Same server-crash check as test/pylib/runner.py's scylla_cluster.
+        # Same server-crash check as test/pylib/cluster_plugin.py's scylla_cluster.
         if exits := [f"{server} exited with status code {process.returncode}" for server, process in processes
                      if process.returncode not in (0, -signal.SIGKILL)]:
             raise RuntimeError("; ".join(exits))

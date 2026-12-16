@@ -141,7 +141,7 @@ async def test_caller_timeout_leaves_the_operation_running(cluster) -> None:
     """A timed-out caller orphans the operation instead of aborting it.
 
     The HTTP server never cancelled a handler when its client went away, and
-    after_test() relies on that: it drains whatever a test left running.
+    drain_operations() relies on that: it drains whatever a test left running.
     """
     cluster, stub, cluster_loop = cluster
 
@@ -156,10 +156,10 @@ async def test_caller_timeout_leaves_the_operation_running(cluster) -> None:
     assert not op.done()
     assert descr == "_server_stop(1,)"
 
-    # Once it completes it removes itself, which is what leaves after_test()'s
-    # drain looking only at genuinely in-flight work.  op_finished is
-    # registered before gather's own done callback, so by the time the wait
-    # below returns the entry is already gone.
+    # Once it completes it removes itself, which is what leaves
+    # drain_operations() looking only at genuinely in-flight work.
+    # op_finished is registered before gather's own done callback, so by the
+    # time the wait below returns the entry is already gone.
     stub.release()
 
     async def wait_operations_done() -> None:
@@ -174,7 +174,7 @@ async def test_caller_timeout_leaves_the_operation_running(cluster) -> None:
 
 async def test_leftover_operations_share_one_drain_budget(tmp_path: pathlib.Path,
                                                           monkeypatch: pytest.MonkeyPatch) -> None:
-    """after_test() gives the operations a test left running one budget between them, not one each.
+    """drain_operations() gives the operations a test left running one budget between them, not one each.
 
     A batch add leaves an operation per server; with a budget each, the batch
     could outlast the budget before the drain reports it.
@@ -198,7 +198,7 @@ async def test_leftover_operations_share_one_drain_budget(tmp_path: pathlib.Path
             releases = [loop.call_later(budget / 2, first.release),
                         loop.call_later(budget * 1.25, second.release)]
             try:
-                result = await cluster.after_test(success=True, gather_io=False)
+                tasks_leaked = await cluster.drain_operations()
             finally:
                 for release in releases:
                     release.cancel()
@@ -207,32 +207,7 @@ async def test_leftover_operations_share_one_drain_budget(tmp_path: pathlib.Path
     finally:
         await cluster.recycle()
 
-    assert result["tasks_leaked"]
-    assert result["message"].startswith("timed out waiting")
-
-
-async def test_failed_test_does_not_wait_for_leftover_operations(cluster) -> None:
-    """after_test() of a failed test returns while an operation is still running.
-
-    Such an operation can be waiting for a server which is paused on an error
-    injection the test never released, so the wait could take as long as the
-    injection's own timeout.  The leftovers of a failed test are not judged,
-    and the cluster's thread cancels them before its final stop().
-    """
-    cluster, stub, _ = cluster
-
-    with pytest.raises(asyncio.TimeoutError):
-        async with asyncio.timeout(0.2):
-            await cluster._server_stop(SERVER_ID, gracefully=False)
-    assert len(cluster.tasks_history) == 1, "operation was not left running"
-
-    # Nothing releases the stub, so a drain would wait out its whole budget.
-    async with asyncio.timeout(TIMEOUT):
-        result = await cluster.after_test(success=False, gather_io=False)
-
-    assert not result["tasks_leaked"]
-    assert len(cluster.tasks_history) == 1, "operation was waited for or cancelled"
-    assert not stub.stopped
+    assert tasks_leaked.startswith("timed out waiting")
 
 
 async def test_exception_keeps_its_type(cluster) -> None:
@@ -278,10 +253,11 @@ async def test_leftover_operation_ends_before_the_final_stop(tmp_path: pathlib.P
                                                              caplog: pytest.LogCaptureFixture) -> None:
     """An operation still running when run_in_thread() exits ends before stop() looks at the servers.
 
-    after_test() normally drains such operations, but not when the fixture
-    never got that far, or the drain ran out of time.  An add left running
-    across the final stop() could put a server in `running` after stop()
-    took its list, and the server would be marked stopped while it runs.
+    drain_operations() normally drains such operations, but not when the
+    test failed, the fixture never got that far, or the drain ran out of
+    time.  An add left running across the final stop() could put a server
+    in `running` after stop() took its list, and the server would be marked
+    stopped while it runs.
     """
     cluster = make_cluster(tmp_path)
     stub = StubServer()
