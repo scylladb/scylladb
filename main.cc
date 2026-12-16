@@ -247,6 +247,30 @@ read_config(bpo::variables_map& opts, db::config& cfg) {
     }
 }
 
+// Applies the group 0 state committed so far, so that the cluster config refresh that follows
+// reads the current config. Gives up on an error and after 30 seconds, which elapse when there
+// is no group 0 quorum: the node then starts with the config it has and applies the changes it
+// missed when it catches up.
+static void
+sync_group0_for_cluster_config(service::raft_group0& group0, abort_source& as) {
+    std::chrono::milliseconds timeout = 30s;
+    if (const auto ms = utils::get_local_injector().inject_parameter<int64_t>("cluster_config_startup_sync_timeout_in_ms"); ms) {
+        timeout = std::chrono::milliseconds{*ms};
+    }
+    startlog.info("Catching up with group 0 before applying the cluster config");
+    try {
+        auto holder = group0.hold_group0_gate();
+        group0.group0_server_with_timeouts().read_barrier(&as, service::raft_timeout{.value = lowres_clock::now() + timeout}).get();
+    } catch (...) {
+        if (as.abort_requested()) {
+            // The barrier fails with raft::request_aborted, which main() reports as a failed startup.
+            throw abort_requested_exception{};
+        }
+        startlog.warn("Could not catch up with group 0, starting with the cluster config stored on this node."
+                " Changes made while the node was down are applied when it catches up: {}", std::current_exception());
+    }
+}
+
 static void
 self_heal_service_levels_version(db::system_keyspace& sys_ks, cql3::query_processor& qp, service::raft_group0_client& group0_client,
         gms::gossiper& gossiper, abort_source& as) {
@@ -2728,6 +2752,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 api::unset_server_storage_service(ctx).get();
             });
 
+            utils::get_local_injector().inject("pause_before_messaging_start_listen", utils::wait_for_message(5min)).get();
+
             with_scheduling_group(dbcfg.streaming_scheduling_group, [&] {
                 return messaging.invoke_on_all([&] (auto& ms) {
                         return ms.start_listen(token_metadata.local(), [&gossiper] (gms::inet_address ip)  {
@@ -2781,11 +2807,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             with_scheduling_group(dbcfg.streaming_scheduling_group, [&] {
                 return ss.local().join_cluster(proxy, service::start_hint_manager::yes, generation_number);
             }).get();
-            stop_signal.ready(false);
 
-            // The node may have learned cluster config while joining. Wait for it to be
-            // applied, so that what starts from here on, the protocol servers in particular,
-            // starts with it.
+            // A node that joins learns the cluster config while joining, and a node that restarts
+            // has missed the changes made while it was down. Catch up with group 0 and wait for
+            // the config to be applied, so that what starts from here on, the protocol servers in
+            // particular, starts with it.
+            sync_group0_for_cluster_config(group0_service, stop_signal.as_local_abort_source());
+            stop_signal.ready(false);
             cluster_config_manager.local().refresh().get();
             db::initial_cluster_config::warn_if_differs_from_cluster(*cfg, sys_ks.local()).get();
 
