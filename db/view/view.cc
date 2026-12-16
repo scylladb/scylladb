@@ -56,7 +56,6 @@ import scylla;
 #include "view_info.hh"
 #include "view_update_checks.hh"
 #include "utils/exponential_backoff_retry.hh"
-#include "utils/labels.hh"
 #include "query/query-result-writer.hh"
 #include "readers/from_fragments.hh"
 #include "readers/evictable.hh"

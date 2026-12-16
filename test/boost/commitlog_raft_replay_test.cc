@@ -38,7 +38,6 @@ import scylla;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "service/storage_service.hh"
-#include "dht/token.hh"
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"

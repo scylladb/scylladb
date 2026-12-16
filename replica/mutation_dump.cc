@@ -8,6 +8,7 @@
 
 
 #include "multishard_query.hh"
+import scylla;
 #include "mutation/json.hh"
 #include "mutation_query.hh"
 #include "partition_slice_builder.hh"
@@ -19,7 +20,6 @@
 #include "schema/schema_builder.hh"
 #include "schema/schema_registry.hh"
 #include "sstables/sstables.hh"
-import scylla;
 
 namespace replica::mutation_dump {
 

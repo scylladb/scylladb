@@ -11,7 +11,6 @@ import std.compat;
 import scylla;
 #include "schema/schema.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "dht/token.hh"
 
 namespace service {
 // A helper class for the storage_proxy::cas API.

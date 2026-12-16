@@ -6,10 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "utils/assert.hh"
-import scylla;
+module;
 
-#include "cql3_type.hh"
+#include "utils/assert.hh"
 #include "cql3/util.hh"
 #include "ut_name.hh"
 #include "data_dictionary/user_types_metadata.hh"
@@ -17,6 +16,19 @@ import scylla;
 #include "db/cluster_config_manager.hh"
 import boost;
 import std.compat;
+
+module scylla:cql3.cql3_type_impl;
+
+import :cql3.cql3_type;
+import :types.collection;
+import :exceptions.exceptions;
+import :data_dictionary.data_dictionary;
+import :types.map;
+import :types.set;
+import :types.list;
+import :types.vector;
+import :types.concrete_types;
+import :db.cluster_config_registry;
 
 namespace cql3 {
 

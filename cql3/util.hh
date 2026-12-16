@@ -13,9 +13,8 @@
 import std.compat;
 
 #include "cql3/column_identifier.hh"
-#include "cql3/cql3_type.hh"
-#include "cql3/dialect.hh"
 import scylla;
+#include "cql3/dialect.hh"
 
 namespace utils {
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;

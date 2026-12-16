@@ -7,7 +7,6 @@
  */
 
 #include "local_strategy.hh"
-#include "dht/token.hh"
 import scylla;
 import std.compat;
 

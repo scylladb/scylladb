@@ -8,7 +8,6 @@
 
 module;
 
-#include "cql3/cql3_type.hh"
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
@@ -27,6 +26,7 @@ import std.compat;
 module scylla:types.types_impl;
 
 import :types.types;
+import :cql3.cql3_type;
 import :types.duration;
 import :mutation.collection_mutation;
 import :cql3.description;

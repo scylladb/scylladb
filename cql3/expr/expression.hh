@@ -10,9 +10,8 @@
 
 
 #include "cql3/column_identifier.hh"
-#include "cql3/cql3_type.hh"
-#include "cql3/functions/function_name.hh"
 import scylla;
+#include "cql3/functions/function_name.hh"
 #include "cql3/values.hh"
 import fmt;
 import std.compat;

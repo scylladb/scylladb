@@ -10,7 +10,6 @@
 
 #include "dht/decorated_key.hh"
 import scylla;
-#include "dht/token.hh"
 #include "schema/schema.hh"
 
 /*

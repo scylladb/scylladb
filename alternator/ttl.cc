@@ -34,7 +34,6 @@ import scylla;
 #include "dht/sharder.hh"
 #include "db/config.hh"
 #include "db/tags/utils.hh"
-#include "utils/labels.hh"
 
 #include "ttl.hh"
 import std.compat;

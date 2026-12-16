@@ -9,7 +9,6 @@
 #pragma once
 
 #include "dht/ring_position.hh"
-#include "dht/token.hh"
 import scylla;
 
 import std.compat;

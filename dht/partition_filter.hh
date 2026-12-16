@@ -9,7 +9,6 @@
 
 #pragma once
 import scylla;
-#include "dht/token.hh"
 
 namespace dht {
 

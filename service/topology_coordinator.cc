@@ -10,6 +10,7 @@
 
 
 #include "auth/service.hh"
+import scylla;
 #include "cdc/cdc_options.hh"
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
@@ -20,7 +21,6 @@
 #include "dht/boot_strapper.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
-import scylla;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/network_topology_strategy.hh"
@@ -65,8 +65,6 @@ import scylla;
 #include "idl/sstables_loader.dist.hh"
 
 #include "service/topology_coordinator.hh"
-
-#include "utils/labels.hh"
 #include "utils/assert.hh"
 import fmt;
 import std.compat;

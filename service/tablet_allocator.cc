@@ -10,7 +10,7 @@
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_build_status.hh"
-#include "dht/token.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
@@ -21,7 +21,6 @@
 #include "service/migration_listener.hh"
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
 #include "db/config.hh"

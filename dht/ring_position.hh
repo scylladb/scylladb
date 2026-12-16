@@ -10,7 +10,7 @@
 #pragma once
 
 #include "keys/keys.hh"
-#include "dht/token.hh"
+import scylla;
 #include "dht/decorated_key.hh"
 
 namespace dht {

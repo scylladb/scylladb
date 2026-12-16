@@ -8,24 +8,35 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
-import scylla;
+export module scylla:cql3.cql3_type;
+
+import :types.types;
+import :seastarx;
+import :data_dictionary.data_dictionary;
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
 import std.compat;
 
+export {
+
 namespace data_dictionary {
-class database;
-class user_types_metadata;
+extern "C++" class database;
+extern "C++" class user_types_metadata;
 }
 namespace auth {
-class resource;
+extern "C++" class resource;
 }
 namespace db {
-class cluster_config_manager;
+extern "C++" class cluster_config_manager;
 }
 
 namespace cql3 {
 
-class ut_name;
+extern "C++" class ut_name;
 
 class cql3_type final {
     data_type _type;
@@ -381,3 +392,5 @@ struct fmt::formatter<cql3::cql3_type>: fmt::formatter<string_view> {
         return formatter<string_view>::format(format_as(t), ctx);
     }
 };
+
+} // export

@@ -11,7 +11,6 @@
 import scylla;
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "dht/token.hh"
 import std.compat;
 #include "streaming/stream_reason.hh"
 #include "service/topology_guard.hh"

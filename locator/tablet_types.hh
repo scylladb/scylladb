@@ -15,7 +15,6 @@
 // which every change to the tablet implementation touches.
 import scylla;
 #include "utils/tagged_integer.hh"
-#include "dht/token.hh"
 import fmt;
 import std.compat;
 

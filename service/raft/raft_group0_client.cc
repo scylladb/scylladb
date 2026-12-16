@@ -9,6 +9,7 @@
  */
 
 #include "raft_group0_client.hh"
+import scylla;
 #include "raft_group_registry.hh"
 
 #include "schema/frozen_schema.hh"
@@ -19,7 +20,6 @@
 #include "replica/database.hh"
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
-import scylla;
 #include "db/system_keyspace.hh"
 #include "replica/tablets.hh"
 #include "gms/gossiper.hh"

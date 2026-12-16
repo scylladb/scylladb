@@ -66,7 +66,6 @@ import scylla;
 #include "readers/foreign.hh"
 #include "readers/evictable.hh"
 #include "readers/delegating_impl.hh"
-#include "utils/labels.hh"
 #include "service/paxos/paxos_state.hh"
 #include "tracing/trace_keyspace_helper.hh"
 

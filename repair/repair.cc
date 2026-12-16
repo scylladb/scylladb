@@ -36,7 +36,6 @@ import scylla;
 #include "idl/repair.dist.hh"
 #include "idl/node_ops.dist.hh"
 #include "utils/user_provided_param.hh"
-#include "utils/labels.hh"
 import fmt;
 import boost;
 import std.compat;

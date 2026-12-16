@@ -7,7 +7,7 @@
  */
 
 #include "cdc_partitioner.hh"
-#include "dht/token.hh"
+import scylla;
 #include "schema/schema.hh"
 #include "sstables/key.hh"
 #include "cdc/generation.hh"

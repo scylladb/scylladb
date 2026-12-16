@@ -8,7 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include "sstables/generation_type.hh"
+import scylla;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 
@@ -18,7 +18,6 @@
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
 #include "replica/database.hh"
-import scylla;
 #include "schema/schema_builder.hh"
 #include "partition_slice_builder.hh"
 #include "readers/combined.hh"

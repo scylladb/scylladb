@@ -17,7 +17,6 @@ module;
 #include "utils/preempt.hh"
 #include "utils/vle.hh"
 #include "utils/coarse_steady_clock.hh"
-#include "utils/labels.hh"
 
 module scylla:utils.logalloc_impl;
 
@@ -36,6 +35,7 @@ import :utils.intrusive_array;
 import :utils.abstract_formatter;
 import :utils.memory_limit_reached;
 import :utils.log;
+import :utils.labels;
 
 using namespace std::chrono_literals;
 

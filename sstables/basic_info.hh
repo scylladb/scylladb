@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "sstables/generation_type.hh"
+import scylla;
 
 namespace sstables {
 

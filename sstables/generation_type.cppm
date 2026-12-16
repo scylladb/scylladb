@@ -6,18 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module scylla:sstables.generation_type;
 
 import std.compat;
-import scylla;
-#include "utils/assert.hh"
+import :utils.serialization;
+import :utils.UUID;
+import :seastarx;
+import :types.types;
+import :utils.UUID_gen;
+import :utils.log;
 import fmt;
+
+export {
 
 namespace sstables {
 
-extern logging::logger sstlog;
+extern "C++" { extern logging::logger sstlog; }
 
-class generation_type {
+extern "C++" class generation_type {
 public:
     using int_t = int64_t;
 
@@ -202,3 +212,5 @@ struct fmt::formatter<sstables::generation_type> : fmt::formatter<string_view> {
         }
     }
 };
+
+} // export

@@ -27,7 +27,7 @@ namespace dht {
 
 extern "C++" class decorated_key;
 extern "C++" class ring_position;
-extern "C++" class token;
+class token;
 extern "C++" class sharder;
 
 using partition_range = interval<ring_position>;

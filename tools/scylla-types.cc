@@ -11,7 +11,6 @@
 #include "keys/compound.hh"
 import scylla;
 #include "types/json_utils.hh"
-#include "cql3/cql3_type.hh"
 #include "db/marshal/type_parser.hh"
 #include "schema/schema_builder.hh"
 #include "tools/utils.hh"

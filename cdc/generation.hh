@@ -21,7 +21,6 @@
 
 import std.compat;
 import scylla;
-#include "dht/token.hh"
 #include "locator/token_metadata.hh"
 #include "cdc/generation_id.hh"
 

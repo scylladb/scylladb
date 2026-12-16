@@ -47,7 +47,6 @@ class frozen_mutation;
 class frozen_schema;
 
 namespace dht {
-    class token;
     class ring_position;
     using partition_range = interval<ring_position>;
     using token_range = interval<token>;

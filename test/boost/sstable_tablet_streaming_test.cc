@@ -8,7 +8,7 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include "dht/token.hh"
+import scylla;
 #include "sstable_test.hh"
 #include "sstables_loader.hh"
 #include "test/lib/sstable_test_env.hh"

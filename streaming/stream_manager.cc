@@ -16,7 +16,6 @@
 import scylla;
 #include "streaming/stream_session_state.hh"
 #include "db/config.hh"
-#include "utils/labels.hh"
 
 namespace streaming {
 

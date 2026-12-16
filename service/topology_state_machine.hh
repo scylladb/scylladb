@@ -11,7 +11,6 @@
 
 #include "cdc/generation_id.hh"
 import scylla;
-#include "dht/token.hh"
 #include "raft/raft.hh"
 #include "service/session.hh"
 #include "gms/feature_service.hh"

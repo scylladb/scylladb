@@ -7,6 +7,7 @@
  */
 
 #include "mutation/async_utils.hh"
+import scylla;
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_group0.hh"
@@ -31,7 +32,6 @@
 #include "replica/database.hh"
 #include "service/topology_mutation.hh"
 #include "utils/assert.hh"
-import scylla;
 
 #include <csignal>
 

@@ -9,8 +9,8 @@
 #define BOOST_TEST_MODULE sstable-generation
 
 #include <boost/test/unit_test.hpp>
-
-#include "sstables/generation_type.hh"
+import scylla;
+import fmt;
 import std.compat;
 
 using namespace std::literals;

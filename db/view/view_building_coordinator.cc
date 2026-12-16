@@ -8,9 +8,9 @@
 
 
 #include "db/view/view_building_coordinator.hh"
+import scylla;
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
-import scylla;
 #include "mutation/mutation.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_machine.hh"

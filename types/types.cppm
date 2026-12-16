@@ -62,7 +62,7 @@ using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 
 namespace cql3 {
 
-extern "C++" class cql3_type;
+class cql3_type;
 
 }
 

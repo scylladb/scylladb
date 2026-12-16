@@ -6,14 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
 
-#include "dht/token.hh"
-import scylla;
 import seastar;
 #include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 import boost;
 import std.compat;
+
+module scylla:dht.token_impl;
+
+import :dht.token;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :types.types;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
 
 namespace dht {
 

@@ -8,8 +8,6 @@
 
 #pragma once
 import scylla;
-#include "dht/token.hh"
-#include "sstables/generation_type.hh"
 #include "sstables/types.hh"
 #include "sstables/version.hh"
 import std.compat;

@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "dht/token.hh"
 import scylla;
 #include "node_ops/id.hh"
 

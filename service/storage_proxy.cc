@@ -66,7 +66,6 @@ import scylla;
 #include "utils/rpc_utils.hh"
 #include "replica/exceptions.hh"
 #include "locator/util.hh"
-#include "utils/labels.hh"
 #include "debug.hh"
 import fmt;
 import boost;

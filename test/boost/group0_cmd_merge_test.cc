@@ -9,6 +9,7 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+import scylla;
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/make_random_string.hh"
 
@@ -20,7 +21,6 @@
 #include "service/raft/group0_state_machine_merger.hh"
 #include "idl/group0_state_machine.dist.hh"
 #include "idl/group0_state_machine.dist.impl.hh"
-import scylla;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_assertions.hh"

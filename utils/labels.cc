@@ -1,7 +1,13 @@
 // Copyright (C) 2025-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-#include "utils/labels.hh"
+module;
+
+import seastar;
+
+module scylla:utils.labels_impl;
+
+import :utils.labels;
 
 seastar::metrics::label level_label("__level");
 seastar::metrics::label_instance basic_level("__level", "basic");

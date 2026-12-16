@@ -11,7 +11,6 @@
 
 #include "keys/keys.hh"
 import scylla;
-#include "dht/token.hh"
 
 namespace dht {
 

@@ -77,12 +77,11 @@ options {
 #include "cql3/operation_impl.hh"
 #include "cql3/error_listener.hh"
 #include "cql3/index_name.hh"
-#include "cql3/cql3_type.hh"
+import scylla;
 #include "cql3/cf_name.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/lists.hh"
-import scylla;
 #include "cql3/role_options.hh"
 #include "cql3/user_types.hh"
 #include "cql3/ut_name.hh"

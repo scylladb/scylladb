@@ -19,10 +19,6 @@ class mutation_reader;
 class view_ptr;
 using mutation_reader_opt = optimized_optional<mutation_reader>;
 
-namespace dht {
-class token;
-}
-
 namespace tracing {
 class trace_state_ptr;
 }

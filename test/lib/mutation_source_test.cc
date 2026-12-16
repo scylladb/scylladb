@@ -20,13 +20,12 @@ import std.compat;
 #include "mutation_query.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "test/lib/random_utils.hh"
-#include "cql3/cql3_type.hh"
+import scylla;
 #include "test/lib/make_random_string.hh"
 #include "test/lib/data_model.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-import scylla;
 #include "utils/assert.hh"
 
 import fmt;

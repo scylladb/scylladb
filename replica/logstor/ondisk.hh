@@ -7,15 +7,11 @@
  */
 
 #pragma once
-
-
-
-#include "dht/token.hh"
+import scylla;
 #include "dht/decorated_key.hh"
 #include "keys/keys.hh"
 #include "replica/logstor/fixed_serializer.hh"
 #include "replica/logstor/types.hh"
-import scylla;
 import std.compat;
 
 namespace replica::logstor::ondisk {

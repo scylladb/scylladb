@@ -16,14 +16,9 @@ import scylla;
 #include "sstables/types.hh"
 import std.compat;
 
-
 namespace netw { class messaging_service; }
 namespace sstables { class storage_manager; }
 namespace service { class storage_proxy; }
-
-namespace dht {
-class token;
-}
 
 namespace cql3 {
 class query_processor;

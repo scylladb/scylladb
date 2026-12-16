@@ -7,6 +7,7 @@
  */
 
 #include "locator/network_topology_strategy.hh"
+import scylla;
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/tablets.hh"
 #include "locator/tablet_metadata_guard.hh"
@@ -16,7 +17,6 @@
 #include "gms/gossiper.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
-import scylla;
 #include "utils/div_ceil.hh"
 #include "gms/feature_service.hh"
 

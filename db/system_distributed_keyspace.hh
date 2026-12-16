@@ -10,7 +10,6 @@
 
 #include "snapshot_types.hh"
 import scylla;
-#include "dht/token.hh"
 #include "sstables/types.hh"
 import std.compat;
 

@@ -21,7 +21,6 @@ import scylla;
 #include "db/system_keyspace.hh"
 #include "db/config.hh"
 #include "tombstone_gc-internals.hh"
-#include "utils/labels.hh"
 import fmt;
 import std.compat;
 

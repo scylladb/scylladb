@@ -8,14 +8,12 @@
 
 
 import std.compat;
-#include "dht/token.hh"
-#include "sstables/generation_type.hh"
+import scylla;
 import boost;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_fixture.hh>
-import scylla;
 #include "sstables/sstable_directory.hh"
 #include "replica/distributed_loader.hh"
 #include "replica/global_table_ptr.hh"

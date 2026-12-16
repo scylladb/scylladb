@@ -6,14 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-import seastar;
+module;
 
-#include <byteswap.h>
 #include "utils/assert.hh"
+
+export module scylla:dht.token;
+
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
+import seastar;
+import :types.types;
+import :utils.small_vector;
+import :utils.chunked_vector;
 import fmt;
 import std.compat;
+
+export {
 
 namespace dht {
 
@@ -400,8 +414,10 @@ struct hash<dht::token> {
         // We have to reverse the bytes here to keep compatibility with
         // the behaviour that was here when tokens were represented as
         // sequence of bytes.
-        return bswap_64(t._data);
+        return std::byteswap(t._data);
     }
 };
 
 } // namespace std
+
+} // export

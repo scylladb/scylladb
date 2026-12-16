@@ -22,7 +22,6 @@
 #include "replica/compaction_group.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "sstables/generation_type.hh"
 #include "sstables/storage.hh"
 import fmt;
 import boost;

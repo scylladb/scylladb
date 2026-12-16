@@ -12,10 +12,6 @@ import std.compat;
 import scylla;
 #include "cdc/generation.hh"
 
-namespace dht {
-    class token;
-}
-
 namespace cdc {
 
 class stream_id;

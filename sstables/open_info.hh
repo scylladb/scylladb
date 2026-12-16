@@ -13,7 +13,7 @@ import std.compat;
 #include "sstables/version.hh"
 #include "sstables/component_type.hh"
 #include "sstables/shareable_components.hh"
-#include "sstables/generation_type.hh"
+import scylla;
 #include "sstables/types.hh"
 
 namespace sstables {

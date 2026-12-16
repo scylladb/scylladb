@@ -12,7 +12,6 @@
 
 #include "function.hh"
 import scylla;
-#include "cql3/cql3_type.hh"
 #include "cql3/functions/function_name.hh"
 import std.compat;
 import fmt;

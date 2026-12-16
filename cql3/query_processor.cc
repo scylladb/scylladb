@@ -26,7 +26,6 @@ import scylla;
 #include "transport/messages/result_message.hh"
 #include "db/config.hh"
 #include "service/migration_manager.hh"
-#include "utils/labels.hh"
 #include "audit/audit.hh"
 
 namespace cql3 {

@@ -26,7 +26,6 @@ import scylla;
 
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/labels.hh"
 import fmt;
 import boost;
 import std.compat;

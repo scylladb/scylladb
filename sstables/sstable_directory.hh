@@ -15,7 +15,6 @@ import scylla;
 #include "data_dictionary/storage_options.hh"
 #include "sstables/open_info.hh"                 // for entry_descriptor and foreign_sstable_open_info, chunked_vector wants to know if they are move constructible
 #include "utils/disk-error-handler.hh"
-#include "sstables/generation_type.hh"
 #include "sstables/sstables_registry.hh"
 #include "sstables/object_storage_client.hh"
 

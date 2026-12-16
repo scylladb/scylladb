@@ -9,14 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "dht/token.hh"
 import scylla;
-
-namespace dht {
-
-class token;
-
-}
 
 namespace db {
 

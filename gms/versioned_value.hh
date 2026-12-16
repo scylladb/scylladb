@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "version_generator.hh"
-#include "dht/token.hh"
 #include "service/state_id.hh"
 #include "version.hh"
 import std.compat;

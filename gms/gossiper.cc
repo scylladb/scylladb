@@ -26,7 +26,6 @@ import scylla;
 #include "idl/gossip.dist.hh"
 #include <csignal>
 #include "build_mode.hh"
-#include "utils/labels.hh"
 #include "service/topology_state_machine.hh"
 #include "raft/raft_fwd.hh"
 import fmt;

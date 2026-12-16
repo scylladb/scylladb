@@ -15,7 +15,6 @@ import scylla;
 #include "cdc/cdc_options.hh"
 #include "cdc/cdc_extension.hh"
 #include "auth/service.hh"
-#include "cql3/cql3_type.hh"
 #include "db/config.hh"
 #include "db/view/view.hh"
 #include "db/view/view_build_status.hh"

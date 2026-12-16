@@ -10,7 +10,6 @@ import scylla;
 #include "db/object_storage_endpoint_param.hh"
 
 #include "object_storage_client.hh"
-#include "generation_type.hh"
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/gcp/object_storage.hh"
 #include "utils/s3/client.hh"

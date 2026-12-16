@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "dht/token.hh"
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
 #include "locator/tablets.hh"

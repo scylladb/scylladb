@@ -10,13 +10,12 @@
 #include "db/view/view_building_worker.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "db/view/view_consumer.hh"
-#include "dht/token.hh"
+import scylla;
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/raft/raft_group0.hh"
-import scylla;
 #include "idl/view.dist.hh"
 #include "sstables/sstables.hh"
 #include "utils/exponential_backoff_retry.hh"

@@ -9,7 +9,6 @@
 #pragma once
 
 #include "locator/tablet_types.hh"
-#include "dht/token.hh"
 import scylla;
 #include "service/session.hh"
 #include "dht/token-sharding.hh"

@@ -9,8 +9,6 @@
  */
 
 #pragma once
-
-#include "cql3/cql3_type.hh"
 import scylla;
 #include "update_parameters.hh"
 #include "cql3/column_identifier.hh"

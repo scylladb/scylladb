@@ -11,7 +11,6 @@
 
 #include "readers/combined_reader_stats.hh"
 import scylla;
-#include "sstables/generation_type.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "mutation/mutation_tombstone_stats.hh"
 #include "compaction_group_view.hh"

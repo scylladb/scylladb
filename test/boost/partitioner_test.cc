@@ -9,13 +9,11 @@
 
 #include <boost/test/tools/old/interface.hpp>
 #include "test/lib/scylla_test_case.hh"
-
-#include "dht/token.hh"
+import scylla;
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "dht/murmur3_partitioner.hh"
 #include "schema/schema.hh"
-import scylla;
 #include "schema/schema_builder.hh"
 #include "utils/assert.hh"
 

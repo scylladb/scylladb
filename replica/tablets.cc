@@ -17,7 +17,6 @@ import scylla;
 #include "replica/tablets.hh"
 #include "replica/tablet_mutation_builder.hh"
 #include "sstables/sstable_set.hh"
-#include "dht/token.hh"
 #include "mutation/async_utils.hh"
 #include "compaction/compaction_manager.hh"
 #include "dht/fixed_shard.hh"

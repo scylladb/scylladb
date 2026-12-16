@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/write_buffer.hh"
-
-
-
-#include "dht/token.hh"
+import scylla;
 #include "replica/logstor/logstor.hh"
 
 namespace replica::logstor {

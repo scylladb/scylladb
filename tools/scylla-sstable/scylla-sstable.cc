@@ -8,6 +8,7 @@
 
 
 #include "init.hh"
+import scylla;
 #include "compaction/compaction.hh"
 #include "compaction/compaction_strategy.hh"
 #include "compaction/compaction_strategy_state.hh"
@@ -20,7 +21,6 @@
 #include "cql3/query_result_printer.hh"
 #include "cdc/cdc_partitioner.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/object_storage_endpoint_param.hh"

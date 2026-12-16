@@ -8,9 +8,8 @@
 #pragma once
 
 #include "dht/i_partitioner.hh"
-#include "dht/token.hh"
-#include "types.hh"
 import scylla;
+#include "types.hh"
 #include "utils/assert.hh"
 #include "utils/double-decker.hh"
 #include "replica/logstor/cache.hh"

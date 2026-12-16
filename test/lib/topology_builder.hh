@@ -10,8 +10,8 @@
 #pragma once
 
 #include "cql_test_env.hh"
-#include "locator/topology.hh"
 import scylla;
+#include "locator/topology.hh"
 #include "service/topology_mutation.hh"
 #include "service/topology_state_machine.hh"
 #include "service/raft/raft_group0_client.hh"

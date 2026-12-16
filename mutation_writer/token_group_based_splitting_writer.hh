@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "readers/mutation_reader.hh"
-#include "dht/token.hh"
+import scylla;
 
 namespace mutation_writer {
 

@@ -33,7 +33,6 @@ import scylla;
 #include "utils/assert.hh"
 #include "tracing/trace_state.hh"
 #include "stats.hh"
-#include "utils/labels.hh"
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
 import boost;

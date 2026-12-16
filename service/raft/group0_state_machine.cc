@@ -12,7 +12,6 @@
 import scylla;
 #include "cql3/selection/selection.hh"
 #include "dht/i_partitioner.hh"
-#include "dht/token.hh"
 #include "message/messaging_service.hh"
 #include "mutation/mutation.hh"
 #include "mutation/async_utils.hh"

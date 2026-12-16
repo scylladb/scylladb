@@ -19,7 +19,6 @@
 #include "keys/clustering_key_filter.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/labels.hh"
 import fmt;
 import boost;
 

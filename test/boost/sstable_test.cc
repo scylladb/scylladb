@@ -8,7 +8,7 @@
 
 
 #include "sstables/checksum_utils.hh"
-#include "sstables/generation_type.hh"
+import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/key.hh"
 #include "sstables/open_info.hh"

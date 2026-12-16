@@ -20,9 +20,8 @@
 #include "locator/network_topology_strategy.hh"
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"
-#include "dht/token.hh"
-#include "db/view/view_builder.hh"
 import scylla;
+#include "db/view/view_builder.hh"
 #include "test/lib/error_injection.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"

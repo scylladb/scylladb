@@ -13,8 +13,6 @@ import scylla;
 
 import std.compat;
 
-#include "cql3/cql3_type.hh"
-
 class parse_exception : public exceptions::syntax_exception {
 public:
     parse_exception(const sstring& src, size_t index, const sstring& msg)

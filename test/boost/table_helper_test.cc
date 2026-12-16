@@ -17,11 +17,10 @@
 #include "table_helper.hh"
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
-#include "cql3/cql3_type.hh"
+import scylla;
 #include "service/client_state.hh"
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
-import scylla;
 #include "test/lib/error_injection.hh"
 import std.compat;
 

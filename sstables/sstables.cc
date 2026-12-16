@@ -54,7 +54,6 @@ import scylla;
 
 #include "release.hh"
 #include "utils/build_id.hh"
-#include "utils/labels.hh"
 #include "utils/io-wrappers.hh"
 
 #include "db/system_keyspace.hh"

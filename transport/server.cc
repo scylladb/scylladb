@@ -9,8 +9,6 @@
 #include "server.hh"
 import scylla;
 #include "gms/gossiper.hh"
-
-#include "cql3/cql3_type.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
@@ -41,7 +39,6 @@ import scylla;
 #include "transport/cql_protocol_extension.hh"
 #include "message/messaging_service.hh"
 #include "idl/forward_cql.dist.hh"
-#include "utils/labels.hh"
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
 #include "audit/audit.hh"

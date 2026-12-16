@@ -93,7 +93,6 @@ import scylla;
 #include "db/view/view_build_status.hh"
 #include "cql3/query_processor.hh"
 #include <csignal>
-#include "utils/labels.hh"
 #include "view_info.hh"
 #include "debug.hh"
 

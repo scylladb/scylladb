@@ -14,7 +14,6 @@ import scylla;
 #include "test/lib/test_utils.hh"
 #include "cdc/generation_service.hh"
 #include "cdc/cdc_partitioner.hh"
-#include "cql3/cql3_type.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/query_options.hh"

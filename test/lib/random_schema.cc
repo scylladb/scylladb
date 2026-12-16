@@ -5,11 +5,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-
-#include "cql3/cql3_type.hh"
 import scylla;
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"

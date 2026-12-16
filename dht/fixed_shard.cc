@@ -7,13 +7,12 @@
  */
 
 #include "dht/fixed_shard.hh"
-#include "dht/token.hh"
+import scylla;
 #include "schema/schema.hh"
 #include "sstables/key.hh"
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"
 #include "utils/murmur_hash.hh"
-import scylla;
 
 namespace dht {
 
