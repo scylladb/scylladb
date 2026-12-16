@@ -10687,6 +10687,55 @@ SEASTAR_THREAD_TEST_CASE(test_sc_tablet_resize_metadata_persistence) {
     }, std::move(cfg)).get();
 }
 
+// The split of a strongly consistent table gives each half of a tablet the group of the child
+// recorded for that half.
+SEASTAR_THREAD_TEST_CASE(test_sc_tablet_split_takes_recorded_children) {
+    cql_test_config cfg = tablet_cql_test_config();
+    cfg.db_config->experimental_features(
+        {db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES},
+        db::config::config_source::CommandLine
+    );
+
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto h1 = host_id(utils::UUID_gen::get_time_UUID());
+        const auto table1 = add_table(e).get();
+        auto& stm = e.shared_token_metadata().local();
+
+        std::vector<std::pair<raft::group_id, raft::group_id>> children;
+        tablet_map tmap(2, /* with_raft_info = */ true);
+        tmap.set_resize_decision(locator::resize_decision(locator::resize_decision::split(), 1));
+        for (const auto tid : tmap.tablet_ids()) {
+            tmap.set_tablet(tid, tablet_info {
+                tablet_replica_set { {h1, 0} },
+            });
+            tmap.set_tablet_raft_info(tid, locator::tablet_raft_info {
+                .group_id = raft::group_id(utils::UUID_gen::get_time_UUID())
+            });
+            const auto left = raft::group_id(utils::UUID_gen::get_time_UUID());
+            const auto right = raft::group_id(utils::UUID_gen::get_time_UUID());
+            tmap.set_raft_resize_info(tid, locator::tablet_raft_resize_info {
+                .new_gids = {left, right},
+            });
+            children.emplace_back(left, right);
+        }
+        // We don't install the map, because the load balancer of the node would then find a replica on
+        // a host which its topology doesn't have.
+        auto tmptr = stm.make_token_metadata_ptr();
+        tmptr->tablets().set_tablet_map(table1, std::move(tmap));
+
+        const auto new_tmap = e.get_tablet_allocator().local().resize_tablets(tmptr, table1).get();
+        BOOST_REQUIRE_EQUAL(new_tmap.tablet_count(), 2 * children.size());
+        for (size_t i = 0; i < children.size(); ++i) {
+            const auto left_tid = tablet_id(2 * i);
+            const auto right_tid = tablet_id(2 * i + 1);
+            BOOST_REQUIRE_EQUAL(new_tmap.get_tablet_raft_info(left_tid).group_id, children[i].first);
+            BOOST_REQUIRE_EQUAL(new_tmap.get_tablet_raft_info(right_tid).group_id, children[i].second);
+            BOOST_REQUIRE(!new_tmap.has_raft_resize_info(left_tid));
+            BOOST_REQUIRE(!new_tmap.has_raft_resize_info(right_tid));
+        }
+    }, std::move(cfg)).get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_tablet_version_changes_after_tablet_migration) {
     cql_test_config cfg = tablet_cql_test_config();
     cfg.db_config->experimental_features(

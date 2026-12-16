@@ -5213,6 +5213,13 @@ private:
 
             new_tablets.emplace_tablet(new_left_tid, tablets.get_split_token(tid), tablet_info);
             new_tablets.emplace_tablet(new_right_tid, tablets.get_last_token(tid), tablet_info);
+            if (tablets.has_raft_info()) {
+                // The children recorded for a strongly consistent tablet run on its replicas
+                // already, so they become the groups of its two halves.
+                const auto [left_gid, right_gid] = tablets.get_raft_split_child_group_ids(tid);
+                new_tablets.set_tablet_raft_info(new_left_tid, tablet_raft_info{.group_id = left_gid});
+                new_tablets.set_tablet_raft_info(new_right_tid, tablet_raft_info{.group_id = right_gid});
+            }
         }
 
         lblogger.info("Split tablets for table {}, increasing tablet count from {} to {}",
