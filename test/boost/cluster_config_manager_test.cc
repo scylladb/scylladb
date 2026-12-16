@@ -1723,6 +1723,45 @@ SEASTAR_TEST_CASE(test_callback_pass_over_many_tables_makes_no_large_allocation)
         BOOST_REQUIRE_EQUAL(memory::stats().large_allocations(), large_allocations_before);
     });
 }
+
+// A refresh that loads table-level overrides for thousands of tables and copies them to
+// every shard makes no oversized allocation (SCYLLADB-6338).
+SEASTAR_TEST_CASE(test_refresh_of_many_table_overrides_makes_no_large_allocation) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // Enough tables with an override for a flat hash map of them to exceed the 128 KiB
+        // warning threshold.
+        constexpr int table_count = 2000;
+        utils::chunked_vector<mutation> mutations;
+        const auto ts = api::new_timestamp();
+        for (auto i : std::views::iota(0, table_count)) {
+            auto s = schema_builder(this_smp_shard_count(), "ks", fmt::format("cf_{}", i))
+                    .with_column("pk", int32_type, column_kind::partition_key)
+                    .build();
+            db::schema_tables::make_schema_mutations(s, ts, true).copy_to(mutations);
+            mutations.push_back(db::schema_tables::make_scylla_table_configs_mutation(
+                    s->ks_name(), s->cf_name(), {{"auto_repair_enabled", "true"}}, ts));
+        }
+        db::schema_tables::merge_schema(e.get_system_keyspace(), e.get_storage_proxy(), e.get_storage_service(),
+                std::move(mutations)).get();
+
+        size_t applied = 0;
+        auto& mgr = e.cluster_config_manager();
+        auto registration = mgr.local().register_config_callback("auto_repair_enabled",
+                [&applied] (const db::cluster_config_registry::option&, const db::cluster_config_manager::lookup_context& ctx, std::optional<sstring> value) {
+                    if (ctx.keyspace_name == "ks" && value == "true") {
+                        ++applied;
+                    }
+                    return make_ready_future<>();
+                });
+        const auto large_allocations_before = memory::stats().large_allocations();
+        {
+            const memory::scoped_large_allocation_warning_threshold guard{(size_t(128) << 10) + 1};
+            mgr.local().refresh().get();
+        }
+        BOOST_REQUIRE_EQUAL(applied, size_t(table_count));
+        BOOST_REQUIRE_EQUAL(memory::stats().large_allocations(), large_allocations_before);
+    });
+}
 #endif
 
 BOOST_AUTO_TEST_SUITE_END()
