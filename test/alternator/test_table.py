@@ -434,6 +434,17 @@ def test_list_tables_paginated(dynamodb, test_table, test_table_s, test_table_b)
         list_tables_set = set(list_tables(dynamodb, limit))
         assert my_tables_set.issubset(list_tables_set)
 
+# Test that ListTables' ExclusiveStartTableName must be a legal table name:
+# 3 to 255 characters, from a limited set. It doesn't have to be the name of
+# an existing table.
+def test_list_tables_exclusive_start_validation(dynamodb):
+    client = dynamodb.meta.client
+    for name in ['', 'ab', 'x'*256, 'ab!c', 'ab c', 'abc\u05d0']:
+        with pytest.raises(ClientError, match='ValidationException.*xclusiveStartTableName'):
+            client.list_tables(ExclusiveStartTableName=name)
+    for name in ['abc', 'a.b-c_D9', 'x'*255]:
+        client.list_tables(ExclusiveStartTableName=name)
+
 # Test that pagination limit is validated
 def test_list_tables_wrong_limit(dynamodb):
     # lower limit (min. 1) is imposed by boto3 library checks

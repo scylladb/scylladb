@@ -5748,6 +5748,11 @@ future<executor::request_return_type> executor::list_tables(client_state& client
     if (limit < 1 || limit > 100) {
         co_return api_error::validation("Limit must be greater than 0 and no greater than 100");
     }
+    // Like DynamoDB, allow here up to 255 characters. Don't use the lower limit
+    // of validate_table_name(), because old tables may have longer names.
+    if (exclusive_start_json && (exclusive_start.size() < 3 || exclusive_start.size() > 255 || !valid_table_name_chars(exclusive_start))) {
+        co_return api_error::validation("ExclusiveStartTableName must be 3-255 characters long and match the pattern [a-zA-Z0-9_.-]+");
+    }
 
     auto tables = _proxy.data_dictionary().get_tables(); // hold on to temporary, table_names isn't a container, it's a view
     auto table_names = tables
