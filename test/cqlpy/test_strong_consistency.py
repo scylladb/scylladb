@@ -1085,7 +1085,7 @@ def test_filter_with_limit_on_large_partition(cql, large_partition_tables):
     query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 AND v > 0x LIMIT 2 ALLOW FILTERING"
     with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
             config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
-        with pytest.raises(NoHostAvailable, match=f"exceeds hard limit of {limit}"):
+        with assert_server_error(match=f"exceeds hard limit of {limit}"):
             cql.execute(query)
 
 
