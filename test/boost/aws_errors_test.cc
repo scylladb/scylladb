@@ -70,6 +70,20 @@ BOOST_AUTO_TEST_CASE(TestXmlErrorPayload) {
         aws::aws_error::parse("Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.");
     BOOST_REQUIRE_EQUAL(no_error.has_value(), false);
 
+    error = aws::aws_error::parse(R"(<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+<Error><Type>Sender</Type><Code>AccessDenied</Code><Message>Test Message</Message></Error>
+<RequestId>Request Id</RequestId>
+</ErrorResponse>)").value();
+    BOOST_REQUIRE_EQUAL(aws::aws_error_type::ACCESS_DENIED, error.get_error_type());
+    BOOST_REQUIRE_EQUAL(message, error.get_error_message());
+    BOOST_REQUIRE_EQUAL(error.is_retryable(), utils::http::retryable::no);
+
+    // A per-key <Error> of a successful DeleteObjects is not an error of the request
+    no_error = aws::aws_error::parse(R"(<DeleteResult>
+<Error><Key>-1</Key><Code>InternalError</Code><Message>Test Message</Message></Error>
+</DeleteResult>)");
+    BOOST_REQUIRE_EQUAL(no_error.has_value(), false);
+
     std::string response = "                                                              ";
     response += build_xml_response("InternalFailure", message, requestId, message_style::singular);
     error = aws::aws_error::parse(response).value();

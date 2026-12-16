@@ -17,7 +17,7 @@ namespace aws {
 class sts_assume_role_credentials_provider final : public aws_credentials_provider {
 public:
     sts_assume_role_credentials_provider(const std::string& _host, unsigned _port, bool _is_secured,
-            aws_credentials_provider_chain source_chain, retry_strategy_factory retry_factory); // For tests
+            aws_credentials_provider_chain source_chain, retry_strategy_factory retry_factory, const std::string& _role_arn = {}); // For tests
     sts_assume_role_credentials_provider(const std::string& _region, const std::string& _role_arn, aws_credentials_provider_chain source_chain);
     [[nodiscard]] const char* get_name() const override { return "sts_assume_role_credentials_provider"; }
 

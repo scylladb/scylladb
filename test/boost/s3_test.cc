@@ -1544,6 +1544,13 @@ SEASTAR_THREAD_TEST_CASE(test_creds) {
     sts_provider = std::make_unique<aws::sts_assume_role_credentials_provider>(host, port, false, aws::aws_credentials_provider_chain{}, make_test_retry_strategy);
     BOOST_REQUIRE_THROW(sts_provider->get_aws_credentials().get(), std::runtime_error);
 
+    // A denied AssumeRole reports STS's error, not just the HTTP status
+    sts_provider = std::make_unique<aws::sts_assume_role_credentials_provider>(host, port, false, instance_profile_source(), make_test_retry_strategy,
+            "arn:aws:iam::123456789012:role/denied");
+    BOOST_REQUIRE_EXCEPTION(sts_provider->get_aws_credentials().get(), aws::aws_exception, [](const aws::aws_exception& e) {
+        return e.error().get_error_type() == aws::aws_error_type::ACCESS_DENIED && std::string_view(e.what()).contains("sts:AssumeRole");
+    });
+
     auto md_provider = std::make_unique<aws::instance_profile_credentials_provider>(host, port, make_test_retry_strategy);
     creds = md_provider->get_aws_credentials().get();
     BOOST_REQUIRE_EQUAL(creds.access_key_id, "INSTANCE_FROFILE_EXAMPLE_ACCESS_KEY_ID");

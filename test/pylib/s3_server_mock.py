@@ -130,6 +130,19 @@ class InjectingHandler(BaseHTTPRequestHandler):
         self.send_error_reply(403, 'text/xml', response)
         return True
 
+    # Stands for a role the caller may not assume. Sends STS's error and returns True if an AssumeRole request
+    # names a role called "denied".
+    def reject_denied_assume_role(self):
+        query = self.parsed_qs()
+        role_arn = query.get('RoleArn', [''])[0]
+        if query.get('Action') != ['AssumeRole'] or not role_arn.endswith(':role/denied'):
+            return False
+        response = f"""<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+<Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User is not authorized to perform: sts:AssumeRole on resource: {role_arn}</Message></Error>
+</ErrorResponse>""".encode('utf-8')
+        self.send_error_reply(403, 'text/xml', response)
+        return True
+
     def do_GET(self):
         content_length = self.headers['Content-Length']
         if content_length:
@@ -161,6 +174,8 @@ class InjectingHandler(BaseHTTPRequestHandler):
         if self.reject_unsigned_headers():
             return
         if self.reject_unsigned_assume_role():
+            return
+        if self.reject_denied_assume_role():
             return
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
