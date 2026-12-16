@@ -1527,8 +1527,10 @@ async def test_deferred_stream_enablement_on_tablets(manager: ScyllaClusterManag
             # Streams enablement, we need to use update_table.
             table.update(StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
             # Verify ENABLING state: StreamSpecification is present but
-            # LatestStreamArn is not (CDC log table does not exist yet).
+            # LatestStreamArn is not (CDC log table does not exist yet), and
+            # the table is UPDATING, not ACTIVE (SCYLLADB-7497).
             desc = table.meta.client.describe_table(TableName=table.name)['Table']
+            assert desc['TableStatus'] == 'UPDATING'
             assert 'StreamSpecification' in desc
             assert desc['StreamSpecification']['StreamEnabled'] == True
             assert desc['StreamSpecification']['StreamViewType'] == 'KEYS_ONLY'
@@ -1562,7 +1564,8 @@ async def test_deferred_stream_enablement_on_tablets(manager: ScyllaClusterManag
     try:
         async def check_stream_enabled():
             desc = table.meta.client.describe_table(TableName=table.name)['Table']
-            if 'LatestStreamArn' in desc:
+            if desc['TableStatus'] == 'ACTIVE':
+                assert 'LatestStreamArn' in desc
                 return True
             return None
         await wait_for(check_stream_enabled, time.time() + 60, period=0.1)
