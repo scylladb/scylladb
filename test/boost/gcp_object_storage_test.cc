@@ -25,6 +25,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/with_timeout.hh>
 #include <seastar/http/client.hh>
+#include <seastar/http/httpd.hh>
 #include <seastar/http/reply.hh>
 #include <seastar/http/request.hh>
 #include <seastar/util/short_streams.hh>
@@ -694,6 +695,90 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_closed_client_fails_with_gate_closed,
     // Check that the ranged download source fails with gate_closed_exception too.
     BOOST_REQUIRE(ex);
     BOOST_REQUIRE_THROW(std::rethrow_exception(ex), gate_closed_exception);
+}
+
+namespace {
+
+// Serves both the Compute Engine metadata server, which hands out tokens "token1",
+// "token2", ..., and the GCS API, which answers 401 unless the request carries
+// the accepted token.
+class token_server_handler : public httpd::handler_base {
+    unsigned _fail_fetches;
+    unsigned _accepted;
+public:
+    unsigned fetches = 0;
+    unsigned issued = 0;
+    unsigned storage_requests = 0;
+
+    token_server_handler(unsigned fail_fetches, unsigned accepted) : _fail_fetches(fail_fetches), _accepted(accepted) {}
+
+    future<std::unique_ptr<http::reply>> handle(const sstring&, std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) override {
+        if (req->_url.starts_with("/computeMetadata/")) {
+            if (++fetches <= _fail_fetches) {
+                rep->set_status(http::reply::status_type::service_unavailable);
+            } else {
+                rep->write_body("json", fmt::format(R"({{"access_token":"token{}","expires_in":3600,"scope":"https://www.googleapis.com/auth/devstorage.full_control"}})", ++issued));
+            }
+        } else {
+            ++storage_requests;
+            if (req->get_header("Authorization") != fmt::format("Bearer token{}", _accepted)) {
+                rep->set_status(http::reply::status_type::unauthorized);
+            } else {
+                rep->set_status(http::reply::status_type::no_content);
+            }
+        }
+        return make_ready_future<std::unique_ptr<http::reply>>(std::move(rep));
+    }
+};
+
+} // namespace
+
+// A request that got 401 must be retried with a token fetched anew, whether the
+// first token fetch failed (the request went out without one) or the server
+// rejected a token that has not expired locally.
+// Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-5034
+SEASTAR_THREAD_TEST_CASE(test_gcp_storage_401_retries_with_new_token) {
+    struct test_case {
+        std::string_view name;
+        unsigned fail_fetches;
+        unsigned accepted;
+    };
+    for (auto tc : {
+        test_case{"first token fetch fails", 1, 1},
+        test_case{"server rejects an unexpired token", 0, 2},
+    }) {
+        testlog.info("Case: {}", tc.name);
+        // add_default_handler() does not take ownership, so the handler must outlive the server.
+        token_server_handler handler(tc.fail_fetches, tc.accepted);
+        httpd::http_server server("gcp_token_server");
+        auto stop_server = defer([&] () noexcept { server.stop().get(); });
+        server._routes.add_default_handler(&handler);
+        listen_options lo;
+        lo.reuse_address = true;
+        // Only this shard accepts; the default spreads connections over all shards.
+        lo.set_fixed_cpu(this_shard_id());
+        auto ss = seastar::listen(socket_address(net::inet_address("127.0.0.1"), 0), lo);
+        const auto addr = ss.local_address();
+        server.listen(std::move(ss)).get();
+
+        const auto host = fmt::format("127.0.0.1:{}", addr.port());
+        const char* prev = ::getenv("GCE_METADATA_HOST");
+        auto restore_env = defer([prev = prev ? std::optional<std::string>(prev) : std::nullopt] () noexcept {
+            if (prev) {
+                ::setenv("GCE_METADATA_HOST", prev->c_str(), 1);
+            } else {
+                ::unsetenv("GCE_METADATA_HOST");
+            }
+        });
+        ::setenv("GCE_METADATA_HOST", host.c_str(), 1);
+
+        utils::gcp::storage::client c(fmt::format("http://{}", host), google_credentials(compute_engine_credentials{}));
+        auto close_client = defer([&c] () noexcept { c.close().get(); });
+        c.delete_object("bucket", "object").get();
+
+        BOOST_REQUIRE_EQUAL(handler.fetches, 2);
+        BOOST_REQUIRE_EQUAL(handler.storage_requests, 2);
+    }
 }
 
 // A reply that carried the whole object instead of the range delivers the right
