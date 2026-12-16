@@ -50,7 +50,8 @@ static std::exception_ptr error_of(const shared_promise<>& p) noexcept {
 }
 
 fetcher::fetcher(file f, const file_summary& s, metadata_cache& cache, std::vector<leaf_index> columns,
-        read_direction direction, read_hint hint, fetch_policy policy, std::optional<reader_permit> permit)
+        read_direction direction, read_hint hint, fetch_policy policy, std::optional<reader_permit> permit,
+        stream_opener open_stream)
     : _file(std::move(f))
     , _summary(s)
     , _cache(cache)
@@ -61,6 +62,8 @@ fetcher::fetcher(file f, const file_summary& s, metadata_cache& cache, std::vect
     , _policy(policy)
     , _alignment(std::max<uint64_t>(_file.disk_read_dma_alignment(), 1))
     , _range_end(s.rows())
+    , _open_stream(std::move(open_stream))
+    , _sequential(hint == read_hint::sequential && direction == read_direction::forward && bool(_open_stream))
 {
     std::ranges::sort(_columns);
     if (std::ranges::adjacent_find(_columns) != _columns.end()) {
@@ -117,6 +120,14 @@ void fetcher::set_range(uint64_t begin, uint64_t end) noexcept {
     _window_steps = 1;
     _stalled_steps = 0;
     drop_unused_indexes();
+    std::erase_if(_streamed, [&] (const auto& kv) {
+        const uint32_t g = kv.first;
+        return _summary.row_group_end_row(g) <= begin || _summary.row_group_first_row(g) >= end;
+    });
+}
+
+void fetcher::drop_streamed() noexcept {
+    _streamed.clear();
 }
 
 void fetcher::want(page_key key, uint64_t offset, uint32_t size, bool now) {
@@ -407,6 +418,12 @@ fetcher::step_result fetcher::step(bool now) {
             }
             return step_result::skipped;
         }
+        if (streamed(g)) {
+            // The stream reads the row group, so the window stops here, and
+            // starts loading it as read-ahead.
+            start_stream_load(g);
+            return step_result::streamed;
+        }
         // A load from the cache may complete at once.
         auto load = start_index_load(g);
         if (!load->index) {
@@ -505,7 +522,7 @@ void fetcher::advance(uint64_t steps, bool on_miss) {
             _stalled_steps = steps;
             break;
         }
-        if (r == step_result::end || (r == step_result::skipped && ++skipped == max_skipped_row_groups)) {
+        if (r == step_result::end || r == step_result::streamed || (r == step_result::skipped && ++skipped == max_skipped_row_groups)) {
             break;
         }
     }
@@ -541,6 +558,11 @@ future<fragmented_temporary_buffer> fetcher::get_page(uint32_t g, leaf_index c, 
     consumer_call call(*this);
     resume_window();
     ++_stats.pages_taken;
+    if (streamed(g)) {
+        auto s = co_await coroutine::try_future(get_streamed(g));
+        const auto p = idx->page_at(c, j);
+        co_return slice(s, p.offset, p.size);
+    }
     const page_key key{c, g, j + 1};
     drop_behind(key);
     const bool miss = !_pending.contains(key);
@@ -565,6 +587,10 @@ future<fragmented_temporary_buffer> fetcher::get_dictionary_page(uint32_t g, lea
     consumer_call call(*this);
     resume_window();
     ++_stats.dictionary_pages_taken;
+    if (streamed(g)) {
+        auto s = co_await coroutine::try_future(get_streamed(g));
+        co_return slice(s, idx.chunk_start(c), idx.dictionary_size(c));
+    }
     const page_key key{c, g, 0};
     if (!_pending.contains(key)) {
         want(key, idx.chunk_start(c), idx.dictionary_size(c), true);
@@ -625,6 +651,12 @@ future<> fetcher::load_index(uint32_t g, lw_shared_ptr<index_load> load, gate::h
 // copies the projected columns out of it.
 future<row_group_index_ptr> fetcher::read_index(uint32_t g) {
     const auto& rg = _summary.row_group(g);
+    // Taken before any suspension, while the cursor that asks for the index
+    // keeps the row group among the streamed ones.
+    streamed_row_group_ptr streamed_bytes;
+    if (auto it = _streamed.find(g); it != _streamed.end() && it->second->done.available() && !it->second->done.failed()) {
+        streamed_bytes = it->second;
+    }
     {
         auto cached_index = _cache.get_index(_summary, g, _columns, _permit);
         std::optional<metadata_cache::cached_index> cached;
@@ -653,29 +685,33 @@ future<row_group_index_ptr> fetcher::read_index(uint32_t g) {
             ? futurize_invoke([&] { return _permit->request_memory(row_group_index_decode_memory(_summary, g)); })
                     .then([] (reader_permit::resource_units u) { return std::optional(std::move(u)); })
             : make_ready_future<std::optional<reader_permit::resource_units>>();
-    // The bytes of the block, which read() charges.
+    // The bytes of the block, which read() or the streamed row group charges.
     fragmented_temporary_buffer block;
     std::exception_ptr ex;
     try {
-        utils::chunked_vector<io_request_ptr> requests;
-        make_requests(start, end, true, requests);
-        for (const auto& r : requests) {
-            start_read(r);
-        }
-        std::vector<temporary_buffer<char>> pieces;
-        for (const auto& r : requests) {
-            auto f = co_await coroutine::as_future(r->done.get_shared_future());
-            if (f.failed()) {
-                ex = f.get_exception();
-                break;
+        if (streamed_bytes) {
+            block = slice(streamed_bytes, start, end - start);
+        } else {
+            utils::chunked_vector<io_request_ptr> requests;
+            make_requests(start, end, true, requests);
+            for (const auto& r : requests) {
+                start_read(r);
             }
-            const uint64_t a = std::max(start, r->offset);
-            const uint64_t b = std::min(end, r->offset + r->size);
-            pieces.push_back(r->data.share(a - r->offset, b - a));
-        }
-        requests.clear();
-        if (!ex) {
-            block = fragmented_temporary_buffer(std::move(pieces), rg.offset_index_length);
+            std::vector<temporary_buffer<char>> pieces;
+            for (const auto& r : requests) {
+                auto f = co_await coroutine::as_future(r->done.get_shared_future());
+                if (f.failed()) {
+                    ex = f.get_exception();
+                    break;
+                }
+                const uint64_t a = std::max(start, r->offset);
+                const uint64_t b = std::min(end, r->offset + r->size);
+                pieces.push_back(r->data.share(a - r->offset, b - a));
+            }
+            requests.clear();
+            if (!ex) {
+                block = fragmented_temporary_buffer(std::move(pieces), rg.offset_index_length);
+            }
         }
     } catch (...) {
         ex = std::current_exception();
@@ -720,6 +756,10 @@ void fetcher::drop_unused_indexes() noexcept {
 future<row_group_index_ptr> fetcher::get_index(uint32_t g) {
     consumer_call call(*this);
     resume_window();
+    if (streamed(g)) {
+        // The OffsetIndex block is among the streamed bytes.
+        (void)co_await coroutine::try_future(get_streamed(g));
+    }
     // A load that started before this call may have been dropped, or may
     // have failed for memory while the read was inactive. Then the block
     // is loaded again, once. That load starts within this call, so it is
@@ -744,6 +784,233 @@ future<row_group_index_ptr> fetcher::get_index(uint32_t g) {
     }
 }
 
+future<std::optional<reader_permit::resource_units>> fetcher::request_memory(uint64_t size) {
+    if (!_permit) {
+        return make_ready_future<std::optional<reader_permit::resource_units>>();
+    }
+    return futurize_invoke([&] { return _permit->request_memory(size); })
+            .then([] (reader_permit::resource_units u) { return std::optional(std::move(u)); });
+}
+
+uint64_t fetcher::stream_memory() const noexcept {
+    return _policy.stream_buffer_size * (_policy.stream_read_ahead + 1);
+}
+
+uint64_t fetcher::streamed_end(uint32_t g) const noexcept {
+    const auto& rg = _summary.row_group(g);
+    return rg.offset_index_offset + rg.offset_index_length;
+}
+
+bool fetcher::streamed(uint32_t g) const noexcept {
+    return _sequential && streamed_end(g) - _summary.region_start(g) <= _policy.max_streamed_row_group;
+}
+
+fetcher::streamed_row_group_ptr fetcher::start_stream_load(uint32_t g) {
+    auto it = _streamed.find(g);
+    if (it != _streamed.end()) {
+        const auto& old = *it->second;
+        // A load that failed for memory before it used the stream, which
+        // may be because the read was inactive, is started again.
+        if (!old.done.failed() || old.used_stream || !failed_for_memory(error_of(old.done))) {
+            return it->second;
+        }
+    }
+    auto s = make_lw_shared<streamed_row_group>();
+    s->row_group = g;
+    s->start = _summary.region_start(g);
+    s->end = streamed_end(g);
+    if (it != _streamed.end()) {
+        it->second = s;
+    } else {
+        _streamed.emplace(g, s);
+    }
+    const bool with_stream_memory = _permit && !_stream_memory_requested;
+    _stream_memory_requested |= with_stream_memory;
+    try {
+        // load_streamed() fails only to start, and resolves s->done and
+        // s->turn otherwise.
+        (void)load_streamed(s, with_stream_memory, _gate.hold());
+    } catch (...) {
+        _stream_memory_requested &= !with_stream_memory;
+        s->done.set_exception(std::current_exception());
+        s->turn.set_value();
+    }
+    return s;
+}
+
+// Every memory request of a load starts before its first suspension, so
+// within the call that starts the load. The load waits for its turn to use
+// the stream after it has the memory, so that a load that waits for memory
+// holds no bytes of the stream.
+future<> fetcher::load_streamed(streamed_row_group_ptr s, bool with_stream_memory, gate::holder) {
+    auto memory = request_memory(s->end - s->start);
+    auto stream_memory_units = with_stream_memory
+            ? request_memory(stream_memory())
+            : make_ready_future<std::optional<reader_permit::resource_units>>();
+    auto previous = std::exchange(_stream_turn, s->turn.get_shared_future());
+    std::exception_ptr ex;
+    // A failed memory request is an expected error, such as a timeout, so
+    // it is not thrown.
+    auto units = co_await coroutine::as_future(std::move(memory));
+    auto stream_units = co_await coroutine::as_future(std::move(stream_memory_units));
+    if (stream_units.failed()) {
+        units.ignore_ready_future();
+        ex = stream_units.get_exception();
+    } else {
+        if (auto u = stream_units.get()) {
+            _stream_memory = std::move(*u);
+        }
+        if (units.failed()) {
+            ex = units.get_exception();
+        } else {
+            s->memory = units.get();
+        }
+    }
+    if (!ex) {
+        try {
+            check_open();
+            if (previous) {
+                co_await previous->get_future();
+            }
+            check_open();
+            co_await read_streamed(*s);
+        } catch (...) {
+            ex = std::current_exception();
+        }
+    }
+    // The next load uses the stream only after the previous one is done with it.
+    if (previous) {
+        co_await previous->get_future();
+    }
+    if (ex) {
+        if (with_stream_memory && !_stream_memory) {
+            _stream_memory_requested = false;
+        }
+        _stream_broken |= s->used_stream;
+        s->buffers.clear();
+        s->memory.reset();
+        s->done.set_exception(std::move(ex));
+    } else {
+        s->done.set_value();
+    }
+    s->turn.set_value();
+}
+
+future<> fetcher::read_streamed(streamed_row_group& s) {
+    s.used_stream = true;
+    if (!_stream || _stream_broken || s.start < _stream_pos || s.end > _stream_end) {
+        if (_stream) {
+            auto old = std::move(*_stream);
+            _stream.reset();
+            co_await old.close();
+        }
+        // A stream from offset 0 is a single download on object storage.
+        const uint64_t offset = s.row_group == 0 ? 0 : s.start;
+        // The stream ends at the end of the last row group of the range.
+        uint64_t end = s.end;
+        if (const uint64_t rows = std::min(_range_end, _summary.rows())) {
+            end = std::max(end, streamed_end(_summary.row_group_of(rows - 1)));
+        }
+        file_input_stream_options options;
+        options.buffer_size = _policy.stream_buffer_size;
+        options.read_ahead = _policy.stream_read_ahead;
+        _stream = co_await _open_stream(offset, end - offset, std::move(options));
+        _stream_pos = offset;
+        _stream_end = end;
+        _stream_broken = false;
+        ++_stats.streams_opened;
+        check_open();
+    }
+    if (s.start > _stream_pos) {
+        const uint64_t n = s.start - _stream_pos;
+        co_await _stream->skip(n);
+        _stream_pos = s.start;
+        _stats.stream_skipped_bytes += n;
+        check_open();
+    }
+    while (_stream_pos < s.end) {
+        auto buf = co_await _stream->read_up_to(s.end - _stream_pos);
+        if (buf.empty()) {
+            throw malformed_sstable_exception(seastar::format("Parquet file is malformed: it ends at {}, within row group {} at [{}, {})",
+                    _stream_pos, s.row_group, s.start, s.end));
+        }
+        s.offsets.push_back(_stream_pos);
+        _stream_pos += buf.size();
+        s.buffers.push_back(std::move(buf));
+        check_open();
+    }
+    ++_stats.streamed_row_groups;
+    _stats.streamed_bytes += s.end - s.start;
+}
+
+future<fetcher::streamed_row_group_ptr> fetcher::get_streamed(uint32_t g) {
+    // A load that started before this call may have failed for memory
+    // while the read was inactive. Then it is started again, once.
+    for (bool first = true;; first = false) {
+        auto s = start_stream_load(g);
+        auto f = co_await coroutine::as_future(s->done.get_shared_future());
+        if (!f.failed()) {
+            if (_streamed_ahead_of != g) {
+                // The first cursor that gets the row group: the cursors have
+                // left the earlier row groups.
+                _streamed_ahead_of = g;
+                _streamed.erase(_streamed.begin(), _streamed.lower_bound(g));
+                stream_ahead(g);
+            }
+            co_return s;
+        }
+        auto error = f.get_exception();
+        if (first && !s->used_stream && failed_for_memory(error)) {
+            continue;
+        }
+        if (auto it = _streamed.find(g); it != _streamed.end() && it->second == s) {
+            _streamed.erase(it);
+        }
+        co_return coroutine::exception(std::move(error));
+    }
+}
+
+void fetcher::stream_ahead(uint32_t g) noexcept {
+    try {
+        for (uint32_t n = g + 1, skipped = 0; n < _summary.row_groups() && skipped < max_skipped_row_groups; ++n, ++skipped) {
+            if (_summary.row_group_first_row(n) >= _range_end) {
+                return;
+            }
+            if (std::ranges::none_of(_columns, [&] (leaf_index c) { return has_data(n, c); })) {
+                continue;
+            }
+            if (streamed(n)) {
+                start_stream_load(n);
+            } else {
+                start_index_load(n);
+            }
+            return;
+        }
+    } catch (...) {
+        // Read-ahead is optional.
+        fetcher_logger.debug("Parquet fetcher: streaming ahead failed: {}", std::current_exception());
+    }
+}
+
+fragmented_temporary_buffer fetcher::slice(const streamed_row_group_ptr& s, uint64_t offset, uint64_t size) {
+    if (offset < s->start || offset + size > s->end) {
+        on_internal_error(fetcher_logger, seastar::format("Parquet fetcher: the bytes [{}, {}) are outside row group {} at [{}, {})",
+                offset, offset + size, s->row_group, s->start, s->end));
+    }
+    std::vector<temporary_buffer<char>> pieces;
+    // The last buffer that starts at or before `offset`.
+    size_t i = std::ranges::upper_bound(s->offsets, offset) - s->offsets.begin() - 1;
+    for (uint64_t o = offset; o < offset + size; ++i) {
+        auto& b = s->buffers[i];
+        const uint64_t a = o - s->offsets[i];
+        const uint64_t n = std::min<uint64_t>(b.size() - a, offset + size - o);
+        // The piece keeps the row group, which owns the buffer and its charge.
+        pieces.push_back(temporary_buffer<char>(b.get_write() + a, n, make_object_deleter(s)));
+        o += n;
+    }
+    return fragmented_temporary_buffer(std::move(pieces), size);
+}
+
 future<> fetcher::close() noexcept {
     _closing = true;
     _pending.clear();
@@ -756,6 +1023,16 @@ future<> fetcher::close() noexcept {
     co_await _gate.close();
     _frontier_index = nullptr;
     _index_loads.clear();
+    _streamed.clear();
+    if (_stream) {
+        try {
+            co_await _stream->close();
+        } catch (...) {
+            fetcher_logger.debug("Parquet fetcher: closing the stream failed: {}", std::current_exception());
+        }
+        _stream.reset();
+    }
+    _stream_memory.reset();
 }
 
 } // namespace sstables::parquet
