@@ -863,6 +863,25 @@ def test_update_condition_between(test_table_s):
             ExpressionAttributeValues={':newval': 2, ':oldval': 'dog'})
     assert test_table_s.get_item(Key={'p': p}, ConsistentRead=True)['Item']['z'] == 9
 
+# Constant bounds of BETWEEN which have different types, types that can't be
+# compared, or are in the wrong order, are an error even when the attribute is
+# missing or has a different type, or when the BETWEEN isn't needed to know if
+# the entire condition is true. Reproduces SCYLLADB-7476.
+def test_update_condition_between_bad_bounds(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1, 'b': 'hello'})
+    missing_item = random_string()
+    for bound1, bound2 in [(5, 1), ('dog', 'cat'), (b'dog', b'cat'), (1, 'cat'), (True, True), ([1], [2])]:
+        for key, condition in [(p, 'a BETWEEN :x AND :y'),
+                               (p, 'b BETWEEN :x AND :y'),
+                               (p, 'c BETWEEN :x AND :y'),
+                               (p, 'size(c) BETWEEN :x AND :y'),
+                               (p, 'attribute_exists(a) OR a BETWEEN :x AND :y'),
+                               (missing_item, 'a BETWEEN :x AND :y')]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                test_table_s.update_item(Key={'p': key}, ConditionExpression=condition,
+                    ExpressionAttributeValues={':x': bound1, ':y': bound2})
+
 # Test for ConditionExpression with multi-operand operator "IN", checking
 # whether a value is equal to one of possibly many values (up to 100 should
 # be supported, according to the DynamoDB documentation).

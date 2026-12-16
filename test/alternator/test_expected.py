@@ -827,6 +827,19 @@ def test_update_expected_1_in(test_table_s):
             Expected={'c': {'ComparisonOperator': 'IN', 'AttributeValueList': [[1], [2]]}}
         )
 
+# The bounds of BETWEEN must have the same comparable type and be in the right
+# order, even if the attribute or the entire item is missing, or the attribute
+# has a different type. Reproduces SCYLLADB-7476.
+def test_update_expected_between_bad_bounds(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1, 'b': 'hello'})
+    missing_item = random_string()
+    for bounds in [[5, 1], ['dog', 'cat'], [b'dog', b'cat'], [1, 'cat'], [True, True]]:
+        for key, attr in [(p, 'a'), (p, 'b'), (p, 'c'), (missing_item, 'a')]:
+            with pytest.raises(ClientError, match='ValidationException'):
+                test_table_s.put_item(Item={'p': key},
+                    Expected={attr: {'ComparisonOperator': 'BETWEEN', 'AttributeValueList': bounds}})
+
 # Tests for Expected with ComparisonOperator = "BETWEEN":
 def test_update_expected_1_between(test_table_s):
     p = random_string()

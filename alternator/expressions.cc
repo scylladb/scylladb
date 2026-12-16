@@ -358,6 +358,10 @@ static void resolve_primitive_condition(parsed::primitive_condition& pc,
         }
     }
     check_distinct_first_operand(pc._values);
+    if (pc._op == parsed::primitive_condition::type::BETWEEN && pc._values[1].is_constant() && pc._values[2].is_constant()) {
+        validate_between_bounds(*std::get<parsed::constant::literal>(std::get<parsed::constant>(pc._values[1]._value)._value),
+                *std::get<parsed::constant::literal>(std::get<parsed::constant>(pc._values[2]._value)._value));
+    }
 }
 
 void resolve_condition_expression(parsed::condition_expression& ce,
