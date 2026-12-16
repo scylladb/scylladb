@@ -386,16 +386,30 @@ async def test_localnodes_down_normal_node(manager: ScyllaClusterManager):
     assert await wait_for(check_localnodes_one, time.time() + 60)
 
 
+# The configuration of a node that accepts exports to S3: the S3 server of the test is its only object
+# storage endpoint, and new keyspaces use tablets, which the export needs.
+def export_config(s3_storage):
+    return alternator_config | {'object_storage_endpoints': s3_storage.create_endpoint_conf(),
+                                'tablets_mode_for_new_keyspaces': 'enabled'}
+
+
+# Sets the backup bucket of the exports to the bucket of the S3 server of the test. A request reads
+# the option after its group0 read barrier, so it sees the new value.
+async def set_export_backup_bucket(manager: ScyllaClusterManager, servers, s3_storage):
+    cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{s3_storage.bucket_name}'")
+
+
 # Test that an export request gets an UnknownOperationException while a node of the cluster does not
 # support the export, as during a rolling upgrade, and that it records no export. The export writes to
 # new group0 tables, which such a node does not know. After the upgrade of the last node, the request
 # works.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_export_needs_all_nodes_upgraded(manager: ScyllaClusterManager):
-    old_config = alternator_config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'ALTERNATOR_EXPORT'}]}
+async def test_export_needs_all_nodes_upgraded(manager: ScyllaClusterManager, s3_storage):
+    old_config = export_config(s3_storage) | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'ALTERNATOR_EXPORT'}]}
     # The old node goes first: a cluster that has already enabled the feature refuses to admit it.
     servers = await manager.servers_add(1, config=old_config, auto_rack_dc='dc1')
-    servers += await manager.servers_add(1, config=alternator_config, auto_rack_dc='dc1')
+    servers += await manager.servers_add(1, config=export_config(s3_storage), auto_rack_dc='dc1')
     alternator = get_alternator(servers[1].ip_addr)
     table = alternator.create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
         KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
@@ -409,6 +423,7 @@ async def test_export_needs_all_nodes_upgraded(manager: ScyllaClusterManager):
     # restart then accepts the request, and the upgraded node finds the export.
     await manager.server_update_config(servers[0].server_id, 'error_injections_at_startup', [])
     await manager.server_restart(servers[0].server_id)
+    await set_export_backup_bucket(manager, servers, s3_storage)
     client = table.meta.client
     async def export_accepted():
         try:
@@ -418,15 +433,17 @@ async def test_export_needs_all_nodes_upgraded(manager: ScyllaClusterManager):
             assert 'Upgrade all nodes' in str(e)
             return None
     desc = await wait_for(export_accepted, time.time() + 60)
+    # The export runs, so its status can change: only the ARN is compared.
     upgraded = get_alternator(servers[0].ip_addr).meta.client
-    assert upgraded.describe_export(ExportArn=desc['ExportArn'])['ExportDescription'] == desc
+    assert upgraded.describe_export(ExportArn=desc['ExportArn'])['ExportDescription']['ExportArn'] == desc['ExportArn']
 
 
 # Test that a node which joins after an export gets the export and its ClientToken in the group0
 # snapshot. The snapshot truncates the group0 log, so the new node does not apply the command of
 # the export. DescribeExport reads the export row, and the retry reads the ClientToken row.
-async def test_export_in_group0_snapshot(manager: ScyllaClusterManager):
-    servers = await manager.servers_add(1, config=alternator_config)
+async def test_export_in_group0_snapshot(manager: ScyllaClusterManager, s3_storage):
+    servers = await manager.servers_add(1, config=export_config(s3_storage))
+    await set_export_backup_bucket(manager, servers, s3_storage)
     table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
         KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
     table_arn = table.meta.client.describe_table(TableName=table.name)['Table']['TableArn']
@@ -447,8 +464,9 @@ async def test_export_in_group0_snapshot(manager: ScyllaClusterManager):
 # command on the second node by 1 second, so a local read without a read barrier does not find the
 # export.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_export_found_on_node_that_is_behind(manager: ScyllaClusterManager):
-    servers = await manager.servers_add(3, config=alternator_config, auto_rack_dc='dc1')
+async def test_export_found_on_node_that_is_behind(manager: ScyllaClusterManager, s3_storage):
+    servers = await manager.servers_add(3, config=export_config(s3_storage), auto_rack_dc='dc1')
+    await set_export_backup_bucket(manager, servers, s3_storage)
     first, behind = (get_alternator(s.ip_addr).meta.client for s in servers[:2])
     table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
         KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
@@ -487,8 +505,9 @@ async def test_export_found_on_node_that_is_behind(manager: ScyllaClusterManager
 # under the group0 guard, and returns the export of the first node. One node cannot reach this
 # retry, because its group0 operations are serial.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_export_same_client_token_on_two_nodes(manager: ScyllaClusterManager):
-    servers = await manager.servers_add(3, config=alternator_config, auto_rack_dc='dc1')
+async def test_export_same_client_token_on_two_nodes(manager: ScyllaClusterManager, s3_storage):
+    servers = await manager.servers_add(3, config=export_config(s3_storage), auto_rack_dc='dc1')
+    await set_export_backup_bucket(manager, servers, s3_storage)
     clients = [get_alternator(s.ip_addr).meta.client for s in servers[:2]]
     table = get_alternator(servers[0].ip_addr).create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
         KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
@@ -1279,7 +1298,7 @@ async def test_concurrent_modify_tags(manager: ScyllaClusterManager, op):
 @pytest.mark.skip_mode(mode='debug', reason='dev mode is enough for this test')
 @pytest.mark.parametrize('operation, in_group0_write', [('CreateTable', False), ('ExportTableToPointInTime', False),
         ('ExportTableToPointInTime', True), ('DescribeExport', False), ('ListExports', False)])
-async def test_ddl_waiting_for_group0_does_not_hold_shutdown(manager: ScyllaClusterManager, operation, in_group0_write):
+async def test_ddl_waiting_for_group0_does_not_hold_shutdown(manager: ScyllaClusterManager, s3_storage, operation, in_group0_write):
     """A request that waits for group0 must not hold up a graceful
        shutdown. The test removes the group0 quorum, so the request waits in
        group0, and then stops the node. The stop must end long before the
@@ -1290,8 +1309,11 @@ async def test_ddl_waiting_for_group0_does_not_hold_shutdown(manager: ScyllaClus
        the export request passes its token lookup while group0 has a quorum.
        Then it waits for its group0 command in accept().
     """
-    config = alternator_config | {'group0_raft_op_timeout_in_ms': 600_000}
+    # A request that reaches accept() needs the configuration of an export.
+    config = (export_config(s3_storage) if in_group0_write else alternator_config) | {'group0_raft_op_timeout_in_ms': 600_000}
     servers = await manager.servers_add(3, config=config, auto_rack_dc='dc1')
+    if in_group0_write:
+        await set_export_backup_bucket(manager, servers, s3_storage)
     alternator = get_alternator(servers[0].ip_addr)
     client = alternator.meta.client
     table_name = unique_table_name()

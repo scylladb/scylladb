@@ -106,6 +106,11 @@ public:
      * detect a repeated request. */
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_CLIENT_TOKENS = "alternator_export_to_s3_client_tokens";
 
+    /* The data files of the Alternator exports to S3 in progress: one row for each data file that
+     * a conversion of a tablet uploaded. The finalization of the export writes the manifests from
+     * these rows. The cleanup of the ended export deletes them. The rows do not expire. */
+    static constexpr auto ALTERNATOR_EXPORT_FILES = "alternator_export_files";
+
     /* This table is used by the Alternator import from S3 code to store the metadata of each
      * import, keyed by its ARN. The node driving an import writes its progress here, and
      * DescribeImport/ListImports read from it. */
@@ -165,15 +170,19 @@ private:
     future<> create_tables(std::vector<schema_ptr> tables);
 };
 
+// The system_distributed keyspace has RF=3, so a cluster with one token owner cannot reach QUORUM
+// there. In such a cluster, QUORUM becomes ONE, as for the CDC tables. Other levels do not change.
+db::consistency_level effective_cl(cql3::query_processor& qp, db::consistency_level cl);
+
 // Restore uses a TTL to expire rows, cluster snapshots/backups don't anymore, they rely on specific
 // cleanup mechanisms and/or the operator issued cluster clearsnapshot operation, they pass a TTL of 0.
 inline constexpr int32_t snapshot_table_ttl_seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(3)).count();
 
 class snapshot_table_helper {
     cql3::query_processor& _qp;
-    // The system_distributed keyspace has RF=3, so a cluster with one token owner cannot reach QUORUM
-    // there. In such a cluster, QUORUM becomes ONE, as for the CDC tables. Other levels do not change.
-    db::consistency_level effective_cl(db::consistency_level cl) const;
+    db::consistency_level effective_cl(db::consistency_level cl) const {
+        return db::effective_cl(_qp, cl);
+    }
 public:
     snapshot_table_helper(cql3::query_processor&);
 

@@ -364,23 +364,23 @@ def test_import_table_operations(dynamodb, metrics):
                     'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
                     'BillingMode': 'PAY_PER_REQUEST'})
 
+# The counters count the request, not its outcome. Without the configuration of the export to S3
+# (an S3 endpoint and the backup bucket), the request fails after the counters count it.
 def test_export_table_operations(test_table_s, metrics):
     table_arn = test_table_s.meta.client.describe_table(TableName=test_table_s.name)['Table']['TableArn']
     with check_increases_operation(metrics, ['ExportTableToPointInTime']):
         with check_table_increases_operation(metrics, ['ExportTableToPointInTime'], test_table_s.name):
-            test_table_s.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+            try:
+                test_table_s.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+            except ClientError as e:
+                assert e.response['Error']['Code'] == 'ValidationException'
 
 # DescribeExport counts against the table named by the export ARN, whether the export exists or
 # not - the counter tracks the request, not its outcome. A table outside Alternator gets no per-table
-# counter. ExportTableToPointInTime records the export that exists. Alternator does not export the
-# table yet, so the export is FAILED.
+# counter.
 def test_describe_export_operations(test_table_s, metrics):
     client = test_table_s.meta.client
     table_arn = client.describe_table(TableName=test_table_s.name)['Table']['TableArn']
-    export_arn = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')['ExportDescription']['ExportArn']
-    with check_increases_operation(metrics, ['DescribeExport']):
-        with check_table_increases_operation(metrics, ['DescribeExport'], test_table_s.name):
-            client.describe_export(ExportArn=export_arn)
     with check_increases_operation(metrics, ['DescribeExport']):
         with check_table_increases_operation(metrics, ['DescribeExport'], test_table_s.name):
             with pytest.raises(ClientError, match='ExportNotFoundException'):

@@ -132,9 +132,7 @@ CREATE TABLE system.alternator_export_client_tokens (
 
 ## system.alternator_exports
 
-The Alternator exports to S3, one row for each export. The ExportArn holds the key. Thus DescribeExport reads one row, and ListExports with a TableArn reads one partition. Only group0 commands write the table. A row expires 90 days after its export ends.
-
-The export of the table does not run yet. Each request records an export with the status `FAILED` and the failure code `NotImplemented`. The columns `phase`, `backup_bucket`, `backup_prefix` and `backup_endpoint` hold an empty string. The columns `tablet_count`, `export_manifest`, `item_count` and `billed_size_bytes` have no value.
+The Alternator exports to S3, one row for each export. The ExportArn holds the key. Thus DescribeExport reads one row, and ListExports with a TableArn reads one partition. Only group0 commands write the table. A row expires 90 days after its export ends or, if the export ends with an unfinished cleanup, 90 days after the cleanup completes. Before that, it does not expire.
 
 Schema:
 ```cql
@@ -170,11 +168,15 @@ CREATE TABLE system.alternator_exports (
 - `request`: The parameters of the request that Alternator supports, as JSON, without the ClientToken. `ExportTime` is in milliseconds since the epoch, not in seconds
 - `table_id`: The id of the exported table
 - `dc`: The datacenter of the node that accepted the request. Only the nodes of this datacenter take part in the export
-- `export_status`: `FAILED` in this version. The export will also write `IN_PROGRESS`, `ABORTING` and `COMPLETED`. DescribeExport shows `ABORTING` as `IN_PROGRESS`
-- `phase`, `backup_bucket`, `backup_prefix`, `backup_endpoint`, `tablet_count`: Empty in this version. The export will write its phase, the location of its backup, and the number of tablets of its snapshot
+- `export_status`: `IN_PROGRESS`, `ABORTING`, `COMPLETED` or `FAILED`. DescribeExport shows `ABORTING` as `IN_PROGRESS`
+- `phase`: `BACKUP`, `CONVERSION` or `FINALIZATION`, while the export is in progress. `CLEANUP` for an ended export
+  whose cleanup did not complete: the deletion of the backup, of the rows of `system_distributed.alternator_export_files`, and of the manifests of a `FAILED` export. The
+  coordinator of the exports, a fiber of the topology coordinator, has the cleanup run again until it completes
+- `backup_bucket`, `backup_prefix`, `backup_endpoint`: The location of the backup: the values of `alternator_export_backup_bucket` and `alternator_export_backup_prefix` when the export was accepted, and an empty `backup_endpoint`. For a table in object storage, the backup stays in place: the endpoint, the bucket and the prefix of the table
+- `tablet_count`: The number of tablets of the snapshot. Set when the backup ends
 - `export_time`: The ExportTime
 - `accepted_at`: The StartTime
-- `completed_at`: The EndTime
+- `completed_at`: The EndTime. An export sets it when its finalization starts, or when the export fails. If the finalization finds a tablet without a data file, the export returns to the conversion phase and clears `completed_at`.
 - `export_manifest`, `item_count`, `billed_size_bytes`: Set when the export completes. `billed_size_bytes` is the size of the data files
 - `failure_code`, `failure_message`: Set when the export fails
 

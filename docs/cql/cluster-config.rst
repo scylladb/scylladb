@@ -394,6 +394,28 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``alternator_export_backup_bucket``
+     - text
+     - ``CLUSTER``
+     - The S3 bucket for the backups of the Alternator exports to S3. An export backs up the table to
+       this bucket, and then converts the backup. An export of a table on local storage needs this
+       option. An export uses the value that it found when Alternator accepted it. Default: empty.
+   * - ``alternator_export_backup_prefix``
+     - text
+     - ``CLUSTER``
+     - The key prefix of the backups in ``alternator_export_backup_bucket``. An export uses the value
+       that it found when Alternator accepted it. Default: empty.
+   * - ``alternator_export_keep_backup``
+     - boolean
+     - ``CLUSTER``
+     - If ``true``, an export keeps its backup when it ends. If ``false``, an export deletes its backup
+       when it ends, ``COMPLETED`` or ``FAILED``. An export reads the option when it ends. Default: ``false``.
+   * - ``alternator_max_concurrent_exports``
+     - integer
+     - ``CLUSTER``
+     - The maximum number of Alternator exports to S3 in progress in the cluster. A request for one
+       more export fails with ``LimitExceededException``. Must be between ``1`` and ``100000``.
+       Default: ``300``, the limit of DynamoDB.
 
 .. _cql-cluster-config-yaml-options:
 
