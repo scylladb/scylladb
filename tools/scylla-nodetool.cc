@@ -4117,7 +4117,7 @@ void upgradesstables_operation(scylla_rest_client& client, const bpo::variables_
     std::unordered_map<sstring, sstring> params;
 
     if (!vm.contains("include-all-sstables")) {
-        params["exclude_current_version"] = "true";
+        params["include_outdated_sstable_version"] = "true";
     }
 
     if (!tables.empty()) {
