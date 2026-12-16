@@ -1943,6 +1943,32 @@ SEASTAR_THREAD_TEST_CASE(test_client_object_absent_s3) {
     do_test_client_object_absent(make_s3_client);
 }
 
+// Reproduces SCYLLADB-7284: a live config update dropped endpoint_config::max_connections,
+// so a pool resized after it was no longer capped.
+SEASTAR_THREAD_TEST_CASE(test_client_config_update_keeps_max_connections_s3) {
+    const sstring region = ::getenv("AWS_DEFAULT_REGION") ? : "local";
+    s3_test_fixture guard([&region] {
+        s3::endpoint_config cfg = {
+            .port = std::stoul(tests::getenv_safe("S3_SERVER_PORT_FOR_TEST")),
+            .use_https = ::getenv("AWS_DEFAULT_REGION") != nullptr,
+            .region = region,
+            .max_connections = 1,
+        };
+        return s3::client::make(tests::getenv_safe("S3_SERVER_ADDRESS_FOR_TEST"), make_lw_shared<s3::endpoint_config>(std::move(cfg)), make_test_retry_strategy());
+    });
+    auto cln = guard.client();
+    const auto name = guard.object_path("testmaxconnections");
+    cln->put_object(name, sstring("1234567890").release()).get();
+
+    cln->update_config_sync(region, "");
+    cln->update_group_connections({{std::string(s3::general_pool_name), 8}});
+
+    parallel_for_each(std::views::iota(0, 8), [&] (int) {
+        return cln->get_object_contiguous(name).discard_result();
+    }).get();
+    BOOST_REQUIRE_EQUAL(sum_s3_metric("s3_nr_connections").value(), 1);
+}
+
 // Deleting is idempotent: callers only want the object gone afterwards. As above, that
 // must not cost a connection.
 void do_test_client_delete_absent_object(const client_maker_function& client_maker) {
