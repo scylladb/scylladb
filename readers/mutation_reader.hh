@@ -11,7 +11,6 @@
 #include "mutation/mutation_fragment_v2.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_consumer_concepts.hh"
-#include "reader_permit.hh"
 import scylla;
 
 /// \brief Represents a stream of mutation fragments.

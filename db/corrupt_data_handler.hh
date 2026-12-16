@@ -11,9 +11,6 @@
 #include "db/system_keyspace.hh"
 import scylla;
 
-class reader_concurrency_semaphore;
-class reader_permit;
-
 namespace db {
 
 class corrupt_data_handler {

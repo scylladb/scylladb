@@ -8,8 +8,6 @@
 
 #pragma once
 
-
-
 #include "replica/database_config.hh"
 #include "locator/token_metadata.hh"
 import scylla;
@@ -103,8 +101,6 @@ public:
 namespace db {
     class config;
 }
-
-class reader_permit;
 
 struct scheduling_groups {
     scheduling_group compaction_scheduling_group;

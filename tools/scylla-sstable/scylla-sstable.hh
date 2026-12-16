@@ -9,8 +9,6 @@
 #pragma once
 
 import std.compat;
-
-#include "reader_permit.hh"
 import scylla;
 import boost;
 

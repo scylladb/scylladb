@@ -1,6 +1,5 @@
 #pragma once
 import scylla;
-#include "reader_permit.hh"
 #include "service/topology_guard.hh"
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/upgrading_consumer.hh"

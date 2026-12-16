@@ -19,7 +19,6 @@ import scylla;
 #include "sstables/table_storage_handle.hh"
 #include "db/cache_tracker.hh"
 #include "db/object_storage_endpoint_param.hh"
-#include "reader_concurrency_semaphore.hh"
 #include "utils/s3/creds.hh"
 #include "sstable_compressor_factory.hh"
 #include "sstables/sstables_manager_subscription.hh"

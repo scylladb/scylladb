@@ -10,9 +10,7 @@
 import scylla;
 #include "mutation/mutation_fragment_fwd.hh"
 
-
 class mutation_reader;
-class reader_permit;
 
 mutation_reader
 make_generating_reader(schema_ptr s, reader_permit permit, noncopyable_function<future<mutation_fragment_v2_opt> ()> get_next_fragment);

@@ -12,15 +12,12 @@ import std.compat;
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
 
-
 class mutation_reader;
-class reader_permit;
 class mutation_source;
 
 namespace query {
     class partition_slice;
 }
-
 
 // Make a reader that enables the wrapped reader to work with multiple ranges.
 ///

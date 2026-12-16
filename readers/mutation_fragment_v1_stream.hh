@@ -4,7 +4,7 @@ import std.compat;
 #include "mutation_reader.hh"
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation_rebuilder.hh"
-#include "reader_permit.hh"
+import scylla;
 #include "mutation/range_tombstone_assembler.hh"
 
 class mutation_fragment_v1_stream final {

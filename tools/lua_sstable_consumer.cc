@@ -11,7 +11,6 @@
 #include <time.h>
 
 #include "lang/lua_scylla_types.hh"
-#include "reader_permit.hh"
 import scylla;
 #include "sstables/sstables.hh"
 #include "tools/json_writer.hh"

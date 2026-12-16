@@ -34,7 +34,6 @@ namespace utils {
 }
 
 class cached_file;
-class reader_permit;
 
 using schema_ptr = seastar::lw_shared_ptr<const schema>;
 

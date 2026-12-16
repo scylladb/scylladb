@@ -7,7 +7,7 @@
  */
 
 #include "utils/assert.hh"
-#include "reader_concurrency_semaphore.hh"
+import scylla;
 #include "sstables/sstables_manager.hh"
 #include "reader_concurrency_semaphore_group.hh"
 #include "test/lib/log.hh"

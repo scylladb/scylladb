@@ -12,8 +12,7 @@
 #include "position_in_partition.hh"
 
 import std.compat;
-
-#include "reader_permit.hh"
+import scylla;
 
 // Mutation fragment which represents a range tombstone boundary.
 //

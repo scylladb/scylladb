@@ -13,8 +13,6 @@ import scylla;
 #include "compaction_descriptor.hh"
 import std.compat;
 
-class reader_permit;
-
 namespace sstables {
 class sstable_set;
 class sstables_manager;

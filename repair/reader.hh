@@ -3,7 +3,6 @@
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/evictable.hh"
 #include "dht/sharder.hh"
-#include "reader_permit.hh"
 import scylla;
 #include "readers/mutation_fragment_v1_stream.hh"
 import fmt;

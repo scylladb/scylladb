@@ -7,8 +7,9 @@
  */
 
 #include "reader_concurrency_semaphore_group.hh"
-#include "reader_concurrency_semaphore_group.hh"
+import seastar;
 import scylla;
+#include "reader_concurrency_semaphore_group.hh"
 import std.compat;
 
 namespace sm = seastar::metrics;
@@ -35,7 +36,7 @@ void reader_concurrency_semaphore_shared_pool::wake_front_waiter() noexcept {
     sem.maybe_wake_execution_loop();
 }
 
-void reader_concurrency_semaphore_shared_pool::repay(ssize_t amount) noexcept {
+void reader_concurrency_semaphore_shared_pool::repay(std::ptrdiff_t amount) noexcept {
     _available_memory += amount;
     if (_available_memory > _total_memory)  [[unlikely]] {
         static thread_local logger::rate_limit rate_limit(std::chrono::seconds(30));
@@ -91,14 +92,14 @@ future<> reader_concurrency_semaphore_group::adjust() {
         // Clamp out-of-range values rather than rejecting them, so an invalid
         // configured value degrades gracefully instead of failing.
         const double shared_pool_fraction = std::clamp(_shared_pool_fraction(), 0.0, 1.0);
-        const ssize_t shared_memory = _total_memory * shared_pool_fraction;
-        const ssize_t dedicated_memory = _total_memory - shared_memory;
+        const std::ptrdiff_t shared_memory = _total_memory * shared_pool_fraction;
+        const std::ptrdiff_t dedicated_memory = _total_memory - shared_memory;
         _shared_pool.set_total_memory(shared_memory);
 
-        ssize_t distributed_memory = 0;
+        std::ptrdiff_t distributed_memory = 0;
         for (auto& [sg, wsem] : _semaphores) {
-            const ssize_t memory_share = std::floor((double(wsem.weight) / double(_total_weight)) * dedicated_memory);
-            const ssize_t unreduced_memory_share = std::floor((double(wsem.weight) / double(_total_weight)) * _total_memory);
+            const std::ptrdiff_t memory_share = std::floor((double(wsem.weight) / double(_total_weight)) * dedicated_memory);
+            const std::ptrdiff_t unreduced_memory_share = std::floor((double(wsem.weight) / double(_total_weight)) * _total_memory);
             wsem.sem.set_resources({_max_concurrent_reads, memory_share}, unreduced_memory_share);
             distributed_memory += memory_share;
         }

@@ -7,13 +7,13 @@
  */
 
 #pragma once
+import scylla;
 
 // This file defines an interface between the format-agnostic part of a trie
 // reader (the cursor which can be set to a specific key and then
 // stepped forwards and backwards) and the format-specific part
 // (which actually understand the bytes and bits of the nodes on disk).
 
-class reader_permit;
 namespace tracing {
     class trace_state_ptr;
 }

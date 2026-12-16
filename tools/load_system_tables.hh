@@ -12,7 +12,6 @@ import std.compat;
 
 #include "data_dictionary/storage_options.hh"
 import scylla;
-#include "reader_permit.hh"
 #include "locator/tablets.hh"
 #include "sstables/open_info.hh"
 #include "sstables/sstables_registry.hh"

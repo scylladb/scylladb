@@ -10,8 +10,6 @@
 import scylla;
 #include "tools/sstable_consumer.hh"
 
-class reader_permit;
-
 /// Sstable consumer consuming the content via a lua script
 ///
 /// Loads the script from /p script_path and feeds the consumed content to the

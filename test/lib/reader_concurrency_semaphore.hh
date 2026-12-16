@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "../../reader_concurrency_semaphore.hh"
 import scylla;
 #include "tracing/trace_state.hh"
 

@@ -9,8 +9,6 @@
 #pragma once
 import scylla;
 
-class reader_permit;
-
 /// Make a foreign_reader.
 ///
 /// foreign_reader is a local representant of a reader located on a remote

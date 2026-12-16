@@ -11,7 +11,6 @@
 import std.compat;
 
 #include "db/config.hh"
-#include "reader_permit.hh"
 import scylla;
 import boost;
 

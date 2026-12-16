@@ -7,22 +7,33 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#pragma once
+export module scylla:tracing.tracing_fwd;
+
+import :utils.serialization;
+import :utils.UUID;
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
+import :seastarx;
+import fmt;
+import std.compat;
+
+export {
 
 // Lightweight header with the small POD types from tracing/tracing.hh
 // that are needed by reader_permit.hh, query/query-request.hh, and
 // other widely-included headers.  Does NOT pull in the heavy tracing
 // machinery (sharded<tracing>, reactor, metrics, ...).
-import scylla;
-import fmt;
-import std.compat;
 
 namespace tracing {
 
 using elapsed_clock = std::chrono::steady_clock;
 
-class trace_state_ptr;
-class tracing;
+extern "C++" class trace_state_ptr;
+extern "C++" class tracing;
 
 enum class trace_type : uint8_t {
     NONE,
@@ -30,7 +41,7 @@ enum class trace_type : uint8_t {
     REPAIR,
 };
 
-extern std::vector<sstring> trace_type_names;
+extern "C++" { extern std::vector<sstring> trace_type_names; }
 
 inline const sstring& type_to_string(trace_type t) {
     return trace_type_names.at(static_cast<int>(t));
@@ -60,7 +71,7 @@ inline std::chrono::seconds ttl_by_type(const trace_type t) {
  *
  * Currently span ID is a random 64-bit integer.
  */
-class span_id {
+extern "C++" class span_id {
 private:
     uint64_t _id = illegal_id;
 
@@ -130,3 +141,5 @@ template <> struct fmt::formatter<tracing::span_id> {
         return fmt::format_to(ctx.out(), "{}", id.get_id());
     }
 };
+
+} // export

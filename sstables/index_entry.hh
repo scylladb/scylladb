@@ -11,7 +11,6 @@ import std.compat;
 #include "mutation/position_in_partition.hh"
 import scylla;
 #include "utils/lsa/chunked_managed_vector.hh"
-#include "reader_permit.hh"
 #include "sstables/types.hh"
 #include "sstables/mx/parsers.hh"
 #include "utils/managed_vector.hh"

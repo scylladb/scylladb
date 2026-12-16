@@ -158,8 +158,6 @@ using frozen_mutation_consumer_fn = std::function<future<stop_iteration>(frozen_
 future<> fragment_and_freeze(mutation_reader mr, frozen_mutation_consumer_fn c,
                              size_t fragment_size = default_frozen_fragment_size);
 
-class reader_permit;
-
 class frozen_mutation_fragment {
     bytes_ostream _bytes;
 public:

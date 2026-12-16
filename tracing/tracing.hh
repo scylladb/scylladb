@@ -9,7 +9,6 @@
  */
 #pragma once
 import scylla;
-#include "tracing/tracing_fwd.hh"
 import std.compat;
 
 namespace service {

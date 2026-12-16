@@ -11,7 +11,6 @@ import scylla;
 import std.compat;
 
 class mutation_reader;
-class reader_permit;
 class mutation_fragment_v2;
 class ring_position;
 

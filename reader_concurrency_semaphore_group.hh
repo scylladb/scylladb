@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "reader_concurrency_semaphore.hh"
 import scylla;
 #include "utils/assert.hh"
 import std.compat;
@@ -35,7 +33,7 @@ class reader_concurrency_semaphore_group {
 
     struct weighted_reader_concurrency_semaphore {
         size_t weight;
-        ssize_t memory_share;
+        std::ptrdiff_t memory_share;
         reader_concurrency_semaphore sem;
         weighted_reader_concurrency_semaphore(size_t shares, int count, sstring name, size_t max_queue_length,
                 utils::updateable_value<uint32_t> serialize_limit_multiplier,

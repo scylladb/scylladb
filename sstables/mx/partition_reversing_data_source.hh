@@ -7,11 +7,9 @@
  */
 
 #pragma once
-
-#include "reader_permit.hh"
+import scylla;
 #include "sstables/index_reader.hh"
 #include "sstables/sstable_position.hh"
-import scylla;
 
 namespace tracing { class trace_state_ptr; }
 

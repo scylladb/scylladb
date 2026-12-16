@@ -8,7 +8,6 @@
 
 #include "perf.hh"
 import scylla;
-#include "reader_concurrency_semaphore.hh"
 #include <signal.h>
 #include <time.h>
 #include "release.hh"

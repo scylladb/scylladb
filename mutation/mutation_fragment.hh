@@ -13,8 +13,6 @@ import scylla;
 #include "position_in_partition.hh"
 
 import std.compat;
-
-#include "reader_permit.hh"
 #include "mutation_fragment_fwd.hh"
 #include "mutation/mutation_partition.hh"
 

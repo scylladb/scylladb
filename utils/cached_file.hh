@@ -9,9 +9,8 @@
 #pragma once
 
 #include <sys/uio.h>
-#include "reader_permit.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "utils/lru.hh"
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"

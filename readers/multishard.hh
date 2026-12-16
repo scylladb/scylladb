@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "reader_concurrency_semaphore.hh"
 import scylla;
 #include "readers/mutation_reader.hh"
 #include "readers/multishard_fwd.hh"

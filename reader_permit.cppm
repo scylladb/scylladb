@@ -6,31 +6,40 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:reader_permit;
 
-#include <sys/types.h> // ssize_t
-import scylla;
-#include "tracing/tracing_fwd.hh"
+import :seastarx;
+import std.compat;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :schema.schema_fwd;
+import :tracing.tracing_fwd;
+
+export {
 
 namespace query {
 
-struct max_result_size;
+extern "C++" struct max_result_size;
 
 }
 
 namespace seastar {
-    class file;
+    extern "C++" class file;
 } // namespace seastar
 
 struct reader_resources {
     int count = 0;
-    ssize_t memory = 0;
+    std::ptrdiff_t memory = 0;
 
-    static reader_resources with_memory(ssize_t memory) { return reader_resources(0, memory); }
+    static reader_resources with_memory(std::ptrdiff_t memory) { return reader_resources(0, memory); }
 
     reader_resources() = default;
 
-    reader_resources(int count, ssize_t memory)
+    reader_resources(int count, std::ptrdiff_t memory)
         : count(count)
         , memory(memory) {
     }
@@ -184,6 +193,8 @@ public:
 
 using reader_permit_opt = optimized_optional<reader_permit>;
 
+} // export
+
 class reader_permit::resource_units {
     reader_permit _permit;
     reader_resources _resources;
@@ -207,6 +218,8 @@ public:
     reader_resources resources() const { return _resources; }
 };
 
+export {
+
 /// Mark a permit as needing CPU.
 ///
 /// Conceptually, a permit is considered as needing CPU, when at least one reader
@@ -214,6 +227,8 @@ public:
 /// its consumer. E.g. a pending `fill_buffer()` call.
 /// This class is an RAII need_cpu marker meant to be used by keeping it alive
 /// while the reader is in need of CPU.
+} // export
+
 class reader_permit::need_cpu_guard {
     reader_permit_opt _permit;
 public:
@@ -231,6 +246,8 @@ public:
     need_cpu_guard& operator=(const need_cpu_guard&) = delete;
 };
 
+export {
+
 /// Mark a permit as awaiting I/O or an operation running on a remote shard.
 ///
 /// Conceptually, a permit is considered awaiting, when at least one reader
@@ -239,6 +256,8 @@ public:
 /// waiting on a disk read as part of its `fill_buffer()` call.
 /// This class is an RAII awaits marker meant to be used by keeping it alive
 /// until said awaited event completes.
+} // export
+
 class reader_permit::awaits_guard {
     reader_permit_opt _permit;
 public:
@@ -255,6 +274,8 @@ public:
     awaits_guard& operator=(awaits_guard&&) = delete;
     awaits_guard& operator=(const awaits_guard&) = delete;
 };
+
+export {
 
 template <typename Char>
 temporary_buffer<Char> make_tracked_temporary_buffer(temporary_buffer<Char> buf, reader_permit::resource_units units) {
@@ -325,3 +346,6 @@ template <> struct fmt::formatter<reader_permit::state> : fmt::formatter<string_
 template <> struct fmt::formatter<reader_resources> : fmt::formatter<string_view> {
     auto format(const reader_resources&, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export
+

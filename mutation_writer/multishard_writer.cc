@@ -10,7 +10,7 @@
 #include "mutation_writer/multishard_writer.hh"
 #include "mutation/mutation_fragment_v2.hh"
 #include "schema/schema_registry.hh"
-#include "reader_concurrency_semaphore.hh"
+import scylla;
 #include "readers/foreign.hh"
 #include "readers/queue.hh"
 #include "tracing/trace_state.hh"

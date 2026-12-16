@@ -11,7 +11,6 @@ import scylla;
 import std.compat;
 #include "readers/mutation_reader.hh"
 
-class reader_permit;
 class mutation;
 
 namespace query {

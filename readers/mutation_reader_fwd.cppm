@@ -15,7 +15,7 @@ export {
 extern "C++" class mutation_source;
 extern "C++" class position_in_partition;
 extern "C++" class mutation_reader;
-extern "C++" class reader_permit;
+class reader_permit;
 
 namespace streamed_mutation {
     extern "C++" class forwarding_tag;

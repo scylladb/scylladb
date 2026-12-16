@@ -11,7 +11,6 @@
 import scylla;
 #include "utils/extremum_tracking.hh"
 #include <seastar/testing/linux_perf_event.hh>
-#include "reader_permit.hh"
 
 import jsoncpp;
 import std.compat;

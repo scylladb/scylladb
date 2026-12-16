@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "sstables/progress_monitor.hh"
-#include "reader_permit.hh"
 import std.compat;
 
 

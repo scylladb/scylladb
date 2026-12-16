@@ -12,7 +12,6 @@
 
 import scylla;
 #include "utils/assert.hh"
-#include "reader_permit.hh"
 import std.compat;
 
 namespace sstables {

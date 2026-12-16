@@ -7,14 +7,10 @@
  */
 
 #pragma once
-
-
-
-#include "reader_permit.hh"
+import scylla;
 #include "sstables/consumer.hh"
 #include "sstables/framed_chunk.hh"
 #include "sstables/sstable_position.hh"
-import scylla;
 #include "tracing/trace_state.hh"
 import std.compat;
 

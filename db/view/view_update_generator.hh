@@ -14,7 +14,6 @@ import std.compat;
 
 struct frozen_mutation_and_schema;
 class mutation;
-class reader_permit;
 class mutation_reader;
 using mutation_reader_opt = optimized_optional<mutation_reader>;
 

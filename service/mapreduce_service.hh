@@ -16,7 +16,6 @@ import scylla;
 
 namespace tracing {
 class trace_state_ptr;
-class trace_info;
 }
 
 namespace service {

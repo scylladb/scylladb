@@ -10,7 +10,6 @@
 import scylla;
 #include "readers/mutation_reader.hh"
 
-class reader_permit;
 class mutation_source;
 
 namespace tracing {

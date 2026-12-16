@@ -43,7 +43,6 @@ import scylla;
 #include "kl/reader.hh"
 #include "mx/reader.hh"
 #include "utils/cached_file.hh"
-#include "reader_concurrency_semaphore.hh"
 #include "readers/mutation_source.hh"
 #include "readers/reversing.hh"
 #include "readers/forwardable.hh"

@@ -7,14 +7,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-
 // Glue logic for writing memtables to sstables
 
 #pragma once
 import scylla;
 
 class mutation_reader;
-class reader_permit;
 
 namespace sstables {
 class sstables_manager;

@@ -40,8 +40,6 @@ import scylla;
 #include "checksum_utils.hh"
 import std.compat;
 
-class reader_permit;
-
 class compression_parameters;
 class compressor;
 
@@ -523,7 +521,6 @@ output_stream<char> make_compressed_file_m_format_output_stream(output_stream<ch
                 compressor_ptr,
                 uint64_t sampling_seed,
                 compressed_chunk_observer observer = {});
-
 
 std::map<sstring, sstring> options_from_compression(const compression& c);
 

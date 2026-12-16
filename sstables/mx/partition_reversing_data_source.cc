@@ -7,11 +7,10 @@
  */
 
 #include "partition_reversing_data_source.hh"
-#include "reader_permit.hh"
+import scylla;
 #include "sstables/compress.hh"
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/consumer.hh"
-import scylla;
 #include "sstables/processing_result_generator.hh"
 #include "sstables/reversing_source_cursor.hh"
 #include "sstables/sstable_position.hh"
