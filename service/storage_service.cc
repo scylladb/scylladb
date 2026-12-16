@@ -6822,8 +6822,15 @@ future<> storage_service::set_tablet_balancing_enabled(bool enabled, std::option
 future<> storage_service::add_resize_decision_revocations(group0_update_collector& updates, const group0_guard& guard) {
     auto tm = get_token_metadata_ptr();
     for (auto&& [table, tables] : tm->tablets().all_table_groups()) {
-        const auto& decision = tm->tablets().get_tablet_map(table).resize_decision();
-        if (decision.split_or_merge()) {
+        const auto& tmap = tm->tablets().get_tablet_map(table);
+        const auto& decision = tmap.resize_decision();
+        // We keep the split of a strongly consistent table whose tablets have children recorded,
+        // because the replicas may have appended the resize markers, which are never removed, so
+        // the split cannot be undone.
+        if (tmap.has_raft_resizes()) {
+            rtlogger.info("Keeping the resize decision of type {} for table {}, whose raft groups are being split",
+                    decision.type_name(), table);
+        } else if (decision.split_or_merge()) {
             locator::resize_decision revoked;
             revoked.sequence_number = decision.next_sequence_number();
             updates.add_small(replica::tablet_mutation_builder(guard.write_timestamp(), table)
