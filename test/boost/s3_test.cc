@@ -520,9 +520,9 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_abort_proxy) {
 }
 
 // Just enough of an S3 endpoint to start a multipart upload, take its parts, copy
-// a piece into it and complete it. It never answers a DELETE: of an aborted upload,
-// or of a copied piece, like an endpoint that has stopped responding. The DELETEs
-// are held until release().
+// a piece into it and complete it. It never answers a DELETE (of an aborted upload,
+// or of a copied piece) or a HEAD, like an endpoint that has stopped responding. These
+// requests are held until release().
 class unresponsive_to_abort_s3_server {
     // seastar's routes do not delete their default handler, so the server owns it.
     // Declared before _server, so that it outlives it.
@@ -530,8 +530,8 @@ class unresponsive_to_abort_s3_server {
     httpd::http_server _server{"s3_test_unresponsive_to_abort"};
     shared_promise<> _released;
     bool _is_released = false;
-    shared_promise<> _delete_held;
-    bool _is_delete_held = false;
+    shared_promise<> _request_held;
+    bool _is_request_held = false;
     unsigned _deletes = 0;
 
     future<std::unique_ptr<http::reply>> handle(std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) {
@@ -543,10 +543,12 @@ class unresponsive_to_abort_s3_server {
             rep->write_body("xml", sstring("<CopyPartResult><ETag>\"test-copy\"</ETag></CopyPartResult>"));
         } else if (req->_method == "PUT") {
             rep->add_header("ETag", "\"test-part\"");
-        } else if (req->_method == "DELETE") {
-            ++_deletes;
-            if (!std::exchange(_is_delete_held, true)) {
-                _delete_held.set_value();
+        } else if (req->_method == "DELETE" || req->_method == "HEAD") {
+            if (req->_method == "DELETE") {
+                ++_deletes;
+            }
+            if (!std::exchange(_is_request_held, true)) {
+                _request_held.set_value();
             }
             co_await _released.get_shared_future();
             rep->set_status(http::reply::status_type::no_content);
@@ -582,19 +584,19 @@ public:
         return _deletes;
     }
 
-    // Resolves once a DELETE is held, so that a test can act while it hangs.
-    future<> delete_held() {
-        return _delete_held.get_shared_future();
+    // Resolves once a request is held, so that a test can act while it hangs.
+    future<> request_held() {
+        return _request_held.get_shared_future();
     }
 
-    // Answers the held DELETEs. It also resolves delete_held(), so that a test
-    // waiting for a DELETE that never came goes on, and fails, rather than hangs.
+    // Answers the held requests. It also resolves request_held(), so that a test
+    // waiting for a request that never came goes on, and fails, rather than hangs.
     void release() {
         if (!std::exchange(_is_released, true)) {
             _released.set_value();
         }
-        if (!std::exchange(_is_delete_held, true)) {
-            _delete_held.set_value();
+        if (!std::exchange(_is_request_held, true)) {
+            _request_held.set_value();
         }
     }
 };
@@ -668,7 +670,7 @@ static void do_test_client_multipart_upload_abort_unresponsive_endpoint([[maybe_
     if (close_client_while_deleting) {
         // client::close() waits for the DELETE, so it must not depend on the
         // endpoint answering either.
-        server.delete_held().get();
+        server.request_held().get();
         client_closed = true;
         cln->close().get();
     }
@@ -744,6 +746,44 @@ SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_unresponsive_piece_delete) {
     BOOST_REQUIRE_EQUAL(server.deletes(), 2);
     BOOST_REQUIRE(!released_by_test);
 #endif
+}
+
+// An abort of a readable file must also stop its size request, if the endpoint never answers it.
+SEASTAR_THREAD_TEST_CASE(test_client_readable_file_size_aborted) {
+    unresponsive_to_abort_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    s3::endpoint_config cfg = {
+        .port = server.port(),
+        .use_https = false,
+        .region = "local",
+    };
+    auto cln = s3::client::make("127.0.0.1", make_lw_shared<s3::endpoint_config>(std::move(cfg)),
+                                make_unretrying_test_retry_strategy(),
+                                std::make_unique<s3::noop_throttling_controller>());
+    auto close_client = deferred_close(*cln);
+
+    seastar::abort_source as;
+    auto f = cln->make_readable_file("/test-bucket/test-object", &as);
+    auto close_file = deferred_close(f);
+    auto size = f.size();
+    server.request_held().get();
+
+    // Let the HEAD through after a while regardless, so that the test fails instead of hanging.
+    bool released_by_test = false;
+    timer<lowres_clock> give_up([&] {
+        released_by_test = true;
+        server.release();
+    });
+    give_up.arm(30s);
+    as.request_abort();
+    // The client reports the abort of a request as a storage_io_error.
+    BOOST_REQUIRE_EXCEPTION(size.get(), storage_io_error, [] (const storage_io_error& e) {
+        return std::string(e.what()).contains("abort requested");
+    });
+    give_up.cancel();
+    BOOST_REQUIRE(!released_by_test);
 }
 
 // A zero-byte component is not hypothetical. BTI's Rows.db is empty for an
