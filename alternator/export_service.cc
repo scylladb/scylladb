@@ -148,15 +148,20 @@ sstring export_backup_prefix(std::string_view backup_prefix, export_id export_id
 // The failure rules of an export. Tests make them shorter with error injection.
 //
 // If a node that an export needs is absent for this long, or a step of the export keeps failing for
-// this long, the export fails.
+// this long, the export fails. Another node takes over an export whose coordinator is absent this long.
 static constexpr std::chrono::seconds default_failure_timeout = std::chrono::minutes(15);
+// The lease of a coordinator is at most a third of this time, and the S3 requests of the coordinator
+// end at most 2 minutes after its lease expires (see run_with_lease()). From 6 minutes on, these
+// requests end before a takeover, and the lease keeps twice the default group0 timeout of 1 minute.
+static_assert(default_failure_timeout >= std::chrono::minutes(6));
 static std::chrono::seconds failure_timeout() {
     if (auto s = utils::get_local_injector().inject_parameter<uint32_t>("alternator_export_failure_timeout_seconds")) {
         return std::chrono::seconds(*s);
     }
     return default_failure_timeout;
 }
-// How often the coordinator checks whether an absent node is back.
+// How often the coordinator checks whether an absent node is back, and how often the watchdog
+// checks the coordinators.
 static std::chrono::seconds check_period() {
     if (auto s = utils::get_local_injector().inject_parameter<uint32_t>("alternator_export_check_period_seconds")) {
         return std::chrono::seconds(*s);
@@ -790,15 +795,15 @@ export_service::~export_service() = default;
 
 future<> export_service::start() {
     _tm.register_module(_task_module->get_name(), _task_module);
-    ser::alternator_export_rpc_verbs::register_alternator_export_convert_tablet(&_ms, [this] (export_id export_id,
+    ser::alternator_export_rpc_verbs::register_alternator_export_convert_tablet(&_ms, [this] (export_id export_id, int32_t generation,
             uint32_t shard, sstring snapshot_name, int64_t tablet_id, int64_t first_token, int64_t last_token, std::vector<sstring> racks) {
         return container().invoke_on(shard % this_smp_shard_count(), [=, snapshot_name = std::move(snapshot_name), racks = std::move(racks)] (export_service& es) mutable {
-            return es.convert_tablet(export_id, std::move(snapshot_name), tablet_id, first_token, last_token, std::move(racks));
+            return es.convert_tablet(export_id, generation, std::move(snapshot_name), tablet_id, first_token, last_token, std::move(racks));
         });
     });
-    ser::alternator_export_rpc_verbs::register_alternator_export_stop_conversions(&_ms, [this] (export_id export_id) {
+    ser::alternator_export_rpc_verbs::register_alternator_export_stop_conversions(&_ms, [this] (export_id export_id, int32_t generation) {
         return container().invoke_on_all([=] (export_service& es) {
-            return es.stop_conversions(export_id);
+            return es.stop_conversions(export_id, generation);
         });
     });
     if (this_shard_id() == 0) {
@@ -1001,13 +1006,20 @@ future<> export_service::write_started(const export_entry& entry) {
     }
 }
 
-future<std::optional<export_service::failure>> export_service::convert_tablet(export_id export_id, sstring snapshot_name,
+future<std::optional<export_service::failure>> export_service::convert_tablet(export_id export_id, int32_t generation, sstring snapshot_name,
         int64_t tablet_id, int64_t first_token, int64_t last_token, std::vector<sstring> racks) {
     auto holder = _gate.hold();
     auto& db = _proxy.local().local_db();
     co_await coroutine::switch_to(db.get_export_import_scheduling_group());
 
-    auto& conv = _conversions.emplace_back(export_id);
+    // A conversion with a newer generation shows that an older coordinator was replaced. Stop the
+    // conversions that it started on this shard.
+    for (auto& c : _conversions) {
+        if (c.export_id == export_id && c.generation < generation) {
+            c.as.request_abort();
+        }
+    }
+    auto& conv = _conversions.emplace_back(export_id, generation);
     auto conv_it = std::prev(_conversions.end());
     auto remove_conversion = defer([this, conv_it] () noexcept {
         _conversions.erase(conv_it);
@@ -1030,6 +1042,10 @@ future<std::optional<export_service::failure>> export_service::convert_tablet(ex
         auto exp = co_await read_export();
         if (!exp || exp->export_status != export_status::in_progress || exp->phase != export_phase::conversion) {
             throw std::runtime_error(fmt::format("Export {} is not in its conversion phase on this node", export_id));
+        }
+        if (exp->coordinator_generation > generation) {
+            throw std::runtime_error(fmt::format("Export {}: refusing a conversion of generation {}, the export has generation {}",
+                    export_id, generation, exp->coordinator_generation));
         }
         const auto table = get_existing_table(db, *exp);
         const auto schema = table->schema();
@@ -1100,12 +1116,14 @@ future<std::optional<export_service::failure>> export_service::convert_tablet(ex
         const auto query_time = gc_clock::from_time_t(db_clock::to_time_t(exp->accepted_at));
         auto written = co_await coroutine::as_future(write_items(schema, permit, sstables, range, query_time, *pipeline, item_count, as,
                 db.get_export_import_scheduling_group()));
-        // The export may have failed in the meantime, or the finalization may have started. Then the
-        // upload must not complete.
+        // A newer coordinator may have taken over the export in the meantime, or the finalization
+        // may have started. Then the upload must not complete.
         auto is_current = [&] () -> future<> {
             auto now = co_await read_export();
-            if (!now || now->export_status != export_status::in_progress || now->phase != export_phase::conversion) {
-                throw std::runtime_error(fmt::format("Export {}: the conversion phase ended", export_id));
+            if (!now || now->coordinator_generation != generation || now->export_status != export_status::in_progress
+                    || now->phase != export_phase::conversion) {
+                throw std::runtime_error(fmt::format("Export {}: the coordinator of generation {} was replaced, or the conversion phase ended",
+                        export_id, generation));
             }
         };
         if (!written.failed()) {
@@ -1134,8 +1152,9 @@ future<std::optional<export_service::failure>> export_service::convert_tablet(ex
                 .size_bytes = int64_t(uploaded.size_in_bytes),
             },
         };
-        // The check again, so that the finalization gets no new data file after it listed them. The
-        // finalization deletes the object of a data file that it does not keep.
+        // The check again, so that the finalization of a newer coordinator gets no new data file
+        // after it listed them. The finalization deletes the object of a data file that it does not
+        // keep.
         co_await is_current();
         co_await insert_export_file(sys_ks.query_processor(), export_id, row);
         ++_stats.tablets_converted;
@@ -1156,10 +1175,10 @@ future<std::optional<export_service::failure>> export_service::convert_tablet(ex
     }
 }
 
-future<> export_service::stop_conversions(export_id export_id) {
+future<> export_service::stop_conversions(export_id export_id, int32_t generation) {
     auto holder = _gate.hold();
     auto matches = [&] (const conversion& c) {
-        return c.export_id == export_id;
+        return c.export_id == export_id && c.generation <= generation;
     };
     for (auto& c : _conversions) {
         if (matches(c)) {
@@ -1180,6 +1199,13 @@ future<> export_service::clear_snapshot(const export_entry& exp) {
     co_await _snap_ctl.local().clear_snapshot(backup_tag(exp), {std::move(ks)}, {});
 }
 
+// Thrown when the export no longer names this node as its coordinator, with the generation of this
+// coordinator: the watchdog removed it, and another node took the export over.
+class lost_coordination : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // "15 minutes" for a duration of whole minutes, "40 seconds" otherwise.
 static sstring format_duration(std::chrono::seconds d) {
     if (d.count() % 60 == 0) {
@@ -1189,26 +1215,117 @@ static sstring format_duration(std::chrono::seconds d) {
 }
 
 // Coordinates one export: runs its phases, and sends its tablets to the shards of the request DC.
-// Runs on shard 0 of the coordinator node. Each change of the export is a group0 command.
+// Runs on shard 0 of the coordinator node. Each change of the export is a group0 command that
+// checks that the export still names this node as its coordinator, with the same generation.
 class export_coordinator {
     export_service& _es;
     const export_id _id;
+    const int32_t _generation;
+    const locator::host_id _me;
     db::system_keyspace& _sys_ks;
 
-    // Changes the export. `change` changes the row, and returns false if it changes nothing. Returns
-    // whether the command was applied.
+    // Whether the export names this coordinator, with its generation.
+    bool is_mine(const std::optional<export_entry>& exp) const {
+        return exp && exp->coordinator == _me && exp->coordinator_generation == _generation;
+    }
+    [[noreturn]] void throw_lost() const {
+        throw lost_coordination(fmt::format("Export {}: this node no longer coordinates generation {} of the export", _id, _generation));
+    }
+
+    // Changes the export, unless it no longer names this coordinator: then throws lost_coordination.
+    // `change` changes the row, and returns false if it changes nothing. Returns whether the command
+    // was applied.
     using change_func = noncopyable_function<bool(export_entry&)>;
     future<bool> update(std::string_view what, change_func change) {
-        co_return co_await group0_update(_es._group0_client, _es._as, fmt::format("Alternator export {}: {}", _id, what),
+        bool lost = false;
+        bool applied = co_await group0_update(_es._group0_client, _es._as, fmt::format("Alternator export {}: {}", _id, what),
                 [&] (api::timestamp_type ts) -> future<std::optional<utils::chunked_vector<canonical_mutation>>> {
             auto exp = co_await _sys_ks.get_alternator_export(_id);
-            if (!exp || !change(*exp)) {
+            if (!is_mine(exp)) {
+                lost = true;
+                co_return std::nullopt;
+            }
+            if (!change(*exp)) {
                 co_return std::nullopt;
             }
             utils::chunked_vector<canonical_mutation> mutations;
             mutations.emplace_back(co_await _sys_ks.make_alternator_export_mutation(*exp, ts));
             co_return mutations;
         });
+        if (lost) {
+            throw_lost();
+        }
+        co_return applied;
+    }
+
+    // Throws lost_coordination unless the export names this coordinator after a group0 read barrier.
+    // read() sees only the group0 state that this node applied. These steps check this first: the
+    // snapshot request, the upload of the backup, the deletion of the extra data files, and the
+    // upload of the manifests.
+    future<> check_coordination(abort_source& as) {
+        elogger.debug("Export {}: checks after a group0 read barrier that generation {} still coordinates it", _id, _generation);
+        co_await _es._mm.local().get_group0_barrier().trigger(as);
+        co_await read();
+    }
+
+    // How long the coordinator sends the S3 requests of a step without a confirmation of its place by a
+    // group0 read barrier. Twice the timeout of a group0 operation, so that one slow group0 operation
+    // does not stop the coordinator. At most a third of failure_timeout(), the time of a takeover.
+    std::chrono::milliseconds lease_duration() const {
+        const auto group0_timeout = std::chrono::milliseconds(_es._proxy.local().local_db().get_config().group0_raft_op_timeout_in_ms());
+        return std::min(2 * group0_timeout, std::chrono::duration_cast<std::chrono::milliseconds>(failure_timeout()) / 3);
+    }
+
+    // Runs `func` with an abort source that a lease also aborts: when for lease_duration() no group0
+    // read barrier confirms that this node coordinates the export, or when the export names another
+    // coordinator. Then throws lost_coordination. The watcher sees an expired lease within two check
+    // periods (1 minute), and an aborted S3 request ends within one more retry delay of the S3 client (at
+    // most 1 minute). A takeover needs failure_timeout() of absence. So a node that is cut off from the
+    // cluster ends its S3 requests before another node can take the export over.
+    template <typename Func>
+    future<> run_with_lease(abort_source& parent, Func func) {
+        abort_source as;
+        auto parent_sub = utils::chain_abort_source(as, parent);
+        bool expired = false;
+        auto watch_lease = [&] () -> future<> {
+            auto confirmed = db_clock::now();
+            while (!as.abort_requested()) {
+                // A barrier that does not complete within one check period confirms nothing.
+                abort_source barrier_as;
+                auto barrier_sub = utils::chain_abort_source(barrier_as, as);
+                timer<> barrier_timeout([&barrier_as] { barrier_as.request_abort(); });
+                barrier_timeout.arm(check_period());
+                auto checked = co_await coroutine::as_future(check_coordination(barrier_as));
+                barrier_timeout.cancel();
+                if (as.abort_requested()) {
+                    // The step ended, or the parent aborted it: the lease did not expire.
+                    checked.ignore_ready_future();
+                    co_return;
+                }
+                if (!checked.failed()) {
+                    confirmed = db_clock::now();
+                } else if (auto ep = checked.get_exception(); try_catch<lost_coordination>(ep) || db_clock::now() - confirmed >= lease_duration()) {
+                    elogger.warn("Export {}: cannot confirm that generation {} coordinates the export, it stops its S3 requests: {}", _id, _generation, ep);
+                    expired = true;
+                    as.request_abort();
+                    co_return;
+                }
+                try {
+                    co_await sleep_abortable(check_period(), as);
+                } catch (...) {
+                    // The step ended.
+                }
+            }
+        };
+        auto watch = watch_lease();
+        auto result = co_await coroutine::as_future(futurize_invoke(func, as));
+        as.request_abort();
+        co_await std::move(watch);
+        if (expired) {
+            result.ignore_ready_future();
+            throw lost_coordination(fmt::format("Export {}: generation {} cannot confirm that it coordinates the export", _id, _generation));
+        }
+        co_await std::move(result);
     }
 
     // Changes the export with `change`, if the export is in progress. Returns whether it changed it.
@@ -1224,15 +1341,15 @@ class export_coordinator {
 
     future<export_entry> read() {
         auto exp = co_await _sys_ks.get_alternator_export(_id);
-        if (!exp) {
-            throw std::runtime_error(fmt::format("Export {} has no row", _id));
+        if (!is_mine(exp)) {
+            throw_lost();
         }
         co_return std::move(*exp);
     }
 
     // Runs the step `func` until it succeeds, with a longer delay before each retry. If the step
     // keeps failing for failure_timeout(), throws export_failure with its last error. An
-    // export_failure and an abort of `as` end the retries.
+    // export_failure, lost_coordination and an abort of `as` end the retries.
     template <typename Func>
     future<> retry(std::string_view step, abort_source& as, Func func) {
         std::optional<db_clock::time_point> failing_since;
@@ -1245,7 +1362,7 @@ class export_coordinator {
             } catch (...) {
                 ep = std::current_exception();
             }
-            if (try_catch<export_failure>(ep)) {
+            if (try_catch<export_failure>(ep) || try_catch<lost_coordination>(ep)) {
                 std::rethrow_exception(ep);
             }
             if (as.abort_requested()) {
@@ -1342,15 +1459,16 @@ class export_coordinator {
         co_return hosts;
     }
 
-    // Stops the conversions of the export `id` on the present nodes of the datacenter `dc`. Does not
-    // use the coordinator, so that it can run after the coordinator ends.
-    static future<> stop_conversions(export_service& es, export_id id, sstring dc) {
+    // Stops the conversions of the export `id`, of the generation `generation` and of the older
+    // generations, on the present nodes of the datacenter `dc`. Does not use the coordinator, so
+    // that it can run after the coordinator ends.
+    static future<> stop_conversions(export_service& es, export_id id, int32_t generation, sstring dc) {
         co_await coroutine::parallel_for_each(dc_nodes(es, dc), [&] (locator::host_id host) {
-            return ser::alternator_export_rpc_verbs::send_alternator_export_stop_conversions(&es._ms, host, id);
+            return ser::alternator_export_rpc_verbs::send_alternator_export_stop_conversions(&es._ms, host, id, generation);
         });
     }
     future<> stop_conversions(sstring dc) {
-        return stop_conversions(_es, _id, std::move(dc));
+        return stop_conversions(_es, _id, _generation, std::move(dc));
     }
 
     // Deletes the local snapshot of the export on the present nodes of the request DC, with the verb of
@@ -1460,7 +1578,8 @@ class export_coordinator {
         elogger.info("Export {}: released the backup references of {} SSTables", _id, released);
     }
 
-    // Runs `func` with an abort source that this coordinator aborts when the export starts aborting.
+    // Runs `func` with an abort source that this coordinator aborts when the export starts aborting,
+    // or when this node no longer coordinates the export.
     template <typename Func>
     future<> run_phase(Func func) {
         abort_source as;
@@ -1479,7 +1598,7 @@ class export_coordinator {
                     continue;
                 }
                 auto e = exp.get();
-                if (!e || e->export_status != export_status::in_progress) {
+                if (!is_mine(e) || e->export_status != export_status::in_progress) {
                     as.request_abort();
                     co_return;
                 }
@@ -1511,6 +1630,7 @@ class export_coordinator {
             }
             get_existing_table(db, exp);
             co_await wait_for_nodes(co_await replica_nodes(exp), "the snapshot", as);
+            co_await check_coordination(as);
             // Only the replica nodes of the request DC take the snapshot, and each of them checks
             // its free disk space first.
             const db::snapshot_options opts{.dc = exp.dc, .check_disk_space = true};
@@ -1521,7 +1641,7 @@ class export_coordinator {
                 if (message.contains(db::snapshot_disk_space_error)) {
                     throw export_failure("InsufficientDiskSpace", message);
                 }
-                // A snapshot request of an earlier run of the coordinator may have taken the snapshot.
+                // A snapshot request of an earlier coordinator may have taken the snapshot.
                 if (co_await sth.get_snapshot(tag)) {
                     co_return;
                 }
@@ -1603,6 +1723,7 @@ class export_coordinator {
                 }
             }
             co_await wait_for_nodes(nodes, "the upload of the backup", as);
+            co_await check_coordination(as);
             // Each node deletes each file of its snapshot after its upload.
             co_await db::snapshot::backup_cluster_snapshot(_es._snap_ctl.local(), std::string(tag), {{ks, cf}}, {{exp.dc, location}}, true, as);
         });
@@ -1685,8 +1806,8 @@ class export_coordinator {
         auto on_abort = as.subscribe([&] () noexcept {
             changed.broadcast();
             try {
-                (void)with_gate(_es._gate, [&es = _es, id = _id, dc = exp.dc] {
-                    return stop_conversions(es, id, dc).handle_exception([id] (std::exception_ptr ep) {
+                (void)with_gate(_es._gate, [&es = _es, id = _id, generation = _generation, dc = exp.dc] {
+                    return stop_conversions(es, id, generation, dc).handle_exception([id] (std::exception_ptr ep) {
                         elogger.warn("Export {}: cannot stop the conversions: {}", id, ep);
                     });
                 });
@@ -1718,7 +1839,7 @@ class export_coordinator {
                 const int64_t last_token = dht::token::to_int64(tablet.last_token);
                 ++in_flight;
                 auto converted = co_await coroutine::as_future(ser::alternator_export_rpc_verbs::send_alternator_export_convert_tablet(
-                        &_es._ms, target.host, _id, target.shard, snapshot_name, int64_t(tablet.tablet_id),
+                        &_es._ms, target.host, _id, _generation, target.shard, snapshot_name, int64_t(tablet.tablet_id),
                         dht::token::to_int64(tablet.first_token), last_token, racks));
                 --in_flight;
                 changed.broadcast();
@@ -1789,7 +1910,8 @@ class export_coordinator {
                 files = co_await get_export_files(_sys_ks.query_processor(), _id);
             });
             // One data file of each tablet: the first of its rows, which sort by last_token, then by
-            // data_file_key. Each complete conversion of a tablet holds the same items.
+            // data_file_key. Each complete conversion of a tablet holds the same items, and two
+            // coordinators keep the same files.
             files.erase(std::ranges::unique(files, {}, &export_file_row::last_token).begin(), files.end());
             // Each conversion wrote its row at QUORUM before the conversion phase ended. A missing row is
             // a lost write: the export converts the tablet again.
@@ -1828,31 +1950,34 @@ class export_coordinator {
         }
         const auto kept_keys = files | std::views::transform([] (const export_file_row& f) { return f.file.data_file_key; })
                 | std::ranges::to<std::unordered_set>();
-        co_await retry("The deletion of the extra data files", as, [&] () -> future<> {
-            // The data files are directly under data/. An object in a folder under it is not one of
-            // them: for example, the directory of another export whose S3Prefix is in this folder.
-            const auto data_prefix = key_prefix + "data/";
-            const auto deleted = co_await with_s3_deadline(as, [&] (abort_source& bounded_as) {
-                return s3.client->delete_objects_with_prefix(target.bucket, data_prefix,
+        co_await retry("The deletion of the extra data files", as, [&] () {
+            return run_with_lease(as, [&] (abort_source& lease_as) -> future<> {
+                // A newer coordinator may keep other data files. Only the current coordinator deletes.
+                co_await check_coordination(lease_as);
+                // The data files are directly under data/. An object in a folder under it is not one of
+                // them: for example, the directory of another export whose S3Prefix is in this folder.
+                const auto data_prefix = key_prefix + "data/";
+                const auto deleted = co_await s3.client->delete_objects_with_prefix(target.bucket, data_prefix,
                         [&] (const std::filesystem::path&, const directory_entry& e) {
                             return !e.name.contains('/') && !kept_keys.contains(data_prefix + e.name);
-                        }, &bounded_as);
+                        }, &lease_as);
+                if (deleted) {
+                    elogger.info("Export {}: deleted {} data files of repeated conversions", _id, deleted);
+                }
             });
-            if (deleted) {
-                elogger.info("Export {}: deleted {} data files of repeated conversions", _id, deleted);
-            }
         });
 
         int64_t item_count = 0;
         int64_t size_bytes = 0;
         sstring manifest_key;
         co_await retry("The upload of the manifests", as, [&] () {
-            return with_s3_deadline(as, [&] (abort_source& bounded_as) -> future<> {
+            return run_with_lease(as, [&] (abort_source& lease_as) -> future<> {
+                co_await check_coordination(lease_as);
                 // Tests stop the upload of the manifests here.
                 co_await utils::get_local_injector().inject("alternator_export_manifest_upload_pause",
-                        utils::wait_for_message(std::chrono::minutes(5), &bounded_as));
-                if (!co_await s3.client->object_exists(s3_object_name(target.bucket, key_prefix + "_started"), &bounded_as)) {
-                    co_await s3.client->put_object(s3_object_name(target.bucket, key_prefix + "_started"), temporary_buffer<char>(), s3::object_metadata{}, &bounded_as);
+                        utils::wait_for_message(std::chrono::minutes(5), &lease_as));
+                if (!co_await s3.client->object_exists(s3_object_name(target.bucket, key_prefix + "_started"), &lease_as)) {
+                    co_await s3.client->put_object(s3_object_name(target.bucket, key_prefix + "_started"), temporary_buffer<char>(), s3::object_metadata{}, &lease_as);
                 }
                 // manifest-files.json: one JSON line for each data file, in buffers of about 64 KiB.
                 item_count = 0;
@@ -1879,7 +2004,7 @@ class export_coordinator {
                     co_await coroutine::maybe_yield();
                 }
                 add_buffer();
-                auto manifest_files_key = co_await put_manifest(*s3.client, target.bucket, key_prefix, "manifest-files", std::move(manifest_files), bounded_as);
+                auto manifest_files_key = co_await put_manifest(*s3.client, target.bucket, key_prefix, "manifest-files", std::move(manifest_files), lease_as);
                 rjson::value summary = rjson::empty_object();
                 rjson::add(summary, "version", "2020-06-30");
                 rjson::add(summary, "exportArn", rjson::from_string(exp.export_arn));
@@ -1902,7 +2027,7 @@ class export_coordinator {
                 const auto summary_json = rjson::print(summary);
                 memory_data_sink_buffers summary_buffers;
                 summary_buffers.push_back(temporary_buffer<char>(summary_json.data(), summary_json.size()));
-                manifest_key = co_await put_manifest(*s3.client, target.bucket, key_prefix, "manifest-summary", std::move(summary_buffers), bounded_as);
+                manifest_key = co_await put_manifest(*s3.client, target.bucket, key_prefix, "manifest-summary", std::move(summary_buffers), lease_as);
             });
         });
 
@@ -2000,7 +2125,7 @@ class export_coordinator {
             auto done = co_await coroutine::as_future(retry(step, as, std::move(func)));
             if (done.failed()) {
                 auto ep = done.get_exception();
-                if (as.abort_requested()) {
+                if (try_catch<lost_coordination>(ep) || as.abort_requested()) {
                     std::rethrow_exception(ep);
                 }
                 elogger.warn("Export {}: {} failed, the failure of the export continues: {}", _id, step, ep);
@@ -2057,14 +2182,16 @@ public:
         co_return true;
     }
 
-    export_coordinator(export_service& es, export_id id)
+    export_coordinator(export_service& es, export_id id, int32_t generation)
         : _es(es)
         , _id(id)
+        , _generation(generation)
+        , _me(es._proxy.local().get_token_metadata_ptr()->get_topology().my_host_id())
         , _sys_ks(es._sys_ks.local())
     {}
 
     future<> run() {
-        elogger.info("Export {}: this node coordinates the export", _id);
+        elogger.info("Export {}: this node coordinates the export, with generation {}", _id, _generation);
         while (true) {
             std::optional<export_service::failure> failure;
             try {
@@ -2096,11 +2223,14 @@ public:
                 } else if (co_await finalize(exp)) {
                     co_return;
                 }
+            } catch (const lost_coordination& e) {
+                elogger.info("{}", e.what());
+                co_return;
             } catch (const export_failure& e) {
                 failure = export_service::failure{e.code(), e.what()};
             } catch (const abort_requested_exception&) {
-                // Also sleep_aborted. The export started aborting: the next round reads the export
-                // again.
+                // Also sleep_aborted. The export started aborting, or this node no longer
+                // coordinates it: the next round reads the export again.
                 if (_es._as.abort_requested()) {
                     throw;
                 }
@@ -2117,16 +2247,18 @@ public:
     }
 };
 
-future<> export_service::coordinate(export_id export_id) {
+future<> export_service::coordinate(export_id export_id, int32_t generation) {
     // The S3 requests of the coordinator use the S3 connections of this group.
     co_await coroutine::switch_to(_proxy.local().local_db().get_export_import_scheduling_group());
     try {
-        export_coordinator coordinator(*this, export_id);
+        export_coordinator coordinator(*this, export_id, generation);
         co_await coordinator.run();
     } catch (...) {
         auto ep = std::current_exception();
         if (_as.abort_requested()) {
             elogger.debug("Export {}: the coordinator stops with the node: {}", export_id, ep);
+        } else if (const auto* lost = try_catch<lost_coordination>(ep)) {
+            elogger.info("{}", lost->what());
         } else {
             elogger.warn("Export {}: the coordinator failed, and it starts again later: {}", export_id, ep);
         }
@@ -2145,7 +2277,7 @@ void export_service::start_cleanup(const export_entry& exp) {
     state.running = true;
     state.last_round = db_clock::now();
     (void)futurize_invoke([] (export_service& es, export_entry exp) -> future<bool> {
-        co_return co_await export_coordinator(es, exp.export_id).resume_cleanup(exp);
+        co_return co_await export_coordinator(es, exp.export_id, exp.coordinator_generation).resume_cleanup(exp);
     }, *this, exp).then_wrapped([this, id = exp.export_id, holder = std::move(*holder)] (future<bool> f) {
         bool done = false;
         if (f.failed()) {
@@ -2163,17 +2295,21 @@ void export_service::start_cleanup(const export_entry& exp) {
     });
 }
 
-void export_service::start_coordinator(export_id export_id) {
-    if (_coordinated.contains(export_id)) {
+void export_service::start_coordinator(export_id export_id, int32_t generation) {
+    auto it = _coordinated.find(export_id);
+    if (it != _coordinated.end() && it->second == generation) {
         return;
     }
     auto holder = _gate.try_hold();
     if (!holder) {
         return;
     }
-    _coordinated.insert(export_id);
-    (void)coordinate(export_id).finally([this, export_id, holder = std::move(*holder)] {
-        _coordinated.erase(export_id);
+    _coordinated[export_id] = generation;
+    (void)coordinate(export_id, generation).finally([this, export_id, generation, holder = std::move(*holder)] {
+        auto it = _coordinated.find(export_id);
+        if (it != _coordinated.end() && it->second == generation) {
+            _coordinated.erase(it);
+        }
     });
 }
 
@@ -2190,6 +2326,7 @@ future<> export_service::run_main_loop_once() {
         co_return;
     }
     const sstring my_dc = my_node->dc();
+    std::erase_if(_absent_since, [&] (const auto& e) { return is_present(_gossiper, topology, e.first); });
     auto exports = co_await _sys_ks.local().get_alternator_exports();
     // When the row of an export expires, its marker is not needed.
     const auto listed = exports | std::views::transform(&export_entry::export_id) | std::ranges::to<std::unordered_set>();
@@ -2215,15 +2352,76 @@ future<> export_service::run_main_loop_once() {
                     _snapshots_cleared.insert(exp.export_id);
                 }
             }
-            // The cleanup in S3 of an ended export runs again on its coordinator.
-            if (exp.cleanup_pending() && exp.coordinator == me) {
-                start_cleanup(exp);
+            // The cleanup in S3 of an ended export runs again on one node: the coordinator while it is
+            // present, otherwise the present node of the request DC with the lowest host id. A node that
+            // leaves the cluster does not run this loop, so it does not run the cleanup.
+            if (exp.cleanup_pending()) {
+                auto can_run = [&] (const locator::node& node) {
+                    return node.dc() == my_dc && node.is_normal() && is_present(_gossiper, topology, node.host_id());
+                };
+                std::optional<locator::host_id> runner;
+                if (const auto* node = exp.coordinator ? topology.find_node(*exp.coordinator) : nullptr; node && can_run(*node)) {
+                    runner = exp.coordinator;
+                } else {
+                    topology.for_each_node([&] (const locator::node& node) {
+                        if (can_run(node) && (!runner || node.host_id() < *runner)) {
+                            runner = node.host_id();
+                        }
+                    });
+                }
+                if (runner == me) {
+                    start_cleanup(exp);
+                }
             }
             continue;
         }
         // A node that starts continues each export that names it as the coordinator.
         if (exp.coordinator == me) {
-            start_coordinator(exp.export_id);
+            start_coordinator(exp.export_id, exp.coordinator_generation);
+            continue;
+        }
+        // The watchdog: it removes a coordinator that is absent for failure_timeout().
+        if (exp.coordinator) {
+            const auto host = *exp.coordinator;
+            if (is_present(_gossiper, topology, host)) {
+                _absent_since.erase(host);
+                continue;
+            }
+            const auto now = db_clock::now();
+            const auto since = _absent_since.try_emplace(host, now).first->second;
+            if (now - since < failure_timeout()) {
+                continue;
+            }
+            bool removed = co_await update_export(exp.export_id, fmt::format("remove the absent coordinator of Alternator export {}", exp.export_id),
+                    [&] (export_entry& e) {
+                if (e.coordinator != host || e.coordinator_generation != exp.coordinator_generation) {
+                    return false;
+                }
+                e.coordinator = std::nullopt;
+                return true;
+            });
+            if (removed) {
+                elogger.warn("Export {}: removed its coordinator {}, which was absent for {}", exp.export_id, host, format_duration(failure_timeout()));
+            }
+        }
+        // The takeover: a node of the request DC names itself the coordinator of an export without
+        // one. The group0 guard applies only one of the concurrent takeovers.
+        // The generation of the takeover. Each try of the command sets it again, because a concurrent
+        // change of group0 makes the command run again.
+        int32_t generation = 0;
+        const bool taken = co_await update_export(exp.export_id, fmt::format("take over Alternator export {}", exp.export_id),
+                [&] (export_entry& e) {
+            if (e.coordinator || !e.is_active()) {
+                return false;
+            }
+            e.coordinator = me;
+            e.coordinator_generation += 1;
+            generation = e.coordinator_generation;
+            return true;
+        });
+        if (taken) {
+            elogger.info("Export {}: this node took over the export, with generation {}", exp.export_id, generation);
+            start_coordinator(exp.export_id, generation);
         }
     }
 }

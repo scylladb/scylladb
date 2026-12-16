@@ -516,8 +516,10 @@ public:
         sstring export_status;
         // One of alternator_export_phase.
         sstring phase;
-        // The node that coordinates the export.
+        // The node that coordinates the export. Unset after the watchdog removed an absent one.
         std::optional<locator::host_id> coordinator;
+        // 1 when the export is accepted. Each takeover of the export increments it.
+        int32_t coordinator_generation = 1;
         // The location of the backup: the values of the configuration options
         // alternator_export_backup_bucket and alternator_export_backup_prefix when the export was
         // accepted. For a table in object storage, the backup stays in place: backup_endpoint is the

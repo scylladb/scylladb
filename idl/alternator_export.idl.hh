@@ -26,6 +26,7 @@ struct export_failure_info {
 // of an Alternator export to S3 to one data file, on the given shard of the receiver. `racks` are the
 // racks of the request DC with rows in the snapshot catalog. Returns the failure of the export if the
 // conversion failed with an error that a retry cannot correct.
-verb [[]] alternator_export_convert_tablet (alternator::export_id export_id, uint32_t shard, sstring snapshot_name, int64_t tablet_id, int64_t first_token, int64_t last_token, std::vector<sstring> racks) -> std::optional<alternator::export_failure_info>;
-// Stops the conversions of the export on the receiver, and waits until they end.
-verb [[]] alternator_export_stop_conversions (alternator::export_id export_id);
+verb [[]] alternator_export_convert_tablet (alternator::export_id export_id, int32_t generation, uint32_t shard, sstring snapshot_name, int64_t tablet_id, int64_t first_token, int64_t last_token, std::vector<sstring> racks) -> std::optional<alternator::export_failure_info>;
+// Stops the conversions of the export with this or an older generation on the receiver, and waits
+// until they end.
+verb [[]] alternator_export_stop_conversions (alternator::export_id export_id, int32_t generation);

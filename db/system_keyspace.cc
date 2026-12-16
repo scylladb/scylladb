@@ -494,6 +494,7 @@ schema_ptr system_keyspace::alternator_exports() {
             .with_column("export_status", utf8_type)
             .with_column("phase", utf8_type)
             .with_column("coordinator", uuid_type)
+            .with_column("coordinator_generation", int32_type)
             .with_column("backup_bucket", utf8_type)
             .with_column("backup_prefix", utf8_type)
             .with_column("backup_endpoint", utf8_type)
@@ -2664,13 +2665,13 @@ static int32_t alternator_export_ttl(std::optional<db_clock::time_point> expiry)
 
 future<mutation> system_keyspace::make_alternator_export_mutation(const alternator_export_entry& e, api::timestamp_type ts) {
     static const sstring req = format("INSERT INTO system.{} (export_id, export_arn, client_token, request, table_id, dc, export_status, phase, "
-            "coordinator, backup_bucket, backup_prefix, backup_endpoint, tablet_count, export_time, accepted_at, "
+            "coordinator, coordinator_generation, backup_bucket, backup_prefix, backup_endpoint, tablet_count, export_time, accepted_at, "
             "completed_at, export_manifest, item_count, billed_size_bytes, failure_code, failure_message) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", ALTERNATOR_EXPORTS);
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", ALTERNATOR_EXPORTS);
     const auto coordinator = e.coordinator.transform([] (locator::host_id id) { return id.uuid(); });
     auto muts = co_await _qp.get_mutations_internal(req, internal_system_query_state(), ts, {
             e.export_id.uuid(), e.export_arn, e.client_token, e.request, e.table_id.uuid(), e.dc, e.export_status, e.phase,
-            data_value(coordinator), e.backup_bucket, e.backup_prefix, e.backup_endpoint, data_value(e.tablet_count),
+            data_value(coordinator), e.coordinator_generation, e.backup_bucket, e.backup_prefix, e.backup_endpoint, data_value(e.tablet_count),
             e.export_time, e.accepted_at, data_value(e.completed_at), data_value(e.export_manifest), data_value(e.item_count),
             data_value(e.billed_size_bytes), data_value(e.failure_code), data_value(e.failure_message),
             alternator_export_ttl(alternator_export_expiry(e))});
@@ -2684,7 +2685,7 @@ future<mutation> system_keyspace::make_alternator_export_mutation(const alternat
 // columns below is only the rest of an expired row.
 static bool is_complete_alternator_export_row(const cql3::untyped_result_set_row& row) {
     return std::ranges::all_of(std::array{"export_arn", "client_token", "request", "table_id", "dc", "export_status", "phase",
-            "backup_bucket", "backup_prefix", "backup_endpoint", "export_time", "accepted_at"},
+            "coordinator_generation", "backup_bucket", "backup_prefix", "backup_endpoint", "export_time", "accepted_at"},
             [&] (const char* column) { return row.has(column); });
 }
 
@@ -2699,6 +2700,7 @@ static system_keyspace::alternator_export_entry alternator_export_entry_from_row
         .export_status = row.get_as<sstring>("export_status"),
         .phase = row.get_as<sstring>("phase"),
         .coordinator = row.get_opt<utils::UUID>("coordinator").transform([] (utils::UUID id) { return locator::host_id(id); }),
+        .coordinator_generation = row.get_as<int32_t>("coordinator_generation"),
         .backup_bucket = row.get_as<sstring>("backup_bucket"),
         .backup_prefix = row.get_as<sstring>("backup_prefix"),
         .backup_endpoint = row.get_as<sstring>("backup_endpoint"),

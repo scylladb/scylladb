@@ -146,6 +146,7 @@ CREATE TABLE system.alternator_exports (
     export_status text,
     phase text,
     coordinator uuid,
+    coordinator_generation int,
     backup_bucket text,
     backup_prefix text,
     backup_endpoint text,
@@ -172,7 +173,8 @@ CREATE TABLE system.alternator_exports (
 - `phase`: `BACKUP`, `CONVERSION` or `FINALIZATION`, while the export is in progress. `CLEANUP` for an ended export
   whose cleanup in S3 did not complete: the deletion of the backup, and of the manifests of a `FAILED` export. The main
   loop runs the cleanup again until it completes
-- `coordinator`: Host ID of the node that coordinates the export
+- `coordinator`: Host ID of the node that coordinates the export. Null after the watchdog removed an absent coordinator
+- `coordinator_generation`: 1 at the start. Each takeover by another node increments it
 - `backup_bucket`, `backup_prefix`, `backup_endpoint`: The location of the backup: the values of `alternator_export_backup_bucket` and `alternator_export_backup_prefix` when the export was accepted, and an empty `backup_endpoint`. For a table in object storage, the backup stays in place: the endpoint, the bucket and the prefix of the table
 - `tablet_count`: The number of tablets of the snapshot. Set when the backup ends
 - `export_time`: The ExportTime

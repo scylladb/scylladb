@@ -83,8 +83,8 @@ class export_task_module;
 // export is in the phase CLEANUP until it deleted its backup, and a FAILED export if its cleanup
 // failed. One node of the request DC runs a failed cleanup again.
 // One node of the request DC coordinates each export: it runs the phases, and it sends the tablets
-// to the shards. The exports are in group0 (system.alternator_exports), so a coordinator continues
-// its exports after a restart.
+// to the shards. The exports are in group0 (system.alternator_exports), so another node of the
+// request DC takes over an export whose coordinator is absent.
 //
 // The service runs on every shard of every node, whether or not the node serves Alternator
 // requests: any shard of the request DC converts tablets. The coordinators run on shard 0.
@@ -131,6 +131,7 @@ private:
     // A conversion of a tablet that runs on this shard.
     struct conversion {
         alternator::export_id export_id;
+        int32_t generation;
         abort_source as;
     };
     std::list<conversion> _conversions;
@@ -140,12 +141,15 @@ private:
     // Signaled when a conversion of this shard ends.
     condition_variable _conversion_ended;
 
-    // Shard 0 only: the exports that this node coordinates.
-    std::unordered_set<export_id> _coordinated;
-    // Shard 0 only: the main loop. It starts the coordinators, deletes the snapshots
+    // Shard 0 only: the exports that this node coordinates, by export id, with the generation of
+    // the export at the time when this node became its coordinator.
+    std::unordered_map<export_id, int32_t> _coordinated;
+    // Shard 0 only: the main loop. It starts the coordinators, runs the watchdog, deletes the snapshots
     // of the ended exports on this node, and runs the cleanup in S3 of the ended exports again.
     future<> _main_loop = make_ready_future<>();
     condition_variable _wakeup;
+    // Shard 0 only: since when the watchdog has seen each absent node absent.
+    std::unordered_map<locator::host_id, db_clock::time_point> _absent_since;
     // Shard 0 only: the ended exports whose snapshot on this node the main loop deleted since the
     // node started, while their rows exist.
     std::unordered_set<export_id> _snapshots_cleared;
@@ -215,9 +219,9 @@ private:
     // object storage has no local snapshot.
     future<> clear_snapshot(const export_entry& exp);
     // The verbs.
-    future<std::optional<failure>> convert_tablet(export_id export_id, sstring snapshot_name, int64_t tablet_id,
+    future<std::optional<failure>> convert_tablet(export_id export_id, int32_t generation, sstring snapshot_name, int64_t tablet_id,
             int64_t first_token, int64_t last_token, std::vector<sstring> racks);
-    future<> stop_conversions(export_id export_id);
+    future<> stop_conversions(export_id export_id, int32_t generation);
     // Runs a group0 command that changes the export `id` with `change`, which returns false if it
     // changes nothing. Returns whether the command was applied.
     future<bool> update_export(export_id id, std::string description, noncopyable_function<bool(db::system_keyspace::alternator_export_entry&)> change);
@@ -226,9 +230,9 @@ private:
 
     future<> main_loop();
     future<> run_main_loop_once();
-    // Starts the coordinator of the export in the background, unless it runs.
-    void start_coordinator(export_id export_id);
-    future<> coordinate(export_id export_id);
+    // Starts the coordinator of the export with the generation in the background, unless it runs.
+    void start_coordinator(export_id export_id, int32_t generation);
+    future<> coordinate(export_id export_id, int32_t generation);
     // Runs the cleanup in S3 of the failed export `exp` again in the background, unless it runs.
     void start_cleanup(const export_entry& exp);
 };

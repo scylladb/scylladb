@@ -1300,6 +1300,7 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
         .export_status = sstring(db::system_keyspace::alternator_export_status::in_progress),
         .phase = sstring(db::system_keyspace::alternator_export_phase::backup),
         .coordinator = topology.my_host_id(),
+        .coordinator_generation = 1,
         .backup_bucket = std::move(backup_bucket),
         .backup_prefix = std::move(backup_prefix),
         .backup_endpoint = std::move(backup_endpoint),
