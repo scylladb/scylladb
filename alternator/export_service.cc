@@ -2318,16 +2318,25 @@ class export_run {
     // cleanup finds the snapshot. When the coordinator stops, the request continues without it.
     future<> request_snapshot(const export_entry& exp, const sstring& tag) {
         auto request = [] (export_service& es, export_key key, sstring tag, sstring dc) -> future<> {
-            // Only the replica nodes of the request DC take the snapshot.
-            const db::snapshot_options opts{.dc = std::move(dc)};
-            // The request can outlive its coordinator. No snapshot starts after the export left the phase
-            // BACKUP, because the cleanup of the export would miss it.
-            co_await es._proxy.local().snapshot_keyspace({{export_keyspace_name(key.table_name), key.table_name}}, std::move(tag), opts, [&es, &key] () -> future<> {
-                const auto exp = co_await es.get_export(key.table_name, key.export_id);
-                if (!exp || exp->export_status != export_status::in_progress || exp->phase != export_phase::backup) {
-                    throw std::runtime_error(fmt::format("Export {} no longer needs a snapshot", key.export_id));
+            // Only the replica nodes of the request DC take the snapshot, and each of them checks its free
+            // disk space first.
+            const db::snapshot_options opts{.dc = std::move(dc), .check_disk_space = true};
+            try {
+                // The request can outlive its coordinator. No snapshot starts after the export left the phase
+                // BACKUP, because the cleanup of the export would miss it.
+                co_await es._proxy.local().snapshot_keyspace({{export_keyspace_name(key.table_name), key.table_name}}, std::move(tag), opts, [&es, &key] () -> future<> {
+                    const auto exp = co_await es.get_export(key.table_name, key.export_id);
+                    if (!exp || exp->export_status != export_status::in_progress || exp->phase != export_phase::backup) {
+                        throw std::runtime_error(fmt::format("Export {} no longer needs a snapshot", key.export_id));
+                    }
+                });
+            } catch (...) {
+                auto message = fmt::format("{}", std::current_exception());
+                if (message.contains(db::snapshot_disk_space_error)) {
+                    throw export_failure("InsufficientDiskSpace", message);
                 }
-            });
+                throw;
+            }
         };
         shared_future<> taken(request(_es, _key, tag, exp.dc));
         (void)taken.get_future().handle_exception([] (std::exception_ptr) {

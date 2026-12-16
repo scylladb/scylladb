@@ -43,6 +43,9 @@ EXPORT_PREFIX = 'exports'
 AFTER_BACKUP_UPLOAD = 'alternator_export_after_backup_upload'
 CONVERSION_PAUSE = 'alternator_export_conversion_pause'
 FINALIZATION_PAUSE = 'alternator_export_finalization_pause'
+# An error injection in service/storage_proxy.cc that stops the snapshot request of an export in its
+# check of the free disk space, while the request holds the tablet operations.
+DISK_CHECK_PAUSE = 'snapshot_disk_space_check_pause'
 # An error injection in db/snapshot/cluster_backup.cc that stops the upload of each SSTable file.
 UPLOAD_PAUSE = 'backup_task_pause'
 # An error injection in db/snapshot/cluster_backup.cc that stops before the upload of each SSTable file.
@@ -348,6 +351,34 @@ async def test_export_tablet_on_excluded_node(manager: ScyllaClusterManager, s3_
     assert 'excluded' in desc['FailureMessage']
 
 
+# Test that an export fails when a replica node does not have the free disk space for the snapshot
+# of the table. The snapshot request fails before any node takes the snapshot, and the failure
+# message names the node.
+async def test_export_insufficient_disk_space(manager: ScyllaClusterManager, s3_storage: Storage):
+    servers = await start_cluster(manager, s3_storage)
+    table = await create_table_with_items(manager, servers, tablets=4)
+    full = servers[1]
+    full_host_id = await manager.get_host_id(full.server_id)
+    # With a capacity of one byte, the disk of the node is full. The node reloads its configuration
+    # after the update, so wait until it uses the new capacity.
+    await manager.server_update_config(full.server_id, 'data_file_capacity', 1)
+    async def capacity_reloaded():
+        return await manager.api.client.get_json('/v2/config/data_file_capacity', host=full.ip_addr) == 1 or None
+    await wait_for(capacity_reloaded, time.time() + 60, period=0.2, label='the new data_file_capacity')
+    try:
+        export_arn = export_table(table, s3_storage.bucket_name)
+        desc = await wait_for_export(get_alternator(servers[0].ip_addr), export_arn)
+    finally:
+        await manager.server_update_config(full.server_id, 'data_file_capacity', 0)
+    assert desc['ExportStatus'] == 'FAILED', desc
+    assert desc['FailureCode'] == 'InsufficientDiskSpace'
+    assert str(full_host_id) in desc['FailureMessage']
+    export_id = export_id_of(export_arn)
+    for s in servers:
+        assert export_id not in await snapshot_tags(manager, s)
+    assert backup_objects(s3_storage) == []
+
+
 # Test that an abort ends an export that is stopped in an upload of its backup, or in a read of the
 # backup for a conversion, as a stalled S3 endpoint stops it. The abort reaches the upload and the read,
 # so the export fails at once, and deletes its backup.
@@ -494,9 +525,10 @@ async def test_export_converting_node_stopped(manager: ScyllaClusterManager, s3_
     check_exported_items(s3_storage, desc, table)
 
 
-# Test that the tablet operations do not change the snapshot of an export: after the snapshot, while
-# the export waits after the upload of its backup, a migration, a split and a merge complete. The
-# export then converts the tablets of its snapshot.
+# Test that the snapshot of an export holds the tablet operations only while the snapshot request
+# runs. A tablet migration waits for the request. After the snapshot, while the export waits after
+# the upload of its backup, a migration, a split and a merge complete. The export then converts the
+# tablets of its snapshot.
 async def test_export_tablet_operations(manager: ScyllaClusterManager, s3_storage: Storage):
     servers = await start_cluster(manager, s3_storage, dcs=(1,))
     server = servers[0]
@@ -514,8 +546,17 @@ async def test_export_tablet_operations(manager: ScyllaClusterManager, s3_storag
         await log.wait_for(f'Detected tablet {operation} for table', from_mark=mark, timeout=120)
         await manager.api.disable_injection(server.ip_addr, injection)
         assert (await get_tablet_count(manager, server, ks, cf) > before) == (operation == 'split')
+    await manager.api.set_logger_level(server.ip_addr, 'raft_topology', 'debug')
+    await manager.api.enable_injection(server.ip_addr, DISK_CHECK_PAUSE, one_shot=False)
     await manager.api.enable_injection(server.ip_addr, AFTER_BACKUP_UPLOAD, one_shot=False)
     export_arn = export_table(table, s3_storage.bucket_name)
+    await wait_for_injection(manager, servers, DISK_CHECK_PAUSE)
+    mark = await log.mark()
+    migration = asyncio.create_task(move_a_tablet())
+    await log.wait_for('transit_tablet\\(\\): topology state machine is busy: snapshot tables', from_mark=mark, timeout=60)
+    assert not migration.done()
+    await release_injection(manager, servers, DISK_CHECK_PAUSE)
+    await migration
     await wait_for_injection(manager, servers, AFTER_BACKUP_UPLOAD)
     await move_a_tablet()
     await resize('tablet_force_tablet_count_increase', 'split')
