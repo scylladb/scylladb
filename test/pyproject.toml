@@ -15,7 +15,7 @@
 [project]
 name = "scylla-test"
 version = "0.1.0"
-requires-python = ">=3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "scylla-driver==3.29.13",
     "treelib==1.8.0",
@@ -57,3 +57,15 @@ dev = [
 
 [tool.uv]
 package = false
+# Run test.py under a uv-managed interpreter (the release pinned in
+# .python-version), never a system one, so that every host -- and dbuild --
+# runs the same build of Python rather than whichever distribution build of
+# that release happens to be installed. Allow uv to download it: Fedora's uv
+# package defaults to python-preference = "system" and python-downloads =
+# "manual" in /etc/uv/uv.toml, which these project settings override.
+#
+# uv can only download the releases listed in its own binary (see
+# `uv python list --only-downloads`), so keep .python-version at a release
+# the frozen toolchain's uv knows.
+python-preference = "only-managed"
+python-downloads = "automatic"
