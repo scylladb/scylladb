@@ -73,6 +73,7 @@
 #include "readers/from_mutations.hh"
 #include "readers/from_fragments.hh"
 #include "readers/combined.hh"
+#include "readers/filtering.hh"
 #include "utils/assert.hh"
 #include "utils/pretty_printers.hh"
 #include "sstables/exceptions.hh"
@@ -3531,6 +3532,84 @@ SEASTAR_TEST_CASE(sstable_run_based_compaction_test_s3, *boost::unit_test::preco
 SEASTAR_FIXTURE_TEST_CASE(sstable_run_based_compaction_test_gcs, gcs_fixture, *tests::check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
     return test_env::do_with_async([](test_env& env) { sstable_run_based_compaction_fn(env); },
                                    test_env_config{.storage = make_test_object_storage_options("GS")});
+}
+
+// A compaction with a filter (compaction_descriptor::filter), which drops
+// part of its input, releases its input sstables as it reads them, although
+// it writes little: once it read whole input sstables of max_sstable_bytes in
+// total, it completes its output sstable, which releases them. Otherwise, it
+// would release them only when its output reached that size.
+SEASTAR_TEST_CASE(test_compaction_filter) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "test_compaction_filter")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", bytes_type)
+                .set_compressor_params(compression_parameters::no_compression())
+                .build();
+        auto sst_gen = env.make_sst_factory(s);
+        auto cf = env.make_table_for_tests(s);
+        auto close_cf = deferred_stop(cf);
+        cf->start();
+        cf->set_compaction_strategy(compaction::compaction_strategy_type::null);
+
+        // The input is one run, of an sstable of 100 KB for each of 8 keys.
+        constexpr size_t value_size = 100'000;
+        const auto keys = tests::generate_partition_keys(8, s);
+        const auto run = sstables::run_id::create_random_id();
+        std::vector<mutation> mutations;
+        std::vector<shared_sstable> inputs;
+        std::map<sstables::generation_type, size_t> input_index;
+        for (const auto& key : keys) {
+            mutation m(s, key);
+            m.set_clustered_cell(clustering_key::make_empty(), "value", data_value(bytes(value_size, int8_t('x'))), 1);
+            mutations.push_back(m);
+            auto sst = make_sstable_containing(sst_gen, {m}).get();
+            sstables::test(sst).set_run_identifier(run);
+            cf->add_sstable_and_update_cache(sst).get();
+            input_index.emplace(sst->generation(), inputs.size());
+            inputs.push_back(std::move(sst));
+        }
+
+        // The filter drops every other partition. An output sstable may hold
+        // 250 KB, so it reaches this size after 3 partitions, which are in 5
+        // input sstables.
+        auto desc = compaction::compaction_descriptor(inputs, 0, 250'000);
+        desc.filter = [&] (mutation_reader reader) {
+            return make_filtering_reader(std::move(reader), [&] (const dht::decorated_key& dk) {
+                auto it = std::ranges::find_if(keys, [&] (const auto& key) { return key.equal(*s, dk); });
+                return (it - keys.begin()) % 2 == 0;
+            });
+        };
+        std::vector<std::vector<size_t>> released;
+        auto replacer = [&] (compaction::compaction_completion_desc desc) {
+            std::vector<size_t> indexes;
+            for (const auto& sst : desc.old_sstables) {
+                indexes.push_back(input_index.at(sst->generation()));
+            }
+            std::ranges::sort(indexes);
+            released.push_back(std::move(indexes));
+            column_family_test(cf).rebuild_sstable_list(cf.as_compaction_group_view(), desc.new_sstables, desc.old_sstables).get();
+        };
+        auto outputs = compact_sstables(env, std::move(desc), cf, sst_gen, replacer).get().new_sstables;
+
+        // Check that the inputs were released after 3 of them were read, or
+        // after 4 if the third was dropped - because an output sstable
+        // is completed only after a partition which is written to it.
+        BOOST_REQUIRE_EQUAL(released, (std::vector<std::vector<size_t>>{{0, 1, 2}, {3, 4, 5, 6}, {7}}));
+        // Check that the output has only the partitions which the filter kept.
+        std::vector<mutation> written;
+        for (const auto& sst : outputs) {
+            auto reader = sstable_reader(sst, s, env.make_reader_permit());
+            auto close_reader = deferred_close(reader);
+            while (auto m = read_mutation_from_mutation_reader(reader).get()) {
+                written.push_back(std::move(*m));
+            }
+        }
+        BOOST_REQUIRE_EQUAL(written.size(), 4);
+        for (size_t i = 0; i < written.size(); i++) {
+            assert_that(written[i]).is_equal_to(mutations[2 * i]);
+        }
+    });
 }
 
 void compaction_strategy_aware_major_compaction_fn(test_env& env) {
@@ -8459,7 +8538,7 @@ static future<> test_regular_compaction_during_major_compaction(compaction::post
         auto release = defer([] noexcept {
             utils::get_local_injector().disable("update_history_wait");
         });
-        auto major = big.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false, postpone);
+        auto major = big.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false, {.postpone = postpone});
         BOOST_REQUIRE(eventually_true([&] { return big.sstables_count() == 1; }));
 
         const auto postponed_before = postponed_compactions();
@@ -8505,6 +8584,65 @@ SEASTAR_TEST_CASE(test_major_compaction_without_postponing_smaller_compactions) 
     return make_ready_future();
 #endif
     return test_regular_compaction_during_major_compaction(compaction::postpone_smaller_compactions::no);
+}
+
+// Check that a major compaction with take_maintenance_slot::no doesn't wait
+// for another major compaction which runs on the shard - although that one
+// holds the shard's only slot for maintenance operations.
+SEASTAR_TEST_CASE(test_major_compaction_without_maintenance_slot) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // With tablets, each table would have a compaction group per tablet.
+        e.execute_cql("CREATE KEYSPACE ks_slot WITH replication = "
+                "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}").get();
+        auto& db = e.local_db();
+        auto make_table = [&] (const char* name) -> replica::table& {
+            e.execute_cql(fmt::format("CREATE TABLE ks_slot.{} (pk int PRIMARY KEY, v int)", name)).get();
+            auto& t = db.find_column_family("ks_slot", name);
+            t.disable_auto_compaction().get();
+            auto s = t.schema();
+            const auto& v = *s->get_column_definition(to_bytes("v"));
+            const auto key = tests::generate_partition_key(s, local_shard_only::yes);
+            for (int i = 0; i < 2; i++) {
+                mutation m(s, key);
+                m.set_clustered_cell(clustering_key::make_empty(), v, atomic_cell::make_live(*v.type, api::new_timestamp(), v.type->decompose(int32_t(1))));
+                db.apply(s, freeze(m), {}, db::commitlog_force_sync::no, db::no_timeout).get();
+                t.flush().get();
+            }
+            BOOST_REQUIRE_EQUAL(t.sstables_count(), 2);
+            return t;
+        };
+        auto& first = make_table("first");
+        auto& second = make_table("second");
+
+        // Both compactions wait, after they replaced their input sstables,
+        // until they update the compaction history - so the first still
+        // holds the slot when the second starts.
+        utils::get_local_injector().enable("update_history_wait");
+        std::vector<future<>> majors;
+        // If a check fails, the compactions still end before the tables are
+        // destroyed.
+        auto join = defer([&] () noexcept {
+            utils::get_local_injector().disable("update_history_wait");
+            for (auto& major : majors) {
+                major.wait();
+                major.ignore_ready_future();
+            }
+        });
+        majors.push_back(first.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no));
+        BOOST_REQUIRE(eventually_true([&] { return first.sstables_count() == 1; }));
+        majors.push_back(second.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false,
+                {.take_slot = compaction::take_maintenance_slot::no}));
+        BOOST_REQUIRE(eventually_true([&] { return second.sstables_count() == 1; }));
+        BOOST_REQUIRE(!majors[0].available());
+
+        join.cancel();
+        utils::get_local_injector().disable("update_history_wait");
+        when_all_succeed(majors.begin(), majors.end()).get();
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()

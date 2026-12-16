@@ -672,22 +672,22 @@ protected:
 
 class major_compaction_task_executor : public compaction_task_executor {
     bool _consider_only_existing_data;
-    postpone_smaller_compactions _postpone_smaller_compactions;
+    const major_compaction_options _options;
 public:
     major_compaction_task_executor(compaction_manager& mgr,
             throw_if_stopping do_throw_if_stopping,
             compaction_group_view* t,
             bool consider_only_existing_data,
             std::optional<tombstone_gc_state> pre_flush_gc_state,
-            postpone_smaller_compactions postpone)
+            major_compaction_options options)
         : compaction_task_executor(mgr, do_throw_if_stopping, t, compaction_type::Major, "Major compaction")
         , _consider_only_existing_data(consider_only_existing_data)
-        , _postpone_smaller_compactions(postpone)
+        , _options(std::move(options))
         , _pre_flush_gc_state(std::move(pre_flush_gc_state))
     {}
 
     virtual bool postpones_smaller_compactions() const noexcept override {
-        return bool(_postpone_smaller_compactions);
+        return bool(_options.postpone);
     }
 private:
     // Engaged if the caller flushed the table's memtables before submitting this compaction: a
@@ -711,7 +711,10 @@ protected:
         co_await coroutine::switch_to(_cm.maintenance_sg());
 
         switch_state(state::pending);
-        auto units = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        std::optional<semaphore_units<named_semaphore_exception_factory>> units;
+        if (_options.take_slot) {
+            units = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        }
         // Write lock is used to synchronize selection of sstables for compaction and their registration.
         // Also used to synchronize with regular compaction, so major waits for regular to cease before selecting candidates.
         auto lock_holder = co_await _compaction_state.lock.hold_write_lock();
@@ -730,6 +733,7 @@ protected:
         // The schema the compaction runs with, and everything below is decided by, see
         // compaction_descriptor::schema.
         descriptor.schema = t->schema();
+        descriptor.filter = _options.filter;
         if (_consider_only_existing_data) {
             descriptor.gc_scope = tombstone_gc_scope::compacting_sstables_only;
         } else if (_pre_flush_gc_state && _pre_flush_gc_state->is_gc_before_repair_based(*descriptor.schema)) {
@@ -824,13 +828,13 @@ future<> compaction_manager::close_compaction_state_gate(compaction_state& cs) {
 }
 
 future<> compaction_manager::perform_major_compaction(compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data, std::optional<tombstone_gc_state> pre_flush_gc_state,
-        postpone_smaller_compactions postpone) {
+        major_compaction_options options) {
     auto gh = start_compaction(t);
     if (!gh) {
         co_return;
     }
 
-    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state), postpone).discard_result();
+    co_await perform_compaction<major_compaction_task_executor>({.type = major_compaction_task_type}, throw_if_stopping::no, info, &t, consider_only_existing_data, std::move(pre_flush_gc_state), std::move(options)).discard_result();
 }
 
 class custom_compaction_task_executor : public compaction_task_executor {

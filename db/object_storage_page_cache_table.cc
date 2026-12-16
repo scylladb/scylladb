@@ -3129,7 +3129,7 @@ future<> object_storage_page_cache_table::compact_pages() {
     // user's major compaction, they shouldn't postpone the regular
     // compactions of the user's tables which merge fewer sstables.
     co_await table.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false,
-            compaction::postpone_smaller_compactions::no);
+            {.postpone = compaction::postpone_smaller_compactions::no});
     auto [disk, runs] = disk_space_by_run(table);
     if (counted && !runs.empty()) {
         // The pages take at least their own size.
