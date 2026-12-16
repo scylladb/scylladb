@@ -321,6 +321,7 @@ groups_manager::groups_manager(netw::messaging_service& ms,
 }
 
 future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raft_group(global_tablet_id tablet,
+        tablet_id map_tablet,
         raft::group_id group_id,
         token_metadata_ptr tm,
         lw_shared_ptr<raft::server_stats> server_stats,
@@ -384,9 +385,10 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
                     "left {} entries for a group that has no row in system.raft_groups",
                     tablet, group_id, replayed_entries));
         }
+        // A child starts with the replicas of its parent.
         const auto& tablet_map = tm->tablets().get_tablet_map(tablet.table);
-        const auto& tablet_info = tablet_map.get_tablet_info(tablet.tablet);
-        const auto* trinfo = tablet_map.get_tablet_transition_info(tablet.tablet);
+        const auto& tablet_info = tablet_map.get_tablet_info(map_tablet);
+        const auto* trinfo = tablet_map.get_tablet_transition_info(map_tablet);
         const bool is_joining_replica = trinfo && !locator::contains(tablet_info.replicas, this_replica);
 
         if (is_joining_replica) {
@@ -1271,7 +1273,8 @@ future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raf
     co_await server.server().read_barrier(&as);
 }
 
-const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, raft::group_id id,
+const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, tablet_id map_tablet,
+        raft::group_id id,
         std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, lw_shared_ptr<replica::table> table) {
     auto& state = _raft_groups[id];
     state.has_tablet = true;
@@ -1288,17 +1291,17 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     if (!state.is_linked()) {
         _starting_groups.push_back(state);
     }
-    const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
+    const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), map_tablet, id);
     // The log commitlog replay recovered for the group, if this is its first start since then.
     recovered_raft_log recovered;
     if (auto node = _recovered_logs.extract(id)) {
         recovered = std::move(node.mapped());
     }
-    chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
+    chain_control_op(state, id, [this, &state, tablet, map_tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
             recovered = std::move(recovered)] () mutable -> future<> {
-        std::tie(state.server, state.storage) = co_await start_raft_group(tablet, id, std::move(tm),
+        std::tie(state.server, state.storage) = co_await start_raft_group(tablet, map_tablet, id, std::move(tm),
                 std::move(server_stats), std::move(rpc_stats), std::move(apply_stats),
                 state.effective_priority_members(), std::move(table), std::move(recovered));
         state.metrics = std::move(m);
@@ -1487,15 +1490,24 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
                 priority_members = {raft::server_id(utils::UUID(*host))};
             }
-            const auto& state = update_raft_group(tablet, id, std::move(priority_members), new_tm, table);
+            const auto& state = update_raft_group(tablet, tid, id, std::move(priority_members), new_tm, table);
 
             if (resize_info) {
                 // A new child elects its first leader on its priority member, so we give it the
                 // leader of its parent before it starts. A parent without a server yet sets it
                 // from its leader_info_updater() once it starts.
                 const auto parent_leader = state.server ? state.server->current_leader() : raft::server_id{};
-                for (const auto new_gid : resize_info->new_gids) {
-                    update_raft_group(tablet, new_gid,
+                // We start a child with the id of the tablet which it will serve once the split is
+                // finalized, which is 2t for the left child of tablet t and 2t+1 for the right one.
+                // A running child is not restarted when the tablet map is replaced, so it needs that
+                // id from its start, e.g., for its state machine to truncate the right tablet. Every
+                // resize here is a split, because no merge decision is emitted for a strongly
+                // consistent table yet.
+                const auto [left_gid, right_gid] = tablet_map.get_raft_split_child_group_ids(tid);
+                const auto left_tid = tablet_id(tid.value() << 1);
+                const auto right_tid = tablet_id(left_tid.value() + 1);
+                for (const auto& [child_gid, child_tid] : {std::pair{left_gid, left_tid}, std::pair{right_gid, right_tid}}) {
+                    update_raft_group(global_tablet_id{table_id, child_tid}, tid, child_gid,
                             parent_leader ? std::vector{parent_leader} : std::vector<raft::server_id>{},
                             new_tm, table);
                 }

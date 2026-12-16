@@ -251,7 +251,12 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     // Should be called on the shard that hosts the Raft group. Returns the group's
     // server and its persistence, which the server owns.
+    //
+    // `tablet` is the group's own tablet, which its state machine applies the group's commands to.
+    // `map_tablet` is the tablet under which `tm` names the group, which is `tablet.tablet` itself,
+    // or for a child of a split which is not finalized yet, the tablet of its parent.
     future<std::pair<raft::server*, raft_groups_storage*>> start_raft_group(locator::global_tablet_id tablet,
+        locator::tablet_id map_tablet,
         raft::group_id group_id,
         locator::token_metadata_ptr tm,
         lw_shared_ptr<raft::server_stats> server_stats,
@@ -270,8 +275,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     // Marks the group as hosted by this shard and sets its priority members. Queues the start of
     // its raft::server behind the previous control operation, unless the server is started or
-    // starting already and not being deleted.
-    const raft_group_state& update_raft_group(locator::global_tablet_id tablet, raft::group_id group_id,
+    // starting already and not being deleted. `tablet` is the group's own tablet, and `map_tablet`
+    // is the tablet under which `tm` names the group.
+    const raft_group_state& update_raft_group(locator::global_tablet_id tablet, locator::tablet_id map_tablet,
+        raft::group_id group_id,
         std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm,
         lw_shared_ptr<replica::table> table);
 
