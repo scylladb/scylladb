@@ -199,6 +199,7 @@ def test_storage_service_keyspace_offstrategy_compaction_tables(cql, this_dc, re
 
     cql.execute(f"DROP KEYSPACE {keyspace}")
 
+@pytest.mark.usefixtures("delete_snapshots")
 def test_storage_service_keyspace_scrub(cql, this_dc, rest_api):
     with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}") as keyspace:
         with new_test_table(cql, keyspace, "a int, PRIMARY KEY (a)") as t0:
@@ -223,6 +224,7 @@ def test_storage_service_keyspace_scrub(cql, this_dc, rest_api):
 # the same time all succeed, instead of failing because the snapshot name of
 # one of them already exists.
 # Reproduces SCYLLADB-6361.
+@pytest.mark.usefixtures("delete_snapshots")
 def test_storage_service_keyspace_scrub_concurrent(cql, this_dc, rest_api):
     with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}") as keyspace:
         with new_test_table(cql, keyspace, 'a int, PRIMARY KEY (a)') as table:
@@ -239,6 +241,7 @@ def test_storage_service_keyspace_scrub_concurrent(cql, this_dc, rest_api):
             for resp in responses:
                 assert resp.status_code == requests.codes.ok, resp.text
 
+@pytest.mark.usefixtures("delete_snapshots")
 def test_storage_service_keyspace_scrub_abort(cql, this_dc, rest_api):
     with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}") as keyspace:
         with new_test_table(cql, keyspace, "a int, PRIMARY KEY (a)") as t0:
@@ -249,6 +252,7 @@ def test_storage_service_keyspace_scrub_abort(cql, this_dc, rest_api):
                 resp = rest_api.send("GET", f"storage_service/keyspace_scrub/{keyspace}",  { "scrub_mode": "ABORT" })
                 assert resp.content == b'1'
 
+@pytest.mark.usefixtures("delete_snapshots")
 def test_storage_service_keyspace_scrub_mode(cql, this_dc, rest_api):
     with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}") as keyspace:
         with new_test_table(cql, keyspace, "a int, PRIMARY KEY (a)") as t0:
@@ -267,6 +271,7 @@ def test_storage_service_keyspace_scrub_mode(cql, this_dc, rest_api):
                 resp = rest_api.send("GET", f"storage_service/keyspace_scrub/{keyspace}", { "cf": f"{test_tables[0]}", "quarantine_mode": "YYY" })
                 assert resp.status_code == requests.codes.bad_request
 
+@pytest.mark.usefixtures("delete_snapshots")
 def test_storage_service_keyspace_scrub_no_quarantine(cql, this_dc, rest_api):
     """Test that the quarantine_invalid_sstables parameter is accepted for VALIDATE mode and
     rejected for other scrub modes."""
@@ -551,6 +556,7 @@ def test_storage_service_snapshot_mv_si(cql, this_dc, rest_api):
 # Verify that deleting a snapshot works correctly when multiple keyspaces are
 # specified in a single DELETE request together with a table name filter.
 # The filter should keep its plain table-name meaning in each keyspace.
+@pytest.mark.usefixtures("delete_snapshots")
 def test_snapshot_delete_cf_multi_keyspace(cql, this_dc, rest_api):
     ks_opts = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}"
     with new_test_keyspace(cql, ks_opts) as ks1:
@@ -682,6 +688,7 @@ def test_snapshot_delete_cf_multi_keyspace_mixed_index_kinds_is_atomic(cql, this
 
 # Keyspace scrub takes an automatic pre-scrub snapshot, so it must still work
 # when the keyspace contains materialized views or secondary indexes.
+@pytest.mark.usefixtures("delete_snapshots")
 def test_materialized_view_pre_scrub_snapshot(cql, this_dc, rest_api):
     with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}") as keyspace:
         schema = 'p int, v text, primary key (p)'
@@ -1120,6 +1127,7 @@ def test_drop_quarantined_sstables(cql, this_dc, rest_api):
     ("false", "ABORT"),
     ("false", "SCRUB"),
 ])
+@pytest.mark.usefixtures("delete_snapshots")
 def test_disable_autocompaction_doesnt_block_user_initiated_compactions(cql, this_dc, rest_api, logfile, compaction_type: str, skip_without_tablets, tablets_enabled):
     with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}  AND TABLETS = {{ 'enabled': {tablets_enabled} }}") as keyspace1:
         with new_test_table(cql, keyspace1, 'p int PRIMARY KEY') as table1:
