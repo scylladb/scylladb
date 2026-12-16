@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import scylla;
-#include "cql3/description.hh"
 #include "data_dictionary/consistency_config_options.hh"
 #include "impl.hh"
 #include "user_types_metadata.hh"

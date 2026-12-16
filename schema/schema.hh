@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "cql3/description.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 
 #include "cql3/column_specification.hh"
 #include "keys/compound.hh"

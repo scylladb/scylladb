@@ -23,7 +23,6 @@ import scylla;
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
 #include "transport/messages/result_message.hh"
-#include "types/user.hh"
 
 #include "cql3/column_identifier.hh"
 

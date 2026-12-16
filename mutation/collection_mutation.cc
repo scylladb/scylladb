@@ -9,8 +9,6 @@
 module;
 
 #include "utils/assert.hh"
-#include "types/user.hh"
-#include "types/concrete_types.hh"
 #include "mutation/mutation_partition.hh"
 #include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
@@ -24,6 +22,8 @@ import :utils.exception_container;
 import :marshal_exception;
 import :utils.overloaded_functor;
 import :types.collection;
+import :types.user;
+import :types.concrete_types;
 import :compaction.compaction_garbage_collector;
 
 collection_mutation::collection_mutation() : _data(managed_bytes::initialized_later{}, sizeof(uint8_t) + sizeof(int32_t)) {

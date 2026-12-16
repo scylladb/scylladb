@@ -6,9 +6,32 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-#include "types/user.hh"
+export module scylla:types.concrete_types;
+
+import :types.types;
+import std.compat;
+import seastar;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :utils.serialization;
+import :utils.UUID;
+import :types.duration;
+import :types.list;
+import :types.map;
+import :types.set;
+import :types.tuple;
+import :types.vector;
+import :types.user;
+import :utils.big_decimal;
+
+export {
 
 struct empty_type_impl final : public abstract_type {
     using native_type = empty_type_representation;
@@ -252,6 +275,8 @@ template <typename Func> inline auto visit(const abstract_type& t, const void* v
     return ::visit(t, data_value_visitor<Func>{v, f});
 }
 
-template <typename Func> inline auto visit(const data_value& v, Func&& f) {
+template <typename Func> auto visit(const data_value& v, Func&& f) {
     return ::visit(*v.type(), v._value, f);
 }
+
+} // export

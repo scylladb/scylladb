@@ -37,7 +37,6 @@ import scylla;
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/log.hh"
-#include "types/user.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/mutation_partition.hh"
 #include "mutation/async_utils.hh"

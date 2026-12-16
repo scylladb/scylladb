@@ -11,7 +11,7 @@
 #include "cql3/constants.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/concrete_types.hh"
+import scylla;
 
 namespace cql3 {
 

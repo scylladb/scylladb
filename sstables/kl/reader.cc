@@ -7,6 +7,7 @@
  */
 
 #include "sstables/consumer.hh"
+import scylla;
 #include "sstables/kl/reader.hh"
 #include "sstables/processing_result_generator.hh"
 #include "sstables/sstable_mutation_reader.hh"
@@ -14,7 +15,6 @@
 #include "sstables/types.hh"
 #include "keys/clustering_key_filter.hh"
 #include "keys/clustering_ranges_walker.hh"
-#include "types/concrete_types.hh"
 #include "utils/value_or_reference.hh"
 
 namespace sstables {

@@ -11,7 +11,6 @@
 #include "cdc/log.hh"
 #include "index/external_index.hh"
 import scylla;
-#include "types/user.hh"
 #include "utils/assert.hh"
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"

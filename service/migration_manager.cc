@@ -33,7 +33,6 @@ import scylla;
 #include "sstables/sstables.hh"
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
-#include "types/user.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/functions/user_aggregate.hh"
 #include "cql3/functions/user_function.hh"

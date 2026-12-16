@@ -38,8 +38,6 @@ import scylla;
 #include "response.hh"
 #include "request.hh"
 
-#include "types/user.hh"
-
 #include "transport/cql_protocol_extension.hh"
 #include "message/messaging_service.hh"
 #include "idl/forward_cql.dist.hh"

@@ -8,9 +8,7 @@
 
 #include "mutation/mutation.hh"
 #include "schema/schema.hh"
-
-#include "types/concrete_types.hh"
-#include "types/user.hh"
+import scylla;
 
 #include "split.hh"
 #include "log.hh"

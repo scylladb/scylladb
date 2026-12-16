@@ -6,10 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "cql3/description.hh"
+module;
 
 #include "cql3/util.hh"
-import scylla;
+
+module scylla:cql3.description_impl;
+
+import :cql3.description;
+import :utils.log;
+import :types.types;
 
 static logging::logger dlogger{"description"};
 

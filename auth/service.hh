@@ -17,7 +17,6 @@ import scylla;
 #include "auth/cache.hh"
 #include "auth/role_manager.hh"
 #include "auth/common.hh"
-#include "cql3/description.hh"
 #include "service/raft/group0_fwd.hh"
 #include "service/maintenance_mode.hh"
 import std.compat;

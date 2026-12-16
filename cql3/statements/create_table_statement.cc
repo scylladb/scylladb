@@ -25,7 +25,6 @@
 #include "schema/schema_builder.hh"
 import scylla;
 #include "service/raft/raft_group0_client.hh"
-#include "types/user.hh"
 #include "gms/feature_service.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"

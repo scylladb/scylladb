@@ -9,7 +9,6 @@
 #include "sstable_mutation_reader.hh"
 
 #include "column_translation.hh"
-#include "types/concrete_types.hh"
 import scylla;
 #include "utils/to_string.hh"
 import boost;

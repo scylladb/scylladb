@@ -7,8 +7,8 @@
  */
 
 #include "utils/assert.hh"
+import scylla;
 #include "converting_mutation_partition_applier.hh"
-#include "types/concrete_types.hh"
 
 #include "mutation/mutation_partition_view.hh"
 #include "mutation/mutation_partition.hh"

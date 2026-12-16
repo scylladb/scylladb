@@ -26,7 +26,6 @@ import std.compat;
 #include "test/lib/key_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/user.hh"
 import scylla;
 #include "utils/assert.hh"
 

@@ -9,12 +9,10 @@
 module;
 
 #include "cql3/cql3_type.hh"
-#include "cql3/description.hh"
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/util.hh"
-#include "concrete_types.hh"
 #include "utils/assert.hh"
 #include <ctime>
 #include <cstdlib>
@@ -22,8 +20,6 @@ module;
 #include "utils/date.h"
 #include "utils/utf8.hh"
 #include "utils/ascii.hh"
-
-#include "types/user.hh"
 import fmt;
 import boost;
 import std.compat;
@@ -31,7 +27,10 @@ import std.compat;
 module scylla:types.types_impl;
 
 import :types.types;
+import :types.duration;
 import :mutation.collection_mutation;
+import :cql3.description;
+import :types.concrete_types;
 import :utils.serialization;
 import :utils.UUID;
 import :vint_serialization;
@@ -42,6 +41,7 @@ import :utils.fragment_range;
 import :utils.managed_bytes;
 import :utils.managed_string;
 import :utils.chunked_string;
+import :types.user;
 import :types.tuple;
 import :types.vector;
 import :types.collection;

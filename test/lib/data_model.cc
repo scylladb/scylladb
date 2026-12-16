@@ -7,13 +7,12 @@
  */
 
 import std.compat;
+import scylla;
 
 #include "utils/assert.hh"
 #include "test/lib/data_model.hh"
 
 #include "schema/schema_builder.hh"
-#include "types/concrete_types.hh"
-import scylla;
 
 namespace tests::data_model {
 

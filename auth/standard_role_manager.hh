@@ -13,8 +13,6 @@
 #include "auth/cache.hh"
 
 import std.compat;
-
-#include "cql3/description.hh"
 import scylla;
 #include "service/raft/raft_group0_client.hh"
 

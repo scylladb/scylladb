@@ -32,7 +32,6 @@ import scylla;
 #include "log.hh"
 #include "utils/assert.hh"
 #include "utils/rjson.hh"
-#include "types/concrete_types.hh"
 #include "tracing/trace_state.hh"
 #include "stats.hh"
 #include "utils/labels.hh"

@@ -9,9 +9,8 @@
 #pragma once
 
 #include "utils/assert.hh"
-import std.compat;
 import scylla;
-#include "types/user.hh"
+import std.compat;
 
 namespace data_dictionary {
 

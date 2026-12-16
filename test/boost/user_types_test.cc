@@ -12,7 +12,6 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 import scylla;
-#include "types/user.hh"
 #include "test/lib/exception_utils.hh"
 #include "db/config.hh"
 

@@ -11,7 +11,6 @@
 import std.compat;
 #include "auth/cache.hh"
 import scylla;
-#include "cql3/description.hh"
 
 namespace auth {
 

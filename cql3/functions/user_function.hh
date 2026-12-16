@@ -11,7 +11,7 @@
 #pragma once
 
 #include "abstract_function.hh"
-#include "cql3/description.hh"
+import scylla;
 #include "scalar_function.hh"
 #include "lang/lua.hh"
 

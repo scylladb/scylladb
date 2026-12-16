@@ -8,7 +8,6 @@
 
 #include "types/comparable_bytes.hh"
 import scylla;
-#include "concrete_types.hh"
 
 logging::logger cblogger("comparable_bytes");
 

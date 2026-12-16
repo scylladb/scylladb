@@ -14,9 +14,8 @@
 #include "replica/global_table_ptr.hh"
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
-#include "types/user.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "cell_locking.hh"
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"

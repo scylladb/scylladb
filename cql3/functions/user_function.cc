@@ -7,9 +7,8 @@
  */
 
 #include "user_function.hh"
-#include "cql3/description.hh"
-#include "cql3/util.hh"
 import scylla;
+#include "cql3/util.hh"
 #include "lang/wasm.hh"
 import std.compat;
 

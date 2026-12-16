@@ -23,7 +23,7 @@ import :types.collection;
 
 export {
 
-extern "C++" class user_type_impl;
+class user_type_impl;
 
 namespace Json {
 extern "C++" class Value;

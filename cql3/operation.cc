@@ -16,7 +16,6 @@ import std.compat;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 import scylla;
-#include "types/user.hh"
 
 namespace cql3 {
 

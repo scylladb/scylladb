@@ -15,7 +15,6 @@ import scylla;
 #include "auth/role_manager.hh"
 #include "auth/roles-metadata.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/description.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
 #include "db/system_keyspace.hh"

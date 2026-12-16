@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:cql3.description;
 
+import :utils.managed_string;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
 import std.compat;
+import :seastarx;
 
+export {
 
 namespace cql3 {
 
@@ -88,3 +94,5 @@ struct description {
 };
 
 } // namespace cql3
+
+} // export

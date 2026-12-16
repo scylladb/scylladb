@@ -15,7 +15,7 @@
 #include "cql3/expr/expr-utils.hh"
 
 #include "mutation/mutation.hh"
-#include "types/user.hh"
+import scylla;
 
 namespace cql3 {
 void user_types::setter::execute(mutation& m, const clustering_key_prefix& row_key, const update_parameters& params) {

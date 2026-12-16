@@ -8,10 +8,8 @@
 
 #include "types/json_utils.hh"
 import scylla;
-#include "types/concrete_types.hh"
 #include "mutation/counters.hh"
 #include "utils/rjson.hh"
-#include "types/user.hh"
 import boost;
 import std.compat;
 

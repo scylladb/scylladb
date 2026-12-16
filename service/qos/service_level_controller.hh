@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "auth/service.hh"
-#include "cql3/description.hh"
 #include "qos_common.hh"
 #include "mutation/mutation.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"

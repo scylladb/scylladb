@@ -9,7 +9,6 @@
 #include "wasm.hh"
 import scylla;
 #include "wasm_instance_cache.hh"
-#include "types/concrete_types.hh"
 #include "db/config.hh"
 #include "rust/cxx.h"
 #include "rust/wasmtime_bindings.hh"

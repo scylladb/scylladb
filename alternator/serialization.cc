@@ -11,7 +11,6 @@
 import scylla;
 #include "serialization.hh"
 #include "error.hh"
-#include "types/concrete_types.hh"
 #include "types/json_utils.hh"
 #include "mutation/position_in_partition.hh"
 #include "alternator/executor_util.hh"

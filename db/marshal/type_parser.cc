@@ -14,7 +14,6 @@ import scylla;
 import std.compat;
 
 #include "cql3/cql3_type.hh"
-#include "types/user.hh"
 
 class parse_exception : public exceptions::syntax_exception {
 public:

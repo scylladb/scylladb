@@ -31,11 +31,10 @@
 #include "auth/transitional.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/description.hh"
+import scylla;
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/functions/function_name.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"

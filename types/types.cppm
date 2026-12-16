@@ -200,7 +200,6 @@ T&& value_cast(data_value&& value);
 struct empty_type_representation {
 };
 
-extern "C++" class empty_type_impl;
 class data_value {
 public:
     // Native values that are trivially copyable and trivially destructible and
@@ -390,7 +389,7 @@ inline bytes serialized(T v) {
 
 class serialized_compare;
 class serialized_tri_compare;
-extern "C++" class user_type_impl;
+class user_type_impl;
 
 // Unsafe to access across shards unless otherwise noted.
 class abstract_type : public enable_shared_from_this<abstract_type> {

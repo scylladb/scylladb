@@ -14,7 +14,6 @@ import scylla;
 #include "ut_name.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
 import boost;
 import std.compat;

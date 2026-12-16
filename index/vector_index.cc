@@ -18,7 +18,6 @@ import scylla;
 #include "index/secondary_index.hh"
 #include "index/secondary_index_manager.hh"
 #include "index/target_parser.hh"
-#include "types/concrete_types.hh"
 #include "cql3/statements/index_prop_defs.hh"
 import boost;
 import std.compat;

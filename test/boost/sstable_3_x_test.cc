@@ -28,7 +28,6 @@ import fmt;
 #include "sstables/types.hh"
 #include "keys/keys.hh"
 import scylla;
-#include "types/user.hh"
 #include "partition_slice_builder.hh"
 #include "schema/schema.hh"
 #include "encoding_stats.hh"

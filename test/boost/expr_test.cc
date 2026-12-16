@@ -16,7 +16,6 @@ import std.compat;
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/selection/selector.hh"
-#include "types/user.hh"
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "cql3/expr/evaluate.hh"

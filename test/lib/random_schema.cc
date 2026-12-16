@@ -11,14 +11,12 @@
 
 #include "cql3/cql3_type.hh"
 import scylla;
-#include "cql3/description.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
-#include "types/user.hh"
 #include "utils/assert.hh"
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
