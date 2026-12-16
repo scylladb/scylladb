@@ -6,16 +6,25 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 #include "utils/assert.hh"
-import scylla;
-#include "types/collection.hh"
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "mutation/mutation_partition.hh"
 #include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
 
-#include "collection_mutation.hh"
+module scylla:mutation.collection_mutation_impl;
+
+import :mutation.collection_mutation;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
+import :types.collection;
+import :compaction.compaction_garbage_collector;
 
 collection_mutation::collection_mutation() : _data(managed_bytes::initialized_later{}, sizeof(uint8_t) + sizeof(int32_t)) {
     auto out = managed_bytes_mutable_view(_data);
@@ -34,8 +43,10 @@ collection_mutation::operator collection_mutation_view() const
     return collection_mutation_view{managed_bytes_view(_data)};
 }
 
+extern "C++" {
 collection_mutation_view atomic_cell_or_collection::as_collection_mutation() const {
     return collection_mutation_view{managed_bytes_view(_data)};
+}
 }
 
 namespace {

@@ -723,7 +723,7 @@ bool equal(data_type t, managed_bytes_view e1, managed_bytes_view e2) {
 
 extern "C++" class row_tombstone;
 
-extern "C++" class collection_type_impl;
+class collection_type_impl;
 using collection_type = shared_ptr<const collection_type_impl>;
 
 extern "C++" template <typename... T>

@@ -6,15 +6,38 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:mutation.collection_mutation;
+
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
 import fmt;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :schema.schema_fwd;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :mutation.atomic_cell;
+import :mutation.compact_and_expire_result;
+import :compaction.compaction_garbage_collector;
 import std.compat;
 
-class row_tombstone;
+export {
+
+class abstract_type;
+class compaction_garbage_collector;
+extern "C++" class row_tombstone;
 
 namespace ser {
-class collection_cell_view;
+extern "C++" class collection_cell_view;
 }
 
 class collection_mutation_view {
@@ -198,3 +221,5 @@ struct fmt::formatter<collection_mutation_view::printer> : fmt::formatter<string
     auto format(const collection_mutation_view::printer&, fmt::format_context& ctx) const
       -> decltype(ctx.out());
 };
+
+} // export

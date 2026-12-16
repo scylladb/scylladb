@@ -34,7 +34,7 @@ import std.compat;
 export {
 
 class abstract_type;
-extern "C++" class collection_type_impl;
+class collection_type_impl;
 extern "C++" class atomic_cell_or_collection;
 
 using atomic_cell_value = managed_bytes;

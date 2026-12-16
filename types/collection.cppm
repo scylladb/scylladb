@@ -6,13 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-#include "mutation/collection_mutation.hh"
+export module scylla:types.collection;
+
+import std.compat;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :types.types;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.contiguous_shared_buffer;
+import :utils.fragmented_temporary_buffer;
+import :seastarx;
+import :mutation.collection_mutation;
+import :utils.log;
+
+export {
 
 namespace cql3 {
 
-class column_specification;
+extern "C++" class column_specification;
 
 }
 
@@ -50,9 +65,7 @@ public:
     template <FragmentedView View> data_value deserialize_value(View v) const {
         return deserialize(v);
     }
-    data_value deserialize_value(bytes_view v) const {
-        return deserialize_impl(single_fragmented_view(v));
-    }
+    data_value deserialize_value(bytes_view v) const;
 };
 
 // a list or a set
@@ -83,6 +96,8 @@ public:
     // Verify that there are no NULL elements. Throws if there are.
     void validate_for_storage(const FragmentedView auto& value) const;
 };
+
+} // export
 
 template <typename Iterator>
 requires requires (Iterator it) { {*it} -> std::convertible_to<bytes_view_opt>; }
@@ -122,6 +137,8 @@ collection_type_impl::pack_fragmented(Iterator start, Iterator finish, int eleme
     return out;
 }
 
+export {
+
 extern
 template
 void listlike_collection_type_impl::validate_for_storage(const managed_bytes_view& value) const;
@@ -129,3 +146,6 @@ void listlike_collection_type_impl::validate_for_storage(const managed_bytes_vie
 extern
 template
 void listlike_collection_type_impl::validate_for_storage(const fragmented_temporary_buffer::view& value) const;
+
+} // export
+

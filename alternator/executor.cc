@@ -35,7 +35,6 @@ import scylla;
 #include "expressions.hh"
 #include "conditions.hh"
 #include "utils/assert.hh"
-#include "mutation/collection_mutation.hh"
 #include "schema/schema.hh"
 #include "db/tags/extension.hh"
 #include "db/tags/utils.hh"

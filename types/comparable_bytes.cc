@@ -9,7 +9,6 @@
 #include "types/comparable_bytes.hh"
 import scylla;
 #include "concrete_types.hh"
-#include "types/collection.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
 #include "types/vector.hh"
 #include "utils/multiprecision_int.hh"

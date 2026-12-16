@@ -120,7 +120,7 @@ extern "C++" { extern max_purgeable_fn can_never_purge; }
 
 class atomic_cell;
 extern "C++" class row_marker;
-extern "C++" class collection_mutation;
+class collection_mutation;
 
 class compaction_garbage_collector {
 public:

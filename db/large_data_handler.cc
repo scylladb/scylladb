@@ -15,7 +15,6 @@ import scylla;
 #include "mutation/mutation_partition.hh"
 #include "mutation/mutation_partition_v2.hh"
 #include "mutation/atomic_cell_or_collection.hh"
-#include "mutation/collection_mutation.hh"
 #include "replica/exceptions.hh"
 #include "sstables/sstables.hh"
 #include "gms/feature_service.hh"

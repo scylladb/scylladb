@@ -17,7 +17,6 @@
 #include "replica/database.hh"
 #include "mutation/mutation.hh"
 import scylla;
-#include "mutation/collection_mutation.hh"
 #include "schema/schema_builder.hh"
 #include "types/set.hh"
 #include "test/lib/cql_test_env.hh"

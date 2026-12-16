@@ -29,7 +29,6 @@ module;
 #include "types/user.hh"
 #include "types/tuple.hh"
 #include "types/vector.hh"
-#include "types/collection.hh"
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"
@@ -41,6 +40,7 @@ import std.compat;
 module scylla:types.types_impl;
 
 import :types.types;
+import :mutation.collection_mutation;
 import :utils.serialization;
 import :utils.UUID;
 import :utils.managed_bytes_fwd;
@@ -48,6 +48,7 @@ import :utils.bit_cast;
 import :utils.fragment_range;
 import :utils.managed_bytes;
 import :utils.chunked_string;
+import :types.collection;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);
@@ -2351,6 +2352,10 @@ template data_value collection_type_impl::deserialize_impl<>(ser::buffer_view<by
 template data_value collection_type_impl::deserialize_impl<>(fragmented_temporary_buffer::view) const;
 template data_value collection_type_impl::deserialize_impl<>(single_fragmented_view) const;
 template data_value collection_type_impl::deserialize_impl<>(managed_bytes_view) const;
+
+data_value collection_type_impl::deserialize_value(bytes_view v) const {
+    return deserialize_impl(single_fragmented_view(v));
+}
 
 template int read_collection_size(ser::buffer_view<bytes_ostream::fragment_iterator>& in);
 template ser::buffer_view<bytes_ostream::fragment_iterator> read_collection_value_nonnull(ser::buffer_view<bytes_ostream::fragment_iterator>& in);

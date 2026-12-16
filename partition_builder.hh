@@ -15,7 +15,6 @@ import std.compat;
 #include "mutation/mutation_partition.hh"
 #include "mutation/mutation_partition_visitor.hh"
 #include "mutation/range_tombstone.hh"
-#include "mutation/collection_mutation.hh"
 
 // Partition visitor which builds mutation_partition corresponding to the data its fed with.
 class partition_builder final : public mutation_partition_visitor {

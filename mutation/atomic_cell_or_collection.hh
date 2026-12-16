@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "collection_mutation.hh"
 #include "schema/schema.hh"
 
 // A variant type that can hold either an atomic_cell, or a serialized collection.

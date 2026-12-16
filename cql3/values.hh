@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "types/collection.hh"
 
 import std.compat;
 import fmt;

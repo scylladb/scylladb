@@ -22,7 +22,6 @@ class atomic_cell_or_collection;
 class counter_cell_view;
 class row;
 class row_marker;
-class collection_mutation_view;
 
 namespace mutation_json {
 
