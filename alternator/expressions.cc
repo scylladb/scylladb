@@ -412,14 +412,19 @@ void for_condition_expression_on(const parsed::condition_expression& ce, const n
 // calculate_size() is ConditionExpression's size() function, i.e., it takes
 // a JSON-encoded value and returns its "size" as defined differently for the
 // different types - also as a JSON-encoded number.
-// If the value's type (e.g. number) has no size defined, there are two cases:
+// If the value's type (e.g. number) has no size defined, or the value is null
+// because the attribute is missing from the item, there are two cases:
 // 1. If from_data (the value came directly from an attribute of the data),
-//    It returns a JSON-encoded "null" value. Comparisons against this
-//    non-numeric value will later fail, so eventually the application will
+//    it returns null, just like the value of a missing attribute. A null is
+//    not equal to anything, not even to another null, and any other
+//    comparison to it is false, so eventually the application will usually
 //    get a ConditionalCheckFailedException.
 // 2. Otherwise (the value came from a constant in the query or some other
 //    calculation), throw a ValidationException.
 static rjson::value calculate_size(const rjson::value& v, bool from_data) {
+    if (from_data && v.IsNull()) {
+        return rjson::null_value();
+    }
     // NOTE: If v is improperly formatted for our JSON value encoding, it
     // must come from the request itself, not from the database, so it makes
     // sense to throw a ValidationException if we see such a problem.
@@ -449,9 +454,7 @@ static rjson::value calculate_size(const rjson::value& v, bool from_data) {
         }
         ret = base64_decoded_len(rjson::to_string_view(it->value));
     } else if (from_data) {
-        rjson::value json_ret = rjson::empty_object();
-        rjson::add(json_ret, "null", rjson::value(true));
-        return json_ret;
+        return rjson::null_value();
     } else {
         throw api_error::validation(format("Unsupported operand type {} for function size()", it->name));
     }
