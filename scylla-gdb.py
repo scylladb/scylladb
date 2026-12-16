@@ -2760,7 +2760,6 @@ class scylla_memory(gdb.Command):
         for sg, sem in unordered_map(db["_view_update_read_concurrency_semaphores_group"]["_semaphores"]):
             per_service_level_vu_sem.append(scylla_memory.format_semaphore_stats(sem["sem"]))
 
-        database_typename = lookup_type(['replica::database', 'database'])[1].name
         gdb.write('Replica:\n')
         gdb.write('  Read Concurrency Semaphores:\n    {}\n    {}\n    {}\n    {}\n'.format(
                 '\n    '.join(per_service_level_sem),
