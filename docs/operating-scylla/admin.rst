@@ -704,32 +704,38 @@ Disk usage
 
 The cache is stored in two tables of the ``system_cache`` keyspace:
 ``pagecache``, which holds the pages, and ``pagecache_hits``, a small table
-which records when each page was last read. The disk space of an evicted page
-is only freed when its table is compacted, so the cache takes more disk space
-than its configured size. The cache shares the node's data directory, so leave
-room for it there.
+which records when each page was last read. The disk space of a page which is no
+longer cached is only freed when its table is compacted, so the cache takes more
+disk space than its configured size. The cache shares the node's data directory,
+so leave room for it there.
 
-When the cache is full, each page which it caches is matched by a page which it
-evicts, so its tables are rewritten all the time, while their live data stays
-about the same size. The ``pagecache`` table uses incremental compaction (ICS),
-and the cache also compacts all of its SSTables, on each shard, when they take
-more than ``object_storage_page_cache_space_amplification_limit`` (by default
-1.2) times the disk space which its pages need, or when the cache changed
-little for 10 minutes and its pages are spread over several SSTables. This
-keeps the cache's disk usage near that limit times its size - but much more while
-many pages are cached and evicted quickly, as during a bulk load with caching
-on flush, because the cache's compaction waits until the other compactions of
+The ``pagecache`` table uses incremental compaction (ICS). The cache also
+compacts all of its SSTables itself, on each shard:
+
+* When the cache is full. This compaction evicts pages: it doesn't write them to
+  its output, until the cache holds 75% of its configured size. It frees the disk
+  space of the evicted pages as it goes. It rewrites the pages which it keeps, so
+  when the cache is full, these compactions write about 3 bytes for each byte of
+  pages which the cache caches.
+* When the SSTables take more than
+  ``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
+  the disk space which the cache's pages need. This happens when SSTables whose
+  pages were cached are deleted, usually because they were compacted.
+* When the cache changed little for 10 minutes and its pages are spread over
+  several SSTables.
+
+This keeps the cache's disk usage near that limit times its size - but more while
+many pages are cached and deleted quickly, as during a bulk load with caching
+on flush, because the second compaction waits until the other compactions of
 the table are done. The ``pagecache_hits`` table is small, so its space amplification
-costs little disk space, and it is only read by full scans, which the cache
-does to choose which pages to evict; reducing its space amplification would
-cost more compaction than it would save scanning. So it uses ICS without a
-space amplification goal, which compacts the least.
+costs little disk space; reducing it would cost more compaction than it would
+save when the cache reads the table to choose which pages to evict. So it uses ICS
+without a space amplification goal, which compacts the least.
 
-The limit trades disk space for writes to the local disk. When the cache is
-full, each compaction of all of its SSTables rewrites all of its pages, and it
-compacts them each time the pages which it cached since the last one take the
-limit minus 1 times its size - so these compactions write about
-1 / (limit - 1) bytes for each byte of pages which the cache caches: 5 for the
+The limit trades disk space for writes to the local disk. Each compaction because
+of the limit rewrites all the cached pages, and frees the pages deleted since the last one,
+which take the limit minus 1 times the size of the cached pages - so these compactions
+write about 1 / (limit - 1) bytes for each byte of pages which was deleted with its SSTable: 5 for the
 default of 1.2, 2 for 1.5, and 1 for 2. Between these compactions, the pages are spread
 over more SSTables, so a higher limit also makes lookups read more of them.
 Raise the limit when the local disk's write bandwidth is the bottleneck - for
@@ -769,11 +775,11 @@ data on the disk.
 
 If the disk nevertheless fills up, the cache shrinks before the node reaches
 ``critical_disk_utilization_level`` (by default 98%), at which it rejects user
-writes and stops all compaction - so that evicting pages could no longer free
-their space. When the disk's utilization is within 5 percentage points of that
+writes and stops all compaction - which the cache needs for evicting pages and
+freeing their space. When the disk's utilization is within 5 percentage points of that
 level, the cache stops adding pages, and lowers its limit below what it holds,
-by the space used beyond that point, so that it evicts pages while compaction
-can still free their space; it lowers the limit again, if needed, at most once
+by the space used beyond that point, so that it evicts pages while it can still
+free their space; it lowers the limit again, if needed, at most once
 a minute, while compaction frees the space. When the utilization falls 2
 points lower, the cache adds pages again, up to its lowered limit, and when it
 falls 4 points lower, its configured size applies again. The

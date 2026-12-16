@@ -279,11 +279,11 @@ constexpr std::array registry_options = {
     option{
         .name = option_name::object_storage_page_cache_space_amplification_limit,
         .description = "The most disk space which the object storage page cache's sstables take, as a multiple of the space which "
-                "its pages need, before the cache compacts them to free the space of the pages which it evicted. A lower limit "
-                "saves disk space and makes lookups read fewer sstables, but costs more writes to the local disk: in a full "
-                "cache, whose new pages evict old ones, the cache rewrites all of its pages each time it compacts them, which "
-                "adds about 1 / (limit - 1) writes for each byte of pages that it caches - 5 for the default of 1.2, 2 for 1.5, "
-                "1 for 2. "
+                "its pages need, before the cache compacts them to free the space of the pages of deleted sstables. A lower limit "
+                "saves disk space and makes lookups read fewer sstables, but costs more writes to the local disk: the cache "
+                "rewrites all of its pages each time it compacts them, which adds about 1 / (limit - 1) writes for each byte of "
+                "pages that is deleted with its sstable - 5 for the default of 1.2, 2 for 1.5, 1 for 2. The cache also "
+                "compacts its sstables whenever it is full, to evict pages, which doesn't depend on this limit. "
                 "Raise it when the local disk's write bandwidth is the bottleneck, for example with caching on flush of a "
                 "write-heavy workload, and the disk has room. The limit applies to the pages of all the tables cached on a "
                 "node together: it can't be set for one table",
