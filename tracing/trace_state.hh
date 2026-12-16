@@ -11,7 +11,6 @@
 
 import std.compat;
 #include "tracing/tracing.hh"
-#include "utils/chunked_string.hh"
 import scylla;
 #include "auth/authenticated_user.hh"
 #include "types/types.hh"

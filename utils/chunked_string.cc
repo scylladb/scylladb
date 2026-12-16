@@ -6,7 +6,21 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "utils/chunked_string.hh"
+module;
+
+import std.compat;
+
+module scylla:utils.chunked_string_impl;
+
+import :utils.chunked_string;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
 
 namespace utils {
 

@@ -15,7 +15,6 @@ import std.compat;
 #include "cql3/expr/expression.hh"
 import scylla;
 #include "utils/to_string.hh"
-#include "utils/chunked_string.hh"
 #include <cassert>
 #include "cql3/query_options.hh"
 #include "cql3/functions/aggregate_fcts.hh"

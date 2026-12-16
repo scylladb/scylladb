@@ -25,7 +25,6 @@ import scylla;
 #include "utils/utf8.hh"
 #include "utils/ascii.hh"
 #include "utils/managed_string.hh"
-#include "utils/chunked_string.hh"
 
 #include "types/user.hh"
 #include "types/tuple.hh"

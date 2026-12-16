@@ -12,7 +12,6 @@ import std.compat;
 #include "cql_config.hh"
 #include "cql3/expr/expr-utils.hh"
 import scylla;
-#include "utils/chunked_string.hh"
 #include "utils/reusable_buffer.hh"
 
 #ifdef DEBUG

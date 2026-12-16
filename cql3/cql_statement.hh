@@ -15,7 +15,7 @@
 #include "service/pager/query_plan.hh"
 #include "service/raft/group0_fwd.hh"
 #include "audit/audit_info.hh"
-#include "utils/chunked_string.hh"
+import scylla;
 
 namespace service {
 

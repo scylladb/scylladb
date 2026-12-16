@@ -9,9 +9,8 @@
 #include "alternator/server.hh"
 #include "audit/audit.hh"
 #include "alternator/executor_util.hh"
-#include "utils/chunked_string.hh"
-#include "gms/application_state.hh"
 import scylla;
+#include "gms/application_state.hh"
 #include "error.hh"
 #include "service/client_state.hh"
 #include "service/qos/service_level_controller.hh"

@@ -10,8 +10,6 @@
 
 #pragma once
 
-
-
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/authorized_prepared_statements_cache.hh"
 #include "cql3/statements/prepared_statement.hh"
@@ -36,10 +34,6 @@ import scylla;
 #include "service/storage_proxy_fwd.hh"
 #include "service/pager/query_plan.hh"
 import std.compat;
-
-namespace utils {
-class chunked_string;
-}
 
 namespace lang { class manager; }
 namespace query {
@@ -169,7 +163,6 @@ private:
         db::consistency_level::SERIAL,
         db::consistency_level::LOCAL_SERIAL,
         db::consistency_level::LOCAL_ONE>>;
-
 
     consistency_level_set _write_consistency_levels_warned;
     consistency_level_set _write_consistency_levels_disallowed;
@@ -476,7 +469,6 @@ public:
             shared_ptr<cql_statement> statement,
             const query_options& options,
             std::optional<service::group0_guard> guard);
-
 
     future<::shared_ptr<cql_transport::messages::result_message::prepared>>
     prepare(utils::chunked_string query_string, service::query_state& query_state, dialect d);

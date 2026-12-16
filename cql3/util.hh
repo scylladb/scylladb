@@ -19,7 +19,6 @@ import std.compat;
 import scylla;
 
 namespace utils {
-template <mutable_view> class chunked_string_basic_view;
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 }
 

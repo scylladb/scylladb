@@ -18,7 +18,6 @@
 #include "types/user.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
 import scylla;
-#include "utils/chunked_string.hh"
 #include "exceptions/exceptions.hh"
 import boost;
 import std.compat;

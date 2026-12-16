@@ -25,7 +25,6 @@ class big_decimal;
 namespace utils {
 
 class multiprecision_int;
-template <mutable_view> class chunked_string_basic_view;
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 
 }
@@ -1049,7 +1048,6 @@ template <FragmentedView View>
 utils::chunked_vector<managed_bytes_opt> partially_deserialize_listlike(View in);
 template <FragmentedView View>
 std::vector<std::pair<managed_bytes, managed_bytes>> partially_deserialize_map(View in);
-
 
 // Given a serialized tuple value, reads the nth element and returns it.
 // Returns std::nullopt when there's no element with such index.

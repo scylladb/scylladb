@@ -25,7 +25,6 @@
 #include "auth/authenticated_user.hh"
 
 #include "db/config.hh"
-#include "utils/chunked_string.hh"
 import scylla;
 #include "replica/database.hh"
 import fmt;

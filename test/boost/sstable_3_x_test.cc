@@ -38,7 +38,7 @@ import fmt;
 #include "db/config.hh"
 #include "readers/combined.hh"
 #include "sstables/exceptions.hh"
-#include "utils/chunked_string.hh"
+import scylla;
 import boost;
 import std.compat;
 

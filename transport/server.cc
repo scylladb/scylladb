@@ -34,7 +34,6 @@ import scylla;
 #include "service/query_state.hh"
 #include "service/client_state.hh"
 #include "exceptions/exceptions.hh"
-#include "utils/chunked_string.hh"
 #include "client_data.hh"
 #include "cql3/query_processor.hh"
 #include "auth/authenticator.hh"

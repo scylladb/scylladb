@@ -10,7 +10,6 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "tracing/trace_state.hh"
 import scylla;
-#include "utils/chunked_string.hh"
 
 #include "cql3/values.hh"
 #include "cql3/query_options.hh"

@@ -11,9 +11,8 @@
 #pragma once
 
 #include "locator/host_id.hh"
-#include "utils/chunked_string.hh"
-#include "version_generator.hh"
 import scylla;
+#include "version_generator.hh"
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"
 #include "service/state_id.hh"

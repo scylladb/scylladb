@@ -11,7 +11,6 @@
 
 
 #include "serializer.hh"
-#include "utils/chunked_string.hh"
 import scylla;
 #include "utils/input_stream.hh"
 import abseil;

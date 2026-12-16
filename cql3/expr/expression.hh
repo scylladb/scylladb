@@ -14,7 +14,6 @@
 #include "cql3/functions/function_name.hh"
 import scylla;
 #include "cql3/values.hh"
-#include "utils/chunked_string.hh"
 import fmt;
 import std.compat;
 

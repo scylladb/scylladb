@@ -26,7 +26,6 @@
 #include "types/user.hh"
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"
-#include "utils/chunked_string.hh"
 import scylla;
 
 #include "gms/feature_service.hh"

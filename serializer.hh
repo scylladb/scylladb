@@ -9,7 +9,7 @@
 
 #include "utils/assert.hh"
 import scylla;
-#include "utils/chunked_string.hh"
+import seastar;
 
 import boost;
 import std.compat;

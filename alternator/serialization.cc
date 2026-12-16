@@ -9,7 +9,6 @@
 #include "utils/base64.hh"
 #include "utils/rjson.hh"
 import scylla;
-#include "utils/chunked_string.hh"
 #include "serialization.hh"
 #include "error.hh"
 #include "types/concrete_types.hh"

@@ -8,7 +8,7 @@
 
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
-#include "utils/chunked_string.hh"
+import scylla;
 
 namespace cql3 {
 

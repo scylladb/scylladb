@@ -8,7 +8,6 @@
 
 #define BOOST_TEST_MODULE core
 import scylla;
-#include "utils/chunked_string.hh"
 #include "test/lib/random_utils.hh"
 #include <boost/test/unit_test.hpp>
 import std.compat;

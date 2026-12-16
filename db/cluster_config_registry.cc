@@ -13,7 +13,6 @@
 
 #include "gms/feature_service.hh"
 #include "types/types.hh"
-#include "utils/chunked_string.hh"
 import scylla;
 import fmt;
 import std.compat;

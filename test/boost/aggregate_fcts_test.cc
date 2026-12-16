@@ -16,7 +16,7 @@ import boost;
 #include "test/lib/cql_assertions.hh"
 
 #include "types/set.hh"
-#include "utils/chunked_string.hh"
+import scylla;
 
 
 BOOST_AUTO_TEST_SUITE(aggregate_fcts_test)

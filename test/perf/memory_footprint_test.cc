@@ -16,7 +16,7 @@
 #include "test/lib/tmpdir.hh"
 #include "sstables/sstables.hh"
 #include "mutation/canonical_mutation.hh"
-#include "utils/chunked_string.hh"
+import scylla;
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/test_services.hh"
 #include "test/lib/sstable_test_env.hh"

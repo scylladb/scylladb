@@ -14,7 +14,6 @@ import scylla;
 #include "db/marshal/type_parser.hh"
 #include "cql3/cql3_type.hh"
 #include "utils/big_decimal.hh"
-#include "utils/chunked_string.hh"
 #include "types/json_utils.hh"
 #include "types/map.hh"
 #include "types/list.hh"

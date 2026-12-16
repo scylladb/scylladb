@@ -20,7 +20,6 @@
 #include "dht/i_partitioner.hh"
 #include "sstables/key.hh"
 import scylla;
-#include "utils/chunked_string.hh"
 import fmt;
 import std.compat;
 
