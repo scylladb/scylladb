@@ -47,8 +47,9 @@ async def record_split(manager: ScyllaClusterManager, servers: list[ServerInfo],
                                                        parameters={'value': str(table_id)})
                           for s in servers])
     # The coordinator looks at the injection when it has nothing else to do, which it finds out
-    # on the next topology change. Disabling the balancing, which the tests want anyway, is one.
-    await manager.api.disable_tablet_balancing(servers[0].ip_addr)
+    # on the next topology change. Enabling the balancing, which is already enabled, is one.
+    # Disabling it would revoke the split if the coordinator had recorded it already.
+    await manager.api.enable_tablet_balancing(servers[0].ip_addr)
 
     async def children_recorded():
         row = await get_tablet_raft_row(manager, ks, table)
