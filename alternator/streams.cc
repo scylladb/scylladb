@@ -1068,6 +1068,7 @@ enum class shard_iterator_type {
     AFTER_SEQUENCE_NUMBER,
     TRIM_HORIZON,
     LATEST,
+    AT_TIMESTAMP,
 };
 
 std::ostream& operator<<(std::ostream& os, shard_iterator_type type) {
@@ -1076,6 +1077,7 @@ std::ostream& operator<<(std::ostream& os, shard_iterator_type type) {
         case shard_iterator_type::AFTER_SEQUENCE_NUMBER: os << "AFTER_SEQUENCE_NUMBER"; break;
         case shard_iterator_type::TRIM_HORIZON: os << "TRIM_HORIZON"; break;
         case shard_iterator_type::LATEST: os << "LATEST"; break;
+        case shard_iterator_type::AT_TIMESTAMP: os << "AT_TIMESTAMP"; break;
         default: throw std::logic_error(std::to_string(int(type)));
     }
     return os;
@@ -1091,6 +1093,8 @@ std::istream& operator>>(std::istream& is, shard_iterator_type& type) {
         type = shard_iterator_type::TRIM_HORIZON;
     } else if (s == "LATEST") {
         type = shard_iterator_type::LATEST;
+    } else if (s == "AT_TIMESTAMP") {
+        type = shard_iterator_type::AT_TIMESTAMP;
     } else {
         throw std::invalid_argument(s);
     }
@@ -1151,6 +1155,29 @@ struct rapidjson::internal::TypeHelper<ValueType, alternator::shard_iterator_typ
 
 namespace alternator {
 
+// Parses the Timestamp parameter of GetShardIterator, a number of seconds since
+// the epoch which may have a fraction, into the lowest time UUID of this time.
+// Returns nullopt if the parameter is missing.
+static std::optional<utils::UUID> get_iterator_timestamp(const rjson::value& request) {
+    const rjson::value* v = rjson::find(request, "Timestamp");
+    if (!v) {
+        return std::nullopt;
+    }
+    if (!v->IsNumber()) {
+        throw api_error::serialization("Timestamp must be a number");
+    }
+    std::chrono::duration<double> t(v->GetDouble());
+    if (!(t.count() > 0)) {
+        throw api_error::validation("Timestamp must be positive");
+    }
+    // Allow one second for the difference between the clocks of the client and
+    // this node.
+    if (t > db_clock::now().time_since_epoch() + std::chrono::seconds(1)) {
+        throw api_error::validation("Timestamp cannot be in the future");
+    }
+    return utils::UUID_gen::min_time_UUID(std::chrono::round<std::chrono::microseconds>(t));
+}
+
 future<executor::request_return_type> executor::get_shard_iterator(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.get_shard_iterator++;
 
@@ -1162,6 +1189,13 @@ future<executor::request_return_type> executor::get_shard_iterator(client_state&
     }
     if (type >= shard_iterator_type::TRIM_HORIZON && seq_num) {
         throw api_error::validation("Iterator of this type should not have sequence number");
+    }
+    std::optional<utils::UUID> timestamp = get_iterator_timestamp(request);
+    if (type == shard_iterator_type::AT_TIMESTAMP && !timestamp) {
+        throw api_error::validation("Valid Timestamp must be provided when the iterator type is AT_TIMESTAMP");
+    }
+    if (type != shard_iterator_type::AT_TIMESTAMP && timestamp) {
+        throw api_error::validation("Iterator of this type should not have Timestamp");
     }
 
     auto stream_arn = rjson::get<alternator::stream_arn>(request, "StreamArn");
@@ -1207,6 +1241,10 @@ future<executor::request_return_type> executor::get_shard_iterator(client_state&
             break;
         case shard_iterator_type::LATEST:
             threshold = utils::UUID_gen::min_time_UUID((db_clock::now() - confidence_interval(db)).time_since_epoch());
+            inclusive_of_threshold = true;
+            break;
+        case shard_iterator_type::AT_TIMESTAMP:
+            threshold = *timestamp;
             inclusive_of_threshold = true;
             break;
     }
@@ -1303,7 +1341,12 @@ future<executor::request_return_type> executor::get_records(client_state& client
 
     std::vector<query::clustering_range> bounds;
     using bound = typename query::clustering_range::bound;
-    bounds.push_back(query::clustering_range::make(bound(lo, iter.inclusive), bound(hi, false)));
+    // The iterator can start after high_ts, for example if it was created with
+    // AT_TIMESTAMP and a very recent time. In this case there is nothing to
+    // read yet, and leaving "bounds" empty reads nothing.
+    if (utils::timeuuid_tri_compare(iter.threshold, high_uuid) < 0) {
+        bounds.push_back(query::clustering_range::make(bound(lo, iter.inclusive), bound(hi, false)));
+    }
 
     static const bytes timestamp_column_name = cdc::log_meta_column_name_bytes("time");
     static const bytes op_column_name = cdc::log_meta_column_name_bytes("operation");
