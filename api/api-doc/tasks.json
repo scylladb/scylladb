@@ -199,7 +199,7 @@
          "operations":[
             {
                "method":"GET",
-               "summary":"Rewrite sstables to the latest version. Unlike scrub, it doesn't skip bad rows and do not snapshot sstables first asynchronously, returns uuid which can be used to check progress with task manager.",
+               "summary":"Rewrite sstables to the latest version and the current schema. Unlike scrub, it doesn't skip bad rows and do not snapshot sstables first asynchronously, returns uuid which can be used to check progress with task manager.",
                "type": "string",
                "nickname":"upgrade_sstables_async",
                "produces":[
@@ -225,6 +225,14 @@
                   {
                      "name":"include_outdated_sstable_version",
                      "description":"When set to true, rewrite sstables on an older sstable version than the one the node writes. Sstables which are outdated in any of the respects selected by the include_outdated_* parameters are rewritten. Without any of these parameters, all sstables are rewritten, unless exclude_current_version is set. Cannot be combined with exclude_current_version.",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"boolean",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"include_outdated_schema_version",
+                     "description":"When set to true, rewrite sstables written with a different schema version than the table's current one, or not recording their schema version. Sstables which are outdated in any of the respects selected by the include_outdated_* parameters are rewritten. Without any of these parameters, all sstables are rewritten, unless exclude_current_version is set. Cannot be combined with exclude_current_version.",
                      "required":false,
                      "allowMultiple":false,
                      "type":"boolean",

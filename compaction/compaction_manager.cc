@@ -3355,13 +3355,20 @@ future<> compaction_manager::perform_sstable_upgrade(owned_ranges_ptr sorted_own
         std::vector<sstables::shared_sstable> tables;
 
         const auto last_version = t.get_sstables_manager().get_preferred_sstable_version();
+        const auto schema_version = t.schema()->version();
 
         auto has_outdated_version = [&] (const sstables::sstable& sst) {
             return sst.get_version() < last_version;
         };
+        auto has_outdated_schema_version = [&] (const sstables::sstable& sst) {
+            const auto* md = sst.get_scylla_metadata();
+            const auto* sst_schema = md ? md->data.get<sstables::scylla_metadata_type::Schema, sstables::scylla_metadata::sstable_schema>() : nullptr;
+            return !sst_schema || sst_schema->version != schema_version;
+        };
         auto needs_upgrade = [&] (const sstables::sstable& sst) {
             return filter.all
-                    || (filter.outdated_sstable_version && has_outdated_version(sst));
+                    || (filter.outdated_sstable_version && has_outdated_version(sst))
+                    || (filter.outdated_schema_version && has_outdated_schema_version(sst));
         };
 
         for (auto& sst : co_await get_candidates(t)) {

@@ -93,6 +93,11 @@ struct sstable_upgrade_filter {
     bool all = false;
     // Rewrite sstables on an older sstable version than the one the node writes.
     bool outdated_sstable_version = false;
+    // Rewrite sstables written with a different schema version than the
+    // table's current one, or not recording their schema version.
+    // Schema versions can only be compared for equality, so any change
+    // of the schema makes the existing sstables outdated.
+    bool outdated_schema_version = false;
 };
 
 class compaction_type_options {
