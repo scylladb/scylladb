@@ -250,11 +250,6 @@ def only_during(name: str, policy: ExceptionPolicy) -> ExceptionPolicy:
     return guarded
 
 
-# What the coordinator says when raft lost track of an entry it had appended
-# (coordinator.cc, raft::commit_status_unknown).  A SERVER_ERROR for now.
-OUTCOME_UNKNOWN = "outcome of this statement is unknown"
-
-
 def tolerate_reboot(
     exc: BaseException, ctx: FailureContext,
 ) -> Optional[Outcome]:
@@ -281,17 +276,13 @@ def tolerate_reboot(
                                                before anything ran
     ConnectionException (write)     unknown    the connection died with the
                                                request in flight
-    ServerError "outcome unknown"   unknown    raft appended the entry and
-      (write)                                  lost its term before it knew
-                                               whether it was committed
-    either of these (read)          fail       a read changes no state
+    ConnectionException (read)      fail       a read changes no state
     anything else                   as tolerate_unavailability
     ==============================  =========  ============================
     """
     if isinstance(exc, NoHostAvailable) or (
             isinstance(exc, ServerError) and "unknown verb" in str(exc)):
         return Outcome.FAIL
-    if isinstance(exc, ConnectionException) or (
-            isinstance(exc, ServerError) and OUTCOME_UNKNOWN in str(exc)):
+    if isinstance(exc, ConnectionException):
         return Outcome.UNKNOWN if ctx.is_write else Outcome.FAIL
     return tolerate_unavailability(exc, ctx)

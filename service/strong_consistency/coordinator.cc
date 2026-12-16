@@ -785,6 +785,10 @@ auto coordinator::mutate(schema_ptr schema,
                 raft::wait_type::committed,
                 &aoe.abort_source()));
 
+        if (!add_entry_result.failed() && utils::get_local_injector().enter("sc_coordinator_commit_status_unknown")) {
+            add_entry_result = make_exception_future<>(raft::commit_status_unknown());
+        }
+
         if (!add_entry_result.failed()) {
             logger.trace("The raft entry for table {}.{} was committed, {}.",
                 schema->ks_name(), schema->cf_name(), state_fmt);

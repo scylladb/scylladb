@@ -14,12 +14,15 @@ import time
 import uuid
 
 import pytest
+from cassandra import WriteFailure
 from cassandra.cluster import ConsistencyLevel
 from cassandra.concurrent import execute_concurrent_with_args
+from cassandra.policies import FallthroughRetryPolicy, WriteType
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
 
 from . import nodetool
+from .rest_api import scylla_inject_error
 from .test_service_levels import new_service_level
 from .test_tools import get_sstables_for_table
 from .util import (
@@ -814,6 +817,30 @@ def test_oversized_write_on_sc_table(cql, sc_keyspace):
         assert [r.v for r in cql.execute(f"SELECT v FROM {table} WHERE pk = 1")] == [b'x' * 1024]
         assert list(cql.execute(f"SELECT v FROM {table} WHERE pk = 2")) == []
         assert [r.v for r in cql.execute(f"SELECT v FROM {table} WHERE pk = 3")] == [b'y' * (90 * 1024)]
+
+
+def test_unconfirmed_commit_is_write_failure(cql, sc_keyspace):
+    """
+    A write whose commit Raft can't confirm fails with WRITE_FAILURE rather
+    than SERVER_ERROR, which some drivers re-send even when the write is not
+    marked idempotent. The write may have been applied, as it was here: the
+    injection reports the unknown status after the commit.
+    Reproduces SCYLLADB-1535.
+    """
+    host_id = cql.execute("SELECT host_id FROM system.local").one().host_id
+    with new_test_table(cql, sc_keyspace, "pk int PRIMARY KEY, v int") as table:
+        write = SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES (1, 1)",
+                                consistency_level=ConsistencyLevel.LOCAL_QUORUM, retry_policy=FallthroughRetryPolicy())
+        with scylla_inject_error(cql, "sc_coordinator_commit_status_unknown", one_shot=True), \
+             pytest.raises(WriteFailure, match=rf"may or may not have been applied: Raft could not tell whether it committed\. "
+                                               rf"Failed replicas: {host_id} \(UNKNOWN\)\.") as error:
+            cql.execute(write)
+        e = error.value
+        assert (e.consistency, e.required_responses, e.received_responses, e.failures, e.write_type) == \
+            (ConsistencyLevel.LOCAL_QUORUM, 1, 0, 1, WriteType.SIMPLE)
+
+        rows = cql.execute(f"SELECT v FROM {table} WHERE pk = 1")
+        assert [row.v for row in rows] == [1]
 
 
 def test_mutation_fragments_on_sc_table(cql, sc_keyspace):
