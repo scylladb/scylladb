@@ -345,6 +345,9 @@ void verify_all_are_used(const rjson::value* field,
     if (!field) {
         return;
     }
+    if (field->MemberCount() == 0) {
+        throw api_error::validation(fmt::format("{} cannot be empty in {}", field_name, operation));
+    }
     for (auto it = field->MemberBegin(); it != field->MemberEnd(); ++it) {
         if (!used.contains(rjson::to_string(it->name))) {
             throw api_error::validation(

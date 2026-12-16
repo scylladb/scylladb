@@ -181,8 +181,9 @@ std::string lsi_name(std::string_view table_name, std::string_view index_name,
 /// check that the key doesn't have any spurious components.
 void check_key(const rjson::value& key, const schema_ptr& schema);
 
-/// Fail with api_error::validation if the expression if has unused attribute
-/// names or values. This is how DynamoDB behaves, so we do too.
+/// Fail with api_error::validation if the expression has unused attribute
+/// names or values, or if the given map of names or values is empty (it may
+/// be missing, but not empty). This is how DynamoDB behaves, so we do too.
 void verify_all_are_used(const rjson::value* field,
         const std::unordered_set<std::string>& used,
         const char* field_name,

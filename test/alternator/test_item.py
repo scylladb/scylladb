@@ -804,6 +804,44 @@ def test_unused_entries_no_expression(test_table_s):
         test_table_s.get_item(Key={'p': p},
             ExpressionAttributeNames={'#name1': 'x'})
 
+# A request which doesn't need ExpressionAttributeNames/Values should not have
+# them at all: An empty map isn't allowed - whether or not the request has an
+# expression. Check this for all the operations which have these parameters.
+def test_empty_expression_attribute_names_values(test_table_s):
+    p = random_string()
+    key = {'p': p}
+    cond = {'ConditionExpression': 'attribute_not_exists(a)'}
+    key_conditions = {'KeyConditions': {'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}}}
+    for param in ['ExpressionAttributeNames', 'ExpressionAttributeValues']:
+        empty = {param: {}}
+        for func, kwargs in [
+                (test_table_s.put_item, {'Item': key}),
+                (test_table_s.put_item, {'Item': key, **cond}),
+                (test_table_s.delete_item, {'Key': key}),
+                (test_table_s.delete_item, {'Key': key, **cond}),
+                (test_table_s.update_item, {'Key': key}),
+                (test_table_s.update_item, {'Key': key, **cond}),
+                (test_table_s.update_item, {'Key': key, 'UpdateExpression': 'REMOVE a'}),
+                (test_table_s.scan, {}),
+                (test_table_s.scan, {'FilterExpression': 'attribute_exists(a)'}),
+                (test_table_s.query, key_conditions)]:
+            with pytest.raises(ClientError, match=f'ValidationException.*{param}'):
+                func(**kwargs, **empty)
+    # KeyConditionExpression needs ExpressionAttributeValues, so only
+    # ExpressionAttributeNames can be empty.
+    with pytest.raises(ClientError, match='ValidationException.*ExpressionAttributeNames'):
+        test_table_s.query(KeyConditionExpression='p = :p',
+            ExpressionAttributeValues={':p': p}, ExpressionAttributeNames={})
+    # GetItem and BatchGetItem only have ExpressionAttributeNames.
+    for proj in [{}, {'ProjectionExpression': 'a'}]:
+        with pytest.raises(ClientError, match='ValidationException.*ExpressionAttributeNames'):
+            test_table_s.get_item(Key=key, ExpressionAttributeNames={}, **proj)
+        with pytest.raises(ClientError, match='ValidationException.*ExpressionAttributeNames'):
+            test_table_s.meta.client.batch_get_item(RequestItems={
+                test_table_s.name: {'Keys': [key], 'ExpressionAttributeNames': {}, **proj}})
+    # Check that none of the refused writes created the item.
+    assert 'Item' not in test_table_s.get_item(Key=key, ConsistentRead=True)
+
 # Test that null characters are allowed inside string and bytes values (they
 # do not terminate strings as in C). Test this for both key and non-key
 # attributes.
