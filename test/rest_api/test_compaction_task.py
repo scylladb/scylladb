@@ -94,6 +94,7 @@ def test_offstrategy_keyspace_compaction_task(cql, rest_api, test_keyspace):
     task_tree_depth = 3
     check_compaction_task(cql, rest_api, test_keyspace, lambda keyspace, _: rest_api.send("POST", f"storage_service/keyspace_offstrategy_compaction/{keyspace}"), "offstrategy compaction", task_tree_depth, True)
 
+@pytest.mark.usefixtures("delete_snapshots")
 def test_rewrite_sstables_keyspace_compaction_task(cql, rest_api, test_keyspace):
     task_tree_depth = 2
     # upgrade sstables compaction
@@ -176,6 +177,7 @@ def test_cleanup_keyspace_compaction_task_async(cql, rest_api, test_keyspace_vno
 def test_offstrategy_keyspace_compaction_task_async(cql, rest_api, test_keyspace):
     checkout_async_task(cql, rest_api, test_keyspace, lambda keyspace: rest_api.send("POST", f"tasks/compaction/keyspace_offstrategy_compaction/{keyspace}"), "offstrategy compaction")
 
+@pytest.mark.usefixtures("delete_snapshots")
 def test_rewrite_sstables_keyspace_compaction_task_async(cql, rest_api, test_keyspace):
     # upgrade sstables compaction
     checkout_async_task(cql, rest_api, test_keyspace, lambda keyspace: rest_api.send("GET", f"tasks/compaction/keyspace_upgrade_sstables/{keyspace}"), "upgrade sstables compaction")

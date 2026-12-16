@@ -56,6 +56,22 @@ def rest_api(request, host):
     port = request.config.getoption('api_port')
     return RestApiSession(host, port)
 
+# Keyspace scrub takes a snapshot of the tables it scrubs, and dropping a
+# keyspace doesn't delete its snapshots. A test which leaves snapshots
+# behind uses this fixture to delete them, so they don't pile up on a
+# server which later tests reuse. Snapshots taken before the test are
+# kept: the tests may run against an existing server.
+@pytest.fixture(scope="function")
+def delete_snapshots(rest_api):
+    def snapshot_tags():
+        resp = rest_api.send("GET", "storage_service/snapshots")
+        resp.raise_for_status()
+        return {snapshot["key"] for snapshot in resp.json()}
+    tags_before = snapshot_tags()
+    yield
+    for tag in snapshot_tags() - tags_before:
+        rest_api.send("DELETE", "storage_service/snapshots", {"tag": tag}).raise_for_status()
+
 # The "scylla_only" fixture can be used by tests for Scylla-only features,
 # which do not exist on Apache Cassandra. A test using this fixture will be
 # skipped if running with "run-cassandra".
