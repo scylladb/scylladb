@@ -6,6 +6,7 @@ target_sources(db
     cluster_config_registry.cc
     initial_cluster_config.cc
     consistency_level.cc
+    enums.cc
     system_keyspace.cc
     virtual_table.cc
     virtual_tables.cc
