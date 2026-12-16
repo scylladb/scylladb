@@ -57,9 +57,6 @@ for every tier: every flushed byte goes through each tier on its way up. That is
 while the data is only being ingested. Overwrites and deletes leave less for the upper
 tiers, which then ask for more than they receive.
 
-Only ICS computes a target for now. With other strategies, the target is what compaction
-achieves, which leaves the shares where they are.
-
 ### The shares
 
 The shares are scaled by the ratio of the target to the achieved rate:
@@ -112,8 +109,15 @@ The windows apply to the compaction groups created after they change.
 
 ## Known limitations
 
-- Only ICS computes a target. Don't enable the controller on nodes with tables of other
-  strategies yet.
+- Only ICS computes a target. For LCS and TWCS tables, the target is just the flush
+  rate. But compaction rewrites each byte several times, so these tables need to compact
+  several times faster than they flush. Their target is too low, so their compaction gets
+  fewer shares than it needs, and can fall behind. This matters less for LCS, which is
+  meant for tables with a low write rate: compaction may keep up with the writes even with
+  few shares. New clusters use this controller by default. If compaction falls behind on a
+  cluster with LCS or TWCS tables, set `compaction_controller` to `backlog_proportional`.
+  LCS support is tracked by [SCYLLADB-7152](https://scylladb.atlassian.net/browse/SCYLLADB-7152),
+  TWCS support by [SCYLLADB-7123](https://scylladb.atlassian.net/browse/SCYLLADB-7123).
 - When compaction is limited by the disk rather than the CPU, more shares don't make it
   faster, and the shares may climb without effect.
 - After a restart, or when a tablet moves to another node, a compaction group's rates
