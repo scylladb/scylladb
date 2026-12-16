@@ -603,6 +603,43 @@ def test_disable_autocompaction_allows_upgrade(scylla_only, cql, test_keyspace, 
         assert len(after) == flushes and not (after & before)
         assert not autocompaction_enabled(cql, table)
 
+# Test which sstables the sstable upgrade ("nodetool upgradesstables") rewrites
+# when it is asked to rewrite sstables on an older sstable version
+# (include_outdated_sstable_version) and/or with an outdated schema version
+# (include_outdated_schema_version): the sstables written before an ALTER
+# TABLE are outdated in their schema version only, so only an upgrade which
+# considers the schema version rewrites them. The rewritten sstables get the
+# current schema version, so a second such upgrade doesn't rewrite anything.
+# Also test that the legacy exclude_current_version parameter still works.
+def test_upgrade_sstables_outdated_schema_version(scylla_only, cql, test_keyspace):
+    with new_compaction_test_table(cql, test_keyspace, 'SizeTieredCompactionStrategy') as table:
+        set_autocompaction(cql, table, False)
+        ks, cf = table.split('.')
+        def sstables():
+            return {r.mutation_source for r in cql.execute(f'SELECT mutation_source FROM mutation_fragments({table})')
+                    if r.mutation_source.startswith('sstable:')}
+        def upgrade(**params):
+            return requests.get(f'{nodetool.rest_api_url(cql)}/storage_service/keyspace_upgrade_sstables/{ks}',
+                                params={'cf': cf} | params)
+        flush_sstables(cql, table)
+        old = sstables()
+        assert len(old) == flushes
+        cql.execute(f"ALTER TABLE {table} WITH comment = 'new schema version'")
+        cql.execute(f"INSERT INTO {table} (key, ck, val) VALUES (0, {flushes}, 'hello')")
+        nodetool.flush(cql, table)
+        new = sstables() - old
+        assert len(new) == 1
+        # All sstables are on the current sstable version.
+        upgrade(include_outdated_sstable_version='true').raise_for_status()
+        assert sstables() == old | new
+        upgrade(exclude_current_version='true').raise_for_status()
+        assert sstables() == old | new
+        upgrade(include_outdated_sstable_version='true', include_outdated_schema_version='true').raise_for_status()
+        after = sstables()
+        assert len(after) == flushes + 1 and new <= after and not (after & old)
+        upgrade(include_outdated_schema_version='true').raise_for_status()
+        assert sstables() == after
+
 # Test that disabling autocompaction of a table doesn't prevent reshaping the
 # sstables which "nodetool refresh" loads: The test copies the table's own
 # sstables to its upload directory, truncates the table, changes its
