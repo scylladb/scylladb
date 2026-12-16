@@ -545,6 +545,10 @@ public:
     // postpone the regular compactions which merge fewer sstables than it
     // does, see can_register_compaction(), so the regular compactions of
     // other tables don't wait for it.
+    // With take_maintenance_slot::no, it doesn't wait for the shard's other
+    // maintenance operations, such as the user's major compactions - which
+    // may take hours - nor do they wait for it. The caller limits how many
+    // such compactions run at a time.
     future<> perform_major_compaction(compaction::compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data = false,
             std::optional<tombstone_gc_state> pre_flush_gc_state = {},
             compaction::major_compaction_options options = {});

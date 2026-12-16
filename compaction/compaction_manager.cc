@@ -709,7 +709,10 @@ protected:
         co_await coroutine::switch_to(_cm.maintenance_sg());
 
         switch_state(state::pending);
-        auto units = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        std::optional<semaphore_units<named_semaphore_exception_factory>> units;
+        if (_options.take_slot) {
+            units = co_await acquire_semaphore(_cm._maintenance_ops_sem);
+        }
         // Write lock is used to synchronize selection of sstables for compaction and their registration.
         // Also used to synchronize with regular compaction, so major waits for regular to cease before selecting candidates.
         auto lock_holder = co_await _compaction_state.lock.hold_write_lock();
@@ -728,6 +731,7 @@ protected:
         // The schema the compaction runs with, and everything below is decided by, see
         // compaction_descriptor::schema.
         descriptor.schema = t->schema();
+        descriptor.filter = _options.filter;
         if (_consider_only_existing_data) {
             descriptor.gc_scope = tombstone_gc_scope::compacting_sstables_only;
         } else if (_pre_flush_gc_state && _pre_flush_gc_state->is_gc_before_repair_based(*descriptor.schema)) {
