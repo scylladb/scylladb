@@ -34,6 +34,7 @@ struct snapshot_request {
     streaming::file_stream_id ops_id;
     locator::host_id target_host;
     seastar::shard_id target_shard;
+    raft::index_t applied_idx;
 };
 
 struct snapshot_state {
@@ -41,6 +42,7 @@ struct snapshot_state {
     std::vector<service::strong_consistency::raft_seal> seals;
     std::optional<service::strong_consistency::raft_seal> promoted_seal;
     table_schema_version schema_version;
+    bool optimized;
 };
 
 } // namespace strong_consistency

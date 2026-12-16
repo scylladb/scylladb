@@ -1728,7 +1728,18 @@ future<snapshot_state> groups_manager::stream_group_snapshot(snapshot_request re
         // The group's teardown waits for the handle. The stream needs it no more: the files
         // are kept by the snapshot.
         srv.reset();
-        logger.info("group {}: serving the snapshot at {} to {} with {} sstables", req.group_id, req.idx, req.target_host, sstables.size());
+        // A replica which has applied the log up to the promoted seal and the last truncate
+        // has all the data below the seal. It gets only the sstables above it.
+        if (const auto& promoted = state->promoted_seal;
+                promoted && req.applied_idx >= promoted->idx && req.applied_idx >= state->truncate.truncate_index) {
+            const auto below = std::ranges::remove_if(sstables, [&] (const auto& s) {
+                return s.sst->get_stats_metadata().max_timestamp < promoted->ts;
+            });
+            sstables.erase(below.begin(), below.end());
+            state->optimized = true;
+        }
+        logger.info("group {}: serving the snapshot at {} to {} with {} sstables{}", req.group_id, req.idx, req.target_host, sstables.size(),
+                state->optimized ? fmt::format(", those above the promoted seal at {}", state->promoted_seal->idx) : "");
         co_return sstables;
     });
     co_return std::move(*state);
