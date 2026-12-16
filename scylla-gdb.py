@@ -1734,16 +1734,49 @@ def get_lsa_segment_pool():
         return gdb.parse_and_eval('\'logalloc::shard_segment_pool\'')
 
 
+@functools.cache
+def complete_type(type_name, defined_with):
+    """The complete definition of the class `type_name`, or None if not found.
+
+    `defined_with` names a function defined in a compilation unit that has the
+    definition of the class, and the class is looked up in that compilation
+    unit first. Use this for a pointer whose debug info has only a declaration
+    of its class (an opaque type): using such a pointer makes gdb look up the
+    definition of the class by name in all compilation units, and gdb 18.1
+    does that by reading the debug info of every one that mentions the class
+    (https://sourceware.org/bugzilla/show_bug.cgi?id=34990), which takes many
+    GB for a widely used class like replica::database.
+    """
+    function = lookup_symbol(defined_with)
+    if function is None:
+        return None
+    try:
+        return gdb.lookup_type(type_name, function.symtab.static_block())
+    except gdb.error:
+        return None
+
+
 def find_db(shard=None):
     try:
-        db = gdb.parse_and_eval('::debug::the_database')
+        db = global_var('debug::the_database')
     except Exception as e:
         try:
             db = gdb.parse_and_eval('::debug::db')
         except:
             return None
 
-    return sharded(db).instance(shard)
+    db = sharded(db).instance(shard)
+    if db is None:
+        return None
+    # debug.cc, which defines debug::the_database, has only a declaration of
+    # replica::database, so db may point to an opaque type. Cast it to the
+    # complete type, see complete_type(). Cast it from an integer: a cast from
+    # one class pointer to another also needs the opaque class's definition.
+    # stop() is defined in replica/database.cc.
+    database_type = complete_type('replica::database', 'replica::database::stop')
+    if database_type is None:
+        return db
+    return gdb.Value(int(db)).cast(database_type.pointer())
 
 
 def find_dbs():
