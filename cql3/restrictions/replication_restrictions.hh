@@ -9,7 +9,7 @@
 #pragma once
 
 #include "db/config.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 
 namespace cql3 {
 

@@ -20,8 +20,6 @@
 #include "cql3/description.hh"
 import scylla;
 #include "service/raft/group0_fwd.hh"
-#include "utils/observable.hh"
-#include "utils/serialized_action.hh"
 #include "service/maintenance_mode.hh"
 #include "auth/config.hh"
 import std.compat;

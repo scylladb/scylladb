@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "schema/schema_fwd.hh"
-#include "utils/phased_barrier.hh"
 #include "readers/multishard.hh"
 import std.compat;
 

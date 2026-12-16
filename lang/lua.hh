@@ -9,7 +9,7 @@
 #pragma once
 
 #include "types/types.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 
 namespace db {
 class config;

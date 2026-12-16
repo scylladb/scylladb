@@ -13,7 +13,6 @@
 #include "gms/inet_address.hh"
 #include "dht/ring_position.hh"
 import scylla;
-#include "utils/phased_barrier.hh"
 #include "service/topology_state_machine_fwd.hh"
 
 #include "locator/types.hh"

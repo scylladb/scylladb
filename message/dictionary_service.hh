@@ -10,7 +10,7 @@
 
 #include "locator/host_id.hh"
 #include "utils/enum_option.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 #include "dict_trainer.hh"
 import std.compat;
 

@@ -4,7 +4,7 @@
 #include "readers/evictable.hh"
 #include "dht/sharder.hh"
 #include "reader_permit.hh"
-#include "utils/phased_barrier.hh"
+import scylla;
 #include "readers/mutation_fragment_v1_stream.hh"
 import fmt;
 

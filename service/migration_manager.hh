@@ -16,12 +16,10 @@
 #include "gms/feature.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/pluggable.hh"
-#include "utils/serialized_action.hh"
+import scylla;
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 #include "inet_address_vectors.hh"
-import scylla;
 import std.compat;
 
 

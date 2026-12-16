@@ -11,11 +11,10 @@
 
 
 #include "mutation/mutation_partition.hh"
-#include "utils/phased_barrier.hh"
+import scylla;
 #include "utils/histogram.hh"
 #include "mutation/partition_version.hh"
 #include "utils/double-decker.hh"
-import scylla;
 #include "db/cache_tracker.hh"
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"

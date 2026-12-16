@@ -23,7 +23,7 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 import fmt;
 import std.compat;
 

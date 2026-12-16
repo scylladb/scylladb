@@ -19,8 +19,7 @@
 #include "cache.hh"
 #include "mutation/mutation.hh"
 #include "dht/decorated_key.hh"
-#include "utils/serialized_action.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 #include "replica/logstor/logstor_fwd.hh"
 import std.compat;
 

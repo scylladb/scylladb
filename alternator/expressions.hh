@@ -12,7 +12,7 @@ import std.compat;
 
 #include "expressions_types.hh"
 #include "utils/rjson.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 #include "stats.hh"
 
 namespace alternator {

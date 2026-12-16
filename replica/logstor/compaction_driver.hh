@@ -8,9 +8,9 @@
 #pragma once
 
 #include "replica/logstor/compaction_policy.hh"
+import scylla;
 #include "replica/logstor/compaction_rate_controller.hh"
 #include "replica/logstor/segment_stats.hh"
-#include "utils/updateable_value.hh"
 import std.compat;
 
 namespace replica::logstor {

@@ -64,7 +64,6 @@ import scylla;
 #include "replica/exceptions.hh"
 #include "service/paxos/prepare_response.hh"
 #include "idl/storage_proxy.dist.hh"
-#include "utils/updateable_value.hh"
 #include "repair/repair.hh"
 #include "idl/repair.dist.hh"
 #include "idl/sstables_loader.dist.hh"

@@ -6,9 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.phased_barrier;
 
-import scylla;
+import :seastarx;
+import std.compat;
+
+export {
 
 namespace utils {
 
@@ -96,3 +99,5 @@ public:
 };
 
 }
+
+} // export

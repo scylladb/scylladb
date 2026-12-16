@@ -11,7 +11,7 @@
 #include "test/lib/tmpdir.hh"
 
 #include "utils/disk_space_monitor.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 
 BOOST_AUTO_TEST_SUITE(disk_space_monitor_test)
 

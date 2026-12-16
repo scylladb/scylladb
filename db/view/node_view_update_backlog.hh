@@ -10,9 +10,8 @@
 
 #include "db/view/view_update_backlog.hh"
 #include "utils/error_injection.hh"
-#include "utils/updateable_value.hh"
-
 import scylla;
+
 
 import std.compat;
 

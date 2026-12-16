@@ -10,7 +10,7 @@
 
 #include "utils/lru.hh"
 #include "utils/logalloc.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 #include "mutation/partition_version.hh"
 #include "mutation/mutation_cleaner.hh"
 #include "utils/cached_file_stats.hh"

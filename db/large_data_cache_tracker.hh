@@ -13,7 +13,6 @@ import scylla;
 #include "utils/managed_bytes.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
-#include "utils/updateable_value.hh"
 
 class schema;
 class rows_entry;

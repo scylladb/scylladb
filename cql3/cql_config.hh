@@ -15,7 +15,7 @@
 #include "cql3/restrictions/twcs_restrictions.hh"
 #include "cql3/restrictions/view_restrictions.hh"
 #include "db/tri_mode_restriction.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 
 namespace db { class config; }
 

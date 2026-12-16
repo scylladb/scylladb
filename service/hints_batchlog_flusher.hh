@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "locator/host_id.hh"
-#include "utils/updateable_value.hh"
 import std.compat;
 
 namespace gms { class gossiper; }

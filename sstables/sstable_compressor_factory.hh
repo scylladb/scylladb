@@ -10,7 +10,7 @@
 
 #include "compress.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 import std.compat;
 
 namespace db {

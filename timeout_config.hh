@@ -9,7 +9,6 @@
 
 #pragma once
 import scylla;
-#include "utils/updateable_value.hh"
 import std.compat;
 
 namespace db { class config; }

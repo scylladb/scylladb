@@ -7,10 +7,9 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include "utils/serialized_action.hh"
+import scylla;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include "utils/phased_barrier.hh"
 
 using namespace std::chrono_literals;
 

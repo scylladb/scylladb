@@ -11,7 +11,7 @@
 #pragma once
 
 #include "db/config.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 import std.compat;
 
 namespace cql3::restrictions {

@@ -14,11 +14,10 @@ import std.compat;
 #include <seastar/testing/thread_test_case.hh>
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
-#include "utils/phased_barrier.hh"
+import scylla;
 #endif
 #include "utils/logalloc.hh"
 #include "replica/dirty_memory_manager.hh"
-import scylla;
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 #include "utils/log.hh"

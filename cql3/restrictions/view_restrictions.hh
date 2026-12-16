@@ -10,7 +10,7 @@
 
 #include "db/config.hh"
 #include "db/tri_mode_restriction.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 
 namespace db { class config; }
 

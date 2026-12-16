@@ -9,7 +9,7 @@
 #pragma once
 
 #include "reader_concurrency_semaphore.hh"
-#include "utils/serialized_action.hh"
+import scylla;
 #include "utils/assert.hh"
 import std.compat;
 

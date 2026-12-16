@@ -13,7 +13,6 @@ import scylla;
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "types.hh"
-#include "utils/updateable_value.hh"
 import std.compat;
 
 namespace replica {

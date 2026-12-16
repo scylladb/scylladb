@@ -8,13 +8,8 @@
  */
 
 #pragma once
-
-
-
-
-#include "utils/updateable_value.hh"
-
 import scylla;
+
 import fmt;
 import std.compat;
 

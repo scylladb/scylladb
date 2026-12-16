@@ -43,7 +43,6 @@
 import scylla;
 #include "utils/user_provided_param.hh"
 #include "utils/sequenced_set.hh"
-#include "utils/serialized_action.hh"
 #include "service/topology_coordinator.hh"
 import std.compat;
 

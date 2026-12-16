@@ -5,10 +5,12 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "updateable_value.hh"
+module scylla:utils.updateable_value_impl;
+import :utils.observable;
+import :utils.serialized_action;
+import :utils.updateable_value;
+import :utils.phased_barrier;
+import :utils.pluggable;
 
 namespace utils {
 

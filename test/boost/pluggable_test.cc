@@ -8,9 +8,8 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
+import scylla;
 import std.compat;
-
-#include "utils/pluggable.hh"
 
 BOOST_AUTO_TEST_SUITE(pluggable_test)
 

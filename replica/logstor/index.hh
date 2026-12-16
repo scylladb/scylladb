@@ -15,7 +15,6 @@
 import scylla;
 #include "utils/double-decker.hh"
 #include "utils/logalloc.hh"
-#include "utils/phased_barrier.hh"
 #include "replica/logstor/cache.hh"
 import std.compat;
 

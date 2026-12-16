@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "reader_permit.hh"
-#include "utils/updateable_value.hh"
 #include "dht/i_partitioner_fwd.hh"
 import boost;
 

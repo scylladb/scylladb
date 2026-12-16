@@ -10,7 +10,6 @@
 
 #include "db/system_keyspace.hh"
 import scylla;
-#include "utils/pluggable.hh"
 
 class reader_concurrency_semaphore;
 class reader_permit;

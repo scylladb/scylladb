@@ -10,7 +10,7 @@
 
 #include "error.hh"
 #include "utils/log.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 import std.compat;
 
 namespace vector_search {

@@ -14,7 +14,7 @@
 #include "service/raft/group0_fwd.hh"
 #include "gms/feature.hh"
 #include "raft/raft.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 
 namespace cql3 { class query_processor; }
 

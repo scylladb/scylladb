@@ -15,7 +15,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
-#include "utils/updateable_value.hh"
+import scylla;
 import fmt;
 import boost;
 import yaml_cpp;
