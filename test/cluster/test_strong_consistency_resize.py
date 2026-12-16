@@ -875,3 +875,269 @@ async def test_sc_tablet_split_restart_in_handoff_window(manager: ScyllaClusterM
         await wait_for_split_finalized(manager, ks, 'test', timeout=300)
         await sc_check(cql, table, keys + window_keys)
         await sc_write_and_check_both_sides(cql, table, keys + window_keys)
+
+
+# With RF=1 a child is the sole voter of its group, and a sole voter commits its whole log as soon as
+# it starts. After a restart between the markers, a child therefore has committed entries which it
+# may not apply until the parent applies end_resize. The test holds the split before end_resize
+# across the restarts of the only replica. The first restart checks that the node boots without
+# waiting for the children, and the second one that it shuts down while the restarted children hold
+# the entries back. Then the test either finishes the split and checks that nothing is lost, or drops
+# the table and checks that the children are deleted.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("drop_table", [False, True])
+async def test_sc_tablet_split_restart_only_replica_in_handoff_window(manager: ScyllaClusterManager, drop_table: bool):
+    servers = [await manager.server_add(config=SPLIT_CONFIG, cmdline=HANDOFF_CMDLINE)]
+    server = servers[0]
+    cql, _ = await manager.get_ready_cql(servers)
+    async with new_test_keyspace(manager, keyspace_opts(1)) as ks:
+        table = f"{ks}.test"
+        parent_gid, _, new_gids, keys = await setup_handoff(manager, servers, cql, ks)
+        log = await manager.server_open_log(server.server_id)
+        await begin_handoff(manager, servers, parent_gid)
+        window_keys = list(range(1000, 1016))
+        await sc_insert(cql, table, window_keys)
+
+        await manager.server_update_config(server.server_id, 'error_injections_at_startup', [HOLD_BEFORE_END])
+        for _ in range(2):
+            mark = await log.mark()
+            await manager.server_stop_gracefully(server.server_id)
+            await manager.server_start(server.server_id)
+            for gid in new_gids:
+                await log.wait_for("waiting for parent group to finish resizing before applying mutations for group "
+                                   f"{gid}", from_mark=mark)
+            assert not await log.grep("Not all Raft groups started", from_mark=mark), \
+                "the boot waited for the children to apply their logs"
+            await assert_end_resize_not_applied(log, mark, parent_gid)
+        cql = await reconnect_driver(manager)
+
+        if drop_table:
+            mark = await log.mark()
+            await cql.run_async(f"DROP TABLE {table}")
+            for gid in new_gids:
+                await log.wait_for(f"raft server for group id {gid} is destroyed", from_mark=mark)
+            await assert_end_resize_not_applied(log, mark, parent_gid)
+            await release_split(manager, servers, HOLD_BEFORE_END)
+            await manager.api.quiesce_topology(server.ip_addr)
+        else:
+            await end_handoff(manager, servers, parent_gid)
+            await wait_for_split_finalized(manager, ks, 'test')
+            await sc_check(cql, table, keys + window_keys)
+            await sc_write_and_check_both_sides(cql, table, keys + window_keys)
+
+
+# The writes which the parent applies after every replica has split the storage of the tablet stay
+# in memtables until something flushes them, and commitlog replay skips the batches of a group which
+# the tablet map does not name. So the writes which the parent applied survive a crash after the map
+# replacement only because each replica flushes the tablet before it. The test writes to the parent
+# once the children are recorded, kills the replica after the replacement, and reads everything back
+# after the replica restarts.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_tablet_split_restart_after_replacement(manager: ScyllaClusterManager):
+    servers = [await manager.server_add(config=SPLIT_CONFIG, cmdline=HANDOFF_CMDLINE)]
+    server = servers[0]
+    cql, hosts = await manager.get_ready_cql(servers)
+    async with new_test_keyspace(manager, keyspace_opts(1)) as ks:
+        table = f"{ks}.test"
+        parent_gid, _, new_gids, keys = await setup_handoff(manager, servers, cql, ks)
+        parent_keys = list(range(1000, 1016))
+        await sc_insert(cql, table, parent_keys)
+        await begin_handoff(manager, servers, parent_gid)
+        handed_off_keys = list(range(2000, 2016))
+        await sc_insert(cql, table, handed_off_keys)
+        await end_handoff(manager, servers, parent_gid)
+        assert await wait_for_split_finalized(manager, ks, 'test') == new_gids
+        await wait_for_parent_replaced(manager, cql, hosts, parent_gid, new_gids)
+        child_keys = list(range(3000, 3016))
+        await sc_insert(cql, table, child_keys)
+
+        logger.info(f"Killing {server} after the map replacement")
+        await manager.server_stop(server.server_id, convict=False)
+        await manager.server_start(server.server_id)
+        await reconnect_driver(manager)
+        cql, _ = await manager.get_ready_cql(servers)
+        await sc_check(cql, table, keys + parent_keys + handed_off_keys + child_keys)
+
+
+# A request which resolved the parent from a tablet map which is replaced while it waits in the
+# parent may wait forever, because the replicas which have applied the replacement delete the parent.
+# The wait ends once the replica of the request applies the replacement too, and the request starts
+# over from the new map, which names the children. A linearizable read on the leader of the parent
+# waits like that in the read barrier of the parent, which needs a quorum of the replicas. The test
+# holds the leader of the parent back from applying the replacement with the topology_state_load_wait
+# injection, lets a read through it which resolved the parent before the replacement once the other
+# replicas have deleted the parent, and checks that the read succeeds once the replica applies the
+# replacement.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_tablet_split_parent_wait_restarts_on_new_map(manager: ScyllaClusterManager):
+    # The read waits for as long as the test holds the replica back.
+    config = SPLIT_CONFIG | {'read_request_timeout_in_ms': 60000}
+    servers = await manager.servers_add(3, config=config, cmdline=HANDOFF_CMDLINE, auto_rack_dc='dc1')
+    host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
+    cql, hosts = await manager.get_ready_cql(servers)
+    hold_load = 'topology_state_load_wait'
+    hold_read = 'sc_coordinator_wait_before_query_read_barrier'
+    async with new_test_keyspace(manager, keyspace_opts(3)) as ks:
+        table = f"{ks}.test"
+        parent_gid, parent_leader, new_gids, keys = await setup_handoff(manager, servers, cql, ks)
+        coordinator_host_id = await get_topology_coordinator(manager)
+        # The topology coordinator waits until its own node applies its group0 writes, so we move the
+        # leadership of the parent away from the node which runs the topology coordinator.
+        if str(parent_leader) == str(coordinator_host_id):
+            target = [hid for hid in host_ids if str(hid) != str(coordinator_host_id)][0]
+            logger.info(f"Moving the leadership of {parent_gid} from {parent_leader} to {target}")
+            await trigger_stepdown(manager, server_by_host_id(servers, host_ids, parent_leader), parent_gid,
+                                   target_host_id=target)
+            await gather_safely(*[wait_for_leader(manager, s, parent_gid, expected_host_id=target) for s in servers])
+            await wait_for_children_led_by(manager, servers, new_gids, target)
+            parent_leader = target
+        held = server_by_host_id(servers, host_ids, parent_leader)
+        others = [s for s in servers if s.server_id != held.server_id]
+        held_log = await manager.server_open_log(held.server_id)
+        mark = await held_log.mark()
+        await begin_handoff(manager, servers, parent_gid)
+
+        read_key = keys[0]
+        read_task = None
+        await manager.api.enable_injection(held.ip_addr, hold_load, one_shot=True)
+        try:
+            await end_handoff(manager, servers, parent_gid)
+            await manager.api.wait_for_injection_enter(held.ip_addr, hold_load)
+
+            async def parent_deleted_elsewhere():
+                states = [await collect_all_raft_state(cql, host_of(hosts, s)) for s in others]
+                return all(parent_gid not in st for st in states) or None
+            await wait_for(parent_deleted_elsewhere, time.time() + 60,
+                           label=f"the other replicas to delete group {parent_gid}")
+
+            # The read resolves the parent before the held replica applies the replacement, and waits
+            # in the read barrier of the parent once released.
+            await manager.api.enable_injection(held.ip_addr, hold_read, one_shot=True)
+            read_task = asyncio.ensure_future(cql.run_async(SimpleStatement(
+                f"SELECT c FROM {table} WHERE pk = {read_key};", consistency_level=ConsistencyLevel.QUORUM),
+                host=host_of(hosts, held)))
+            await manager.api.wait_for_injection_enter(held.ip_addr, hold_read)
+            await manager.api.message_injection(held.ip_addr, hold_read)
+        finally:
+            await manager.api.message_injection(held.ip_addr, hold_load)
+
+        rows = await read_task
+        assert len(rows) == 1 and rows[0].c == read_key, f"the read returned {rows}, expected c={read_key}"
+        assert await held_log.grep(f"the tablet map changed while the read waited in raft group {parent_gid}",
+                                   from_mark=mark), "the read did not start over from the new map"
+        await sc_check(cql, table, keys)
+
+
+# Once the children are recorded, the split cannot be undone. Disabling the tablet balancing, or
+# tablet splits and merges, keeps the split decision, the finalization carries the split out while
+# the switch is off, and quiesce_topology returns once the split is finalized.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("switch", ["balancing", "resize"])
+async def test_sc_tablet_split_survives_disabling(manager: ScyllaClusterManager, switch: str):
+    servers = [await manager.server_add(config=SPLIT_CONFIG, cmdline=HANDOFF_CMDLINE)]
+    server = servers[0]
+    cql, _ = await manager.get_ready_cql(servers)
+    async with new_test_keyspace(manager, keyspace_opts(1)) as ks:
+        table = f"{ks}.test"
+        _, _, new_gids, keys = await setup_handoff(manager, servers, cql, ks)
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
+
+        # Disabling the balancing returns only once the topology coordinator is idle, i.e. once the
+        # split is finalized, so we release the split while that call runs.
+        if switch == 'balancing':
+            disable_task = asyncio.ensure_future(manager.api.disable_tablet_balancing(server.ip_addr))
+        else:
+            disable_task = asyncio.ensure_future(manager.api.disable_tablet_resize(server.ip_addr))
+        try:
+            await log.wait_for("Keeping the resize decision of type split for table", from_mark=mark)
+            await release_split(manager, servers, HOLD_BEFORE_START)
+            assert await wait_for_split_finalized(manager, ks, 'test') == new_gids
+            await disable_task
+            await manager.api.quiesce_topology(server.ip_addr)
+        finally:
+            if switch == 'balancing':
+                await manager.api.enable_tablet_balancing(server.ip_addr)
+            else:
+                await manager.api.enable_tablet_resize(server.ip_addr)
+
+        await sc_check(cql, table, keys)
+        await sc_write_and_check_both_sides(cql, table, keys)
+
+
+async def sc_check_empty(cql, table: str, keys):
+    async def check_one(k):
+        rows = await cql.run_async(SimpleStatement(f"SELECT c FROM {table} WHERE pk = {k};",
+                                                   consistency_level=ConsistencyLevel.QUORUM))
+        assert len(rows) == 0, f"key {k} survived the truncate: {rows}"
+    await asyncio.gather(*[check_one(k) for k in keys])
+
+
+# TRUNCATE of a table which has been split truncates both of its tablets. The state machine of a
+# group truncates the tablet whose id the group started with, and a child starts with the id of the
+# tablet which it has after the split. The test truncates the table after a split, checks that no
+# key is left, restarts the replica, and checks that the replay brings no key back.
+async def test_sc_tablet_split_then_truncate(manager: ScyllaClusterManager):
+    servers = [await manager.server_add(config=SPLIT_CONFIG, cmdline=HANDOFF_CMDLINE)]
+    server = servers[0]
+    cql, _ = await manager.get_ready_cql(servers)
+    async with new_test_keyspace(manager, keyspace_opts(1)) as ks:
+        table = f"{ks}.test"
+        await cql.run_async(f"CREATE TABLE {table} (pk int PRIMARY KEY, c int);")
+        keys = list(range(256))
+        await sc_insert(cql, table, keys)
+        await cql.run_async(f"ALTER TABLE {table} WITH tablets = {{'min_tablet_count': 2}}")
+        await wait_for_split_finalized(manager, ks, 'test')
+        # Written after the split, so that both children have entries of their own.
+        more_keys = list(range(256, 512))
+        await sc_insert(cql, table, more_keys)
+
+        await cql.run_async(f"TRUNCATE TABLE {table}")
+        await sc_check_empty(cql, table, keys + more_keys)
+
+        logger.info(f"Killing {server} after the truncate")
+        await manager.server_stop(server.server_id, convict=False)
+        await manager.server_start(server.server_id)
+        await reconnect_driver(manager)
+        cql, _ = await manager.get_ready_cql(servers)
+        await sc_check_empty(cql, table, keys + more_keys)
+        new_keys = list(range(1000, 1016))
+        await sc_insert(cql, table, new_keys)
+        await sc_check(cql, table, new_keys)
+
+
+# The leader of the parent waits for the leadership of each child to move to its node only for a
+# bounded time before it appends start_resize, because the markers can be appended wherever the
+# children are led. The test keeps the leadership of the children away from the leader of the parent
+# with the avoid_being_raft_leader injection, shortens the bound with the
+# sc_resize_colocation_bound_ms injection, and checks that the split finishes.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_tablet_split_without_colocated_children(manager: ScyllaClusterManager):
+    servers = await manager.servers_add(3, config=SPLIT_CONFIG, cmdline=HANDOFF_CMDLINE, auto_rack_dc='dc1')
+    host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
+    cql, _ = await manager.get_ready_cql(servers)
+    bound = 'sc_resize_colocation_bound_ms'
+    async with new_test_keyspace(manager, keyspace_opts(3)) as ks:
+        table = f"{ks}.test"
+        parent_gid, parent_leader, new_gids, keys = await setup_handoff(manager, servers, cql, ks)
+        leader_server = server_by_host_id(servers, host_ids, parent_leader)
+        leader_log = await manager.server_open_log(leader_server.server_id)
+        mark = await leader_log.mark()
+
+        await manager.api.enable_injection(leader_server.ip_addr, AVOID_LEADERSHIP, one_shot=False)
+        try:
+            # The injection keeps the leadership of the children from returning to the node which
+            # leads the parent once they step down.
+            for gid in new_gids:
+                await trigger_stepdown(manager, leader_server, gid)
+            await manager.api.enable_injection(leader_server.ip_addr, bound, one_shot=False,
+                                               parameters={'value': '1000'})
+            await release_split(manager, servers, HOLD_BEFORE_START)
+            await leader_log.wait_for("starting the resize anyway", from_mark=mark)
+            await wait_for_split_finalized(manager, ks, 'test')
+        finally:
+            await manager.api.disable_injection(leader_server.ip_addr, AVOID_LEADERSHIP)
+            await manager.api.disable_injection(leader_server.ip_addr, bound)
+
+        await sc_check(cql, table, keys)
+        await sc_write_and_check_both_sides(cql, table, keys)

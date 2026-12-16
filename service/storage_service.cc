@@ -657,6 +657,8 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
     co_await utils::get_local_injector().inject("topology_state_load_error", [] {
         return std::make_exception_ptr(std::runtime_error("topology_state_load_error"));
     });
+    // Holds this node back from applying a topology change, while the other nodes apply it.
+    co_await utils::get_local_injector().inject("topology_state_load_wait", utils::wait_for_message(std::chrono::minutes(5)));
 
     rtlogger.debug("reload raft topology state");
     std::unordered_set<raft::server_id> prev_normal = _topology_state_machine._topology.normal_nodes | std::views::keys | std::ranges::to<std::unordered_set>();
