@@ -11,7 +11,6 @@
 import std.compat;
 
 #include "cql3/statements/property_definitions.hh"
-#include "exceptions/exceptions.hh"
 import scylla;
 
 namespace cql3 {

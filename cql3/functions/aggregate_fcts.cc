@@ -20,7 +20,6 @@ import scylla;
 #include "user_function.hh"
 #include "functions.hh"
 #include "first_function.hh"
-#include "exceptions/exceptions.hh"
 #include "utils/multiprecision_int.hh"
 #include <cstddef>
 import std.compat;

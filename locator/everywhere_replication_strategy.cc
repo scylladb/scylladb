@@ -11,7 +11,7 @@
 
 #include "locator/everywhere_replication_strategy.hh"
 #include "locator/token_metadata.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 
 namespace locator {
 

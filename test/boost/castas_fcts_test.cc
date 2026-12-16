@@ -10,7 +10,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "utils/big_decimal.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
@@ -18,7 +18,6 @@
 #include "test/lib/exception_utils.hh"
 
 #include "transport/messages/result_message.hh"
-import scylla;
 
 BOOST_AUTO_TEST_SUITE(castas_fcts_test)
 

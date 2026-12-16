@@ -13,7 +13,6 @@
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 import scylla;
-#include "exceptions/exceptions.hh"
 #include "service/strong_consistency/coordinator.hh"
 #include "transport/messages/result_message.hh"
 

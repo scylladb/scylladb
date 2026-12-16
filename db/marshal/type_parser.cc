@@ -9,8 +9,7 @@
  */
 
 #include "db/marshal/type_parser.hh"
-
-#include "exceptions/exceptions.hh"
+import scylla;
 
 import std.compat;
 

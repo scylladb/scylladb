@@ -7,10 +7,9 @@
  */
 
 #include "dht/token-sharding.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 
 #include "cdc/generation.hh"
-import scylla;
 #include "cdc/metadata.hh"
 import std.compat;
 

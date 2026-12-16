@@ -20,12 +20,11 @@
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "index/secondary_index_manager.hh"
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
-import scylla;
 #include "validation.hh"
 #include "db/extensions.hh"
 #include "cql3/util.hh"

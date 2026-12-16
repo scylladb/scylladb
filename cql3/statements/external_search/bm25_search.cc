@@ -14,7 +14,7 @@
 #include "index/secondary_index_manager.hh"
 #include "schema/schema.hh"
 #include "utils/assert.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "types/types.hh"
 
 namespace cql3::statements::bm25_search {

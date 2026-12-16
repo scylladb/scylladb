@@ -12,7 +12,7 @@
 #include "cql3/statements/external_search/external_index_select_statement.hh"
 #include "db/config.hh"
 #include "db/view/view.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "index/external_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"

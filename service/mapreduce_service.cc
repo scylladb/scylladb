@@ -11,11 +11,10 @@
 
 #include "db/consistency_level.hh"
 #include "dht/sharder.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "gms/gossiper.hh"
 #include "idl/mapreduce_request.dist.hh"
 #include "locator/abstract_replication_strategy.hh"
-import scylla;
 #include "message/messaging_service.hh"
 #include "query/query-request.hh"
 #include "query_ranges_to_vnodes.hh"

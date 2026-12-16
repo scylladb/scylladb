@@ -20,7 +20,6 @@ import std.compat;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 import scylla;
-#include "exceptions/exceptions.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 

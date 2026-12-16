@@ -29,7 +29,6 @@ import scylla;
 #include "replica/logstor/logstor_fwd.hh"
 #include "backlog_controller_fwd.hh"
 #include "utils/config_file_impl.hh"
-#include "exceptions/exceptions.hh"
 
 static logging::logger cfglogger("config");
 import fmt;

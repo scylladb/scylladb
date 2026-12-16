@@ -24,7 +24,7 @@
 #include "db/batchlog_manager.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "idl/frozen_schema.dist.hh"
 #include "idl/frozen_schema.dist.impl.hh"
 #include "message/messaging_service.hh"

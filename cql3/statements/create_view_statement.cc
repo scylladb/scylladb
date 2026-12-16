@@ -10,7 +10,7 @@
 
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "utils/assert.hh"
 
 

@@ -10,7 +10,7 @@
 
 
 #include "types/types.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "vint-serialization.hh"
 
 class vector_type_impl : public concrete_type<std::vector<data_value>> {

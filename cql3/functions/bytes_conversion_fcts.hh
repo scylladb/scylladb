@@ -11,7 +11,7 @@
 #pragma once
 
 #include "native_scalar_function.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "cql3/cql3_type.hh"
 
 namespace cql3 {

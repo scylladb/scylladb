@@ -10,7 +10,7 @@
 
 #include "cql3_type.hh"
 #include "cql3/util.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "ut_name.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/user_types_metadata.hh"

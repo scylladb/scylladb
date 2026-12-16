@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "cql3/error_listener.hh"
-#include "exceptions/exceptions.hh"
 
 namespace cql3 {
 

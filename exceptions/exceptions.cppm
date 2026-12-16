@@ -8,10 +8,25 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
-import scylla;
+export module scylla:exceptions.exceptions;
+
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
+import :seastarx;
 import fmt;
+import :locator.host_id;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
 import std.compat;
+
+export {
 
 namespace exceptions {
 
@@ -90,7 +105,6 @@ struct unavailable_exception : cassandra_exception {
     db::consistency_level consistency;
     int32_t required;
     int32_t alive;
-
 
     unavailable_exception(sstring msg, db::consistency_level cl, int32_t required, int32_t alive) noexcept
         : exceptions::cassandra_exception(exceptions::exception_code::UNAVAILABLE, std::move(msg))
@@ -427,3 +441,5 @@ template <>
 struct fmt::formatter<exceptions::request_failure_reason> : fmt::formatter<string_view> {
     auto format(exceptions::request_failure_reason reason, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

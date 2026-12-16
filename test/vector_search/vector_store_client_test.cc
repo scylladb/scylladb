@@ -16,7 +16,7 @@
 #include "certificates.hh"
 #include "configure.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "cql3/statements/select_statement.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"

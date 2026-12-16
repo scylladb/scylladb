@@ -9,8 +9,7 @@
  */
 
 #include "auth/sasl_challenge.hh"
-
-#include "exceptions/exceptions.hh"
+import scylla;
 
 namespace auth {
 

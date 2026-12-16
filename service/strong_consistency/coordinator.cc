@@ -8,7 +8,6 @@
 
 #include "coordinator.hh"
 import scylla;
-#include "exceptions/exceptions.hh"
 #include "raft/raft.hh"
 #include "locator/tablets.hh"
 #include "schema/schema.hh"

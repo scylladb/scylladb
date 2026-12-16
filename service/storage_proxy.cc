@@ -28,7 +28,6 @@ import scylla;
 #include "db/hints/manager.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"

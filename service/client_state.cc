@@ -13,13 +13,12 @@
 #include "auth/common.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
 #include "tracing/trace_keyspace_helper.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "replica/database.hh"
-import scylla;
 #include "service/paxos/paxos_state.hh"
 #include "service/qos/service_level_controller.hh"
 

@@ -9,7 +9,7 @@
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_io.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "replica/compaction_group.hh"
 #include "backlog_controller.hh"
 #include "replica/logstor/index.hh"
@@ -19,7 +19,6 @@
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/write_buffer.hh"
-import scylla;
 #include "utils/exceptions.hh"
 #include "replica/logstor/recovery_catalog.hh"
 import abseil;

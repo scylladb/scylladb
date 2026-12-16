@@ -14,10 +14,8 @@
 #include "locator/network_topology_strategy.hh"
 #include <sys/types.h>
 #include "locator/load_sketch.hh"
-
-#include "exceptions/exceptions.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 import fmt;
 import boost;
 import std.compat;

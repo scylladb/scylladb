@@ -16,7 +16,6 @@ import scylla;
 #include "db/config.hh"
 #include "db/consistency_level.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "partition_slice_builder.hh"
 #include "query/query-request.hh"

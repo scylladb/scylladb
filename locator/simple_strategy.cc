@@ -8,9 +8,8 @@
 
 
 #include "simple_strategy.hh"
-#include "exceptions/exceptions.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 import boost;
 import std.compat;
 

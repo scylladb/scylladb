@@ -7,7 +7,7 @@
  */
 
 #include "index/index_option_utils.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 import std.compat;
 import fmt;
 import boost;

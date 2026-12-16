@@ -12,7 +12,6 @@ import scylla;
 #include "paging_state.hh"
 #include "idl/paging_state.dist.hh"
 #include "idl/paging_state.dist.impl.hh"
-#include "exceptions/exceptions.hh"
 #include "message/messaging_service.hh"
 
 static bool is_valid(partition_region region) {

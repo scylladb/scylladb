@@ -11,15 +11,13 @@
 
 
 #include <seastar/testing/thread_test_case.hh>
-
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_file.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-import scylla;
 #include "utils/exceptions.hh"
 import fmt;
 import std.compat;

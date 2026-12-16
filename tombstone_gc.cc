@@ -11,7 +11,6 @@ import scylla;
 #include "tombstone_gc.hh"
 #include "tombstone_gc-internals.hh"
 #include "locator/token_metadata.hh"
-#include "exceptions/exceptions.hh"
 #include "db/system_keyspace.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"

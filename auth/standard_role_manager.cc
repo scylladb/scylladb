@@ -20,7 +20,6 @@
 #include "cql3/util.hh"
 import scylla;
 #include "db/system_keyspace.hh"
-#include "exceptions/exceptions.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/migration_manager.hh"
 #include "utils/managed_string.hh"

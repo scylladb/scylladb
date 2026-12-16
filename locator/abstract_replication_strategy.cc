@@ -12,9 +12,8 @@
 #include "locator/simple_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/everywhere_replication_strategy.hh"
-#include "exceptions/exceptions.hh"
-#include "replica/database.hh"
 import scylla;
+#include "replica/database.hh"
 
 import std.compat;
 import boost;

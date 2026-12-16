@@ -16,7 +16,6 @@ import std.compat;
 #include "auth/permission.hh"
 #include "auth/service.hh"
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
 import scylla;
 #include "service/client_state.hh"
 #include "test/lib/cql_test_env.hh"

@@ -23,8 +23,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/statements/prune_materialized_view_statement.hh"
 #include "cql3/selection/raw_selector.hh"
-
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "index/vector_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
@@ -49,7 +48,6 @@
 #include "view_info.hh"
 #include "partition_slice_builder.hh"
 #include "cql3/untyped_result_set.hh"
-import scylla;
 #include "db/consistency_level_validations.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "gms/feature_service.hh"

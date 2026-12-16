@@ -19,7 +19,7 @@
 #include "mutation/atomic_cell.hh"
 #include "mutation/collection_mutation.hh"
 #include "schema/schema_builder.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "types/set.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
@@ -28,7 +28,6 @@
 #include "test/lib/sstable_utils.hh"
 #include "compaction/compaction_group_view.hh"
 #include "tasks/types.hh"
-import scylla;
 import std.compat;
 
 using sstables::large_data_record;

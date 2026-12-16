@@ -12,7 +12,6 @@
 
 #include "native_function.hh"
 #include "scalar_function.hh"
-#include "exceptions/exceptions.hh"
 import scylla;
 
 namespace cql3 {

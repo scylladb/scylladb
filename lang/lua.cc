@@ -8,14 +8,13 @@
 
 #include "lua.hh"
 #include "lang/lua_scylla_types.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "types/concrete_types.hh"
 #include "utils/assert.hh"
 #include "utils/utf8.hh"
 #include "utils/ascii.hh"
 #include "utils/date.h"
 #include <lua.hpp>
-import scylla;
 import boost;
 import std.compat;
 

@@ -8,7 +8,7 @@
 
 #include "lang/wasm.hh"
 #include "lang/manager.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 
 namespace lang {
 

@@ -18,9 +18,8 @@
 #include "db/hints/internal/hint_endpoint_manager.hh"
 #include "db/hints/manager.hh"
 #include "db/hints/resource_manager.hh"
-#include "exceptions/exceptions.hh"
-#include "gms/gossiper.hh"
 import scylla;
+#include "gms/gossiper.hh"
 #include "replica/database.hh"
 #include "schema/schema_fwd.hh"
 #include "service/storage_proxy.hh"

@@ -13,8 +13,7 @@
 #include "audit/audit_info.hh"
 
 import std.compat;
-
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "types/types.hh"
 
 namespace cql3 {

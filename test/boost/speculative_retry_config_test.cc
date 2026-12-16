@@ -11,7 +11,6 @@ import std.compat;
 import scylla;
 
 #include "db/config.hh"
-#include "exceptions/exceptions.hh"
 #include "schema/speculative_retry_initializer.hh"
 
 BOOST_AUTO_TEST_SUITE(speculative_retry_config_test)

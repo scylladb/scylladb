@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 import std.compat;
-#include "exceptions/exceptions.hh"
 
 namespace cql3 {
 class query_processor;

@@ -12,7 +12,7 @@ import std.compat;
 #include "index_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
 #include "index/secondary_index.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 
 static void check_system_option_specified(const index_options_map& options, const sstring& option_name) {
     if (options.count(option_name)) {

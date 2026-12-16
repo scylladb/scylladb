@@ -9,7 +9,7 @@
 #include "statement_helpers.hh"
 
 #include "db/cluster_config_registry.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "transport/messages/result_message_base.hh"
 #include "cql3/query_options.hh"
 #include "cql3/query_processor.hh"
@@ -17,7 +17,6 @@
 #include "service/query_state.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "service/strong_consistency/coordinator.hh"
-import scylla;
 
 namespace cql3::statements::strong_consistency {
 future<::shared_ptr<cql_transport::messages::result_message>> redirect_statement(query_processor& qp,

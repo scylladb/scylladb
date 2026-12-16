@@ -21,7 +21,6 @@ import scylla;
 #include "test/lib/random_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
-#include "exceptions/exceptions.hh"
 #include "cql3/query_processor.hh"
 import std.compat;
 

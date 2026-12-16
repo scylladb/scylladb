@@ -7,14 +7,10 @@
  */
 #include "replica/logstor/segment_file.hh"
 #include <cerrno>
-
-
-
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "replica/logstor/ondisk.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-import scylla;
 #include "utils/lister.hh"
 import std.compat;
 

@@ -30,7 +30,6 @@ import scylla;
 #include "utils/multiprecision_int.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
-#include "exceptions/exceptions.hh"
 #include "schema/schema_builder.hh"
 
 import fmt;

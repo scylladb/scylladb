@@ -7,9 +7,12 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
+module scylla:exceptions.exceptions_impl;
+import :exceptions.exceptions;
 
-#include "exceptions.hh"
-import scylla;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
 import fmt;
 import std.compat;
 

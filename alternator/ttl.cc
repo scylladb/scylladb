@@ -8,9 +8,8 @@
 
 
 #include "cdc/log.hh"
-#include "exceptions/exceptions.hh"
-#include "gms/gossiper.hh"
 import scylla;
+#include "gms/gossiper.hh"
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablet_metadata_guard.hh"

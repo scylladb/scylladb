@@ -11,9 +11,8 @@
 #pragma once
 
 #include "auth/command_desc.hh"
-#include "exceptions/exceptions.hh"
-#include "timeout_config.hh"
 import scylla;
+#include "timeout_config.hh"
 #include "replica/database_fwd.hh"
 #include "auth/authenticated_user.hh"
 #include "auth/authenticator.hh"

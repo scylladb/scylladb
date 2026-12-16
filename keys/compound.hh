@@ -13,7 +13,6 @@
 import std.compat;
 #include "utils/assert.hh"
 import scylla;
-#include "exceptions/exceptions.hh"
 
 enum class allow_prefixes { no, yes };
 

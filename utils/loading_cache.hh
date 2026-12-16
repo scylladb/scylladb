@@ -7,14 +7,9 @@
  */
 
 #pragma once
-
-
-
-
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "utils/loading_shared_values.hh"
-import scylla;
 import boost;
 import std.compat;
 

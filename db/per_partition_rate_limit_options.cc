@@ -9,13 +9,13 @@
 module;
 
 import std.compat;
-#include "exceptions/exceptions.hh"
 #include "serializer.hh"
 #include "schema/schema.hh"
 
 module scylla:db.per_partition_rate_limit_options_impl;
 
 import :db.per_partition_rate_limit_options;
+import :exceptions.exceptions;
 import :utils.log;
 
 namespace db {

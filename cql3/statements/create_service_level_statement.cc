@@ -7,7 +7,6 @@
  */
 
 #include "auth/service.hh"
-#include "exceptions/exceptions.hh"
 import scylla;
 #include "cql3/statements/create_service_level_statement.hh"
 #include "service/qos/qos_common.hh"

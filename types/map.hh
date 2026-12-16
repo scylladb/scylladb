@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "types/types.hh"
 #include "types/collection.hh"
 

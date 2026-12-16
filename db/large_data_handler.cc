@@ -18,7 +18,6 @@ import scylla;
 #include "mutation/atomic_cell_or_collection.hh"
 #include "mutation/collection_mutation.hh"
 #include "replica/exceptions.hh"
-#include "exceptions/exceptions.hh"
 #include "sstables/sstables.hh"
 #include "gms/feature_service.hh"
 #include "cql3/untyped_result_set.hh"

@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
 import scylla;
 import boost;
 

@@ -11,7 +11,7 @@
 #include "cql3/column_specification.hh"
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "index/vector_index.hh"
 #include "schema/schema.hh"
 #include "service/client_state.hh"
@@ -39,7 +39,6 @@
 #include "index/secondary_index_manager.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
-import scylla;
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"

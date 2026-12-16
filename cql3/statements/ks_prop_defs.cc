@@ -15,7 +15,7 @@
 #include "data_dictionary/keyspace_metadata.hh"
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "gms/feature_service.hh"
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"

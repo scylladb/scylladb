@@ -18,7 +18,6 @@
 import scylla;
 #include "sstables/sstable_compressor_factory.hh"
 #include "compressor.hh"
-#include "exceptions/exceptions.hh"
 #include "utils/config_file_impl.hh"
 #include "utils/unqualified_name.hh"
 #include "gms/feature_service.hh"

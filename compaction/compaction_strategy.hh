@@ -10,7 +10,7 @@
 
 #include "schema/schema_fwd.hh"
 #include "sstables/shared_sstable.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "compaction_strategy_type.hh"
 #include "compaction_group_view.hh"
 #include "strategy_control.hh"

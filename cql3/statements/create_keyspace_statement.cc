@@ -11,7 +11,7 @@
 #include "cql3/statements/create_keyspace_statement.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "prepared_statement.hh"
 #include "data_dictionary/data_dictionary.hh"

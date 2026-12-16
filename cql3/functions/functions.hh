@@ -18,7 +18,6 @@
 import std.compat;
 #include "data_dictionary/user_types_metadata.hh"
 import scylla;
-#include "exceptions/exceptions.hh"
 
 namespace cql3 {
 

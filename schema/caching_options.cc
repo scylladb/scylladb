@@ -8,7 +8,7 @@
 
 #include "caching_options.hh"
 import std.compat;
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "utils/rjson.hh"
 import boost;
 

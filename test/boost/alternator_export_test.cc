@@ -17,14 +17,13 @@
 #include "alternator/error.hh"
 #include "alternator/rmw_operation.hh"
 #include "cdc/metadata.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "service/client_state.hh"
 #include "service_permit.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/base64.hh"
-import scylla;
 #include "utils/rjson.hh"
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"

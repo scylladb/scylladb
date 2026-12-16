@@ -12,7 +12,6 @@
 import scylla;
 #include "schema/schema_fwd.hh"
 #include "mutation/atomic_cell.hh"
-#include "exceptions/exceptions.hh"
 #include "cql3/query_options.hh"
 #include "cql3/selection/selection.hh"
 #include "query/query-request.hh"

@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "exceptions/exceptions.hh"
 #include "types/types.hh"
 
 int read_collection_size(bytes_view& in);

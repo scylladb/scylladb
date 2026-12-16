@@ -19,7 +19,6 @@ import scylla;
 #include "cql3/column_specification.hh"
 #include "cql3/functions/function.hh"
 #include "cql3/values.hh"
-#include "exceptions/exceptions.hh"
 #include "unimplemented.hh"
 
 namespace data_dictionary {

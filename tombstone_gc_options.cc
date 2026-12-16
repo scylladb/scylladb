@@ -8,7 +8,7 @@
 
 
 #include "tombstone_gc_options.hh"
-#include "exceptions/exceptions.hh"
+import scylla;
 import std.compat;
 #include "utils/rjson.hh"
 import boost;
