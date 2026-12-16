@@ -11,7 +11,6 @@
 #pragma once
 
 #include "types/types.hh"
-#include "data_dictionary/data_dictionary.hh"
 import scylla;
 import std.compat;
 

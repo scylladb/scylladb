@@ -15,7 +15,6 @@
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/cql3_type.hh"
 #include "cql3/column_identifier.hh"
-#include "data_dictionary/data_dictionary.hh"
 import scylla;
 
 namespace cql3 {

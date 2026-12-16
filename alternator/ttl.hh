@@ -9,7 +9,6 @@
 #pragma once
 
 import scylla;
-#include "data_dictionary/data_dictionary.hh"
 
 namespace gms {
 class gossiper;

@@ -29,7 +29,6 @@ import scylla;
 #include "db/extensions.hh"
 #include "cql3/util.hh"
 #include "view_info.hh"
-#include "data_dictionary/data_dictionary.hh"
 #include "db/view/view.hh"
 #include "cql3/query_processor.hh"
 #include "cdc/cdc_extension.hh"

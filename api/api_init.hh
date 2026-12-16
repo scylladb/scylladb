@@ -6,11 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 
 #include "gms/gossip_address_map.hh"
-import scylla;
 #include "tasks/task_manager.hh"
 import std.compat;
 

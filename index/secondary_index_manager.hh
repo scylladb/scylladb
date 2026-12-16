@@ -11,10 +11,8 @@
 #pragma once
 
 #include "schema/schema.hh"
-
-#include "data_dictionary/data_dictionary.hh"
-#include "cql3/statements/index_target.hh"
 import scylla;
+#include "cql3/statements/index_target.hh"
 import std.compat;
 
 

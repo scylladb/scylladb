@@ -15,9 +15,8 @@ import std.compat;
 #include "cql3/untyped_result_set.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "data_dictionary/keyspace_metadata.hh"
 import scylla;
+#include "data_dictionary/keyspace_metadata.hh"
 #include "locator/topology.hh"
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"

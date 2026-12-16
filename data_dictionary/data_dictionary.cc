@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "data_dictionary.hh"
+import scylla;
 #include "cql3/description.hh"
 #include "data_dictionary/consistency_config_options.hh"
 #include "impl.hh"
@@ -16,7 +15,6 @@
 #include "cql3/util.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
-import scylla;
 #include "locator/abstract_replication_strategy.hh"
 import fmt;
 import std.compat;

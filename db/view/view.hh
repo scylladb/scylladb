@@ -11,7 +11,6 @@ import scylla;
 #include "query/query-request.hh"
 #include "readers/mutation_reader.hh"
 #include "mutation/frozen_mutation.hh"
-#include "data_dictionary/data_dictionary.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/view/base_info.hh"
 

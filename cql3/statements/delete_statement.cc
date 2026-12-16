@@ -9,8 +9,7 @@
  */
 
 #include "utils/assert.hh"
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "delete_statement.hh"
 #include "validation.hh"
 #include "raw/delete_statement.hh"

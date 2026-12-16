@@ -9,9 +9,8 @@
 #pragma once
 
 #include "cql3/expr/expression.hh"
-#include "data_dictionary/data_dictionary.hh"
-#include "index/secondary_index.hh"
 import scylla;
+#include "index/secondary_index.hh"
 
 class column_definition;
 

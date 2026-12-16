@@ -9,7 +9,7 @@
 #pragma once
 
 #include "expression.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 import std.compat;
 
 namespace cql3 {

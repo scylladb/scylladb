@@ -6,9 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "keys/keys.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_id_handler.hh"
@@ -16,7 +14,6 @@
 #include "mutation/mutation.hh"
 #include "service/raft/raft_state_machine.hh"
 #include "gms/feature.hh"
-import scylla;
 
 namespace gms {
 class feature_service;

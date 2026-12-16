@@ -27,7 +27,6 @@
 #include "cql3/untyped_result_set.hh"
 #include "transport/messages/result_message.hh"
 #include "db/config.hh"
-#include "data_dictionary/data_dictionary.hh"
 import scylla;
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"

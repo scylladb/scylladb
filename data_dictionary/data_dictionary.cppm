@@ -6,10 +6,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:data_dictionary.data_dictionary;
 
-import scylla;
+import :seastarx;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :schema.schema_fwd;
 import std.compat;
+
+// Attached to the global module: data_dictionary/data_dictionary.cc
+// defines the members, and headers that need only the names
+// forward-declare them textually.
+export extern "C++" {
 
 namespace replica {
 class database; // For transition; remove
@@ -135,3 +147,5 @@ public:
 };
 
 }
+
+} // export

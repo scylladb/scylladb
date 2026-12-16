@@ -9,6 +9,7 @@
 #pragma once
 
 import std.compat;
+import scylla;
 
 #include "absl-flat_hash_map.hh"
 

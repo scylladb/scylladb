@@ -13,7 +13,7 @@
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "lang/lua.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "lang/manager.hh"
 #include "cql3/query_processor.hh"
 

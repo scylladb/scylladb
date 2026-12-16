@@ -12,7 +12,7 @@
 
 #include "cql3/expr/expression.hh"
 #include "cql3/column_identifier.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 
 namespace cql3 {
 

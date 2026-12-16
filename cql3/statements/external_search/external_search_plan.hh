@@ -14,7 +14,7 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "cql3/statements/select_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "index/secondary_index.hh"
 
 import std.compat;

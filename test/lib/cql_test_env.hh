@@ -12,7 +12,7 @@
 
 #include "replica/database_config.hh"
 #include "locator/token_metadata.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "data_dictionary/storage_options.hh"
 #include "transport/messages/result_message_base.hh"
 #include "cql3/query_options.hh"
@@ -20,7 +20,6 @@
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/statements/batch_statement.hh"
-import scylla;
 #include "schema/schema.hh"
 import std.compat;
 

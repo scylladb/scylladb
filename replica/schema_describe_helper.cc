@@ -7,7 +7,7 @@
  */
 
 #include "replica/schema_describe_helper.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "index/secondary_index_manager.hh"
 #include "schema/schema.hh"
 #include "view_info.hh"

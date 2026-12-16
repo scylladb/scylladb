@@ -13,7 +13,7 @@
 #include "auth/service.hh"
 #include "cdc/log.hh"
 #include "cql3/statements/index_target.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "db/tags/utils.hh"
 #include "replica/database.hh"
 #include "schema/schema.hh"
@@ -23,7 +23,6 @@
 #include "service/storage_proxy.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
-import scylla;
 import fmt;
 
 namespace alternator {

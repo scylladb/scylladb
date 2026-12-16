@@ -12,7 +12,7 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "statement_restrictions.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "cartesian_product.hh"
 
 #include "cql3/cql_config.hh"
@@ -25,7 +25,6 @@
 #include "dht/i_partitioner.hh"
 #include "db/schema_tables.hh"
 #include "types/tuple.hh"
-import scylla;
 import boost;
 import std.compat;
 

@@ -49,7 +49,6 @@ import scylla;
 #include "partition_slice_builder.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/consistency_level_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
 #include "gms/feature_service.hh"
 #include "utils/assert.hh"
 #include "utils/result_combinators.hh"

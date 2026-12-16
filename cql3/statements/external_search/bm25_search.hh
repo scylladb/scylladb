@@ -10,7 +10,7 @@
 
 #include "cql3/expr/expression.hh"
 #include "cql3/statements/external_search/values_provider.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "index/secondary_index.hh"
 #include "schema/schema.hh"
 #include "vector_search/vector_store_client.hh"

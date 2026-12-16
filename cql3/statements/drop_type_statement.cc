@@ -13,7 +13,7 @@
 
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "mutation/mutation.hh"

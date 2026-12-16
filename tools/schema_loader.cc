@@ -41,7 +41,7 @@
 #include "sstables/exceptions.hh"
 #include "types/list.hh"
 #include "data_dictionary/impl.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "gms/feature_service.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/local_strategy.hh"

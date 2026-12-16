@@ -11,7 +11,7 @@
 #pragma once
 
 #include "column_specification.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 
 namespace cql3 {
 

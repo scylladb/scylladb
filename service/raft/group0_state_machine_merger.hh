@@ -6,8 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "service/raft/group0_state_machine.hh"
 #include "mutation/mutation.hh"
 

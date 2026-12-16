@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "data_dictionary.hh"
+import scylla;
 
 // Interface for implementing data_dictionary classes
 

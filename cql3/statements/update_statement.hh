@@ -13,8 +13,7 @@
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/attributes.hh"
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 
 namespace cql3 {
 

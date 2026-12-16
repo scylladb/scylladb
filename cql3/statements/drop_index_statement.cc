@@ -13,7 +13,7 @@
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "schema/schema_builder.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "mutation/mutation.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/index_name.hh"

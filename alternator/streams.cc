@@ -29,7 +29,6 @@ import scylla;
 #include "executor.hh"
 #include "streams.hh"
 #include "alternator/executor_util.hh"
-#include "data_dictionary/data_dictionary.hh"
 #include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"

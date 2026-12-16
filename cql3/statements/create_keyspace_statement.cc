@@ -14,7 +14,6 @@
 import scylla;
 #include "locator/tablets.hh"
 #include "prepared_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "mutation/mutation.hh"
 #include "service/migration_manager.hh"

@@ -9,7 +9,6 @@
 #include "scoring_fcts.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/functions.hh"
-#include "data_dictionary/data_dictionary.hh"
 import scylla;
 #include "schema/schema.hh"
 #include "types/tuple.hh"

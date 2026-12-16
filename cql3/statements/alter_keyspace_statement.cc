@@ -18,7 +18,7 @@
 #include "service/storage_proxy.hh"
 #include "service/topology_mutation.hh"
 #include "db/system_keyspace.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "schema/schema.hh"
 #include "replica/global_table_ptr.hh"
 import std.compat;

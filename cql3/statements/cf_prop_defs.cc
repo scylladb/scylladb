@@ -14,7 +14,7 @@
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "alternator/ttl_tag.hh"
 #include "compaction/compaction_strategy_impl.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "db/extensions.hh"
 #include "db/tags/extension.hh"
 #include "cdc/log.hh"
@@ -24,7 +24,6 @@
 #include "tombstone_gc_extension.hh"
 #include "tombstone_gc.hh"
 #include "db/per_partition_rate_limit_extension.hh"
-import scylla;
 #include "db/tablet_options.hh"
 #include "utils/bloom_calculations.hh"
 #include "db/config.hh"

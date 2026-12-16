@@ -10,7 +10,7 @@
 
 #include "cql3/statements/schema_altering_statement.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "cql3/query_processor.hh"
 #include "service/raft/raft_group0_client.hh"
 import std.compat;

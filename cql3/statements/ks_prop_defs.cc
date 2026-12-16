@@ -11,11 +11,10 @@
 #include "utils/assert.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/request_validations.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
-import scylla;
 #include "gms/feature_service.hh"
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"

@@ -9,8 +9,7 @@
 #pragma once
 
 #include "schema/schema.hh"
-
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "cql3/statements/index_target.hh"
 #include "index/external_index.hh"
 

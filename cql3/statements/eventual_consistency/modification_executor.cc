@@ -18,12 +18,11 @@
 #include "cql3/query_options.hh"
 #include "cql3/statements/cas_request.hh"
 #include "cql3/statements/modification_statement.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "db/consistency_level_validations.hh"
 #include "db/large_data_handler.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
-import scylla;
 import boost;
 
 

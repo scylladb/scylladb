@@ -16,7 +16,7 @@
 #include "service/storage_proxy.hh"
 #include "validation.hh"
 #include "view_info.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
 

@@ -11,7 +11,7 @@
 #pragma once
 
 #include "cql3/statements/view_prop_defs.hh"
-#include "data_dictionary/data_dictionary.hh"
+import scylla;
 #include "cql3/statements/schema_altering_statement.hh"
 
 namespace cql3 {
