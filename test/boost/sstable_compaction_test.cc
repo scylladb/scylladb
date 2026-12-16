@@ -24,7 +24,7 @@
 #include "compaction/compaction_manager.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/s3_fixture.hh"
-#include "utils/interval.hh"
+import scylla;
 #include "partition_slice_builder.hh"
 #include "compaction/time_window_compaction_strategy.hh"
 #include "compaction/leveled_compaction_strategy.hh"

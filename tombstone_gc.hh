@@ -11,7 +11,6 @@ import scylla;
 #include "db/commitlog/replay_position.hh"
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"
-#include "utils/interval.hh"
 import std.compat;
 
 namespace locator { class abstract_replication_strategy; }

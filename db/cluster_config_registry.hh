@@ -11,7 +11,6 @@
 
 
 #include "enum_set.hh"
-#include "utils/interval.hh"
 import scylla;
 import std.compat;
 

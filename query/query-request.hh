@@ -17,9 +17,8 @@
 #include "keys/keys.hh"
 #include "dht/ring_position.hh"
 #include "enum_set.hh"
-#include "utils/interval.hh"
-#include "tracing/tracing_fwd.hh"
 import scylla;
+#include "tracing/tracing_fwd.hh"
 #include "db/per_partition_rate_limit_info.hh"
 #include "query_id.hh"
 import fmt;

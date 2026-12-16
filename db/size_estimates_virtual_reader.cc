@@ -16,7 +16,7 @@
 #include "db/system_keyspace.hh"
 #include "dht/i_partitioner.hh"
 #include "partition_range_compat.hh"
-#include "utils/interval.hh"
+import scylla;
 #include "mutation/mutation_fragment.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
@@ -25,7 +25,6 @@
 #include "readers/from_mutations.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
-import scylla;
 import std.compat;
 
 

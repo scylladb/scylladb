@@ -10,7 +10,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/interval.hh"
+import scylla;
 #include "dht/ring_position.hh"
 
 namespace compat {

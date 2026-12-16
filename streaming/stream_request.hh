@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "utils/interval.hh"
+import scylla;
 #include "partition_range_compat.hh"
 import std.compat;
 

@@ -6,13 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
-import scylla;
-import std.compat;
 
+export module scylla:utils.interval;
+
+import :seastarx;
+import std.compat;
 import fmt;
+
+export {
 
 template <typename Comparator, typename T>
 concept IntervalComparatorFor = requires (T a, T b, Comparator& cmp) {
@@ -1068,3 +1072,5 @@ struct hash<interval<T>> {
 };
 
 }
+
+} // export

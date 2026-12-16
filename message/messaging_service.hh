@@ -11,7 +11,7 @@
 #include "messaging_service_fwd.hh"
 #include "msg_addr.hh"
 #include "gms/inet_address.hh"
-#include "utils/interval.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "streaming/stream_fwd.hh"
 #include "locator/host_id.hh"
@@ -20,7 +20,6 @@
 #include "gms/gossip_address_map.hh"
 #include "tasks/types.hh"
 #include "message/advanced_rpc_compressor.hh"
-import scylla;
 
 import abseil;
 import std.compat;

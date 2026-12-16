@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "utils/interval.hh"
+import scylla;
 
 class mutation_reader;
 

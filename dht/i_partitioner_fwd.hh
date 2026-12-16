@@ -9,7 +9,6 @@
 
 #pragma once
 import std.compat;
-#include "utils/interval.hh"
 import scylla;
 
 namespace sstables {
