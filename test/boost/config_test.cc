@@ -1245,6 +1245,34 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_command_line) {
     }
 }
 
+// A validator sees the current value, the new one and the source of each write, and a
+// write it refuses leaves the value as it was. Allowed values are checked the same way.
+SEASTAR_THREAD_TEST_CASE(test_named_value_validator) {
+    using utils::config_file;
+    using source = config_file::config_source;
+    config_file file;
+
+    config_file::named_value<sstring> mode(&file, "mode", config_file::value_status::Used, "a", "", {"a", "b"});
+    mode("b");
+    BOOST_REQUIRE_THROW(mode("c"), std::invalid_argument);
+    BOOST_CHECK_EQUAL(mode(), "b");
+
+    std::vector<std::tuple<sstring, sstring, source>> writes;
+    config_file::named_value<sstring> name(&file, "name", config_file::liveness::LiveUpdate, config_file::value_status::Used, "first", "",
+            [&writes] (const sstring& current, const sstring& next, source src) {
+                writes.emplace_back(current, next, src);
+                if (next == "refused") {
+                    throw std::invalid_argument("refused");
+                }
+            });
+    name("second", source::CQL);
+    BOOST_REQUIRE_THROW(name("refused", source::API), std::invalid_argument);
+    BOOST_CHECK_EQUAL(name(), "second");
+    BOOST_REQUIRE_EQUAL(writes.size(), 2);
+    BOOST_CHECK(writes[0] == std::make_tuple(sstring("first"), sstring("second"), source::CQL));
+    BOOST_CHECK(writes[1] == std::make_tuple(sstring("second"), sstring("refused"), source::API));
+}
+
 // An entry that keeps its name, or its address under another name, can change only its
 // credentials: the client of an address serves the sstables open through it, and S3 signs
 // requests for the region of the bucket.
