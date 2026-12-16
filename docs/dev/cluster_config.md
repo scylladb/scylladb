@@ -425,6 +425,13 @@ A native option registers a callback when its consumer must react to changes (se
 
 Join and restart follow the same sequencing: receive authoritative topology/schema state first, refresh the manager from schema-backed metadata, then re-invoke the callbacks.
 
+A node refreshes the manager at these points while it starts:
+
+- before the user keyspaces load and before the CQL processor starts, from the config tables as they were at shutdown, because consumers that start before the node talks to the cluster need a value (an object storage endpoint to open sstables, for example);
+- after `join_cluster()`, following a group 0 read barrier, so that a node that was down while the config changed applies the changes before the protocol servers start.
+
+The read barrier needs a group 0 quorum. Without one the node gives up after 30 seconds, logs a warning and starts with the config it has stored, and applies the changes it missed when it catches up with group 0.
+
 ### Permissions and Authorization
 
 The permission check is per-scope: the required authority comes from the target scope of the statement, not from the option key.

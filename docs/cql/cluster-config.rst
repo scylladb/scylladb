@@ -17,6 +17,11 @@ separate set from the ``scylla.yaml`` parameters, except for a few ``scylla.yaml
 can also be set through CQL; see :ref:`Options also set in scylla.yaml <cql-cluster-config-yaml-options>`.
 More options will be added over time.
 
+A node that was down while an option changed applies the change when it restarts, before it starts
+serving clients. To do so the node needs a majority of the cluster's voting nodes to be up. If
+they are not reachable within 30 seconds, the node logs a warning, starts with the values it had
+when it was stopped, and applies the changes it missed as soon as a majority is reachable.
+
 .. note::
 
    You can set a cluster configuration option only when all nodes in the cluster run a ScyllaDB
