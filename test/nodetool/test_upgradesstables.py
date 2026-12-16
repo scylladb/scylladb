@@ -14,7 +14,7 @@ def test_upgradesstables_all_one_keyspace(nodetool):
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks1",
-            params={"exclude_current_version": "true"},
+            params={"include_outdated_sstable_version": "true"},
             response=0),
         ])
 
@@ -26,12 +26,12 @@ def test_upgradesstables_all_two_keyspace(nodetool):
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks1",
-            params={"exclude_current_version": "true"},
+            params={"include_outdated_sstable_version": "true"},
             response=0),
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks2",
-            params={"exclude_current_version": "true"},
+            params={"include_outdated_sstable_version": "true"},
             response=0),
         ])
 
@@ -43,7 +43,7 @@ def test_upgradesstables_keyspace(nodetool):
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks1",
-            params={"exclude_current_version": "true"},
+            params={"include_outdated_sstable_version": "true"},
             response=0),
         ])
 
@@ -55,7 +55,7 @@ def test_upgradesstables_one_table(nodetool):
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks1",
-            params={"exclude_current_version": "true", "cf": "tbl1"},
+            params={"include_outdated_sstable_version": "true", "cf": "tbl1"},
             response=0),
         ])
 
@@ -67,7 +67,7 @@ def test_upgradesstables_two_tables(nodetool):
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks1",
-            params={"exclude_current_version": "true", "cf": "tbl1,tbl2"},
+            params={"include_outdated_sstable_version": "true", "cf": "tbl1,tbl2"},
             response=0),
         ])
 
@@ -80,7 +80,7 @@ def test_upgradesstables_jobs(nodetool, jobs):
         expected_request(
             "GET",
             "/storage_service/keyspace_upgrade_sstables/ks1",
-            params={"exclude_current_version": "true"},
+            params={"include_outdated_sstable_version": "true"},
             response=0),
         ])
 
