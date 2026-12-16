@@ -307,6 +307,7 @@ public:
     /**
      * Gently clear the token_metadata members.
      * Yield if needed to prevent reactor stalls.
+     * A cleared token_metadata can only be destroyed or assigned to.
      */
     future<> clear_gently() noexcept;
 

@@ -1507,13 +1507,13 @@ SEASTAR_THREAD_TEST_CASE(test_topology_tracks_local_node) {
     n2 = stm.get()->get_topology().find_node(host2);
     BOOST_REQUIRE(!n2);
 
-    // Repopulate after clear_gently()
+    // Populate a new token_metadata
 
-    stm.mutate_token_metadata([&] (token_metadata& tm) -> future<> {
-        co_await tm.clear_gently();
-        tm.update_topology(host2, std::nullopt, std::nullopt);
-        tm.update_topology(host1, std::nullopt, std::nullopt); // this_node added last on purpose
-    }).get();
+    auto tmptr = stm.make_token_metadata_ptr();
+    tmptr->update_topology(host2, std::nullopt, std::nullopt);
+    tmptr->update_topology(host1, std::nullopt, std::nullopt); // this_node updated last on purpose
+    tmptr->invalidate_cached_rings();
+    stm.set(std::move(tmptr));
 
     n1 = stm.get()->get_topology().find_node(host1);
     BOOST_REQUIRE(n1);
@@ -1530,10 +1530,10 @@ SEASTAR_THREAD_TEST_CASE(test_topology_tracks_local_node) {
 
     // get_location() should pick up endpoint_dc_rack from node info
 
-    stm.mutate_token_metadata([&] (token_metadata& tm) -> future<> {
-        co_await tm.clear_gently();
-        tm.update_topology(host1, ip1_dc_rack_v2, node::state::being_decommissioned);
-    }).get();
+    tmptr = stm.make_token_metadata_ptr();
+    tmptr->update_topology(host1, ip1_dc_rack_v2, node::state::being_decommissioned);
+    tmptr->invalidate_cached_rings();
+    stm.set(std::move(tmptr));
 
     n1 = stm.get()->get_topology().find_node(host1);
     BOOST_REQUIRE(n1);
