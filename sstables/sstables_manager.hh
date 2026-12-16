@@ -21,6 +21,7 @@
 
 #include "utils/assert.hh"
 #include "utils/disk-error-handler.hh"
+#include "utils/notifier.hh"
 #include "db_clock.hh"
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
@@ -280,12 +281,9 @@ private:
     size_t _total_memory_reclaimed{0};
     // Set of sstables from which memory has been reclaimed
     set_type _reclaimed;
-    // Condition variable that needs to be notified when an sstable is created or deleted,
-    // with notify_components_memory_change()
-    seastar::condition_variable _components_memory_change_event;
-    // Set by notify_components_memory_change(), so that the reload fiber doesn't miss a
-    // change that comes while it isn't waiting
-    bool _components_memory_changed = false;
+    // Needs to be notified when an sstable is created or deleted, with
+    // notify_components_memory_change()
+    utils::notifier _components_memory_change_event;
     future<> _components_reloader_status = make_ready_future<>();
 
     bool _closing = false;
