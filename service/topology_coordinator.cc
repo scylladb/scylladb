@@ -108,6 +108,10 @@ logging::logger rtlogger("raft_topology");
 // which the stage logic either retries or turns into a rollback.
 static constexpr auto tablet_config_sync_timeout = std::chrono::seconds(60);
 
+// Bounds one process_raft_resize call, which waits for the leadership of the children and commits the
+// markers in the drive mode, or runs a read barrier and flushes the tablet in the wait mode.
+static constexpr auto process_raft_resize_timeout = std::chrono::seconds(60);
+
 // How long one attempt at a strongly consistent tablet's snapshot transfer may take: the
 // RPC timeout and, on the pending replica, the deadline of the transfer's read barrier.
 // An attempt that runs out of it fails the tablet's streaming action, which the stage
@@ -3772,6 +3776,106 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
     }
 
+    // Returns the strongly consistent tables whose tablets have children recorded in `tm`, which are
+    // the tables whose split is being finalized.
+    std::unordered_set<table_id> raft_split_tables(const locator::token_metadata& tm) {
+        std::unordered_set<table_id> tables;
+        for (const auto& [table, _] : tm.tablets().all_table_groups()) {
+            if (tm.tablets().get_tablet_map(table).has_raft_resizes()) {
+                tables.insert(table);
+            }
+        }
+        return tables;
+    }
+
+    // Has the replicas carry out the split of every tablet whose children are recorded, with the
+    // process_raft_resize calls, under the topology session of the finalization. Releases `guard`
+    // for the calls and returns a new one.
+    //
+    // The session is open, because the write which entered the finalization opened it, and only the
+    // write which replaces the maps closes it.
+    future<group0_guard> carry_out_raft_splits(group0_guard guard) {
+        // We read the session under the guard, because a new coordinator may open a session of its
+        // own once the guard is released.
+        const session_id session = _topo_sm._topology.session;
+        struct raft_split {
+            locator::global_tablet_id tablet;
+            raft::group_id parent_gid;
+            locator::tablet_replica_set replicas;
+        };
+        // We copy what the calls need, so that they don't pin the token metadata, which would hold up
+        // the deletion of the parents on this node after the map replacement.
+        std::vector<raft_split> splits;
+        {
+            const auto tm = get_token_metadata_ptr();
+            for (const auto table : raft_split_tables(*tm)) {
+                const auto& tmap = tm->tablets().get_tablet_map(table);
+                for (const auto tid : tmap.tablet_ids()) {
+                    co_await coroutine::maybe_yield();
+                    splits.push_back(raft_split{
+                        .tablet = locator::global_tablet_id{table, tid},
+                        .parent_gid = tmap.get_tablet_raft_info(tid).group_id,
+                        .replicas = tmap.get_tablet_info(tid).replicas,
+                    });
+                }
+            }
+        }
+        release_guard(std::move(guard));
+
+        const service::frozen_topology_guard frozen_guard{session};
+        co_await max_concurrent_for_each(splits, 16, [&] (const raft_split& split) -> future<> {
+            for (const bool wait_only : {false, true}) {
+                while (!co_await process_raft_resize_round(split.tablet, split.parent_gid, split.replicas, wait_only,
+                        frozen_guard)) {
+                    co_await sleep_abortable(std::chrono::milliseconds(200), _as);
+                    if (_term != _raft.get_current_term() || _topo_sm._topology.session != session) {
+                        rtlogger.info("the split of {} is no longer the current operation, giving up", split.tablet);
+                        throw term_changed_error{};
+                    }
+                    // The replicas delete the groups of a dropped table, so the calls would never
+                    // succeed, and the replacement skips the table.
+                    if (!_db.column_family_exists(split.tablet.table)) {
+                        rtlogger.info("the table of {} was dropped during its split", split.tablet);
+                        co_return;
+                    }
+                }
+            }
+            rtlogger.info("Carried out the split of tablet {}, raft group {}", split.tablet, split.parent_gid);
+        });
+        co_return co_await start_operation();
+    }
+
+    // Sends a round of process_raft_resize calls for the split of `tablet`, one to each replica which
+    // is not excluded, in the mode which `wait_only` selects. Returns whether a call in the drive mode
+    // reported the markers committed, or whether every call in the wait mode succeeded.
+    future<bool> process_raft_resize_round(locator::global_tablet_id tablet, raft::group_id parent_gid,
+            const locator::tablet_replica_set& replicas, bool wait_only,
+            const service::frozen_topology_guard& frozen_guard) {
+        bool any_done = false;
+        bool all_done = true;
+        co_await coroutine::parallel_for_each(replicas, [&] (const locator::tablet_replica& replica) -> future<> {
+            const locator::host_id host = replica.host;
+            if (_topo_sm._topology.excluded_tablet_nodes.contains(raft::server_id(host.uuid()))) {
+                co_return;
+            }
+            bool done = false;
+            try {
+                done = co_await ser::groups_manager_rpc_verbs::send_process_raft_resize(&_messaging, host,
+                        lowres_clock::now() + process_raft_resize_timeout, _as, raft::server_id(host.uuid()),
+                        tablet, parent_gid, wait_only, frozen_guard);
+            } catch (...) {
+                // A replica which is down fails every call until it comes back or is excluded, and the
+                // split cannot finish until then.
+                static thread_local logger::rate_limit rate_limit(std::chrono::seconds(30));
+                rtlogger.log(log_level::warn, rate_limit, "process_raft_resize({}) of {}, raft group {}, failed on {}: {}",
+                        wait_only ? "wait" : "drive", tablet, parent_gid, host, std::current_exception());
+            }
+            any_done |= done;
+            all_done &= done;
+        });
+        co_return wait_only ? all_done : any_done;
+    }
+
     future<> handle_tablet_resize_finalization(group0_guard g) {
         // Executes a global barrier to guarantee that any process (e.g. repair) holding stale version
         // of token metadata will complete before we update topology.
@@ -3779,12 +3883,26 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
         co_await utils::get_local_injector().inject("tablet_resize_finalization_post_barrier", utils::wait_for_message(std::chrono::minutes(2)));
 
+        // The replicas carry the splits of strongly consistent tables out before the map is replaced.
+        // That runs without the guard, so we plan the replacement under a new one.
+        if (!raft_split_tables(*get_token_metadata_ptr()).empty()) {
+            guard = co_await carry_out_raft_splits(std::move(guard));
+        }
+
         auto tm = get_token_metadata_ptr();
         auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
+        // We finalize a strongly consistent table whose tablets have children recorded, which the plan
+        // always leaves out, because its split cannot be undone.
+        plan.merge_resize_plan(table_resize_plan{.finalize_resize = raft_split_tables(*tm)});
 
         group0_update_collector updates;
 
         for (auto& table_id : plan.resize_plan().finalize_resize) {
+            // A strongly consistent table which became ready for the finalization after it was
+            // entered has no children recorded. The next finalization records them.
+            if (const auto& tmap = tm->tablets().get_tablet_map(table_id); tmap.has_raft_info() && !tmap.has_raft_resizes()) {
+                continue;
+            }
             auto s = _db.find_schema(table_id);
             auto new_tablet_map = co_await _tablet_allocator.resize_tablets(tm, table_id);
             co_await replica::tablet_map_to_mutations(
@@ -3836,6 +3954,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 .del_transition_state()
                 .set_version(_topo_sm._topology.version + 1)
                 .build());
+        // Closes the session of the process_raft_resize calls, if the finalization opened one. The
+        // barrier after the replacement waits for the calls which still run under it.
+        if (_topo_sm._topology.session) {
+            updates.emplace_back(topology_mutation_builder(guard.write_timestamp()).del_session().build());
+        }
         co_await update_topology_state(std::move(guard), std::move(updates), format("Finished tablet resize finalization"));
 
         if (auto old_load_stats = _tablet_allocator.get_load_stats()) {
@@ -6228,16 +6351,56 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
     // Generates a single resize finalization mutation (set tstate + version bump).
     // Appends to `updates`. Does not commit.
-    void generate_tablet_resize_finalization_update(
-            group0_update_collector& updates, const group0_guard& guard) {
+    //
+    // For every tablet of a strongly consistent table which `plan` finalizes, it also records the
+    // children. If any tablet has children recorded then, it opens the topology session which the
+    // process_raft_resize calls run under. The version bump makes the
+    // barrier at the start of the finalization wait for every request which holds a tablet map
+    // without the children.
+    future<> generate_tablet_resize_finalization_update(
+            group0_update_collector& updates, const group0_guard& guard, const migration_plan& plan) {
         auto resize_finalization_transition_state = [this] {
             return _feature_service.tablet_merge ? topology::transition_state::tablet_resize_finalization : topology::transition_state::tablet_split_finalization;
         };
-        updates.emplace_back(
-            topology_mutation_builder(guard.write_timestamp())
-                .set_transition_state(resize_finalization_transition_state())
-                .set_version(_topo_sm._topology.version + 1)
-                .build());
+        topology_mutation_builder builder(guard.write_timestamp());
+        builder.set_transition_state(resize_finalization_transition_state())
+                .set_version(_topo_sm._topology.version + 1);
+        if (co_await record_raft_split_children(updates, guard, plan) || !raft_split_tables(*get_token_metadata_ptr()).empty()) {
+            builder.set_session(session_id(guard.new_group0_state_id()));
+        }
+        updates.emplace_back(builder.build());
+    }
+
+    // Records, in `updates`, the ids of the two children which replace the raft group of every
+    // tablet of a strongly consistent table which `plan` finalizes. A tablet keeps children which
+    // are recorded already, because they may hold handed-off writes. Returns true if any table which
+    // `plan` finalizes is strongly consistent.
+    future<bool> record_raft_split_children(group0_update_collector& updates, const group0_guard& guard,
+            const migration_plan& plan) {
+        bool any = false;
+        const auto tm = get_token_metadata_ptr();
+        for (const auto table : plan.resize_plan().finalize_resize) {
+            const auto& tmap = tm->tablets().get_tablet_map(table);
+            // The decision is a split, because no merge decision is emitted for a strongly consistent
+            // table.
+            if (!tmap.has_raft_info()) {
+                continue;
+            }
+            any = true;
+            replica::tablet_mutation_builder builder(guard.write_timestamp(), table);
+            for (const auto tid : tmap.tablet_ids()) {
+                co_await coroutine::maybe_yield();
+                if (tmap.has_raft_resize_info(tid)) {
+                    continue;
+                }
+                builder.set_raft_resize_info(tmap.get_last_token(tid), locator::tablet_raft_resize_info{
+                    .new_gids = {raft::group_id(utils::UUID_gen::get_time_UUID()), raft::group_id(utils::UUID_gen::get_time_UUID())},
+                });
+            }
+            rtlogger.info("Recording the raft groups which replace those of the tablets of table {}", table);
+            updates.add_large(builder.build());
+        }
+        co_return any;
     }
 
     // Returns true if the state machine was transitioned into tablet migration path.
@@ -6396,7 +6559,7 @@ future<bool> topology_coordinator::generate_tablet_transition_updates(
         if (utils::get_local_injector().enter("tablet_split_finalization_postpone")) {
             co_return false;
         }
-        generate_tablet_resize_finalization_update(updates, guard);
+        co_await generate_tablet_resize_finalization_update(updates, guard, plan);
         co_return true;
     }
 
