@@ -16,7 +16,6 @@
 import scylla;
 #include "utils/config_file.hh"
 #include "utils/enum_option.hh"
-#include "gms/inet_address.hh"
 #include "db/hints/host_filter.hh"
 #include "message/dict_trainer.hh"
 #include "message/advanced_rpc_compressor.hh"

@@ -7,8 +7,6 @@
  */
 #pragma once
 
-
-
 #include "data_dictionary/data_dictionary.hh"
 
 #include "gms/gossip_address_map.hh"
@@ -44,10 +42,6 @@ class sstables_loader;
 
 namespace streaming {
 class stream_manager;
-}
-
-namespace gms {
-    class inet_address;
 }
 
 namespace locator {

@@ -16,7 +16,7 @@
 #include "mutation/mutation.hh"
 #include "service/raft/raft_state_machine.hh"
 #include "gms/feature.hh"
-#include "gms/inet_address.hh"
+import scylla;
 
 namespace gms {
 class feature_service;

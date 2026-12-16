@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "gms/inet_address.hh"
 #include "query/query-request.hh"
 #include "streaming/stream_fwd.hh"
 #include "streaming/stream_coordinator.hh"

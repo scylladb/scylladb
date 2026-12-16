@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/endpoint_state.hh"
 #include "gms/gossip_digest.hh"
 #include "gms/gossip_digest_syn.hh"
@@ -20,7 +19,6 @@
 #include "gms/application_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "message/messaging_service.hh"
-import scylla;
 #include "db/system_keyspace.hh"
 #include "locator/host_id.hh"
 #include "gms/generation-number.hh"

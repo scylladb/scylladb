@@ -15,7 +15,7 @@
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "data_dictionary/consistency_config_options.hh"
 import std.compat;
-
+import scylla;
 
 namespace data_dictionary {
 class keyspace_metadata;
@@ -23,10 +23,6 @@ class keyspace_metadata;
 
 namespace db {
     class config;
-}
-
-namespace gms {
-    class inet_address;
 }
 
 namespace gms { class feature_service; }

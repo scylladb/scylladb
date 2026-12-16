@@ -14,7 +14,6 @@
 
 #include "gms/endpoint_state.hh"
 #include "locator/types.hh"
-#include "gms/inet_address.hh"
 import scylla;
 import boost;
 

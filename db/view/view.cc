@@ -41,7 +41,7 @@
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"
 #include "dht/sharder.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/feature_service.hh"
 #include "keys/keys.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -53,7 +53,6 @@
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
 #include "compaction/compaction_manager.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "view_builder.hh"
 #include "view_info.hh"

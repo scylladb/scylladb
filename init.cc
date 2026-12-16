@@ -7,7 +7,6 @@
  */
 
 #include "init.hh"
-#include "gms/inet_address.hh"
 import scylla;
 #include "db/config.hh"
 

@@ -13,10 +13,6 @@ import std.compat;
 import scylla;
 #include "db/hints/internal/common.hh"
 
-namespace gms {
-    class inet_address;
-} // namespace gms
-
 namespace locator { class topology; }
 
 namespace db {

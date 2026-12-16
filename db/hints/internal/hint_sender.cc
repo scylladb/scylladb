@@ -20,12 +20,11 @@
 #include "db/hints/resource_manager.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "replica/database.hh"
 #include "schema/schema_fwd.hh"
 #include "service/storage_proxy.hh"
 #include "utils/div_ceil.hh"
-import scylla;
 #include "utils/exceptions.hh"
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_view.hh"

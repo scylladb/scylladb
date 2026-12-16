@@ -10,11 +10,10 @@
 #pragma once
 
 #include "db/view/view_build_status.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/generation-number.hh"
 #include "gms/loaded_endpoint_state.hh"
 #include "schema/schema_fwd.hh"
-import scylla;
 #include "query/query-result-set.hh"
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
@@ -67,7 +66,6 @@ namespace cql3 {
 }
 
 namespace gms {
-    class inet_address;
     class feature;
     class feature_service;
 }
@@ -330,7 +328,6 @@ public:
 
     void mark_writable();
 
-
     /// overloads
 
     future<foreign_ptr<lw_shared_ptr<reconcilable_result>>>
@@ -363,7 +360,6 @@ public:
         const sstring& cf_name,
         const dht::decorated_key& key,
         query::clustering_range row_ranges = query::clustering_range::make_open_ended_both_sides());
-
 
     /**
      * Return a map of nodes and their loaded_endpoint_state

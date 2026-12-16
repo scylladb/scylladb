@@ -6,12 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:gms.inet_address;
 
 import std.compat;
-import scylla;
-
+import :seastarx;
 import fmt;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+
+export {
 
 namespace gms {
 
@@ -79,3 +83,5 @@ struct fmt::formatter<gms::inet_address> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", x.addr());
     }
 };
+
+} // export

@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "streaming/stream_summary.hh"
 #include "streaming/stream_session_state.hh"
 #include "streaming/progress_info.hh"

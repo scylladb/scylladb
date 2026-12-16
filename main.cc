@@ -12,7 +12,6 @@
 import scylla;
 #include "db/view/view_building_worker.hh"
 #include "exceptions/exceptions.hh"
-#include "gms/inet_address.hh"
 #include "auth/allow_all_authenticator.hh"
 #include "auth/allow_all_authorizer.hh"
 #include "service/client_routes.hh"

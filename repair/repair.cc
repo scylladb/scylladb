@@ -14,7 +14,7 @@
 
 #include "locator/network_topology_strategy.hh"
 #include "streaming/stream_reason.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"
@@ -28,7 +28,6 @@
 #include "db/cluster_config_registry.hh"
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
-import scylla;
 
 
 

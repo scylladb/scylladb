@@ -9,7 +9,7 @@
 #pragma once
 
 #include "gms/gossip_address_map.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "node_ops/node_ops_ctl.hh"
 #include "repair/repair.hh"
 #include "repair/task_manager_module.hh"
@@ -19,7 +19,6 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/user_provided_param.hh"
 #include "locator/tablet_metadata_guard.hh"
-import scylla;
 #include "utils/disk_space_monitor.hh"
 import std.compat;
 

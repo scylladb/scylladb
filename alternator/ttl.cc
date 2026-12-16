@@ -10,11 +10,10 @@
 #include "cdc/log.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablet_metadata_guard.hh"
-import scylla;
 #include "replica/database.hh"
 #include "service/client_state.hh"
 #include "service_permit.hh"

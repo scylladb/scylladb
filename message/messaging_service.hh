@@ -10,7 +10,6 @@
 
 #include "messaging_service_fwd.hh"
 #include "msg_addr.hh"
-#include "gms/inet_address.hh"
 import scylla;
 #include "schema/schema_fwd.hh"
 #include "streaming/stream_fwd.hh"

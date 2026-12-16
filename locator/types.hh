@@ -9,11 +9,8 @@
  */
 
 #pragma once
-
-
-#include "gms/inet_address.hh"
-#include "locator/host_id.hh"
 import scylla;
+#include "locator/host_id.hh"
 import std.compat;
 
 

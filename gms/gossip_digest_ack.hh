@@ -11,9 +11,8 @@
 #pragma once
 
 #include "gms/gossip_digest.hh"
-#include "gms/inet_address.hh"
-#include "gms/endpoint_state.hh"
 import scylla;
+#include "gms/endpoint_state.hh"
 import fmt;
 
 namespace gms {

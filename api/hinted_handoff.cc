@@ -11,8 +11,7 @@ import std.compat;
 #include "hinted_handoff.hh"
 #include "api/api.hh"
 #include "api/api-doc/hinted_handoff.json.hh"
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "gms/gossiper.hh"
 #include "db/hints/sync_point.hh"

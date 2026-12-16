@@ -9,7 +9,7 @@
 
 #include "utils/assert.hh"
 #include "utils/replicator.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/generation-number.hh"
 
 import std.compat;

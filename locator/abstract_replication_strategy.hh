@@ -7,14 +7,12 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "locator/token_range_splitter.hh"
 #include "dht/token-sharding.hh"
 #include "token_metadata.hh"
 #include "utils/maybe_yield.hh"
 #include "utils/sequenced_set.hh"
-import scylla;
 #include "locator/tablet_types.hh"
 #include "data_dictionary/consistency_config_options.hh"
 #include "locator/replication_strategy_type.hh"

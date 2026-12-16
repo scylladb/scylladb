@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "snitch_base.hh"
 
 namespace locator {

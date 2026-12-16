@@ -10,9 +10,8 @@
 import std.compat;
 #include <boost/test/unit_test.hpp>
 #include "locator/snitch_base.hh"
-#include "gms/inet_address.hh"
-#include "test/lib/scylla_test_case.hh"
 import scylla;
+#include "test/lib/scylla_test_case.hh"
 
 namespace fs = std::filesystem;
 

@@ -8,7 +8,7 @@
 
 import std.compat;
 #include "locator/topology.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "host_filter.hh"
 import boost;
 

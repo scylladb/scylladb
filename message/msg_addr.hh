@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import scylla;
 import std.compat;
 
 namespace netw {

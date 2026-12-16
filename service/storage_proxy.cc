@@ -7,9 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "inet_address_vectors.hh"
 #include "locator/host_id.hh"
 #include "partition_range_compat.hh"
@@ -33,7 +31,6 @@
 #include "db/system_distributed_keyspace.hh"
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"

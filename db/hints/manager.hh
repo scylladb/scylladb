@@ -21,9 +21,8 @@
 #include "db/hints/resource_manager.hh"
 #include "db/hints/host_filter.hh"
 #include "db/hints/sync_point.hh"
-#include "gms/inet_address.hh"
-#include "locator/abstract_replication_strategy.hh"
 import scylla;
+#include "locator/abstract_replication_strategy.hh"
 import std.compat;
 
 // STD.

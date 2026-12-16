@@ -7,7 +7,7 @@
  */
 
 #include "gms/generation-number.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "message/msg_addr.hh"
 #include "utils/assert.hh"
 
@@ -25,7 +25,6 @@
 #include "db/config.hh"
 #include "db/view/view_update_backlog.hh"
 #include "dht/i_partitioner.hh"
-import scylla;
 #include "schema/frozen_schema.hh"
 #include "repair/repair.hh"
 #include "node_ops/node_ops_ctl.hh"

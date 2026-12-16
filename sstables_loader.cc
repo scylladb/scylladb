@@ -14,7 +14,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/feature_service.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "streaming/stream_reason.hh"
@@ -23,7 +23,6 @@
 #include "locator/network_topology_strategy.hh"
 #include "message/messaging_service.hh"
 #include "service/storage_service.hh"
-import scylla;
 #include "sstables_loader_helpers.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/snapshot/cluster_backup.hh"

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "inet_address.hh"
+import scylla;
 #include "serializer.hh"
 
 namespace ser {

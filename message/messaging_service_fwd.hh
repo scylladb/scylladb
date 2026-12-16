@@ -11,8 +11,7 @@
 #include "locator/host_id.hh"
 import std.compat;
 import boost;
-
-namespace gms { class inet_address; }
+import scylla;
 
 namespace netw {
 

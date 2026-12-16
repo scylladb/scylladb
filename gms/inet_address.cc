@@ -8,8 +8,15 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include "inet_address.hh"
+module;
+
+import std;
 import boost;
+
+module scylla:gms.inet_address_impl;
+
+import :gms.inet_address;
+import :seastarx;
 
 static_assert(std::is_nothrow_default_constructible_v<gms::inet_address>);
 static_assert(std::is_nothrow_copy_constructible_v<gms::inet_address>);

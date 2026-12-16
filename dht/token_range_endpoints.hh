@@ -9,7 +9,6 @@
 import std.compat;
 
 import scylla;
-#include "gms/inet_address.hh"
 
 namespace dht {
 struct endpoint_details {

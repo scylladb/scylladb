@@ -9,8 +9,6 @@
 #pragma once
 
 import std.compat;
-
-#include "gms/inet_address.hh"
 import scylla;
 import fmt;
 

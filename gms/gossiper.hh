@@ -38,7 +38,6 @@ class gossip_digest_syn;
 class gossip_digest_ack;
 class gossip_digest_ack2;
 class gossip_digest;
-class inet_address;
 class i_endpoint_state_change_subscriber;
 class gossip_get_endpoint_states_request;
 class gossip_get_endpoint_states_response;
@@ -67,7 +66,6 @@ struct gossip_config {
     utils::updateable_value<int32_t> force_gossip_generation;
     utils::updateable_value<utils::UUID> recovery_leader;
 };
-
 
 /**
  * This module is responsible for Gossiping information for the local endpoint. This abstraction
@@ -241,7 +239,6 @@ private:
 
     /* initial seeds for joining the cluster */
     std::set<inet_address> _seeds;
-
 
     bool _in_shadow_round = false;
 
@@ -630,7 +627,6 @@ private:
     future<> failure_detector_loop_sleep(std::chrono::seconds duration);
 };
 
-
 struct gossip_get_endpoint_states_request {
     // Application states the sender requested
     std::unordered_set<gms::application_state> application_states;
@@ -646,7 +642,6 @@ gossiper::add_local_application_state(std::convertible_to<std::pair<const applic
     (..., tmp.emplace(std::forward<decltype(states)>(states)));
     return add_local_application_state(std::move(tmp));
 }
-
 
 } // namespace gms
 

@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/generation-number.hh"
 #include "gms/version_generator.hh"
 import fmt;

@@ -12,7 +12,6 @@
 import std.compat;
 import scylla;
 #include "db/hints/internal/common.hh"
-#include "gms/inet_address.hh"
 
 // Usually we don't define namespace aliases in our headers
 // but this one is already entrenched.

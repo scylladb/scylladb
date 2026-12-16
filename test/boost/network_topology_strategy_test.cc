@@ -8,7 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 #include "db/tablet_options.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "gms/feature_service.hh"
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -16,7 +16,6 @@
 #include "locator/types.hh"
 #include "locator/snitch_base.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/sequenced_set.hh"
 #include "utils/to_string.hh"
 #include "locator/network_topology_strategy.hh"

@@ -8,11 +8,10 @@
 
 #include "db/view/view_update_backlog.hh"
 #include "db/view/node_view_update_backlog.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "replica/database.hh"
 #include "db/view/view.hh"
 #include "view_update_generator.hh"
-import scylla;
 #include "db/view/view_updating_consumer.hh"
 #include "sstables/sstables.hh"
 #include "sstables/progress_monitor.hh"

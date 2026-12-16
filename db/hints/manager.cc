@@ -20,7 +20,7 @@
 #include "gms/endpoint_state.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
-#include "gms/inet_address.hh"
+import scylla;
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/host_id.hh"
 #include "locator/token_metadata.hh"
@@ -28,7 +28,6 @@
 #include "service/storage_proxy.hh"
 #include "utils/directories.hh"
 #include "utils/disk-error-handler.hh"
-import scylla;
 #include "utils/lister.hh"
 
 // STD.

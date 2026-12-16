@@ -18,10 +18,6 @@ class extensions;
 class config;
 }
 
-namespace gms {
-class inet_address;
-}
-
 extern logging::logger startlog;
 
 class bad_configuration_error : public std::exception {};

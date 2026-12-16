@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "gms/inet_address.hh"
-#include "tasks/task_manager.hh"
 import scylla;
+#include "tasks/task_manager.hh"
 
 namespace tasks {
 

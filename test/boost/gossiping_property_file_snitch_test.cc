@@ -12,7 +12,6 @@
 #include "test/lib/test_utils.hh"
 import std.compat;
 #include "locator/snitch_base.hh"
-#include "gms/inet_address.hh"
 import scylla;
 #include "locator/production_snitch_base.hh"
 
