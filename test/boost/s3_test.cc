@@ -1467,6 +1467,37 @@ SEASTAR_THREAD_TEST_CASE(test_client_list_objects_aborted_proxy) {
     client_list_objects_aborted(make_proxy_client);
 }
 
+// delete_objects_with_prefix() deletes the objects under its prefix that its filter accepts, and no
+// other object. The filter gets the key without the prefix.
+SEASTAR_THREAD_TEST_CASE(test_client_delete_objects_with_prefix_s3) {
+    s3_test_fixture guard(make_s3_client);
+    auto client = guard.client();
+    const sstring& bucket = guard.bucket();
+    const sstring prefix("testprefix/");
+    const auto names = populate_bucket(client, bucket, prefix, 6);
+    populate_bucket(client, bucket, "other/", 2);
+    auto list = [&] (const sstring& p) {
+        std::unordered_set<sstring> listed;
+        s3::client::bucket_lister lister(client, bucket, p);
+        auto close_lister = deferred_close(lister);
+        while (auto de = lister.get().get()) {
+            listed.insert(de->name);
+        }
+        return listed;
+    };
+
+    const sstring kept("obj.0");
+    const auto deleted = client->delete_objects_with_prefix(bucket, prefix, [&] (const std::filesystem::path&, const directory_entry& e) {
+        return e.name != kept;
+    }).get();
+    BOOST_REQUIRE_EQUAL(deleted, names.size() - 1);
+    BOOST_REQUIRE(list(prefix) == std::unordered_set<sstring>{kept});
+    BOOST_REQUIRE_EQUAL(list("other/").size(), 2);
+    // Without a filter, it deletes each object under the prefix.
+    BOOST_REQUIRE_EQUAL(client->delete_objects_with_prefix(bucket, prefix).get(), 1);
+    BOOST_REQUIRE(list(prefix).empty());
+}
+
 // Not using s3_test_fixture here — the test intentionally targets a
 // non-existent bucket, so there is no bucket to create or clean up.
 void client_broken_bucket(const client_maker_function& client_maker) {

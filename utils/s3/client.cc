@@ -1182,22 +1182,42 @@ future<> client::delete_bucket(sstring bucket_name, seastar::abort_source* as) {
     co_await make_request(std::move(req), ignore_reply, http::reply::status_type::no_content, as);
 }
 
-future<> client::delete_bucket_with_objects(sstring bucket_name, seastar::abort_source* as) {
-    s3l.trace("DELETE bucket with objects /{}", bucket_name);
-    // Both a listing page and a DeleteObjects request take up to 1000 keys
+future<size_t> client::delete_objects_with_prefix(sstring bucket, sstring prefix, lister::filter_type filter, seastar::abort_source* as) {
+    s3l.trace("DELETE objects /{}/{}*", bucket, prefix);
+    // A DeleteObjects request takes up to 1000 keys. The lister reads pages of its default size, which
+    // stay below the large-allocation threshold.
     constexpr size_t keys_per_batch = 1000;
-    bucket_lister lister(shared_from_this(), bucket_name, "", {}, as, keys_per_batch);
+    bucket_lister lister(shared_from_this(), bucket, prefix, std::move(filter), as);
     std::vector<sstring> keys;
     keys.reserve(keys_per_batch);
-    while (auto entry = co_await lister.get()) {
-        keys.push_back(std::move(entry->name));
-        if (keys.size() == keys_per_batch) {
-            co_await delete_objects(bucket_name, keys, as);
-            keys.clear();
+    size_t deleted = 0;
+    std::exception_ptr ep;
+    try {
+        while (auto entry = co_await lister.get()) {
+            keys.push_back(prefix + entry->name);
+            if (keys.size() == keys_per_batch) {
+                co_await delete_objects(bucket, keys, as);
+                deleted += keys.size();
+                keys.clear();
+            }
         }
+        if (!keys.empty()) {
+            co_await delete_objects(bucket, keys, as);
+            deleted += keys.size();
+        }
+    } catch (...) {
+        ep = std::current_exception();
     }
-    co_await delete_objects(bucket_name, keys, as);
     co_await lister.close();
+    if (ep) {
+        std::rethrow_exception(std::move(ep));
+    }
+    co_return deleted;
+}
+
+future<> client::delete_bucket_with_objects(sstring bucket_name, seastar::abort_source* as) {
+    s3l.trace("DELETE bucket with objects /{}", bucket_name);
+    co_await delete_objects_with_prefix(bucket_name, "", {}, as);
     co_await delete_bucket(bucket_name, as);
 }
 
