@@ -4232,6 +4232,11 @@ static parsed::condition_expression get_parsed_condition_expression(parsed::expr
         // Returning an empty() condition_expression means no condition.
         return parsed::condition_expression{};
     }
+    // The old-style Expected and the new-style ConditionExpression can't be
+    // used together.
+    if (rjson::find(request, "Expected")) {
+        throw api_error::validation("Expected and ConditionExpression cannot be used in the same request");
+    }
     if (!condition_expression->IsString()) {
         throw api_error::validation("ConditionExpression must be a string");
     }
