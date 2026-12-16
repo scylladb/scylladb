@@ -1050,11 +1050,10 @@ future<> close_evicted_reader(mutation_reader reader, std::string_view semaphore
 future<> reader_concurrency_semaphore::execution_loop() noexcept {
     while (true) {
         try {
-            co_await _ready_list_cv.when([this] { return _execution_loop_woken; });
+            co_await _ready_list_cv.when();
         } catch (stop_execution_loop) {
             co_return;
         }
-        _execution_loop_woken = false;
 
         maybe_admit_waiters();
 
@@ -1778,8 +1777,7 @@ void reader_concurrency_semaphore::maybe_admit_waiters() noexcept {
 }
 
 void reader_concurrency_semaphore::wake_execution_loop() noexcept {
-    _execution_loop_woken = true;
-    _ready_list_cv.signal();
+    _ready_list_cv.notify();
 }
 
 void reader_concurrency_semaphore::maybe_wake_execution_loop() noexcept {
