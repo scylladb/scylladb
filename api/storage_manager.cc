@@ -16,7 +16,6 @@ import scylla;
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"
 #include "sstables/sstable_version.hh"
-#include "utils/lister.hh"
 import fmt;
 
 extern logging::logger apilog;

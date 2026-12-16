@@ -27,7 +27,6 @@ import scylla;
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "test/lib/cql_assertions.hh"
-#include "utils/lister.hh"
 #include "db/config.hh"
 #include "sstables/exceptions.hh"
 

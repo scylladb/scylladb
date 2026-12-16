@@ -6,8 +6,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/lister.hh"
+import scylla;
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "db/snapshot-ctl.hh"
@@ -17,7 +16,6 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/component_type.hh"
 #include "sstables/object_storage_client.hh"
-import scylla;
 
 extern logging::logger snap_log;
 

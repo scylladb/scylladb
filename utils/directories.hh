@@ -10,9 +10,8 @@
 
 import std.compat;
 #include "utils/file_lock.hh"
-#include "utils/lister.hh"
-
 import scylla;
+
 
 namespace db {
 class config;

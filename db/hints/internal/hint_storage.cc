@@ -16,7 +16,7 @@
 #include "db/hints/internal/hint_logger.hh"
 #include "db/hints/manager.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/lister.hh"
+import scylla;
 
 // STD.
 import fmt;

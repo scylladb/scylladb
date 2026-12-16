@@ -49,7 +49,6 @@ import scylla;
 #include "cdc/log.hh"
 #include "db/config.hh"
 #include "db/commitlog/commitlog.hh"
-#include "utils/lister.hh"
 #include "dht/token.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/global_table_ptr.hh"

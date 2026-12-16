@@ -12,7 +12,7 @@
 import std.compat;
 #include "sstables/open_info.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/lister.hh"
+import scylla;
 
 import fmt;
 namespace utils {

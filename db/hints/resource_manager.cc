@@ -11,7 +11,6 @@
 import scylla;
 #include "utils/disk-error-handler.hh"
 #include "utils/div_ceil.hh"
-#include "utils/lister.hh"
 import boost;
 
 namespace db {

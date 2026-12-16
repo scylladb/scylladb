@@ -26,7 +26,7 @@
 
 #include "replica/database.hh"
 #include "utils/assert.hh"
-#include "utils/lister.hh"
+import scylla;
 #include "utils/rjson.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/frozen_mutation.hh"

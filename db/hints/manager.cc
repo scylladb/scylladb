@@ -27,7 +27,6 @@ import scylla;
 #include "service/storage_proxy.hh"
 #include "utils/directories.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/lister.hh"
 
 // STD.
 import fmt;

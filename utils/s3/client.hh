@@ -7,14 +7,12 @@
  */
 
 #pragma once
-
-#include "utils/lister.hh"
+import scylla;
 #include "utils/object_storage_metrics.hh"
 #include "utils/s3/creds.hh"
 #include "credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/client_fwd.hh"
 #include "utils/s3/throttling_controller.hh"
-import scylla;
 import fmt;
 import std.compat;
 

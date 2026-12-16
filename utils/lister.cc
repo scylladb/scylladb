@@ -1,7 +1,14 @@
+
+module;
+
 #include "utils/assert.hh"
-#include "utils/lister.hh"
 #include "utils/checked-file-impl.hh"
-import scylla;
+
+module scylla:utils.lister_impl;
+
+import :utils.lister;
+import :utils.error_injection;
+import :utils.from_chars_exactly;
 
 static seastar::logger llogger("lister");
 

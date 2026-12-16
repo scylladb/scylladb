@@ -6,10 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.lister;
 
 import std.compat;
-import scylla;
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
+import :seastarx;
+
+export {
 
 namespace fs = std::filesystem;
 
@@ -225,3 +233,5 @@ inline fs::path operator/(const fs::path& lhs, std::string_view rhs) {
 inline fs::path operator/(const fs::path& lhs, const std::string& rhs) {
     return lhs / fs::path(rhs);
 }
+
+} // export

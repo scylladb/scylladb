@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "utils/lister.hh"
+import scylla;
 #include "utils/s3/creds.hh"
 #include "sstables/storage.hh"
 #include "sstables/types.hh"
@@ -33,9 +30,7 @@ namespace utils {
 class upload_progress;
 }
 
-
 class memory_data_sink_buffers;
-class abstract_lister;
 
 namespace sstables {
 

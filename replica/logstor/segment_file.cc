@@ -11,7 +11,6 @@ import scylla;
 #include "replica/logstor/ondisk.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
-#include "utils/lister.hh"
 import std.compat;
 
 namespace replica::logstor {

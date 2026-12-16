@@ -17,7 +17,6 @@ import scylla;
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "utils/assert.hh"
-#include "utils/lister.hh"
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
 #include "db/system_keyspace.hh"
