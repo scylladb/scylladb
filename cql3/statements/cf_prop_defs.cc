@@ -24,10 +24,9 @@
 #include "tombstone_gc_extension.hh"
 #include "tombstone_gc.hh"
 #include "db/per_partition_rate_limit_extension.hh"
-#include "db/per_partition_rate_limit_options.hh"
+import scylla;
 #include "db/tablet_options.hh"
 #include "utils/bloom_calculations.hh"
-import scylla;
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"
 #include "cql3/statements/cluster_config_props.hh"

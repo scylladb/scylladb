@@ -18,10 +18,9 @@
 #include "cql3/description.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "exceptions/exceptions.hh"
-import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "service/migration_manager.hh"
 #include "utils/managed_string.hh"

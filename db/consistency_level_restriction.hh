@@ -10,7 +10,6 @@
 #pragma once
 
 import scylla;
-#include "db/consistency_level_type.hh"
 import std.compat;
 
 namespace db {

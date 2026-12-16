@@ -11,7 +11,6 @@
 import scylla;
 import std.compat;
 #include "alternator/auth.hh"
-#include "db/consistency_level_type.hh"
 #include "db/system_keyspace.hh"
 #include "service/storage_proxy.hh"
 #include "alternator/executor.hh"

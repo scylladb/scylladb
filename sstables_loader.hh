@@ -13,11 +13,10 @@
 #include "schema/schema_fwd.hh"
 #include "sstables/shared_sstable.hh"
 #include "tasks/task_manager.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "db/snapshot_types.hh"
 #include "locator/tablets.hh"
 #include "service/topology_guard.hh"
-import scylla;
 #include "utils/assert.hh"
 import std.compat;
 

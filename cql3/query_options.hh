@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "db/consistency_level_type.hh"
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
 #include "service/storage_proxy_fwd.hh"

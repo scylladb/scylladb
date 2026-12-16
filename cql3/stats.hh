@@ -11,7 +11,7 @@
 #pragma once
 
 #include "cql3/statements/statement_type.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 import std.compat;
 
 namespace cql3 {

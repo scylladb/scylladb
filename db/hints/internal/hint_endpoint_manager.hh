@@ -17,7 +17,6 @@
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/resource_manager.hh"
 import scylla;
-#include "enum_set.hh"
 import std.compat;
 
 // STD.

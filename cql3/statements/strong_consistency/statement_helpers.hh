@@ -10,7 +10,7 @@
 
 #include "cql3/cql_statement.hh"
 #include "cql3/statements/property_definitions.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "locator/tablets.hh"
 
 namespace data_dictionary {

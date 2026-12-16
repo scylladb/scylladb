@@ -14,10 +14,6 @@ import scylla;
 #include "tombstone_gc_options.hh"
 #include "db/view/base_info.hh"
 
-namespace db {
-class per_partition_rate_limit_options;
-}
-
 namespace cdc {
 class options;
 }

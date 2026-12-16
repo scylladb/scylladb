@@ -7,8 +7,7 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "enum_set.hh"
+import scylla;
 
 
 #include <boost/test/unit_test.hpp>

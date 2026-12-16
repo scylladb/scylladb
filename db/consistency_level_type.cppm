@@ -8,10 +8,12 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:db.consistency_level_type;
 
 import std.compat;
 import fmt;
+
+export {
 
 namespace db {
 
@@ -46,3 +48,5 @@ public:
         return fmt::format_to(ctx.out(), "{}", to_string(cl));
     }
 };
+
+} // export

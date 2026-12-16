@@ -73,7 +73,6 @@ import scylla;
 #include "utils/rpc_utils.hh"
 #include "utils/to_string.hh"
 #include "replica/exceptions.hh"
-#include "db/operation_type.hh"
 #include "locator/util.hh"
 #include "utils/labels.hh"
 #include "debug.hh"

@@ -14,9 +14,8 @@ import std.compat;
 #include "utils/chunked_string.hh"
 #include "gms/inet_address.hh"
 #include "auth/authenticated_user.hh"
-#include "db/consistency_level_type.hh"
-#include "types/types.hh"
 import scylla;
+#include "types/types.hh"
 #include "inet_address_vectors.hh"
 
 namespace cql3{

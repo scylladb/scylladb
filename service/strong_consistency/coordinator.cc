@@ -7,7 +7,7 @@
  */
 
 #include "coordinator.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "exceptions/exceptions.hh"
 #include "raft/raft.hh"
 #include "locator/tablets.hh"
@@ -17,7 +17,6 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/serving_set.hh"
-import scylla;
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "gms/gossiper.hh"

@@ -6,11 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:db.per_partition_rate_limit_info;
 
 import std.compat;
+import :seastarx;
 
-import scylla;
+export {
 namespace db {
 
 using allow_per_partition_rate_limit = seastar::bool_class<class allow_per_partition_rate_limit_tag>;
@@ -46,3 +47,4 @@ using info = std::variant<std::monostate, account_only, account_and_enforce>;
 
 } // namespace db
 
+} // export

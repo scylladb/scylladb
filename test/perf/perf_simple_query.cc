@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "utils/assert.hh"
 
 #include "test/lib/cql_test_env.hh"
@@ -28,7 +27,6 @@
 #include "keys/keys.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
-import scylla;
 import fmt;
 import boost;
 import jsoncpp;

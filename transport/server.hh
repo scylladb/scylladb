@@ -26,7 +26,6 @@ import scylla;
 #include "transport/messages/result_message.hh"
 #include "exceptions/coordinator_result.hh"
 #include "exceptions/exceptions.hh"
-#include "db/operation_type.hh"
 #include "service/maintenance_mode.hh"
 #include "service/client_routes.hh"
 #include "transport/forward.hh"

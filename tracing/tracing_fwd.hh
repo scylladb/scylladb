@@ -14,7 +14,6 @@
 // other widely-included headers.  Does NOT pull in the heavy tracing
 // machinery (sharded<tracing>, reactor, metrics, ...).
 import scylla;
-#include "enum_set.hh"
 import fmt;
 import std.compat;
 

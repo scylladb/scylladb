@@ -6,13 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
 
 #include "utils/assert.hh"
-import scylla;
 
+export module scylla:enum_set;
+
+import :seastarx;
 import seastar;
 import std.compat;
+
+export {
 
 /**
  *
@@ -32,7 +36,6 @@ import std.compat;
  *   SCYLLA_ASSERT(my_enumset::frozen<x::A, x::B>::contains(x::A));
  *
  */
-
 
 template<typename EnumType, EnumType... Items>
 struct super_enum {
@@ -344,3 +347,5 @@ public:
 // enum_set's iterators hold a copy of the mask, so they don't dangle when the set does.
 template<typename Enum>
 inline constexpr bool std::ranges::enable_borrowed_range<enum_set<Enum>> = true;
+
+} // export

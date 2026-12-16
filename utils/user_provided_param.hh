@@ -7,11 +7,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "enum_set.hh"
+import scylla;
 import fmt;
 
-import scylla;
 
 namespace utils {
 

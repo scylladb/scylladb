@@ -9,13 +9,10 @@
  */
 
 #pragma once
-
-
-#include "enum_set.hh"
+import scylla;
 
 #include "locator/types.hh"
 #include "inet_address_vectors.hh"
-import scylla;
 import boost;
 import std.compat;
 

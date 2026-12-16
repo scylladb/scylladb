@@ -10,7 +10,7 @@
 
 #include "cql3/cql_config.hh"
 #include "query_options.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "cql3/column_identifier.hh"
 #include "service/query_state.hh"
 

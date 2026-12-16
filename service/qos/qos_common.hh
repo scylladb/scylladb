@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
 import scylla;
 import std.compat;
 #include "exceptions/exceptions.hh"

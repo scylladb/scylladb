@@ -17,11 +17,10 @@
 #include "auth/service.hh"
 #include "cql3/cql3_type.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "db/view/view.hh"
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
-import scylla;
 #include "locator/abstract_replication_strategy.hh"
 #include "schema/schema_builder.hh"
 #include "exceptions/exceptions.hh"

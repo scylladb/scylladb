@@ -11,7 +11,6 @@
 import std.compat;
 
 import scylla;
-#include "db/per_partition_rate_limit_info.hh"
 
 // A data structure used to implement per-partition rate limiting. It accounts
 // operations and enforces limits when it is detected that the operation rate

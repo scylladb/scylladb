@@ -27,15 +27,10 @@
 #include "gms/feature_service.hh"
 #include "service/qos/service_level_controller.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
-#include "db/write_type.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "utils/result_try.hh"
 #include "utils/result_combinators.hh"
-#include "db/operation_type.hh"
-
-#include "enum_set.hh"
 #include "service/query_state.hh"
 #include "service/client_state.hh"
 #include "exceptions/exceptions.hh"

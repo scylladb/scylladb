@@ -35,9 +35,8 @@
 #include "cql3/untyped_result_set.hh"
 #include "cql3/util.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
-#include "db/functions/function_name.hh"
 import scylla;
+#include "db/functions/function_name.hh"
 #include "schema/schema_fwd.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"

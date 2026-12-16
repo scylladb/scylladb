@@ -9,12 +9,8 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
-#include "db/write_type.hh"
-#include "db/operation_type.hh"
-#include "locator/host_id.hh"
 import scylla;
+#include "locator/host_id.hh"
 import std.compat;
 
 namespace exceptions {

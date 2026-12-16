@@ -17,7 +17,7 @@ import std.compat;
 #include <seastar/testing/test_fixture.hh>
 
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "db/system_distributed_keyspace.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"
@@ -37,7 +37,6 @@ import std.compat;
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/boost/database_test.hh"
-import scylla;
 #include "service/storage_service.hh"
 import fmt;
 

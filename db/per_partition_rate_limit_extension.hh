@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db/per_partition_rate_limit_options.hh"
+import scylla;
 #include "schema/schema.hh"
 #include "serializer.hh"
 

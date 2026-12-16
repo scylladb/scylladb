@@ -11,7 +11,7 @@
 
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"

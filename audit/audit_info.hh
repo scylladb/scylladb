@@ -13,7 +13,6 @@ import std.compat;
 
 import scylla;
 #include "audit/audit_rule.hh"
-#include "db/consistency_level_type.hh"
 
 namespace audit {
 

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "enum_set.hh"
+import scylla;
 
 namespace db {
 

@@ -9,10 +9,8 @@
  */
 
 #pragma once
-
-#include "consistency_level_type.hh"
-
 import scylla;
+
 
 class schema;
 

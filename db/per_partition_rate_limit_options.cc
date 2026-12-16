@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 import std.compat;
 #include "exceptions/exceptions.hh"
 #include "serializer.hh"
 #include "schema/schema.hh"
-import scylla;
+
+module scylla:db.per_partition_rate_limit_options_impl;
+
+import :db.per_partition_rate_limit_options;
+import :utils.log;
 
 namespace db {
 

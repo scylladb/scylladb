@@ -7,12 +7,10 @@
  */
 
 #pragma once
-
-#include "db/consistency_level_type.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "mutation/mutation.hh"
 #include "query/query-result.hh"
-import scylla;
 
 namespace gms {
 

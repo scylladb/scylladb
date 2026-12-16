@@ -8,7 +8,6 @@
 #pragma once
 
 import scylla;
-#include "enum_set.hh"
 
 import std.compat;
 import fmt;

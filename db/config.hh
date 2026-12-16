@@ -20,7 +20,6 @@ import scylla;
 #include "db/hints/host_filter.hh"
 #include "message/dict_trainer.hh"
 #include "message/advanced_rpc_compressor.hh"
-#include "db/consistency_level_type.hh"
 #include "db/tri_mode_restriction.hh"
 #include "sstables/compressor.hh"
 import std.compat;
