@@ -3842,6 +3842,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             }
             rtlogger.info("Carried out the split of tablet {}, raft group {}", split.tablet, split.parent_gid);
         });
+        co_await utils::get_local_injector().inject("tablet_resize_finalization_after_raft_splits",
+                utils::wait_for_message(std::chrono::minutes(5), &_as));
         co_return co_await start_operation();
     }
 
