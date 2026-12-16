@@ -4,7 +4,6 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
 import scylla;
-#include "types/vector.hh"
 #include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE core
 
@@ -22,8 +21,6 @@ import std.compat;
 #include "test/lib/test_utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include "schema/schema_builder.hh"

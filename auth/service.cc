@@ -44,7 +44,6 @@ import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "service/storage_service.hh"
 #include "service_permit.hh"
-#include "utils/managed_string.hh"
 import boost;
 import std.compat;
 

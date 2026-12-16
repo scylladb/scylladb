@@ -15,7 +15,6 @@ import scylla;
 #include "types/user.hh"
 #include "test/lib/exception_utils.hh"
 #include "db/config.hh"
-#include "types/vector.hh"
 
 #include "replica/database.hh"
 import fmt;

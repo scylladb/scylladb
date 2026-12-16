@@ -11,9 +11,7 @@ import scylla;
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
 #include "cql3/cql3_type.hh"
-#include "utils/big_decimal.hh"
 #include "types/json_utils.hh"
-#include "types/vector.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
 import boost;

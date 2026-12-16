@@ -11,7 +11,6 @@
 #include "cql3/util.hh"
 import scylla;
 #include "lang/wasm.hh"
-#include "utils/managed_string.hh"
 import std.compat;
 
 

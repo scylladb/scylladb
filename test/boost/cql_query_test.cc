@@ -29,8 +29,6 @@
 #include "transport/messages/result_message_base.hh"
 import scylla;
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
-#include "types/vector.hh"
 #include "db/config.hh"
 #include "service/client_state.hh"
 #include "cql3/cql_config.hh"

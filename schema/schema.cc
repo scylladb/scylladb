@@ -32,7 +32,6 @@ import scylla;
 #include "db/tags/extension.hh"
 #include "index/target_parser.hh"
 #include "alternator/extract_from_attrs.hh"
-#include "utils/managed_string.hh"
 #include "alternator/ttl_tag.hh"
 
 import boost;

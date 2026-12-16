@@ -13,7 +13,7 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
 #include "types/json_utils.hh"
-#include "utils/big_decimal.hh"
+import scylla;
 
 namespace cql3 {
 

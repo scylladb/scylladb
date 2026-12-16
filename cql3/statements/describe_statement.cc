@@ -29,7 +29,6 @@ import scylla;
 #include "cql3/ut_name.hh"
 #include "cql3/functions/functions.hh"
 #include "types/user.hh"
-#include "utils/managed_string.hh"
 #include "view_info.hh"
 #include "validation.hh"
 #include "index/secondary_index_manager.hh"

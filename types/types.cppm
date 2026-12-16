@@ -49,12 +49,12 @@ import boost;
 export {
 
 class tuple_type_impl;
-extern "C++" class vector_type_impl;
-extern "C++" class big_decimal;
+class vector_type_impl;
+class big_decimal;
 
 namespace utils {
 
-extern "C++" class multiprecision_int;
+class multiprecision_int;
 template <mutable_view> class chunked_string_basic_view;
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 

@@ -6,10 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.multiprecision_int;
 
 import std.compat;
 import boost;
+
+export {
 
 namespace utils {
 
@@ -214,6 +216,6 @@ public:
     friend std::ostream& operator<<(std::ostream& os, const multiprecision_int& x);
 };
 
-
 }
 
+} // export

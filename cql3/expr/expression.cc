@@ -18,10 +18,7 @@
 #include "index/secondary_index_manager.hh"
 #include "types/concrete_types.hh"
 import scylla;
-#include "types/vector.hh"
 #include "utils/like_matcher.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
 #include "query/query-result-reader.hh"
 #include "types/user.hh"
 #include "cql3/functions/scalar_function.hh"

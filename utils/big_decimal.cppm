@@ -6,12 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.big_decimal;
 
-#include "multiprecision_int.hh"
+import :utils.multiprecision_int;
+import boost;
 import std.compat;
-import scylla;
+import :seastarx;
 import fmt;
+
+export {
 
 using seastar::sstring;
 
@@ -67,3 +70,5 @@ struct fmt::formatter<big_decimal> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", v.to_string());
     }
 };
+
+} // export

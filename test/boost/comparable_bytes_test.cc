@@ -15,9 +15,6 @@ import std.compat;
 #include "test/lib/sstable_test_env.hh"
 #include "types/comparable_bytes.hh"
 #include "types/json_utils.hh"
-#include "types/vector.hh"
-#include "utils/big_decimal.hh"
-#include "utils/multiprecision_int.hh"
 #include "utils/rjson.hh"
 
 BOOST_AUTO_TEST_CASE(test_comparable_bytes_opt) {

@@ -17,8 +17,6 @@ import scylla;
 #include "test/lib/cql_assertions.hh"
 
 #include "transport/messages/result_message.hh"
-#include "types/vector.hh"
-#include "utils/big_decimal.hh"
 #include "types/user.hh"
 #include "utils/rjson.hh"
 #include "replica/database.hh"

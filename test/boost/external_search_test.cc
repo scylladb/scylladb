@@ -45,7 +45,6 @@ import std.compat;
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 import scylla;
-#include "types/vector.hh"
 
 
 using namespace cql3;

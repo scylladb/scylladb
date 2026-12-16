@@ -15,7 +15,6 @@ import scylla;
 #include "cql3/util.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
-#include "utils/big_decimal.hh"
 #include "utils/rjson.hh"
 #include "cql3/statements/external_search/filter.hh"
 #include "replica/database.hh"

@@ -23,7 +23,6 @@ import scylla;
 #include "mutation/mutation.hh"
 #include "utils/assert.hh"
 #include "utils/rjson.hh"
-#include "utils/big_decimal.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/values.hh"
 #include "cql3/query_options.hh"

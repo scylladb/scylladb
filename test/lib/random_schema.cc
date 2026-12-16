@@ -19,9 +19,7 @@ import scylla;
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
 #include "types/user.hh"
-#include "types/vector.hh"
 #include "utils/assert.hh"
-#include "utils/big_decimal.hh"
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
 import boost;

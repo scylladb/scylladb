@@ -7,12 +7,10 @@
  */
 
 #pragma once
-
-#include "utils/managed_string.hh"
+import scylla;
 
 import std.compat;
 
-import scylla;
 
 namespace cql3 {
 

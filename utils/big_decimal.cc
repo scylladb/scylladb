@@ -6,11 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 #include "utils/assert.hh"
-#include "big_decimal.hh"
+import seastar;
+import boost;
 #include <cassert>
-import scylla;
 import std.compat;
+
+module scylla:utils.big_decimal_impl;
+
+import :utils.big_decimal;
+import :seastarx;
+import :utils.multiprecision_int;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
 
 #ifdef __clang__
 

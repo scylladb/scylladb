@@ -6,8 +6,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:types.vector;
+
+import :types.types;
+import std.compat;
+import :seastarx;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :exceptions.exceptions;
+import :vint_serialization;
+
+export {
 
 class vector_type_impl : public concrete_type<std::vector<data_value>> {
     using intern = type_interning_helper<vector_type_impl, data_type, vector_dimension_t>;
@@ -178,3 +192,5 @@ View read_vector_element(View& v, std::optional<size_t> value_length_if_fixed) {
 }
 
 data_value make_vector_value(data_type type, vector_type_impl::native_type value);
+
+} // export

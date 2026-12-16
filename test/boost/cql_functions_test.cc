@@ -17,11 +17,9 @@
 #include "test/lib/cql_assertions.hh"
 
 #include "transport/messages/result_message.hh"
-#include "types/vector.hh"
-#include "utils/assert.hh"
-#include "utils/big_decimal.hh"
-#include "utils/unique_view.hh"
 import scylla;
+#include "utils/assert.hh"
+#include "utils/unique_view.hh"
 #include "schema/schema_builder.hh"
 #include "cql3/functions/vector_similarity_fcts.hh"
 import boost;

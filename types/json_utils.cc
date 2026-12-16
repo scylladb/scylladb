@@ -10,7 +10,6 @@
 import scylla;
 #include "types/concrete_types.hh"
 #include "mutation/counters.hh"
-#include "types/vector.hh"
 #include "utils/rjson.hh"
 #include "types/user.hh"
 import boost;
