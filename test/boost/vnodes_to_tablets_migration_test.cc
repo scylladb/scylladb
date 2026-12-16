@@ -22,7 +22,6 @@
 #include "db/schema_tables.hh"
 #include "dht/token.hh"
 #include "db/view/view_builder.hh"
-#include "utils/UUID_gen.hh"
 import scylla;
 #include "test/lib/error_injection.hh"
 #include "cql3/query_processor.hh"

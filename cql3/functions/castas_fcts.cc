@@ -8,7 +8,7 @@
 
 #include "castas_fcts.hh"
 #include "utils/big_decimal.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "cql3/functions/native_scalar_function.hh"
 import boost;
 import std.compat;

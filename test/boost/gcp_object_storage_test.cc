@@ -24,10 +24,9 @@
 #include "sstables/object_storage_client.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "utils/io-wrappers.hh"
 #include "utils/http.hh"
-import scylla;
 #include "utils/rjson.hh"
 #include "utils/exceptions.hh"
 

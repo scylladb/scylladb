@@ -9,6 +9,7 @@
 
 
 #include <rapidxml.h>
+import scylla;
 
 #include "utils/to_string.hh"
 
@@ -23,8 +24,6 @@
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
 #include "utils/http.hh"
-import scylla;
-#include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"

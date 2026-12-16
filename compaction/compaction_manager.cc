@@ -17,7 +17,6 @@
 #include "sstables/sstable_directory.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/UUID_gen.hh"
 #include "db/compaction_history_entry.hh"
 #include "db/system_keyspace.hh"
 #include "db/config.hh"

@@ -15,7 +15,7 @@
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
 #include "types/types.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "utils/rjson.hh"
 
 import std.compat;

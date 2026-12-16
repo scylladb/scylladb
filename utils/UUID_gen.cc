@@ -8,7 +8,8 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include "UUID_gen.hh"
+module;
+
 #ifdef __linux__
 #include <net/if.h>
 #include <sys/ioctl.h>
@@ -19,6 +20,12 @@
 import std.compat;
 #include <cstdlib>
 #include "utils/hashers.hh"
+
+module scylla:utils.UUID_gen_impl;
+
+import :utils.UUID_gen;
+import :utils.serialization;
+import :utils.UUID;
 
 namespace utils {
 

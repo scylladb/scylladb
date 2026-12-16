@@ -20,7 +20,6 @@ import scylla;
 #include "test/lib/cql_assertions.hh"
 #include "replica/database.hh"
 #include "db/config.hh"
-#include "utils/UUID_gen.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "idl/commitlog.dist.hh"

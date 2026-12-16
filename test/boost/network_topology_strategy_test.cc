@@ -16,14 +16,13 @@
 #include "locator/types.hh"
 #include "locator/snitch_base.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "utils/sequenced_set.hh"
 #include "utils/to_string.hh"
 #include "locator/network_topology_strategy.hh"
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-import scylla;
 #include "gms/gossiper.hh"
 #include "schema/schema_builder.hh"
 #include "db/view/view.hh"

@@ -45,7 +45,7 @@
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/qos_common.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "tombstone_gc_extension.hh"
 #include "db/tags/extension.hh"
 #include "cdc/cdc_extension.hh"
@@ -60,7 +60,6 @@
 #include "db/cluster_config_registry.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
-import scylla;
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"

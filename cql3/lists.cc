@@ -13,7 +13,7 @@
 #include "cql3/expr/expr-utils.hh"
 #include "types/list.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "mutation/mutation.hh"
 
 namespace cql3 {

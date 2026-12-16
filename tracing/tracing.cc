@@ -11,7 +11,7 @@
 import std.compat;
 #include "tracing/trace_state.hh"
 #include "tracing/trace_keyspace_helper.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 
 namespace tracing {
 

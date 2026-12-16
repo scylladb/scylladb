@@ -11,7 +11,7 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -34,7 +34,6 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/sstable_utils.hh"
-import scylla;
 #include "db/commitlog/commitlog.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/make_random_string.hh"

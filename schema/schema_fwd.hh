@@ -8,7 +8,8 @@
 
 #pragma once
 import scylla;
-#include "utils/UUID_gen.hh"
+import seastar;
+import std.compat;
 
 using column_count_type = uint32_t;
 

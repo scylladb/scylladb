@@ -9,9 +9,10 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-import std.compat;
-#include "utils/UUID_gen.hh"
 import scylla;
+import seastar;
+import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_CASE(test_generation_of_name_based_UUID) {
     auto uuid = utils::UUID_gen::get_name_UUID("systembatchlog");

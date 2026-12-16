@@ -8,7 +8,7 @@
  */
 
 #pragma once
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "service/paxos/proposal.hh"
 #include "inet_address_vectors.hh"
 #include "query/query-result.hh"

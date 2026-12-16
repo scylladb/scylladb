@@ -13,8 +13,7 @@
 import std.compat;
 
 #include <seastar/testing/test_case.hh>
-
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "test/lib/test_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "db/commitlog/commitlog.hh"

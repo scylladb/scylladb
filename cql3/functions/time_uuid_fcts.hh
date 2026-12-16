@@ -12,7 +12,7 @@
 
 #include "castas_fcts.hh"
 #include "native_scalar_function.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 
 namespace cql3 {
 

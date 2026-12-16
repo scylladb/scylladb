@@ -43,7 +43,6 @@
 #include "tasks/types.hh"
 #include "cql3/untyped_result_set.hh"
 import scylla;
-#include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/http.hh"
 #include "utils/azure/identity/exceptions.hh"

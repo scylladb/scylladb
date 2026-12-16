@@ -9,7 +9,6 @@
 
 import std.compat;
 import scylla;
-#include "utils/UUID_gen.hh"
 
 #include "kmip_key_provider.hh"
 #include "kmip_host.hh"

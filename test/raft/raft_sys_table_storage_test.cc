@@ -11,7 +11,7 @@
 
 #include "db/config.hh"
 #include "raft/raft.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"

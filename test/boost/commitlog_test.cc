@@ -15,7 +15,7 @@
 #include <seastar/testing/test_case.hh>
 
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "test/lib/tmpdir.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"
@@ -23,7 +23,6 @@
 #include "db/commitlog/rp_set.hh"
 #include "db/extensions.hh"
 #include "readers/combined.hh"
-import scylla;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/data_model.hh"

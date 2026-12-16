@@ -27,7 +27,6 @@ import scylla;
 #include "utils/hash.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/http.hh"

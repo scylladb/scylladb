@@ -33,7 +33,6 @@ import scylla;
 #include "log.hh"
 #include "utils/assert.hh"
 #include "utils/rjson.hh"
-#include "utils/UUID_gen.hh"
 #include "types/types.hh"
 #include "types/concrete_types.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"

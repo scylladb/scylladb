@@ -11,7 +11,6 @@
 import std.compat;
 #include "types/types.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
 import scylla;
 import fmt;
 

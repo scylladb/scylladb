@@ -34,7 +34,6 @@ import scylla;
 #include "cql3/column_identifier.hh"
 
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
 #include "utils/to_string.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"

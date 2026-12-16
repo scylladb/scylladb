@@ -16,7 +16,7 @@
 #include "types/set.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
 

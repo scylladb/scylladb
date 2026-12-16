@@ -12,7 +12,6 @@
 #include "db/view/view.hh"
 import scylla;
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
 #include "schema.hh"

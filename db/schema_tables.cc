@@ -23,9 +23,8 @@
 #include "schema/schema_builder.hh"
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
-#include "utils/UUID_gen.hh"
-#include "utils/to_string.hh"
 import scylla;
+#include "utils/to_string.hh"
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "cdc/cdc_options.hh"

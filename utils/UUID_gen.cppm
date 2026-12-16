@@ -1,4 +1,29 @@
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module scylla:utils.UUID_gen;
+
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import std.compat;
+import :utils.serialization;
+import :utils.UUID;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+
+export {
 /*
  *
  * Modified by ScyllaDB
@@ -8,11 +33,6 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "utils/assert.hh"
-import scylla;
-
-import std.compat;
 
 namespace utils {
 
@@ -440,3 +460,5 @@ public:
 //        long START_EPOCH = c.getTimeInMillis();
 
 } // namespace utils
+
+} // export

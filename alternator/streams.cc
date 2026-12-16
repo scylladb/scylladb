@@ -17,7 +17,6 @@ import scylla;
 #include "cdc/cdc_options.hh"
 #include "cdc/metadata.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "utils/UUID_gen.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
 #include "cql3/column_identifier.hh"

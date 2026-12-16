@@ -25,7 +25,7 @@
 #include "types/vector.hh"
 #include "utils/assert.hh"
 #include "utils/big_decimal.hh"
-#include "utils/UUID_gen.hh"
+import scylla;
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
 import boost;

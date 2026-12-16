@@ -8,7 +8,6 @@
 
 #include "test/lib/scylla_test_case.hh"
 import scylla;
-#include "utils/UUID_gen.hh"
 #include "types/types.hh"
 #include "types/tuple.hh"
 #include "keys/compound.hh"

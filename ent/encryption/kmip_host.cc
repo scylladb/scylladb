@@ -31,7 +31,6 @@
 #include "utils/hash.hh"
 #include "utils/loading_cache.hh"
 import scylla;
-#include "utils/UUID_gen.hh"
 #include "utils/http.hh"
 #include "db/config.hh"
 
