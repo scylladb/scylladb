@@ -778,12 +778,41 @@ def deref_libcpp_hashtable_nodes_data_member(ptr):
             libcpp_hashtables_nodes_have_data_member = False
     return ptr['_M_storage']['_M_storage']
 
+
+def hashtable_node_and_value_types(ht):
+    """The node and value types of the std::_Hashtable `ht`, or None if not found.
+
+    Take them from the template arguments of the _Hashtable_alloc base class
+    of the type of `ht`, instead of looking up a _Hash_node<...> type by name.
+    gdb 18.1 looks up a type name by reading the debug info of every
+    compilation unit that mentions it
+    (https://sourceware.org/bugzilla/show_bug.cgi?id=34990), and the type it
+    finds may come from a compilation unit with only a declaration of the
+    value type, so using it makes gdb look that up by name too.
+    """
+    for field in ht.type.strip_typedefs().fields():
+        base_type = field.type.strip_typedefs()
+        if field.is_base_class and base_type.name.startswith('std::__detail::_Hashtable_alloc<'):
+            try:
+                node_type = base_type.template_argument(0).template_argument(0)
+                if not node_type.name.startswith('std::__detail::_Hash_node<'):
+                    return None
+                return node_type, node_type.template_argument(0)
+            except (RuntimeError, AttributeError):
+                return None
+    return None
+
+
 class std_unordered_set:
     def __init__(self, ref):
         self.ht = ref['_M_h']
-        value_type = ref.type.template_argument(0)
-        _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
-                                    for cache in ('false', 'true')])
+        types = hashtable_node_and_value_types(self.ht)
+        if types is not None:
+            node_type, value_type = types
+        else:
+            value_type = ref.type.template_argument(0)
+            _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
+                                        for cache in ('false', 'true')])
         self.node_ptr_type = node_type.pointer()
         self.value_ptr_type = value_type.pointer()
 
@@ -809,11 +838,15 @@ class std_unordered_set:
 class std_unordered_map:
     def __init__(self, ref):
         self.ht = ref['_M_h']
-        kt = ref.type.template_argument(0)
-        vt = ref.type.template_argument(1)
-        value_type = gdb.lookup_type('::std::pair<{} const, {} >'.format(str(kt), str(vt)))
-        _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
-                                    for cache in ('false', 'true')])
+        types = hashtable_node_and_value_types(self.ht)
+        if types is not None:
+            node_type, value_type = types
+        else:
+            kt = ref.type.template_argument(0)
+            vt = ref.type.template_argument(1)
+            value_type = gdb.lookup_type('::std::pair<{} const, {} >'.format(str(kt), str(vt)))
+            _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
+                                        for cache in ('false', 'true')])
         self.node_ptr_type = node_type.pointer()
         self.value_ptr_type = value_type.pointer()
 
