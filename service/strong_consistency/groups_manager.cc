@@ -1562,25 +1562,6 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
     }
 }
 
-future<bool> groups_manager::append_resize_marker(raft::group_id gid, resize_marker_kind kind) {
-    const auto it = _raft_groups.find(gid);
-    if (it == _raft_groups.end()) {
-        co_return false;
-    }
-    // The tracker has children of the group only once this replica has learned of its resize.
-    if (_resize_tracker.get_children(gid).empty()) {
-        throw std::runtime_error(format("raft group {} is not the parent of a resize on this replica", gid));
-    }
-    auto srv = it->second.gate ? try_acquire_server(it->second) : std::nullopt;
-    if (!srv) {
-        throw std::runtime_error(format("the raft server of group {} is not available on this replica", gid));
-    }
-    if (!co_await append_resize_marker(*srv, gid, kind, _as)) {
-        throw std::runtime_error(format("appending {} to raft group {} failed on this replica", kind, gid));
-    }
-    co_return true;
-}
-
 void groups_manager::update(token_metadata_ptr new_tm) {
     if (!_features.strongly_consistent_tables) {
         return;
