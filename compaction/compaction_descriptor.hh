@@ -86,6 +86,15 @@ using compaction_sstable_creator_fn = std::function<sstables::shared_sstable(sha
 // Replaces old sstable(s) by new one(s) which contain all non-expired data.
 using compaction_sstable_replacer_fn = std::function<void(compaction_completion_desc)>;
 
+// Selects the sstables that an sstable upgrade rewrites: all of them, or the
+// ones which are outdated in any of the selected respects.
+struct sstable_upgrade_filter {
+    // Rewrite all sstables, regardless of the other members.
+    bool all = false;
+    // Rewrite sstables on an older sstable version than the one the node writes.
+    bool outdated_sstable_version = false;
+};
+
 class compaction_type_options {
 public:
     struct regular {

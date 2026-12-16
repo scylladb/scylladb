@@ -97,13 +97,13 @@ public:
     future<tasks::task_manager::task_ptr> start_table_offstrategy_compaction(replica::database& db, std::string keyspace, const table_info& info, compaction_turn& turn, bool& needed, tasks::task_info parent_info);
 
     // Starts an sstable upgrade of the given tables of a keyspace on all the shards.
-    future<tasks::task_manager::task_ptr> start_upgrade_sstables_keyspace_compaction(sharded<replica::database>& db, std::string keyspace, std::vector<table_info> table_infos, bool exclude_current_version);
+    future<tasks::task_manager::task_ptr> start_upgrade_sstables_keyspace_compaction(sharded<replica::database>& db, std::string keyspace, std::vector<table_info> table_infos, sstable_upgrade_filter filter);
 
     // Starts an sstable upgrade of the given tables of a keyspace on this shard.
-    future<tasks::task_manager::task_ptr> start_shard_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const std::vector<table_info>& table_infos, bool exclude_current_version, tasks::task_info parent_info);
+    future<tasks::task_manager::task_ptr> start_shard_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const std::vector<table_info>& table_infos, sstable_upgrade_filter filter, tasks::task_info parent_info);
 
     // Starts an sstable upgrade of a single table on this shard, once the turn is taken by the created task.
-    future<tasks::task_manager::task_ptr> start_table_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const table_info& info, compaction_turn& turn, bool exclude_current_version, tasks::task_info parent_info);
+    future<tasks::task_manager::task_ptr> start_table_upgrade_sstables_compaction(replica::database& db, std::string keyspace, const table_info& info, compaction_turn& turn, sstable_upgrade_filter filter, tasks::task_info parent_info);
 
     // Starts a scrub of the given tables of a keyspace on all the shards.
     // If stats is set, it receives the scrub's result.
