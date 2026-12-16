@@ -701,7 +701,7 @@ query_processor::do_execute_direct(
         const query_options& options,
         std::optional<service::group0_guard> guard,
         cql3::cql_warnings_vec warnings) {
-    auto access_future = co_await coroutine::as_future(statement->check_access(*this, query_state.get_client_state()));
+    auto access_future = co_await coroutine::as_future(futurize_invoke([&] { return statement->check_access(*this, query_state.get_client_state()); }));
     if (access_future.failed()) {
         co_await audit::inspect(statement, query_state, options, true);
         std::rethrow_exception(access_future.get_exception());
@@ -794,7 +794,7 @@ query_processor::authorize_and_execute_prepared(
         std::optional<service::group0_guard> guard,
         statements::prepared_statement::checked_weak_ptr prepared,
         cql3::prepared_cache_key_type cache_key) {
-    auto access_future = co_await coroutine::as_future(statement->check_access(*this, query_state.get_client_state()));
+    auto access_future = co_await coroutine::as_future(futurize_invoke([&] { return statement->check_access(*this, query_state.get_client_state()); }));
     if (access_future.failed()) {
         co_await audit::inspect(statement, query_state, options, true);
         co_return coroutine::exception(access_future.get_exception());
