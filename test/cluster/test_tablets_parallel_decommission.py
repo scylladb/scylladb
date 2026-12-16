@@ -332,7 +332,7 @@ async def test_remove_is_canceled_if_there_is_node_down(manager: ManagerClient):
 
 
 @pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
-async def test_decommission_start_time_is_stable(manager: ManagerClient):
+async def test_decommission_start_time_is_stable(manager: ManagerClient, scale_timeout):
     """
     Verifies that task's start time is constant across the whole operation.
     """
@@ -353,7 +353,9 @@ async def test_decommission_start_time_is_stable(manager: ManagerClient):
         decomm_task = asyncio.create_task(manager.decommission_node(servers[1].server_id))
         decomm_hostid = await manager.get_host_id(servers[1].server_id)
 
-        await manager.api.wait_for_injection_enter(coord_serv.ip_addr, "topology_coordinator_pause_after_node_transition")
+        # Reached only after all tablets are drained from the leaving node.
+        await manager.api.wait_for_injection_enter(coord_serv.ip_addr, "topology_coordinator_pause_after_node_transition",
+                                                   deadline=time.time() + scale_timeout(300))
 
         tasks = await manager.api.get_tasks(servers[0].ip_addr, 'node_ops')
         logger.info(f'tasks: {tasks}')
@@ -378,7 +380,7 @@ async def test_decommission_start_time_is_stable(manager: ManagerClient):
 
 
 @pytest.mark.skip_mode('release', 'error injections are not supported in release mode')
-async def test_decommission_can_not_be_canceled_once_running(manager: ManagerClient):
+async def test_decommission_can_not_be_canceled_once_running(manager: ManagerClient, scale_timeout):
     """
     Verifies that attempt to abort decommission is rejected if it's already in the vnode transition phase.
     """
@@ -401,7 +403,9 @@ async def test_decommission_can_not_be_canceled_once_running(manager: ManagerCli
         decomm_task = asyncio.create_task(manager.decommission_node(servers[1].server_id))
         decomm_hostid = await manager.get_host_id(servers[1].server_id)
 
-        await manager.api.wait_for_injection_enter(coord_serv.ip_addr, "in_left_token_ring_transition")
+        # Reached only after all tablets are drained from the leaving node.
+        await manager.api.wait_for_injection_enter(coord_serv.ip_addr, "in_left_token_ring_transition",
+                                                   deadline=time.time() + scale_timeout(300))
 
         tasks = await manager.api.get_tasks(servers[0].ip_addr, 'node_ops')
         logger.info(f'tasks: {tasks}')
