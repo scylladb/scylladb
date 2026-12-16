@@ -19,10 +19,15 @@ group: it then keeps the injections enabled over the REST API, which a restart l
 
 The leader drops its log by a snapshot the test asks for, which keeps no trailing entries.
 Only the first test lets the log grow past its threshold instead.
+
+The last tests are of the optimized transfer: a replica which has applied the log up to the
+leader's promoted seal gets only the sstables above the seal, and adds them to its data. Their
+groups seal only when a test asks for it.
 """
 
 import asyncio
 import contextlib
+import dataclasses
 import glob
 import logging
 import os
@@ -39,6 +44,7 @@ from test.cluster.strong_consistency.config import SC_CMDLINE, SC_FEATURE, boot_
 from test.cluster.strong_consistency.outcomes import only_during, tolerate_reboot
 from test.cluster.strong_consistency.register_workload import RegisterWorkload, check_linearizable, run_workload
 from test.cluster.test_strong_consistency import select_rows, wait_for_leader
+from test.cluster.test_strong_consistency_seals import CLOCK_OFFSET, HOUR_MS, SEAL_INTERVAL, seal, wait_applied, wait_promoted
 from test.cluster.util import ensure_raft_group_leader_on, new_test_keyspace
 from test.pylib.internal_types import ServerInfo
 from test.pylib.log_browsing import ScyllaLogFile
@@ -83,6 +89,18 @@ MAJOR_COMPACTION_WAIT = "major_compaction_wait"
 REPLACED = "replaced the tablet's data with the snapshot at"
 DELETING_LISTED = "which is recorded as one to delete"
 
+SEAL_INJECTIONS = [
+    {"name": "sc_seal_proposer_tick_in_ms", "value": "500"},
+    {"name": SEAL_INTERVAL, "value": str(HOUR_MS)},
+]
+SEALS = {"error_injections_at_startup": SEAL_INJECTIONS}
+
+# On the receiver.
+OPTIMIZED = "to add to the tablet's data"
+EXTENDED = "extended the tablet's data with the snapshot at"
+# On the leader.
+SERVED_ABOVE_SEAL = r"serving the snapshot at \S+ to \S+ with (\d+) sstables, those above the promoted seal"
+
 BLOCKED_FOLLOWERS = "scylla_strong_consistency_raft_blocked_followers"
 MAX_CONCURRENT_FETCHES = 2
 
@@ -123,10 +141,12 @@ class Replicas:
 async def replica_group(manager: ScyllaClusterManager, *, tablets: int = 1, table: str = "test",
                         schema: str = "pk int PRIMARY KEY, v int", max_log_size: int | None = None,
                         cmdline: Sequence[str] | None = None,
-                        receiver_cmdline: Sequence[str] | None = None) -> AsyncIterator[Replicas]:
-    # A node reads the limits once, before it starts its groups.
-    config = {} if max_log_size is None else {
-        "error_injections_at_startup": [{"name": "sc_raft_max_log_size", "value": str(max_log_size)}]}
+                        receiver_cmdline: Sequence[str] | None = None,
+                        config: Mapping[str, Any] | None = None) -> AsyncIterator[Replicas]:
+    config = dict(config or {})
+    if max_log_size is not None:
+        # A node reads the limits once, before it starts its groups.
+        config["error_injections_at_startup"] = [{"name": "sc_raft_max_log_size", "value": str(max_log_size)}]
     if receiver_cmdline is None:
         servers, cql = await boot_sc_cluster(manager, num_nodes=3, config=config, cmdline=cmdline)
     else:
@@ -329,6 +349,26 @@ async def wait_for_snapshots_sent(r: Replicas, groups: int) -> None:
         metrics = await r.manager.metrics.query(r.leader.ip_addr, names=[BLOCKED_FOLLOWERS], labels=labels)
         return True if metrics.get(BLOCKED_FOLLOWERS, labels | {"reason": "snapshot"}) == groups else None
     await wait_for(all_sent, time.time() + WAIT_S, label="every group to send its snapshot")
+
+
+async def seal_and_promote(r: Replicas) -> None:
+    """Seal the group's data on its leader and wait until the seal is promoted, which takes
+    every replica to apply it."""
+    cql = r.manager.get_cql()
+    host = leader_host(r)
+    idx = await seal(r.manager, cql, r.servers, host, r.group_id)
+    await wait_promoted(cql, host, r.group_id, idx)
+
+
+async def fall_behind(r: Replicas) -> None:
+    """EARLIER is written below a promoted seal. The receiver applies the seal, is cut off,
+    and misses LATER."""
+    await write(r, EARLIER)
+    await seal_and_promote(r)
+    await read_barrier(r.manager.api, r.receiver.ip_addr, r.group_id)
+    await cut_off(r)
+    await write(r, LATER)
+
 
 
 @pytest.mark.asyncio
@@ -1164,3 +1204,164 @@ async def test_sc_snapshot_transfer_crash_while_waiting_for_a_slot(manager: Scyl
 
         await check_replica(r, r.receiver, rows)
         assert not await sstables_to_delete(r, r.receiver), "sstables are left on the lists"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_optimized_snapshot_transfer(manager: ScyllaClusterManager):
+    """A replica which fell behind above the promoted seal gets only the leader's sstables
+    above the seal and keeps its own. It then serves all the data as the leader, and its
+    seals, which are the old leader's, go on being promoted."""
+    async with replica_group(manager, config=SEALS) as r:
+        # The test compares sets of sstables.
+        for server in (r.leader, r.receiver):
+            await manager.api.disable_autocompaction(server.ip_addr, r.ks, r.table)
+        await fall_behind(r)
+        await manager.api.keyspace_flush(r.receiver.ip_addr, r.ks, r.table)
+        own = await table_sstables(r, r.receiver)
+        assert own, "the receiver has no data below the seal"
+
+        leader_log = await manager.server_open_log(r.leader.server_id)
+        leader_mark = await leader_log.mark()
+        log, mark = await start_transfer(r)
+        await log.wait_for(EXTENDED, from_mark=mark, timeout=WAIT_S)
+
+        served = await leader_log.grep(SERVED_ABOVE_SEAL, from_mark=leader_mark)
+        assert served, "the leader served all its data"
+        sent = int(served[-1][1].group(1))
+        assert 0 < sent < len(await table_sstables(r, r.leader)), "the leader sent the sstables below the seal too"
+        assert own <= await table_sstables(r, r.receiver), "the receiver lost sstables of its own"
+
+        await check_replica(r, r.receiver, ALL)
+
+        led = dataclasses.replace(r, leader=r.receiver, receiver=r.leader)
+        await write(led, range(100, 110))
+        await seal_and_promote(led)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_optimized_snapshot_transfer_own_data_above_the_seal(manager: ScyllaClusterManager):
+    """The receiver already has some of the rows above the promoted seal, and it misses
+    a newer seal. After the transfer it serves the newest value of every row, and the seal
+    it missed gets promoted."""
+    async with replica_group(manager, config=SEALS) as r:
+        cql = manager.get_cql()
+        await write(r, EARLIER)
+        await seal_and_promote(r)
+        own = range(10, 20)
+        await write(r, own)
+        await read_barrier(manager.api, r.receiver.ip_addr, r.group_id)
+        await cut_off(r)
+
+        overwritten = {pk: pk + 100 for pk in range(10, 15)}
+        await write(r, overwritten, lambda pk: overwritten[pk])
+        await write(r, range(20, 25))
+        # Not promoted: the receiver doesn't apply it.
+        missed_seal = await seal(manager, cql, r.servers, leader_host(r), r.group_id)
+        await write(r, range(25, 30))
+
+        log, mark = await start_transfer(r)
+        await log.wait_for(EXTENDED, from_mark=mark, timeout=WAIT_S)
+
+        cql, host = await check_replica(r, r.receiver, ALL | overwritten)
+        await wait_promoted(cql, host, r.group_id, missed_seal)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_optimized_snapshot_transfer_new_replica(manager: ScyllaClusterManager):
+    """A node which never had the tablet has applied nothing, so it gets all the data
+    although the leader has a promoted seal."""
+    async with replica_group(manager, config=SEALS) as r:
+        await manager.disable_tablet_balancing()
+        # In the receiver's rack, to take the replica over.
+        spare = await manager.server_add(config=SC_FEATURE.get_cluster_cfg({"error_injections_at_startup": [AVOID_LEADERSHIP] + SEAL_INJECTIONS}),
+                                         cmdline=SC_CMDLINE, property_file={"dc": "my_dc", "rack": "rack3"})
+        await write(r, EARLIER)
+        await seal_and_promote(r)
+        await write(r, LATER)
+        for server in r.servers:
+            await manager.api.client.post(f"/raft/trigger_snapshot/{r.group_id}", host=server.ip_addr)
+
+        log = await manager.server_open_log(spare.server_id)
+        mark = await log.mark()
+        receiver_id = await manager.get_host_id(r.receiver.server_id)
+        replicas = await get_tablet_replicas(manager, r.leader, r.ks, r.table, 0)
+        shard = next(shard for host_id, shard in replicas if host_id == receiver_id)
+        await asyncio.wait_for(manager.api.move_tablet(
+            r.leader.ip_addr, r.ks, r.table, receiver_id, shard, await manager.get_host_id(spare.server_id), 0, 0), timeout=WAIT_S)
+        assert await log.grep(REPLACED, from_mark=mark), "the new replica did not get all the data"
+
+        await check_replica(r, spare, ALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_optimized_snapshot_transfer_missed_truncate(manager: ScyllaClusterManager):
+    """The table is truncated while the replica is behind. Its data from before the truncate
+    has to go, so it gets all the leader's data in place of its own."""
+    async with replica_group(manager, config=SEALS) as r:
+        await fall_behind(r)
+        await manager.get_cql().run_async(f"TRUNCATE TABLE {r.fqtn}", host=leader_host(r))
+        after = range(100, 110)
+        await write(r, after)
+
+        log, mark = await start_transfer(r)
+        await log.wait_for(REPLACED, from_mark=mark, timeout=WAIT_S)
+
+        await check_replica(r, r.receiver, {pk: None for pk in ALL} | {pk: pk for pk in after})
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_optimized_snapshot_transfer_receiver_crashes_after_row_write(manager: ScyllaClusterManager):
+    """The receiver crashes after the row of the group made an optimized snapshot its own
+    and before the received sstables joined the tablet's. The next start has to load both
+    its own sstables, which no list names, and the received ones."""
+    async with replica_group(manager, config=SEALS) as r:
+        await fall_behind(r)
+        await manager.api.enable_injection(r.receiver.ip_addr, AFTER_ROW_WRITE, one_shot=False)
+        log, mark = await start_transfer(r)
+        await log.wait_for(OPTIMIZED, from_mark=mark, timeout=WAIT_S)
+        await manager.api.wait_for_injection_enter(r.receiver.ip_addr, AFTER_ROW_WRITE)
+
+        await restart(r, r.receiver, kill=True)
+
+        await check_replica(r, r.receiver, ALL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sc_optimized_snapshot_transfer_tombstone_at_the_seal(manager: ScyllaClusterManager):
+    """Clearing a collection writes a tombstone one tick below the write's timestamp. As the
+    first write after a seal it is stamped exactly the seal's timestamp, although it is above
+    the seal in the log, and a replica which stopped at the seal doesn't have it. Its sstable
+    is one of those above the seal and has to be sent.
+
+    The write gets that timestamp from a new leader, which starts right above the newest
+    seal when the old leader's clock was ahead."""
+    async with replica_group(manager, schema="pk int PRIMARY KEY, v int, s set<int>", config=SEALS) as r:
+        cql = manager.get_cql()
+        await manager.api.enable_injection(r.leader.ip_addr, CLOCK_OFFSET, one_shot=False,
+                                           parameters={"value": str(HOUR_MS * 1000)})
+        await cql.run_async(f"INSERT INTO {r.fqtn} (pk, v, s) VALUES (0, 0, {{1}})", host=leader_host(r))
+        await seal_and_promote(r)
+        await read_barrier(manager.api, r.receiver.ip_addr, r.group_id)
+        await cut_off(r)
+
+        led = dataclasses.replace(r, leader=r.follower, follower=r.leader)
+        await lead_on(led, led.leader)
+        await cql.run_async(f"UPDATE {r.fqtn} SET s = {{}} WHERE pk = 0", host=leader_host(led))
+        await wait_applied(cql, leader_host(led), r.fqtn)
+        await manager.api.keyspace_flush(led.leader.ip_addr, r.ks, r.table)
+        await manager.api.keyspace_compaction(led.leader.ip_addr, r.ks, r.table)
+
+        log, mark = await start_transfer(led)
+        await log.wait_for(EXTENDED, from_mark=mark, timeout=WAIT_S)
+
+        await lead_on(r, r.receiver)
+        cql, [host] = await manager.get_ready_cql([r.receiver])
+        rows = await select_rows(cql, f"SELECT s FROM {r.fqtn} WHERE pk = 0", host=host)
+        assert len(rows) == 1 and not rows[0].s, f"{r.receiver.ip_addr} serves the cleared collection: {rows}"
+        await check_no_stray_sstables(r, r.receiver)
