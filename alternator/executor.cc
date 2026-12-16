@@ -23,7 +23,6 @@
 #include "locator/tablets.hh"
 import scylla;
 #include "locator/abstract_replication_strategy.hh"
-#include "utils/log.hh"
 #include "schema/schema_builder.hh"
 #include "exceptions/exceptions.hh"
 #include "service/client_state.hh"

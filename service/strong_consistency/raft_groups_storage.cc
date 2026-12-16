@@ -15,7 +15,6 @@
 #include "replica/database.hh"
 import scylla;
 #include "utils/UUID_gen.hh"
-#include "utils/log.hh"
 
 #include "serializer.hh"
 #include "idl/raft_storage.dist.hh"

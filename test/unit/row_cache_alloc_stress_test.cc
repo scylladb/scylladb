@@ -9,7 +9,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "db/row_cache.hh"
-#include "utils/log.hh"
 #include "schema/schema_builder.hh"
 #include "replica/memtable.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"

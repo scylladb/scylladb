@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.log;
 
-import scylla;
+import :seastarx;
+
+export {
 
 namespace logging {
 
@@ -34,3 +36,5 @@ using seastar::pretty_type_name;
 using seastar::level_name;
 
 }
+
+} // export

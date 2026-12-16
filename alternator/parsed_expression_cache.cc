@@ -7,7 +7,7 @@
  */
 
 #include "expressions.hh"
-#include "utils/log.hh"
+import scylla;
 
 #include "utils/lru_string_map.hh"
 import std.compat;

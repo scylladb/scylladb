@@ -10,7 +10,7 @@
 #include "streaming/stream_result_future.hh"
 #include "streaming/stream_manager.hh"
 #include "streaming/stream_exception.hh"
-#include "utils/log.hh"
+import scylla;
 #include <cfloat>
 
 import fmt;

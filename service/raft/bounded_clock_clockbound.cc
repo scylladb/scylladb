@@ -7,6 +7,7 @@
  */
 
 #include "service/raft/bounded_clock_clockbound.hh"
+import seastar;
 #include "service/raft/monotonic_raw_clock.hh"
 
 import std.compat;
@@ -14,8 +15,7 @@ import std.compat;
 #include <string.h>
 #include <clockbound.h>
 import fmt;
-
-#include "utils/log.hh"
+import scylla;
 
 static logging::logger logger("bounded_clock_clockbound");
 

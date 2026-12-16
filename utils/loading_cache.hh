@@ -15,7 +15,6 @@
 #include "utils/assert.hh"
 #include "utils/loading_shared_values.hh"
 import scylla;
-#include "utils/log.hh"
 import boost;
 import std.compat;
 

@@ -11,8 +11,6 @@
 import std.compat;
 import scylla;
 
-#include "utils/log.hh"
-
 namespace utils::http {
 
 future<shared_ptr<tls::certificate_credentials>> system_trust_credentials();

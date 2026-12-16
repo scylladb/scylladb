@@ -14,7 +14,6 @@
 #include "uri.hh"
 #include "utils/sequential_producer.hh"
 #include "vector_search/error.hh"
-#include "utils/log.hh"
 import scylla;
 import std.compat;
 

@@ -11,7 +11,6 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
 import scylla;
-#include "utils/log.hh"
 #include "partition_range_compat.hh"
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"

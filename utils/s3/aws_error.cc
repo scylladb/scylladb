@@ -14,7 +14,7 @@
 
 #include "aws_error.hh"
 #include "utils/exceptions.hh"
-#include "utils/log.hh"
+import scylla;
 import std.compat;
 
 namespace s3 {

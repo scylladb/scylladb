@@ -11,7 +11,6 @@
 #include "alternator/executor_util.hh"
 #include "utils/chunked_string.hh"
 #include "gms/application_state.hh"
-#include "utils/log.hh"
 import scylla;
 #include "error.hh"
 #include "service/client_state.hh"

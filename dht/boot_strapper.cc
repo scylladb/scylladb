@@ -13,7 +13,7 @@ import fmt;
 #include "dht/boot_strapper.hh"
 #include "dht/range_streamer.hh"
 #include "gms/gossiper.hh"
-#include "utils/log.hh"
+import scylla;
 #include "db/config.hh"
 #include "streaming/stream_reason.hh"
 #include "locator/abstract_replication_strategy.hh"

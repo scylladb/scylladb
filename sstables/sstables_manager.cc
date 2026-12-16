@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/log.hh"
+import scylla;
 #include "utils/error_injection.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"

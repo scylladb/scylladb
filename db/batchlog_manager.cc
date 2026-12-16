@@ -16,9 +16,8 @@
 #include "service/storage_proxy.hh"
 #include "system_keyspace.hh"
 #include "utils/rate_limiter.hh"
-#include "utils/log.hh"
-#include "utils/murmur_hash.hh"
 import scylla;
+#include "utils/murmur_hash.hh"
 #include "unimplemented.hh"
 #include "idl/frozen_schema.dist.hh"
 #include "idl/frozen_schema.dist.impl.hh"

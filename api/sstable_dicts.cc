@@ -16,7 +16,7 @@
 #include "sstable_dict_autotrainer.hh"
 #include "sstables/dictionary_service.hh"
 #include "sstables/sstables_manager.hh"
-#include "utils/log.hh"
+import scylla;
 
 extern logging::logger apilog;
 

@@ -10,7 +10,7 @@ import std.compat;
 #include "exceptions/exceptions.hh"
 #include "serializer.hh"
 #include "schema/schema.hh"
-#include "utils/log.hh"
+import scylla;
 
 namespace db {
 

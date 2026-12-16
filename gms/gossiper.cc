@@ -20,7 +20,7 @@
 #include "gms/application_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "message/messaging_service.hh"
-#include "utils/log.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "locator/host_id.hh"
 #include "gms/generation-number.hh"

@@ -22,7 +22,6 @@ import scylla;
 #include "utils/crc.hh"
 #include "utils/runtime.hh"
 #include "utils/flush_queue.hh"
-#include "utils/log.hh"
 #include "commitlog_entry.hh"
 #include "commitlog_extensions.hh"
 

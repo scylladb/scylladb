@@ -16,7 +16,7 @@
 #include "dht/fixed_shard.hh"
 #include "sstables/key.hh"
 #include "replica/database.hh"
-#include "utils/log.hh"
+import scylla;
 
 namespace dht {
 

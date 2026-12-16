@@ -9,9 +9,7 @@
 #include "api/api_init.hh"
 #include "api/api-doc/system.json.hh"
 #include "api/api-doc/metrics.json.hh"
-
-
-#include "utils/log.hh"
+import scylla;
 import boost;
 import rapidjson;
 

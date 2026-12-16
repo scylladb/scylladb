@@ -15,7 +15,6 @@
 #include "sstables/sstables.hh"
 #include "incremental_compaction_strategy.hh"
 import scylla;
-#include "utils/log.hh"
 import std.compat;
 
 namespace compaction {

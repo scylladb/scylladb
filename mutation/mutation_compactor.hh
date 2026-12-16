@@ -15,7 +15,7 @@
 #include "tombstone_gc.hh"
 #include "keys/full_position.hh"
 import std.compat;
-#include "utils/log.hh"
+import scylla;
 
 extern logging::logger mclog;
 

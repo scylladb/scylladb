@@ -7,6 +7,7 @@
  */
 
 #include "dns.hh"
+import scylla;
 import std.compat;
 #include "utils/exceptions.hh"
 

@@ -10,8 +10,7 @@
 import std.compat;
 #include "aws_error.hh"
 #include "throttling_controller.hh"
-
-#include "utils/log.hh"
+import scylla;
 
 namespace seastar::http {
 extern logging::logger rs_logger;

@@ -11,7 +11,7 @@
 #include "exceptions/exceptions.hh"
 #include "db/tablet_options.hh"
 #include "gms/feature_service.hh"
-#include "utils/log.hh"
+import scylla;
 
 extern logging::logger dblog;
 

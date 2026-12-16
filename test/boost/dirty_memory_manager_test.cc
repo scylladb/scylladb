@@ -19,7 +19,6 @@ import scylla;
 #include "replica/dirty_memory_manager.hh"
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
-#include "utils/log.hh"
 
 [[gnu::unused]]
 static auto x = [] {

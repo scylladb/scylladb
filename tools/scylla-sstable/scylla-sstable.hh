@@ -14,7 +14,6 @@ import std.compat;
 #include "schema/schema_fwd.hh"
 import scylla;
 #include "sstables/shared_sstable.hh"
-#include "utils/log.hh"
 import boost;
 
 namespace db {

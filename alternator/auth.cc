@@ -8,7 +8,7 @@
 
 #include "alternator/error.hh"
 #include "auth/common.hh"
-#include "utils/log.hh"
+import scylla;
 import std.compat;
 #include "alternator/auth.hh"
 #include "db/consistency_level_type.hh"

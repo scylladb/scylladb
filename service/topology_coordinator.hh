@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "utils/log.hh"
+import scylla;
 #include "raft/raft.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "service/topology_state_machine.hh"

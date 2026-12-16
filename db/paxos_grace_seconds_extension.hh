@@ -9,7 +9,7 @@
 
 #include "serializer.hh"
 #include "schema/schema.hh"
-#include "utils/log.hh"
+import scylla;
 import std.compat;
 
 extern logging::logger dblog;

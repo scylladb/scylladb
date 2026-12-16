@@ -10,10 +10,8 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/log.hh"
-
 import scylla;
+
 import fmt;
 
 extern logger az_creds_logger;

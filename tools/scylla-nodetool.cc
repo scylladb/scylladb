@@ -17,7 +17,6 @@
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
 import scylla;
-#include "utils/log.hh"
 #include "release.hh"
 #include "tools/format_printers.hh"
 #include "tools/utils.hh"

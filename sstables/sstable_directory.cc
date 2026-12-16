@@ -11,12 +11,11 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/exceptions.hh"
 #include "compaction/compaction_manager.hh"
-#include "utils/log.hh"
+import scylla;
 #include "sstable_directory.hh"
 #include "utils/assert.hh"
 #include "utils/lister.hh"
 #include "utils/error_injection.hh"
-import scylla;
 #include "utils/directories.hh"
 #include "utils/s3/client.hh"
 #include "replica/database.hh"

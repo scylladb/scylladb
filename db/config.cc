@@ -24,7 +24,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "extensions.hh"
 #include "sstables/compressor.hh"
-#include "utils/log.hh"
+import scylla;
 #include "service/tablet_allocator_fwd.hh"
 #include "replica/logstor/logstor_fwd.hh"
 #include "backlog_controller_fwd.hh"

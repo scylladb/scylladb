@@ -7,9 +7,8 @@
  */
 
 #include "utils/assert.hh"
+import scylla;
 import std.compat;
-
-#include "utils/log.hh"
 
 #include "service/direct_failure_detector/failure_detector.hh"
 

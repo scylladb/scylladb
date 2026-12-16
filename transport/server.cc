@@ -31,7 +31,6 @@
 #include "db/write_type.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/log.hh"
 #include "utils/result_try.hh"
 #include "utils/result_combinators.hh"
 #include "db/operation_type.hh"

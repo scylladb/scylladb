@@ -10,7 +10,7 @@ import std.compat;
 #include "compaction.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set.hh"
-#include "utils/log.hh"
+import scylla;
 
 namespace compaction {
 

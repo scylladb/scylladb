@@ -23,7 +23,7 @@
 #include "db/commitlog/rp_set.hh"
 #include "db/extensions.hh"
 #include "readers/combined.hh"
-#include "utils/log.hh"
+import scylla;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/data_model.hh"
@@ -34,7 +34,6 @@
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 #include "idl/commitlog.dist.impl.hh"
-import scylla;
 #include "locator/abstract_replication_strategy.hh"
 import fmt;
 import std.compat;

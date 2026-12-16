@@ -8,7 +8,7 @@
 
 #include "service/session.hh"
 import std.compat;
-#include "utils/log.hh"
+import scylla;
 
 namespace service {
 

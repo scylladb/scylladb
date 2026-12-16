@@ -13,7 +13,7 @@
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"
 #include "utils/murmur_hash.hh"
-#include "utils/log.hh"
+import scylla;
 
 namespace dht {
 

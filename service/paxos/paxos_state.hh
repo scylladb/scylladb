@@ -8,10 +8,9 @@
  */
 #pragma once
 #include "service/paxos/proposal.hh"
-#include "utils/log.hh"
+import scylla;
 #include "utils/digest_algorithm.hh"
 #include "utils/hash.hh"
-import scylla;
 import std.compat;
 #include "utils/UUID_gen.hh"
 #include "service/paxos/prepare_response.hh"

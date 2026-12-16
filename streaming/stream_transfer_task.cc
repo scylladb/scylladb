@@ -7,8 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "utils/log.hh"
+import scylla;
 #include "streaming/stream_fwd.hh"
 #include "streaming/stream_detail.hh"
 #include "streaming/stream_transfer_task.hh"
@@ -22,7 +21,6 @@
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
 #include "message/messaging_service.hh"
-import scylla;
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "sstables/sstables.hh"

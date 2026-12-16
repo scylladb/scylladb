@@ -14,7 +14,6 @@
 #include "locator/token_metadata.hh"
 #include "repair/repair.hh"
 #include "tasks/types.hh"
-#include "utils/log.hh"
 import scylla;
 import fmt;
 import std.compat;

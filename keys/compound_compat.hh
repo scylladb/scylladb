@@ -12,7 +12,7 @@ import std.compat;
 #include "compound.hh"
 #include "schema/schema.hh"
 #include "sstables/version.hh"
-#include "utils/log.hh"
+import scylla;
 
 //FIXME: de-inline methods and define this as static in a .cc file.
 extern logging::logger compound_logger;

@@ -38,7 +38,7 @@
 #include "query/query-result-writer.hh"
 #include "utils/map_difference.hh"
 #include "utils/error_injection.hh"
-#include "utils/log.hh"
+import scylla;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "system_keyspace.hh"

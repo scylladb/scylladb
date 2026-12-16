@@ -24,7 +24,6 @@ import scylla;
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
 #include "utils/hashers.hh"
-#include "utils/log.hh"
 #include "gms/inet_address.hh"
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"

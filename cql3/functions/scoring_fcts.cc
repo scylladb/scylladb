@@ -14,7 +14,7 @@
 #include "schema/schema.hh"
 #include "types/tuple.hh"
 #include "types/types.hh"
-#include "utils/log.hh"
+import scylla;
 
 import std.compat;
 #include <cctype>

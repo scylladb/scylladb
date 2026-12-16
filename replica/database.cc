@@ -16,7 +16,7 @@
 #include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
-#include "utils/log.hh"
+import scylla;
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"
 #include "utils/lister.hh"
@@ -53,7 +53,6 @@
 
 #include "utils/human_readable.hh"
 #include "utils/error_injection.hh"
-import scylla;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/data_listeners.hh"

@@ -8,7 +8,7 @@
  */
 
 #include "topology_state_machine.hh"
-#include "utils/log.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "replica/database.hh"

@@ -7,7 +7,7 @@
  */
 
 #include "repair/incremental.hh"
-#include "utils/log.hh"
+import scylla;
 import std.compat;
 
 extern logging::logger rlogger;

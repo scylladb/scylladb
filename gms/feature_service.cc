@@ -5,7 +5,7 @@
  */
 
 #include "db/schema_features.hh"
-#include "utils/log.hh"
+import scylla;
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
 #include "db/cluster_config_registry.hh"

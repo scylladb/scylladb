@@ -9,7 +9,6 @@
 #include "api/api-doc/lsa.json.hh"
 #include "api/lsa.hh"
 import scylla;
-#include "utils/log.hh"
 
 namespace api {
 using namespace seastar::httpd;

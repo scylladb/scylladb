@@ -19,7 +19,7 @@ import std.compat;
 #include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
-#include "utils/log.hh"
+import scylla;
 #include "exceptions/exceptions.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"

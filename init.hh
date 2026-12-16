@@ -8,10 +8,8 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/log.hh"
-#include "utils/s3/creds.hh"
 import scylla;
+#include "utils/s3/creds.hh"
 import yaml_cpp;
 import boost;
 

@@ -10,7 +10,6 @@
 #pragma once
 import scylla;
 #include "gms/inet_address.hh"
-#include "utils/log.hh"
 #include "tracing/tracing_fwd.hh"
 import std.compat;
 

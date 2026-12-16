@@ -10,7 +10,7 @@
 
 #include "types/types.hh"
 #include "mutation/collection_mutation.hh"
-#include "utils/log.hh"
+import scylla;
 
 namespace cql3 {
 

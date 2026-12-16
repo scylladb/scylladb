@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "utils/log.hh"
 import abseil;
 import boost;
 

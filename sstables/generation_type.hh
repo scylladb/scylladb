@@ -12,7 +12,7 @@ import std.compat;
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/log.hh"
+import scylla;
 import fmt;
 
 namespace sstables {

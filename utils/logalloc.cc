@@ -13,7 +13,6 @@ module;
 
 
 #include "utils/assert.hh"
-#include "utils/log.hh"
 #include "utils/log_heap.hh"
 #include "utils/preempt.hh"
 #include "utils/vle.hh"
@@ -36,6 +35,7 @@ import :utils.intrusive_array;
 import :utils.entangled;
 import :utils.abstract_formatter;
 import :utils.memory_limit_reached;
+import :utils.log;
 
 using namespace std::chrono_literals;
 

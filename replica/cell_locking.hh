@@ -14,7 +14,6 @@ import std.compat;
 import scylla;
 #include "mutation/mutation_partition.hh"
 #include "utils/xx_hasher.hh"
-#include "utils/log.hh"
 
 import boost;
 

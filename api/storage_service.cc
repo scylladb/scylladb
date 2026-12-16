@@ -32,7 +32,7 @@
 #include "locator/snitch_base.hh"
 #include "locator/tablets.hh"
 #include "column_family.hh"
-#include "utils/log.hh"
+import scylla;
 #include "release.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"

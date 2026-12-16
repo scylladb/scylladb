@@ -10,7 +10,7 @@
 #include "counters.hh"
 #include "mutation.hh"
 #include "combine.hh"
-#include "utils/log.hh"
+import scylla;
 
 logging::logger cell_locker_log("cell_locker");
 

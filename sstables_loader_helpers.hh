@@ -14,7 +14,7 @@
 #include "sstables/shared_sstable.hh"
 #include "sstables/types.hh"
 #include "sstables/version.hh"
-#include "utils/log.hh"
+import scylla;
 import std.compat;
 
 

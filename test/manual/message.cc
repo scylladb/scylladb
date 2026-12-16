@@ -16,7 +16,6 @@
 #include "gms/gossip_digest.hh"
 #include "api/api.hh"
 import scylla;
-#include "utils/log.hh"
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"
 #include "idl/gossip.dist.hh"

@@ -8,9 +8,8 @@
 
 #include "resource_manager.hh"
 #include "manager.hh"
-#include "utils/log.hh"
-#include "utils/disk-error-handler.hh"
 import scylla;
+#include "utils/disk-error-handler.hh"
 #include "utils/div_ceil.hh"
 #include "utils/lister.hh"
 import boost;

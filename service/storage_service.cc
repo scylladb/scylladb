@@ -45,7 +45,6 @@ import scylla;
 #include "utils/assert.hh"
 #include "utils/to_string.hh"
 #include "gms/inet_address.hh"
-#include "utils/log.hh"
 #include "service/migration_manager.hh"
 #include "schema/schema_builder.hh"
 #include "service/raft/raft_group0.hh"

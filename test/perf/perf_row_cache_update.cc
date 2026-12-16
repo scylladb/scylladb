@@ -10,7 +10,6 @@
 import scylla;
 #include "utils/UUID_gen.hh"
 #include "db/row_cache.hh"
-#include "utils/log.hh"
 #include "schema/schema_builder.hh"
 #include "readers/combined.hh"
 #include "readers/mutation_fragment_v1_stream.hh"

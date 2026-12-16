@@ -9,7 +9,7 @@
 #include "user_function.hh"
 #include "cql3/description.hh"
 #include "cql3/util.hh"
-#include "utils/log.hh"
+import scylla;
 #include "lang/wasm.hh"
 #include "utils/managed_string.hh"
 import std.compat;

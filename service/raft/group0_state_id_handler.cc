@@ -9,7 +9,7 @@
 #include "db/config.hh"
 #include "compaction/compaction_manager.hh"
 #include "gms/gossiper.hh"
-#include "utils/log.hh"
+import scylla;
 #include "raft/server.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group_registry.hh"

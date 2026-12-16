@@ -9,7 +9,7 @@
  */
 
 #include "locator/token_metadata.hh"
-#include "utils/log.hh"
+import scylla;
 #include "message/messaging_service.hh"
 #include "streaming/stream_session.hh"
 #include "streaming/prepare_message.hh"

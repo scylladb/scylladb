@@ -20,7 +20,7 @@
 #include "utils/error_injection.hh"
 #include "auth/roles-metadata.hh"
 #include "cql3/untyped_result_set.hh"
-#include "utils/log.hh"
+import scylla;
 #include "service/migration_manager.hh"
 #include "cql3/query_processor.hh"
 #include "db/system_keyspace.hh"

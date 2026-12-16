@@ -16,7 +16,7 @@
 #include "idl/mapreduce_request.dist.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/error_injection.hh"
-#include "utils/log.hh"
+import scylla;
 #include "message/messaging_service.hh"
 #include "query/query-request.hh"
 #include "query_ranges_to_vnodes.hh"

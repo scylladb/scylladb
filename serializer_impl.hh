@@ -15,7 +15,6 @@
 #include "enum_set.hh"
 import scylla;
 #include "utils/input_stream.hh"
-#include "utils/log.hh"
 import abseil;
 import std.compat;
 

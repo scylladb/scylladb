@@ -11,7 +11,7 @@
 #include "dht/range_streamer.hh"
 #include "replica/database.hh"
 #include "gms/gossiper.hh"
-#include "utils/log.hh"
+import scylla;
 #include "streaming/stream_plan.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"

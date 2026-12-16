@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/log.hh"
-
 import scylla;
+
 #include "utils/scoped_item_list.hh"
 
 import std.compat;

@@ -10,7 +10,6 @@ import std.compat;
 import scylla;
 
 #include "digest_checked_data_source.hh"
-#include "utils/log.hh"
 #include "sstables/checksum_utils.hh"
 
 namespace sstables {

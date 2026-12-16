@@ -9,7 +9,6 @@
 import std.compat;
 #include "utils/managed_bytes.hh"
 import scylla;
-#include "utils/log.hh"
 
 import boost;
 

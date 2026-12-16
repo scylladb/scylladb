@@ -12,8 +12,6 @@
 #include "utils/from_chars_exactly.hh"
 import scylla;
 
-#include "log.hh"
-
 import std.compat;
 import boost;
 import fmt;

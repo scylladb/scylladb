@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import scylla;
-#include "utils/log.hh"
 #include "advanced_rpc_compressor.hh"
 #include "advanced_rpc_compressor_protocol.hh"
 #include "stream_compressor.hh"

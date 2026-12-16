@@ -25,7 +25,7 @@
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/to_string.hh"
-#include "utils/log.hh"
+import scylla;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "cdc/cdc_options.hh"
@@ -54,7 +54,6 @@
 #include "compaction/compaction_strategy.hh"
 #include "view_info.hh"
 #include "cql_type_parser.hh"
-import scylla;
 #include "replica/database.hh"
 #include "data_dictionary/user_types_metadata.hh"
 

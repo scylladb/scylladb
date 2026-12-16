@@ -5,10 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "utils/log.hh"
+import scylla;
 
 #include "db/object_storage_endpoint_param.hh"
 
@@ -23,7 +20,6 @@
 #include "utils/http.hh"
 #include "utils/object_storage_metrics.hh"
 
-import scylla;
 import fmt;
 import std.compat;
 

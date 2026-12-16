@@ -9,7 +9,6 @@
 #pragma once
 
 #include "error.hh"
-#include "utils/log.hh"
 import scylla;
 import std.compat;
 
