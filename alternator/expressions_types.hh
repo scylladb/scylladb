@@ -66,6 +66,7 @@ public:
     std::vector<std::variant<std::string, unsigned>>& operators() {
         return _operators;
     }
+    bool operator==(const path&) const = default;
 };
 
 // When an expression is first parsed, all constants are references, like
