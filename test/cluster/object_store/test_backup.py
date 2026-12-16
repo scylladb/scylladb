@@ -3291,6 +3291,59 @@ async def test_cluster_snapshot_backup_and_restore_by_tag(manager: ScyllaCluster
                                         , object_storage, True, True, topology)
 
 
+async def run_nodetool_cluster_restore(object_storage, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+    """
+    Helper
+    """
+    prefix = unique_name('kokomo')
+    await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+    cql = manager.get_cql()
+    s = servers[0]
+    exe = await manager.server_get_exe(s.server_id)
+
+    async def restore(dst_ks, dst_cf, *options):
+        cmd = [exe, "nodetool", "-h", s.ip_addr, "cluster", "restore", dst_ks,
+               "--table", dst_cf,
+               "--snapshot", snapshot_name,
+               "--location", f"{s.datacenter},{object_storage.address},{object_storage.bucket_name},{prefix}",
+               *options]
+        res = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+        assert res.returncode == 0 and res.stdout.startswith('done'), f"nodetool cluster restore failed: {res.returncode=} {res.stdout=} {res.stderr=}"
+
+        # Restore reverts the tablet hints it forced on the table, which lets the
+        # balancer resize and rebalance it. Wait for that to settle: a migration in
+        # flight would double-count the moving replica in check_mutation_replicas()
+        await manager.api.quiesce_topology(s.ip_addr)
+        await check_mutation_replicas(cql, manager, servers, range(100), topology, logger, dst_ks, dst_cf)
+
+    await cql.run_async(f"TRUNCATE {ks}.{cf}")
+    await restore(ks, cf, "--repair", "full")
+
+    restored, repaired, failed = await restore_repair_log(manager, servers, ks, cf)
+    assert restored, f'No tablet of {cf} was restored'
+    assert not failed, f'The repair of a tablet of {cf} failed: {failed}'
+    assert repaired == restored, f'Not every tablet of {cf} was repaired: restored {restored}, repaired {repaired}'
+
+    async with new_test_keyspace(manager, f"WITH REPLICATION = {{ 'replication_factor' : {topology.rf} }} AND tablets = {{'initial': 20 }}") as dst_ks:
+        dst_cf = f'{cf}_restored'
+        await cql.run_async(f"CREATE TABLE {dst_ks}.{dst_cf} (pk text primary key, value int)")
+        await restore(dst_ks, dst_cf, "--source-keyspace", ks, "--source-table", cf, "--repair", "disabled")
+
+        restored, repaired, _ = await restore_repair_log(manager, servers, dst_ks, dst_cf)
+        assert restored, f'No tablet of {dst_cf} was restored'
+        assert not repaired, f'{dst_cf} was repaired despite --repair disabled: {repaired}'
+
+
+@pytest.mark.asyncio
+async def test_nodetool_cluster_restore(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that nodetool cluster restore restores a cluster backup and waits for the restore to finish
+    """
+    topology = topo(rf = 3, nodes = 3, racks = 3, dcs = 1)
+    await do_test_snapshot_on_all_nodes(manager, partial(run_nodetool_cluster_restore, object_storage, topology)
+                                        , object_storage, True, True, topology)
+
+
 @pytest.mark.asyncio
 async def test_cluster_snapshot_backup_and_restore_by_tag_multidc(manager: ScyllaClusterManager, object_storage):
     """

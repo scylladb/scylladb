@@ -111,6 +111,6 @@ ScyllaDB nodetool cluster backup command supports the following options:
 - ``--nowait`` returns the ID of the backup task immediately, without waiting for the backup to finish. Use the :doc:`nodetool tasks </operating-scylla/nodetool-commands/tasks/index>`
   commands to track the progress of the backup.
 
-To restore the backup, see :ref:`Restore a cluster backup <restore-cluster-backup>`.
+To restore the backup, use :doc:`nodetool cluster restore </operating-scylla/nodetool-commands/cluster/restore>`; see :ref:`Restore a cluster backup <restore-cluster-backup>` for the whole procedure.
 
 See also :doc:`nodetool cluster snapshot </operating-scylla/nodetool-commands/cluster/snapshot>`.
