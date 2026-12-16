@@ -9033,7 +9033,7 @@ SEASTAR_TEST_CASE(test_truncate_tablet_locally) {
 
 // replace_tablet_data_locally() has to put the given sstables in place of everything the
 // tablet has, what is in the memtables included, or leave the tablet with its data if
-// update_snapshot_on_disk fails.
+// update_snapshot_on_disk fails. With keep_sstables it has to add them to what the tablet has.
 SEASTAR_TEST_CASE(test_replace_tablet_data_locally) {
     return do_with_cql_env_thread([](cql_test_env& e) {
         // No compaction: the test counts the tablet's sstables.
@@ -9059,9 +9059,11 @@ SEASTAR_TEST_CASE(test_replace_tablet_data_locally) {
             size_t replaced = 0;
             size_t sstables = 0;
         };
-        // Replaces the tablet's data with rows 0..2 of the partition, all with v = 2.
-        auto replace = [&] (bool fail) {
-            return e.db().invoke_on(owner, [tid, fail] (replica::database& db) -> future<outcome> {
+        using keep_sstables = replica::table::keep_sstables;
+        // Replaces the tablet's data with rows 0..2 of the partition, all with the given v,
+        // or adds them to it.
+        auto replace = [&] (bool fail, int v = 2, keep_sstables keep = keep_sstables::no, bool with_sstable = true) {
+            return e.db().invoke_on(owner, [tid, fail, v, keep, with_sstable] (replica::database& db) -> future<outcome> {
                 auto& cf = db.find_column_family("ks", "cf");
                 auto make_sst = [&cf] (int first_ck, int last_ck, int v) {
                     auto s = cf.schema();
@@ -9074,11 +9076,14 @@ SEASTAR_TEST_CASE(test_replace_tablet_data_locally) {
                     muts.push_back(std::move(m));
                     return make_sstable_containing([&cf] { return cf.make_sstable(); }, std::move(muts));
                 };
-                auto sst = co_await make_sst(0, 2, 2);
+                std::vector<sstables::shared_sstable> ssts;
+                if (with_sstable) {
+                    ssts.push_back(co_await make_sst(0, 2, v));
+                }
 
                 outcome o;
                 try {
-                    co_await column_family_test::replace_tablet_data_locally(cf, db, tid, {sst}, [&] (const std::vector<sstables::shared_sstable>& replaced) {
+                    co_await column_family_test::replace_tablet_data_locally(cf, db, tid, ssts, [&] (const std::vector<sstables::shared_sstable>& replaced) {
                         o.replaced = replaced.size();
                         if (fail) {
                             throw std::runtime_error("refused");
@@ -9086,12 +9091,14 @@ SEASTAR_TEST_CASE(test_replace_tablet_data_locally) {
                         return make_ready_future<>();
                     }, [&o] () noexcept {
                         o.swapped = true;
-                    });
+                    }, keep);
                 } catch (const std::runtime_error&) {
                     o.failed = true;
                 }
                 if (o.failed) {
-                    co_await sst->unlink();
+                    for (auto& sst : ssts) {
+                        co_await sst->unlink();
+                    }
                 }
                 o.sstables = cf.get_sstables()->size();
                 co_return o;
@@ -9116,6 +9123,27 @@ SEASTAR_TEST_CASE(test_replace_tablet_data_locally) {
         // The tablet is still writable.
         e.execute_cql("insert into ks.cf (pk, ck, v) values (0, 7, 3)").get();
         BOOST_REQUIRE_EQUAL(rows().size(), 4);
+
+        // The sstable is added to the tablet's own and to the flushed memtable.
+        o = replace(false, 4, keep_sstables::yes);
+        BOOST_REQUIRE(o.swapped);
+        BOOST_REQUIRE_EQUAL(o.replaced, 0);
+        BOOST_REQUIRE_EQUAL(o.sstables, 3);
+        BOOST_REQUIRE(rows() == (paged_partition_read::rows_type{{0, 4}, {1, 4}, {2, 4}, {7, 3}}));
+
+        // Nothing to add: the tablet keeps its data.
+        o = replace(false, 4, keep_sstables::yes, false);
+        BOOST_REQUIRE(o.swapped);
+        BOOST_REQUIRE_EQUAL(o.sstables, 3);
+        BOOST_REQUIRE_EQUAL(rows().size(), 4);
+
+        // update_snapshot_on_disk fails: the sstable is not added.
+        o = replace(true, 5, keep_sstables::yes);
+        BOOST_REQUIRE(o.failed);
+        BOOST_REQUIRE(!o.swapped);
+        BOOST_REQUIRE_EQUAL(o.replaced, 0);
+        BOOST_REQUIRE_EQUAL(o.sstables, 3);
+        BOOST_REQUIRE(rows() == (paged_partition_read::rows_type{{0, 4}, {1, 4}, {2, 4}, {7, 3}}));
     }, tablet_cql_test_config());
 }
 

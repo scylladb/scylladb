@@ -70,8 +70,9 @@ public:
     static future<> replace_tablet_data_locally(replica::column_family& cf, replica::database& db, locator::tablet_id tid,
             std::vector<sstables::shared_sstable> new_sstables,
             noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
-            noncopyable_function<void () noexcept> update_snapshot_in_memory = {}) {
-        return cf.replace_data_locally(db, tid, std::move(new_sstables), std::move(update_snapshot_on_disk), std::move(update_snapshot_in_memory));
+            noncopyable_function<void () noexcept> update_snapshot_in_memory = {},
+            replica::table::keep_sstables keep = replica::table::keep_sstables::no) {
+        return cf.replace_data_locally(db, tid, std::move(new_sstables), std::move(update_snapshot_on_disk), std::move(update_snapshot_in_memory), keep);
     }
 
     // Like table::rotate_memtables(), for a tablet of any table.

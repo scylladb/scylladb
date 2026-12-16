@@ -1185,6 +1185,7 @@ public:
     // keyspace's migration to tablets is not finalized.
     std::optional<locator::tablet_routing_info> tablet_routing_info_for(dht::token token, unsigned original_shard) const;
     std::optional<locator::tablet_routing_info_v2> tablet_routing_info_v2_for(dht::token token, locator::tablet_version_block block) const;
+    using keep_sstables = bool_class<struct keep_sstables_tag>;
 private:
     shared_ptr<db::large_data_guardrail_base> make_large_data_guardrail() const;
     void update_tombstone_gc_rf_one();
@@ -1193,7 +1194,7 @@ private:
     future<> truncate_locally(database& db, locator::tablet_id tid);
     future<> replace_data_locally(database& db, locator::tablet_id tid, std::vector<sstables::shared_sstable> new_sstables,
             noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
-            noncopyable_function<void () noexcept> update_snapshot_in_memory);
+            noncopyable_function<void () noexcept> update_snapshot_in_memory, keep_sstables keep);
     future<> stop_compaction_groups(storage_group& sg);
     future<> cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg);
 public:
@@ -1231,9 +1232,12 @@ public:
     //
     // `update_snapshot_in_memory` is called in the same step in which the sstables are
     // swapped in memory, for what the caller keeps in memory of its snapshot.
+    //
+    // With `keep_sstables` the tablet keeps its data and `new_sstables` are added to it:
+    // nothing is replaced, so `update_snapshot_on_disk` gets no sstables.
     future<> replace_tablet_data_locally(database& db, raft::group_id gid, std::vector<sstables::shared_sstable> new_sstables,
             noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
-            noncopyable_function<void () noexcept> update_snapshot_in_memory = {});
+            noncopyable_function<void () noexcept> update_snapshot_in_memory = {}, keep_sstables keep = keep_sstables::no);
 private:
     struct captured_sstables;
     class tablet_truncater;
