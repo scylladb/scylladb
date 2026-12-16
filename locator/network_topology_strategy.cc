@@ -434,6 +434,8 @@ tablet_replica_set network_topology_strategy::add_tablets_in_racks(schema_ptr s,
     for (auto&& rack: racks_to_add) {
         host_id min_node;
         double min_load = std::numeric_limits<double>::max();
+        // A node with no capacity for tablets is picked only if the rack has no other node.
+        bool min_zero_capacity = true;
 
         for (auto&& node: dc_nodes.at(rack)) {
             if (!node.get().is_normal()) {
@@ -442,10 +444,13 @@ tablet_replica_set network_topology_strategy::add_tablets_in_racks(schema_ptr s,
             // Assume that if there was a diff to add a rack, we don't already have a replica
             // in the target rack so all nodes in the rack are eligible.
             // FIXME: pick based on storage utilization: https://github.com/scylladb/scylladb/issues/26366
-            auto node_load = load.get_real_avg_shard_load(node.get().host_id());
-            if (node_load < min_load) {
+            auto host = node.get().host_id();
+            auto node_load = load.get_real_avg_shard_load(host);
+            auto zero_capacity = load.capacity_fraction_targets().has_zero_capacity(host);
+            if (std::tie(zero_capacity, node_load) < std::tie(min_zero_capacity, min_load)) {
                 min_load = node_load;
-                min_node = node.get().host_id();
+                min_zero_capacity = zero_capacity;
+                min_node = host;
             }
         }
 
@@ -478,11 +483,17 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
     struct node_load {
         locator::host_id host;
         double load;
+        // The node has no capacity for tablets, see tablet_capacity_fraction_targets.
+        bool zero_capacity;
     };
     // for sorting in descending load order
-    // (in terms of load)
+    // (in terms of load), with the nodes with no capacity first, so that
+    // they are allocated from last
     auto node_load_cmp = [] (const node_load& a, const node_load& b) {
-        return a.load > b.load;
+        return std::tie(a.zero_capacity, a.load) > std::tie(b.zero_capacity, b.load);
+    };
+    auto has_only_zero_capacity_nodes = [] (const auto& rack_candidate) {
+        return rack_candidate.nodes.back().zero_capacity;
     };
 
     struct rack_candidates {
@@ -511,7 +522,7 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
             const auto& host_id = node.get().host_id();
             if (!existing.contains(host_id)) {
                 // FIXME: https://github.com/scylladb/scylladb/issues/26366
-                candidate.nodes.emplace_back(host_id, load.get_real_avg_shard_load(host_id));
+                candidate.nodes.emplace_back(host_id, load.get_real_avg_shard_load(host_id), load.capacity_fraction_targets().has_zero_capacity(host_id));
             }
         }
         if (candidate.nodes.empty()) {
@@ -532,13 +543,19 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
     candidates_list candidate_racks;
 
     // ensure fairness across racks (in particular if rf < number_of_racks)
-    // by rotating the racks order
+    // by rotating the racks order. Racks which only have nodes with no capacity for
+    // tablets come after the others, so that they are used only if rf needs them.
     auto append_candidate_racks = [&] (candidates_list& racks) {
-        if (auto size = racks.size()) {
-            auto it = racks.begin() + tb.id % size;
-            std::move(it, racks.end(), std::back_inserter(candidate_racks));
-            std::move(racks.begin(), it, std::back_inserter(candidate_racks));
-        }
+        auto zero_capacity_racks = std::ranges::stable_partition(racks, std::not_fn(has_only_zero_capacity_nodes));
+        auto rotate_and_append = [&] (candidates_list::iterator begin, candidates_list::iterator end) {
+            if (auto size = end - begin) {
+                auto it = begin + tb.id % size;
+                std::move(it, end, std::back_inserter(candidate_racks));
+                std::move(begin, it, std::back_inserter(candidate_racks));
+            }
+        };
+        rotate_and_append(racks.begin(), zero_capacity_racks.begin());
+        rotate_and_append(zero_capacity_racks.begin(), zero_capacity_racks.end());
     };
 
     append_candidate_racks(new_racks);
@@ -575,6 +592,11 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
                 s->ks_name(), s->cf_name(), tb.id, replica, node.dc_rack().dc, node.dc_rack().rack, nodes.size());
         if (nodes.empty()) {
             candidate = candidate_racks.erase(candidate);
+        } else if (has_only_zero_capacity_nodes(*candidate) && std::next(candidate) != candidate_racks.end()) {
+            // Move the rack to the end, so that the racks after it which still have nodes with
+            // capacity get their next replica first. Its turn in each round of the rotation comes
+            // last, so rack balance is kept. Leaves candidate at the next rack.
+            std::rotate(candidate, std::next(candidate), candidate_racks.end());
         } else {
             ++candidate;
         }

@@ -11081,4 +11081,230 @@ SEASTAR_THREAD_TEST_CASE(test_auto_repair_urgency) {
     BOOST_REQUIRE_EQUAL(auto_repair_urgency(0s, day, 1.0, 0.0), 0.0);
 }
 
+static size_t tablet_replica_count(cql_test_env& e, host_id host) {
+    load_sketch load(e.shared_token_metadata().local().get());
+    load.populate().get();
+    return load.get_tablet_count(host);
+}
+
+static void set_tablet_capacity_fraction_target(cql_test_env& e, host_id host, std::string_view value) {
+    e.execute_cql(seastar::format("ALTER NODE {} WITH tablet_capacity_fraction_target = {}", host, value)).get();
+    e.cluster_config_manager().local().refresh().get();
+}
+
+// Persists the setting through group0, since rebalance_tablets() reloads it with the tablet
+// metadata. storage_service::set_tablet_balancing_enabled() would wait for the topology
+// coordinator, which cannot reach the nodes of topology_builder.
+static void set_tablet_balancing_enabled(cql_test_env& e, bool enabled) {
+    auto& client = e.get_raft_group0_client();
+    abort_source as;
+    auto guard = client.start_operation(as).get();
+    service::topology_mutation_builder builder(guard.write_timestamp());
+    builder.set_tablet_balancing_enabled(enabled);
+    auto cmd = client.prepare_command(service::topology_change{{builder.build()}}, guard, "test: set tablet balancing");
+    client.add_entry(std::move(cmd), std::move(guard), as).get();
+}
+
+// A node with tablet_capacity_fraction_target 0 is emptied by regular balancing, which is not a
+// topology drain, and is filled again when the fraction is reset.
+SEASTAR_THREAD_TEST_CASE(test_tablet_capacity_fraction_target_zero_empties_node) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        unsigned shard_count = 2;
+        auto host1 = topo.add_node(node_state::normal, shard_count);
+        auto host2 = topo.add_node(node_state::normal, shard_count);
+        auto host3 = topo.add_node(node_state::normal, shard_count);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 16);
+        add_table(e, ks_name).get();
+        auto& load_stats = topo.get_shared_load_stats();
+        load_stats.set_default_tablet_sizes(e.shared_token_metadata().local().get());
+
+        rebalance_tablets(e, &load_stats);
+        BOOST_REQUIRE_GT(tablet_replica_count(e, host3), 0);
+
+        set_tablet_capacity_fraction_target(e, host3, "0");
+
+        // Emptying the node is not a topology drain, which would hold back a decommission.
+        rebalance_tablets(e, &load_stats, {}, [] (const migration_plan& plan) {
+            BOOST_REQUIRE(!plan.has_nodes_to_drain());
+            BOOST_REQUIRE(plan.drain_failures().empty());
+            return false;
+        });
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host1) + tablet_replica_count(e, host2), 16);
+
+        set_tablet_capacity_fraction_target(e, host3, "null");
+        rebalance_tablets(e, &load_stats);
+        BOOST_REQUIRE_GT(tablet_replica_count(e, host3), 0);
+    }, tablet_cql_test_config()).get();
+}
+
+// The load balancer places data in proportion to the fraction of the node's capacity.
+SEASTAR_THREAD_TEST_CASE(test_tablet_capacity_fraction_target_scales_capacity) {
+    do_with_cql_env_thread([] (auto& e) {
+        // The nodes have the same capacity. With targets of 0.5, 1 and 0.5 they hold data in the
+        // ratio 1:2:1. Tablet counts are powers of two, which this ratio divides evenly.
+        topology_builder topo(e);
+        unsigned shard_count = 2;
+        auto host1 = topo.add_node(node_state::normal, shard_count);
+        auto host2 = topo.add_node(node_state::normal, shard_count);
+        auto host3 = topo.add_node(node_state::normal, shard_count);
+
+        set_tablet_capacity_fraction_target(e, host1, "0.5");
+        set_tablet_capacity_fraction_target(e, host3, "0.5");
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 32);
+        add_table(e, ks_name).get();
+        auto& load_stats = topo.get_shared_load_stats();
+        load_stats.set_default_tablet_sizes(e.shared_token_metadata().local().get());
+
+        rebalance_tablets(e, &load_stats);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host1), 8);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host2), 16);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 8);
+
+        // Without the targets, the nodes hold the same amount of data.
+        set_tablet_capacity_fraction_target(e, host1, "null");
+        set_tablet_capacity_fraction_target(e, host3, "null");
+        rebalance_tablets(e, &load_stats);
+        auto count1 = tablet_replica_count(e, host1);
+        auto count2 = tablet_replica_count(e, host2);
+        auto count3 = tablet_replica_count(e, host3);
+        testlog.info("Without targets: {}, {} and {} tablet replicas", count1, count2, count3);
+        BOOST_REQUIRE_EQUAL(count1 + count2 + count3, 32);
+        BOOST_REQUIRE_LE(std::max({count1, count2, count3}) - std::min({count1, count2, count3}), 2);
+    }, tablet_cql_test_config()).get();
+}
+
+// A node with fraction 0 keeps the replicas that replication has nowhere else to put,
+// without failing anything.
+SEASTAR_THREAD_TEST_CASE(test_tablet_capacity_fraction_target_zero_keeps_needed_replicas) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        unsigned shard_count = 2;
+        topo.add_node(node_state::normal, shard_count);
+        topo.start_new_rack();
+        topo.add_node(node_state::normal, shard_count);
+        topo.start_new_rack();
+        auto host3 = topo.add_node(node_state::normal, shard_count);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 3}}, 8);
+        add_table(e, ks_name).get();
+        auto& load_stats = topo.get_shared_load_stats();
+        load_stats.set_default_tablet_sizes(e.shared_token_metadata().local().get());
+
+        set_tablet_capacity_fraction_target(e, host3, "0");
+        rebalance_tablets(e, &load_stats, {}, [] (const migration_plan& plan) {
+            BOOST_REQUIRE(plan.drain_failures().empty());
+            return false;
+        });
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 8);
+    }, tablet_cql_test_config()).get();
+}
+
+// Disabled balancing stops the emptying of a node with fraction 0, even while another node is
+// decommissioned, and the decommissioned node's tablets do not move to it.
+SEASTAR_THREAD_TEST_CASE(test_tablet_capacity_fraction_target_zero_with_balancing_disabled) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        unsigned shard_count = 2;
+        auto host1 = topo.add_node(node_state::normal, shard_count);
+        auto host2 = topo.add_node(node_state::normal, shard_count);
+        auto host3 = topo.add_node(node_state::normal, shard_count);
+        auto host4 = topo.add_node(node_state::normal, shard_count);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 16);
+        add_table(e, ks_name).get();
+        auto& load_stats = topo.get_shared_load_stats();
+        load_stats.set_default_tablet_sizes(e.shared_token_metadata().local().get());
+        rebalance_tablets(e, &load_stats);
+
+        auto host3_count = tablet_replica_count(e, host3);
+        BOOST_REQUIRE_GT(host3_count, 0);
+        BOOST_REQUIRE_GT(tablet_replica_count(e, host4), 0);
+
+        set_tablet_balancing_enabled(e, false);
+        set_tablet_capacity_fraction_target(e, host3, "0");
+        rebalance_tablets(e, &load_stats);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), host3_count);
+
+        topo.set_node_state(host4, node_state::decommissioning);
+        rebalance_tablets(e, &load_stats);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host4), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), host3_count);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host1) + tablet_replica_count(e, host2), 16 - host3_count);
+
+        set_tablet_balancing_enabled(e, true);
+        rebalance_tablets(e, &load_stats);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 0);
+    }, tablet_cql_test_config()).get();
+}
+
+// New tables place no replicas on a node with fraction 0, unless replication needs it.
+SEASTAR_THREAD_TEST_CASE(test_tablet_capacity_fraction_target_zero_new_tables) {
+    do_with_cql_env_thread([] (auto& e) {
+        // The keyspaces name their racks, so that the test decides which racks get replicas.
+        topology_builder topo(e);
+        unsigned shard_count = 2;
+        auto rack1 = topo.rack().rack;
+        topo.add_node(node_state::normal, shard_count);
+        topo.add_node(node_state::normal, shard_count);
+        auto host3 = topo.add_node(node_state::normal, shard_count);
+        auto rack2 = topo.start_new_rack().rack;
+        auto host4 = topo.add_node(node_state::normal, shard_count);
+        auto rack3 = topo.start_new_rack().rack;
+        auto host5 = topo.add_node(node_state::normal, shard_count);
+
+        set_tablet_capacity_fraction_target(e, host3, "0");
+        set_tablet_capacity_fraction_target(e, host5, "0");
+
+        // The first rack has other nodes, so host3 gets nothing.
+        auto ks_rack1_rack2 = add_keyspace_racks(e, {{topo.dc(), {rack1, rack2}}}, 16);
+        add_table(e, ks_rack1_rack2).get();
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host4), 16);
+
+        // The third rack has only host5, so it gets the replicas there.
+        auto ks_rack3 = add_keyspace_racks(e, {{topo.dc(), {rack3}}}, 16);
+        add_table(e, ks_rack3).get();
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host5), 16);
+    }, tablet_cql_test_config()).get();
+}
+
+// With a numeric replication factor, racks which only have nodes with target 0 come last,
+// and such nodes come after the others of their rack.
+SEASTAR_THREAD_TEST_CASE(test_tablet_capacity_fraction_target_zero_new_tables_numeric_rf) {
+    auto cfg = tablet_cql_test_config();
+    // Lets RF=2 span two of the three racks rather than name them.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        unsigned shard_count = 2;
+        topo.add_node(node_state::normal, shard_count);
+        topo.add_node(node_state::normal, shard_count);
+        auto host3 = topo.add_node(node_state::normal, shard_count);
+        topo.start_new_rack();
+        auto host4 = topo.add_node(node_state::normal, shard_count);
+        topo.start_new_rack();
+        auto host5 = topo.add_node(node_state::normal, shard_count);
+
+        set_tablet_capacity_fraction_target(e, host3, "0");
+        set_tablet_capacity_fraction_target(e, host5, "0");
+
+        auto ks_rf2 = add_keyspace(e, {{topo.dc(), 2}}, 16);
+        add_table(e, ks_rf2).get();
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host5), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host4), 16);
+
+        // RF=3 needs every rack, so the replicas in the third rack go to host5.
+        auto ks_rf3 = add_keyspace(e, {{topo.dc(), 3}}, 16);
+        add_table(e, ks_rf3).get();
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host3), 0);
+        BOOST_REQUIRE_EQUAL(tablet_replica_count(e, host5), 16);
+    }, cfg).get();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

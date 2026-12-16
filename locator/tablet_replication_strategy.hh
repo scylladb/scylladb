@@ -42,6 +42,7 @@ public:
     data_dictionary::consistency_config_option get_consistency() const { return _consistency; }
 
     /// Generates tablet_map for a new table.
+    /// Nodes whose capacity fraction is 0 get replicas only where replication leaves no other choice.
     /// Runs under group0 guard.
     virtual future<tablet_map> allocate_tablets_for_new_table(schema_ptr, token_metadata_ptr, size_t tablet_count,
             const tablet_capacity_fraction_targets&) const = 0;
@@ -49,6 +50,7 @@ public:
     /// Generates tablet_map for a new table or when increasing replication factor.
     /// For a new table, cur_tablets is initialized with the tablet_count,
     /// otherwise, cur_tablets is a copy of the current tablet_map.
+    /// Nodes whose capacity fraction is 0 get new replicas only where replication leaves no other choice.
     /// Runs under group0 guard.
     virtual future<tablet_map> reallocate_tablets(schema_ptr, token_metadata_ptr, tablet_map cur_tablets,
             const tablet_capacity_fraction_targets&) const = 0;
