@@ -335,6 +335,25 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // nullopt if this node holds no replica of the tablet or the table is gone.
     std::optional<shard_id> find_shard_for_tablet(locator::global_tablet_id tablet, raft::group_id expected_gid) const;
 
+    // Handles process_raft_resize in the mode which `wait_only` selects, on the shard hosting the
+    // parent `parent_gid` of the split of `tablet`, under the topology session of `frozen_guard` and
+    // until `deadline`.
+    future<bool> process_raft_resize(locator::global_tablet_id tablet, raft::group_id parent_gid, bool wait_only,
+        service::frozen_topology_guard frozen_guard, rpc::rpc_clock_type::time_point deadline);
+
+    // Waits until every child of the parent whose server is `parent` is led on this node, which
+    // leads the parent, but no longer than the co-location bound. The bound passing is not an
+    // error, because the markers can be appended wherever the children are led. Fails only if `as`
+    // is aborted.
+    future<> wait_for_children_leaders(raft_server& parent, table_id table,
+        const utils::small_vector<raft::group_id, 2>& children, abort_source& as);
+
+    // Appends the resize marker `kind` to the log of the parent `gid`, whose server is `srv`, and
+    // waits until this replica applies it. The marker takes its timestamp from the clock of the
+    // parent's leader, like a write. Returns false if this replica does not lead the group, or if
+    // raft fails the entry.
+    future<bool> append_resize_marker(raft_server& srv, raft::group_id gid, resize_marker_kind kind, abort_source& as);
+
     // Appends a truncate of the group's tablet to the log of the group `gid` if this replica
     // leads it, and tells whether the entry is committed. Runs on the shard hosting the group.
     // Waits until the entry commits or the topology session of `frozen_guard` closes.

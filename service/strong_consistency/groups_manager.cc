@@ -67,6 +67,11 @@ static constexpr size_t max_leadership_gains = 3;
 static constexpr auto leadership_gains_window = std::chrono::minutes(1);
 static constexpr auto priority_members_hold = std::chrono::minutes(5);
 
+// How long the leader of a parent waits for the leadership of each of its children to move to its
+// node before it appends start_resize. A transfer of the leadership takes about one election, and a child which has
+// just started has to elect its first leader before that, so this covers a few election timeouts.
+static constexpr auto resize_colocation_bound = std::chrono::seconds(5);
+
 static raft::server_id to_server_id(host_id host_id) {
     return raft::server_id{host_id.uuid()};
 };
@@ -727,6 +732,31 @@ void groups_manager::init_messaging_service() {
             });
         }
     );
+    ser::groups_manager_rpc_verbs::register_process_raft_resize(&_ms,
+        [this] (rpc::opt_time_point timeout, raft::server_id dst_id, global_tablet_id tablet, raft::group_id parent_gid,
+                bool wait_only, service::frozen_topology_guard frozen_guard) -> future<bool> {
+            if (_raft_gr.get_my_raft_id() != dst_id) {
+                throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+            }
+            // The coordinator owns the budget for one attempt.
+            if (!timeout) {
+                on_internal_error(logger, format("process_raft_resize({}-{}): no timeout", tablet, parent_gid));
+            }
+            // Throws unless this node has the session open. The write which records the children of
+            // the split has to open the session, so that under the session the tablet map here names
+            // them.
+            topology_guard guard(frozen_guard);
+            const auto shard = find_shard_for_tablet(tablet, parent_gid);
+            if (!shard) {
+                logger.debug("process_raft_resize: no local shard hosts group {} of tablet {}", parent_gid, tablet);
+                co_return false;
+            }
+            co_return co_await container().invoke_on(*shard,
+                    [tablet, parent_gid, wait_only, frozen_guard, deadline = *timeout] (groups_manager& gm) {
+                return gm.process_raft_resize(tablet, parent_gid, wait_only, frozen_guard, deadline);
+            });
+        }
+    );
 }
 
 future<> groups_manager::uninit_messaging_service() {
@@ -744,7 +774,7 @@ std::optional<shard_id> groups_manager::find_shard_for_tablet(global_tablet_id t
     // expected_gid from, not an older one; a tablet naming another group here is a bug.
     if (!tablet_map.has_raft_info() || tablet.tablet.value() >= tablet_map.tablet_count()
             || tablet_map.get_tablet_raft_info(tablet.tablet).group_id != expected_gid) {
-        on_internal_error(logger, format("truncate_strongly_consistent_tablet: tablet {} does not map to group {} on this host",
+        on_internal_error(logger, format("find_shard_for_tablet: tablet {} does not map to group {} on this host",
                 tablet, expected_gid));
     }
     return locator::get_shard_for_reads(tablet_map, tablet.tablet, tm.get_my_id());
@@ -809,6 +839,140 @@ future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UU
             co_return false;
         }
         std::rethrow_exception(std::move(ex));
+    }
+}
+
+future<bool> groups_manager::process_raft_resize(global_tablet_id tablet, raft::group_id parent_gid, bool wait_only,
+        service::frozen_topology_guard frozen_guard, rpc::rpc_clock_type::time_point deadline) {
+    // A guard is a per-shard object, so this shard enters the session for itself. The call ends when
+    // the session closes.
+    topology_guard guard(frozen_guard);
+    abort_on_expiry aoe(deadline);
+    auto& as = aoe.abort_source();
+    // An injection which wakes up with another exception than abort_requested_exception fails the
+    // test, and the deadline aborts the call with timed_out_error, so the injections get an abort
+    // source of their own, which the call aborts. We subscribe before the chains below, so that the
+    // call cannot be aborted yet.
+    abort_source injection_as;
+    const auto injection_sub = as.subscribe([&injection_as] () noexcept { injection_as.request_abort(); });
+    const auto session_sub = utils::chain_abort_source(as, guard.abort_source());
+    const auto stop_sub = utils::chain_abort_source(as, _as);
+
+    // Anything the call needs may not be here yet, e.g. on a replica which has just restarted. Every
+    // such case resolves on its own, so we let the caller retry.
+    const auto it = _raft_groups.find(parent_gid);
+    if (it == _raft_groups.end()) {
+        logger.debug("process_raft_resize: group {} is not known on this shard", parent_gid);
+        co_return false;
+    }
+    auto parent = it->second.gate ? try_acquire_server(it->second) : std::nullopt;
+    if (!parent) {
+        logger.debug("process_raft_resize: the raft server of group {} is not available here", parent_gid);
+        co_return false;
+    }
+    const auto children = _resize_tracker.get_children(parent_gid);
+    if (children.empty()) {
+        logger.debug("process_raft_resize: the children of group {} are not known here", parent_gid);
+        co_return false;
+    }
+
+    if (wait_only) {
+        // A call in the wait mode has to follow a call in the drive mode which committed end_resize,
+        // so that the read barrier on the parent returns once this replica has applied end_resize.
+        if (auto f = co_await coroutine::as_future(parent->server().read_barrier(&as)); f.failed()) {
+            logger.debug("process_raft_resize: the read barrier on group {} failed: {}", parent_gid, f.get_exception());
+            co_return false;
+        }
+        // We flush what the parent applied, because commitlog replay skips the batches of the parent
+        // once the tablet map no longer names it.
+        auto table = _db.get_tables_metadata().get_table_if_exists(tablet.table);
+        if (!table) {
+            logger.debug("process_raft_resize: table {} of tablet {} no longer exists here", tablet.table, tablet);
+            co_return false;
+        }
+        co_await table->flush_tablet(tablet.tablet);
+        co_return true;
+    }
+
+    // We run a read barrier first, so that the checks below see the markers which an earlier call
+    // committed, and the call skips them.
+    if (auto f = co_await coroutine::as_future(parent->server().read_barrier(&as)); f.failed()) {
+        logger.debug("process_raft_resize: the read barrier on group {} failed: {}", parent_gid, f.get_exception());
+        co_return false;
+    }
+    if (_resize_tracker.has_applied_end_resize(parent_gid)) {
+        co_return true;
+    }
+    if (parent->server().current_leader() != parent->server().id()) {
+        logger.debug("process_raft_resize: group {} is not led by this replica", parent_gid);
+        co_return false;
+    }
+    if (!_resize_tracker.should_handoff_requests(parent_gid)) {
+        co_await utils::get_local_injector().inject("sc_process_raft_resize_before_start_resize",
+                utils::wait_for_message(std::chrono::minutes(5), &injection_as));
+        // We let the leadership of each child move to this node first, because a child turns the
+        // requests handed off to it away while it is led elsewhere.
+        co_await wait_for_children_leaders(*parent, tablet.table, children, as);
+        if (!co_await append_resize_marker(*parent, parent_gid, resize_marker_kind::start_resize, as)) {
+            co_return false;
+        }
+    }
+    co_await utils::get_local_injector().inject("sc_process_raft_resize_before_end_resize",
+            utils::wait_for_message(std::chrono::minutes(5), &injection_as));
+    co_return co_await append_resize_marker(*parent, parent_gid, resize_marker_kind::end_resize, as);
+}
+
+future<> groups_manager::wait_for_children_leaders(raft_server& parent, table_id table,
+        const utils::small_vector<raft::group_id, 2>& children, abort_source& as) {
+    const auto bound = utils::get_local_injector().inject_parameter<int64_t>("sc_resize_colocation_bound_ms")
+            .transform([] (int64_t ms) { return lowres_clock::duration(std::chrono::milliseconds(ms)); })
+            .value_or(resize_colocation_bound);
+    abort_on_expiry aoe(lowres_clock::now() + bound);
+    const auto sub = utils::chain_abort_source(aoe.abort_source(), as);
+    const auto my_id = parent.server().id();
+    auto f = co_await coroutine::as_future(std::invoke([&] () -> future<> {
+        for (const auto child_gid : children) {
+            auto child = co_await acquire_server(table, child_gid, aoe.abort_source());
+            // Becoming the leader is a change of the state of the local server, so the wait sees it.
+            while (child.server().current_leader() != my_id) {
+                co_await child.server().wait_for_state_change(&aoe.abort_source());
+            }
+        }
+    }));
+    if (f.failed()) {
+        if (as.abort_requested()) {
+            co_await coroutine::return_exception_ptr(f.get_exception());
+        }
+        logger.info("process_raft_resize: the leadership of the children {} did not move to this node within {} ms, "
+                "starting the resize anyway: {}", children,
+                std::chrono::duration_cast<std::chrono::milliseconds>(bound).count(), f.get_exception());
+    }
+}
+
+future<bool> groups_manager::append_resize_marker(raft_server& srv, raft::group_id gid, resize_marker_kind kind,
+        abort_source& as) {
+    while (true) {
+        auto disposition = srv.begin_mutate(as);
+        if (std::holds_alternative<raft::not_a_leader>(disposition)) {
+            logger.debug("append_resize_marker: group {} is not led by this replica", gid);
+            co_return false;
+        }
+        if (auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition)) {
+            co_await std::move(wait_for_leader->future);
+            continue;
+        }
+        // Only the parent's leader gives the marker its timestamp, from the clock its writes take
+        // theirs from.
+        const auto& ts_with_term = std::get<raft_server::timestamp_with_term>(disposition);
+        raft::command raft_cmd;
+        ser::serialize(raft_cmd, raft_command{.change = resize_marker{.kind = kind, .timestamp = ts_with_term.timestamp}});
+        logger.info("append_resize_marker: appending {} to raft group {}", kind, gid);
+        auto f = co_await coroutine::as_future(srv.server().add_entry(std::move(raft_cmd), raft::wait_type::applied, &as));
+        if (f.failed()) {
+            logger.debug("append_resize_marker: appending {} to raft group {} failed: {}", kind, gid, f.get_exception());
+            co_return false;
+        }
+        co_return true;
     }
 }
 
@@ -1405,24 +1569,10 @@ future<bool> groups_manager::append_resize_marker(raft::group_id gid, resize_mar
     if (!srv) {
         throw std::runtime_error(format("the raft server of group {} is not available on this replica", gid));
     }
-    while (true) {
-        auto disposition = srv->begin_mutate(_as);
-        if (std::holds_alternative<raft::not_a_leader>(disposition)) {
-            throw std::runtime_error(format("raft group {} is not led by this replica", gid));
-        }
-        if (auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition)) {
-            co_await std::move(wait_for_leader->future);
-            continue;
-        }
-        // Only the parent's leader gives the marker its timestamp, from the clock its writes take
-        // theirs from.
-        const auto& ts_with_term = std::get<raft_server::timestamp_with_term>(disposition);
-        raft::command raft_cmd;
-        ser::serialize(raft_cmd, raft_command{.change = resize_marker{.kind = kind, .timestamp = ts_with_term.timestamp}});
-        logger.info("append_resize_marker: appending {} to raft group {}", kind, gid);
-        co_await srv->server().add_entry(std::move(raft_cmd), raft::wait_type::applied, &_as);
-        co_return true;
+    if (!co_await append_resize_marker(*srv, gid, kind, _as)) {
+        throw std::runtime_error(format("appending {} to raft group {} failed on this replica", kind, gid));
     }
+    co_return true;
 }
 
 void groups_manager::update(token_metadata_ptr new_tm) {

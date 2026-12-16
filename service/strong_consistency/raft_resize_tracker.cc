@@ -138,6 +138,11 @@ bool raft_resize_tracker::should_handoff_requests(raft::group_id parent_gid) con
     return it != _resize_states.end() && it->second.start_resize;
 }
 
+bool raft_resize_tracker::has_applied_end_resize(raft::group_id parent_gid) const {
+    auto it = _resize_states.find(parent_gid);
+    return it != _resize_states.end() && it->second.end_resize;
+}
+
 std::optional<api::timestamp_type> raft_resize_tracker::parent_end_resize_timestamp(raft::group_id child_gid) const {
     const auto parent_gid = get_parent_group(child_gid);
     if (!parent_gid) {

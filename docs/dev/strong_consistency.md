@@ -1264,6 +1264,35 @@ out. Such a wait also ends once the table has a newer tablet map than the reques
 and the request starts over from that map (`parent_wait_abort_source` in the request
 coordinator).
 
+## Carrying the split out on a replica
+
+The `process_raft_resize` verb carries the split out on one replica. It runs under the topology
+session of the resize finalization, which the write that records the children opens, so that under
+the session the tablet map of the replica names the children. A replica which has not opened the
+session yet refuses the call. The verb has two modes.
+
+- In the drive mode, the replica which leads the parent waits for the leadership of each child to
+  move to its node, but no longer than `resize_colocation_bound` (5 seconds). It then appends
+  `start_resize`, waits until it applies it, and appends `end_resize`. The wait shortens the
+  stretch in which the children turn handed-off requests away. It also makes it less likely that
+  the leadership of a child moves after the hand-off starts, because a new leader of a child
+  cannot serve until it has applied `end_resize`. The markers can be appended wherever the children
+  are led, so the replica appends them once the bound passes. A replica which does not lead the parent asks
+  for a retry, unless it has applied `end_resize` already.
+- In the wait mode, every replica waits with a read barrier on the parent until it has applied
+  `end_resize`, and then flushes the tablet (`table::flush_tablet()`). Once the tablet map no
+  longer names the parent, commitlog replay skips the batches of the parent, so the flush keeps
+  what the parent applied. The replica does not flush `system.raft_groups`. The `end_resize` cell
+  there is read only while the map names the parent, and replay writes it again then if it was
+  lost, because the snapshot descriptor of the parent moves past `end_resize` only in a later
+  write to the same memtable.
+
+The markers are never removed, so a repeated call skips the markers which are already applied.
+Two calls can still both append a marker, e.g., when the deadline of the first one passes before
+raft commits its entry. That is harmless, because a replica applies a marker which it has applied
+already as a no-op, and a second `end_resize` can only raise the lower bound of the timestamps
+of the writes of the children.
+
 # Leader placement
 
 Reads and writes for a strongly consistent tablet go through the leader of its Raft group,

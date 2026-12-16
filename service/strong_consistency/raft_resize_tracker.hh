@@ -101,6 +101,9 @@ public:
     // its requests.
     bool should_handoff_requests(raft::group_id parent_gid) const;
 
+    // Returns true once `parent_gid` has applied end_resize, after which its log is final.
+    bool has_applied_end_resize(raft::group_id parent_gid) const;
+
     // Returns the end_resize timestamp of the parent of `child_gid`, once the parent has applied
     // end_resize.
     std::optional<api::timestamp_type> parent_end_resize_timestamp(raft::group_id child_gid) const;
