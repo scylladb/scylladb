@@ -137,7 +137,7 @@ def testSelectJsonWithPagingWithFrozenUDT(cql, test_keyspace):
                           ["{\"a\": 1, \"b\": 2, \"c\": [\"1\", \"2\"]}", "[\"" + str(uuid) + "\", 4]", "4"])
 
 # Reproduces issue #7911, #7912, #7914, #7915, #7944, #7954
-@pytest.mark.xfail(reason="issues #7944, #7954")
+@pytest.mark.xfail(reason="issue #7944")
 def testFromJsonFct(cql, test_keyspace):
     abc_tuple = collections.namedtuple('abc_tuple', ['a', 'b', 'c'])
     with create_type(cql, test_keyspace, "(a int, b uuid, c set<text>)") as type_name:
@@ -602,9 +602,17 @@ def testFromJsonFct(cql, test_keyspace):
                 "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
                 0, "[1, \"foobar\", \"6bddc89a-5644-11e4-97fc-56847afe9799\", 1, 2, 3]")
 
-            assert_invalid_throw(cql, table, FunctionFailure,
-                "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
-                0, "[1, \"foobar\"]")
+            # Cassandra rejects a JSON array with fewer items than the tuple,
+            # but Scylla accepts it deliberately, and sets the missing
+            # components to null, as it does for a short tuple literal:
+            # Scylla allows ALTER TABLE to add components to a tuple column's
+            # type (Cassandra doesn't allow changing a column's type at all),
+            # and an application that still writes the old, shorter tuple
+            # should keep working. See SCYLLADB-5260.
+            if not is_scylla(cql):
+                assert_invalid_throw(cql, table, FunctionFailure,
+                    "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",
+                    0, "[1, \"foobar\"]")
 
             assert_invalid_throw(cql, table, FunctionFailure,
                 "INSERT INTO %s (k, tupleval) VALUES (?, fromJson(?))",

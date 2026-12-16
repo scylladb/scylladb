@@ -104,6 +104,12 @@ arguments) as well as the format ScyllaDB will use when returning data for ``SEL
  ``vector``      list, string             list            Uses JSON's native list representation
 =============== ======================== =============== ==============================================================
 
+A tuple's JSON list may have fewer items than the tuple type has components, for example ``["a"]`` for a
+``tuple<text, int>``. The missing components are then null, the same as for the CQL tuple literal ``('a')``. This lets
+an application keep writing tuples of the old type after ``ALTER TABLE`` adds components to a tuple column's type.
+Apache Cassandra rejects such a list. ``SELECT JSON`` and ``toJson()`` always return all of a tuple's components, with
+``null`` for a missing component.
+
 The fromJson() Function
 ^^^^^^^^^^^^^^^^^^^^^^^
 

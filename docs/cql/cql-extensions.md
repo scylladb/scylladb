@@ -763,3 +763,20 @@ both features in the same table, or even the same row.
 
 Per-row TTL cannot be enabled in keyspaces with
 {ref}`strong consistency <consistency-option>`.
+
+## JSON tuples with missing components
+
+In `INSERT JSON` and `fromJson()`, a tuple is given as a JSON list. ScyllaDB
+accepts a list with fewer items than the tuple type has components, for
+example `["a"]` for a `tuple<text, int>`, and sets the missing components to
+null - the same as for the tuple literal `('a')`. Cassandra rejects such a
+list ("Tuple is missing items").
+
+The reason for this difference is that ScyllaDB allows
+`ALTER TABLE ... ALTER ... TYPE` to add components to a tuple column's type,
+which Cassandra doesn't allow. An application written for the old, shorter
+type keeps working after such a change, whether it writes tuple literals or
+JSON.
+
+`SELECT JSON` and `toJson()` always print all of a tuple's components, with
+`null` for a missing component.
