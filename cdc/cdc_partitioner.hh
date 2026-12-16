@@ -9,8 +9,7 @@
 #pragma once
 
 #include "dht/i_partitioner.hh"
-
-class schema;
+import scylla;
 
 namespace sstables {
 
@@ -31,6 +30,5 @@ struct cdc_partitioner final : public dht::i_partitioner {
 
 // Makes cdc_partitioner available to dht::make_partitioner() on the calling shard.
 void register_cdc_partitioner();
-
 
 }

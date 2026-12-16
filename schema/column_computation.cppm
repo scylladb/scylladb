@@ -26,7 +26,7 @@ import std.compat;
 
 export {
 
-extern "C++" class schema;
+class schema;
 extern "C++" class partition_key;
 struct atomic_cell_view;
 

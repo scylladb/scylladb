@@ -17,7 +17,6 @@ import scylla;
 #include "dht/i_partitioner.hh"
 #include "keys/keys.hh"
 #include "types/json_utils.hh"
-#include "schema/schema.hh"
 import std.compat;
 
 import fmt;

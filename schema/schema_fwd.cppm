@@ -22,8 +22,8 @@ using column_count_type = uint32_t;
 // Column ID, unique within column_kind
 using column_id = column_count_type;
 
-extern "C++" class schema;
-extern "C++" class schema_extension;
+class schema;
+class schema_extension;
 
 using schema_ptr = seastar::lw_shared_ptr<const schema>;
 

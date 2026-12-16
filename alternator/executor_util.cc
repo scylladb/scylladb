@@ -16,7 +16,6 @@
 import scylla;
 #include "db/tags/utils.hh"
 #include "replica/database.hh"
-#include "schema/schema.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
 #include "serialization.hh"

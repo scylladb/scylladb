@@ -7,6 +7,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import seastar;
 
 #include "test/lib/result_set_assertions.hh"
 

@@ -11,9 +11,6 @@
 #pragma once
 import scylla;
 
-
-class schema;
-
 namespace db {
 
 void validate_for_read(consistency_level cl);

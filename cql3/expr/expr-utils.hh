@@ -4,8 +4,8 @@
 #pragma once
 
 #include "expression.hh"
-#include "cql3/expr/temporary_allocator.hh"
 import scylla;
+#include "cql3/expr/temporary_allocator.hh"
 #include "keys/keys.hh"
 #include "cql3/expr/restrictions.hh"
 #include "cql3/assignment_testable.hh"

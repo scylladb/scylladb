@@ -14,8 +14,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/eventually.hh"
-
-#include "schema/schema.hh"
+import scylla;
 #include "schema/schema_builder.hh"
 
 #include "sstables/sstables.hh"

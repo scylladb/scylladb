@@ -28,7 +28,6 @@ import scylla;
 #include "sstables/types.hh"
 #include "keys/keys.hh"
 #include "partition_slice_builder.hh"
-#include "schema/schema.hh"
 #include "encoding_stats.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/exception_utils.hh"

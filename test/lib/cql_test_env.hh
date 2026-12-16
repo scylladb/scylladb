@@ -20,7 +20,6 @@ import scylla;
 #include "cql3/prepared_statements_cache.hh"
 #include "cql3/query_processor_memory_config.hh"
 #include "cql3/statements/batch_statement.hh"
-#include "schema/schema.hh"
 import std.compat;
 
 namespace replica {

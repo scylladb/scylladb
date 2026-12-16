@@ -12,7 +12,6 @@
 import scylla;
 #include "commitlog_types.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema.hh"
 #include "raft/raft.hh"
 import std.compat;
 

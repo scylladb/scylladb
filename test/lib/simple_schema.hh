@@ -9,16 +9,13 @@
  */
 
 #pragma once
-
-
-#include "schema/schema.hh"
+import scylla;
 #include "schema/schema_registry.hh"
 #include "keys/keys.hh"
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
 #include "reader_permit.hh"
-import scylla;
 #include "test/lib/key_utils.hh"
 #include "mutation/atomic_cell_or_collection.hh"
 import std.compat;

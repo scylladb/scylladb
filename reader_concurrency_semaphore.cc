@@ -13,7 +13,6 @@
 #include "readers/mutation_reader.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "schema/schema.hh"
 #include "utils/human_readable.hh"
 #include "tracing/trace_state.hh"
 import std.compat;

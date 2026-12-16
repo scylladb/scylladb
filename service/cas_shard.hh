@@ -9,7 +9,6 @@
 
 import std.compat;
 import scylla;
-#include "schema/schema.hh"
 #include "locator/abstract_replication_strategy.hh"
 
 namespace service {

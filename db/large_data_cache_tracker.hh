@@ -11,9 +11,7 @@
 import std.compat;
 import scylla;
 
-class schema;
 class rows_entry;
-class column_definition;
 class atomic_cell_or_collection;
 
 namespace db {

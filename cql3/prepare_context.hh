@@ -16,8 +16,6 @@ import scylla;
 #include "cql3/dialect.hh"
 import std.compat;
 
-class schema;
-
 namespace cql3 {
 
 class column_identifier;

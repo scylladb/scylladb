@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema.hh"
 #include "replica/global_table_ptr.hh"
 import std.compat;
 

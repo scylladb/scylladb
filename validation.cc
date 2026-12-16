@@ -9,9 +9,8 @@
  */
 
 #include "validation.hh"
-#include "schema/schema.hh"
-#include "keys/keys.hh"
 import scylla;
+#include "keys/keys.hh"
 
 namespace validation {
 

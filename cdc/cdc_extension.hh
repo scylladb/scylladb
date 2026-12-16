@@ -8,7 +8,6 @@
 #pragma once
 import scylla;
 #include "cdc/cdc_options.hh"
-#include "schema/schema.hh"
 import std.compat;
 
 namespace cdc {

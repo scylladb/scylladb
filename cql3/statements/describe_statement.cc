@@ -12,7 +12,6 @@ import scylla;
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "index/vector_index.hh"
-#include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/paxos/paxos_state.hh"
 #include "cql3/query_processor.hh"

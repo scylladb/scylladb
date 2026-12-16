@@ -21,6 +21,8 @@ import std.compat;
 // Attached to the global module: data_dictionary/data_dictionary.cc
 // defines the members, and headers that need only the names
 // forward-declare them textually.
+export class schema;
+export class view_ptr;
 export namespace db { class extensions; }
 
 export extern "C++" {
@@ -29,9 +31,7 @@ namespace replica {
 class database; // For transition; remove
 }
 
-class schema;
 using schema_ptr = lw_shared_ptr<const schema>;
-class view_ptr;
 
 namespace db {
 class config;

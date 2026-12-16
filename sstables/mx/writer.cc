@@ -10,9 +10,8 @@
 #include "sstables/writer.hh"
 #include "sstables/trie/bti_index.hh"
 #include "encoding_stats.hh"
-#include "schema/schema.hh"
-#include "mutation/mutation_fragment.hh"
 import scylla;
+#include "mutation/mutation_fragment.hh"
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"

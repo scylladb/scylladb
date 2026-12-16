@@ -32,7 +32,6 @@ import scylla;
 #include "cql3/result_set.hh"
 #include "db/tags/utils.hh"
 #include "query/query-request.hh"
-#include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"

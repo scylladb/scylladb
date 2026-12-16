@@ -4,7 +4,7 @@
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/s3_fixture.hh"
 #include <seastar/testing/test_fixture.hh>
-#include "schema/schema.hh"
+import scylla;
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
 #include "test/boost/sstable_test.hh"

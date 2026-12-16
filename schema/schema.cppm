@@ -6,26 +6,63 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+module;
+
 #include "utils/assert.hh"
+
+export module scylla:schema.schema;
+
+import :cql3.description;
+import :utils.big_decimal;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_string;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :cql3.column_specification;
+import :types.types;
+import :keys.compound;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :sstables.compressor;
+import :compaction.compaction_strategy_type;
+import :schema.caching_options;
+import :schema.column_computation;
+import :tombstone_gc_options;
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
+import :db.tablet_options;
+import :schema.schema_fwd;
+import :db.view.base_info;
 import boost;
 import std.compat;
 
+export {
+
 namespace dht {
 
-class i_partitioner;
-class sharder;
-class static_sharder;
+extern "C++" class i_partitioner;
+extern "C++" class sharder;
+extern "C++" class static_sharder;
 
 }
 
 namespace cdc {
-class options;
+extern "C++" class options;
 }
 
 namespace replica {
-class table;
+extern "C++" class table;
 }
 
 using column_count_type = uint32_t;
@@ -88,8 +125,8 @@ private:
     bitset _mask;
 };
 
-class schema_registry_entry;
-class schema_builder;
+extern "C++" class schema_registry_entry;
+extern "C++" class schema_builder;
 
 // Useful functions to manipulate the schema's comparator field
 namespace cell_comparator {
@@ -98,6 +135,9 @@ bool check_compound(sstring comparator);
 void read_collections(schema_builder& builder, sstring comparator);
 }
 
+namespace db {
+class extensions;
+}
 // make sure these match the order we like columns back from schema
 enum class column_kind { partition_key, clustering_key, static_column, regular_column };
 
@@ -293,14 +333,14 @@ public:
     friend bool operator==(const column_definition&, const column_definition&);
 };
 
-class schema_builder;
+extern "C++" class schema_builder;
 
 bool operator==(const column_definition&, const column_definition&);
 
-static constexpr int DEFAULT_MIN_COMPACTION_THRESHOLD = 4;
-static constexpr int DEFAULT_MAX_COMPACTION_THRESHOLD = 32;
-static constexpr int DEFAULT_MIN_INDEX_INTERVAL = 128;
-static constexpr int DEFAULT_GC_GRACE_SECONDS = 864000;
+inline constexpr int DEFAULT_MIN_COMPACTION_THRESHOLD = 4;
+inline constexpr int DEFAULT_MAX_COMPACTION_THRESHOLD = 32;
+inline constexpr int DEFAULT_MIN_INDEX_INTERVAL = 128;
+inline constexpr int DEFAULT_GC_GRACE_SECONDS = 864000;
 
 // Unsafe to access across shards.
 // Safe to copy across shards.
@@ -384,7 +424,7 @@ public:
 
 bool operator==(const raw_view_info&, const raw_view_info&);
 
-class view_info;
+extern "C++" class view_info;
 
 // Represents a column set which is compactible with Cassandra 3.x.
 //
@@ -414,7 +454,7 @@ public:
 };
 
 namespace query {
-class partition_slice;
+extern "C++" class partition_slice;
 }
 
 /**
@@ -488,6 +528,7 @@ struct schema_describe_helper {
  * Not safe to access across cores because of shared_ptr's.
  * Use global_schema_ptr for safe across-shard access.
  */
+extern "C++" class schema_registry;
 class schema final : public enable_lw_shared_from_this<schema> {
     friend class v3_columns;
 public:
@@ -1085,3 +1126,5 @@ std::ostream& operator<<(std::ostream& os, const schema& s);
 template <> struct fmt::formatter<view_ptr> : fmt::formatter<string_view> {
     auto format(const view_ptr& view, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

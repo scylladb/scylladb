@@ -12,8 +12,6 @@
 import scylla;
 #include "index/secondary_index.hh"
 
-class column_definition;
-
 /// The parts of running a vector search that are specific to it: which index serves it, how the
 /// query value is read, how many candidates the index is asked for, and how a rescoring index's
 /// similarity is recomputed. The statement running the search decides when to ask and what to do

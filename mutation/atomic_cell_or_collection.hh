@@ -8,7 +8,8 @@
 
 #pragma once
 import scylla;
-#include "schema/schema.hh"
+import std.compat;
+import fmt;
 
 // A variant type that can hold either an atomic_cell, or a serialized collection.
 // Which type is stored is determined by the schema.

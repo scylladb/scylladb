@@ -10,7 +10,6 @@
 #include "replica/querier.hh"
 #include "dht/i_partitioner.hh"
 #include "reader_concurrency_semaphore.hh"
-#include "schema/schema.hh"
 import scylla;
 
 namespace replica {

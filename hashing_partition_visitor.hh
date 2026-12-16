@@ -10,7 +10,6 @@
 
 #include "mutation/mutation_partition_visitor.hh"
 import scylla;
-#include "schema/schema.hh"
 #include "mutation/atomic_cell_hash.hh"
 #include "mutation/position_in_partition.hh"
 

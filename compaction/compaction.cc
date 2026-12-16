@@ -16,7 +16,6 @@ import scylla;
 #include "sstables/progress_monitor.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction.hh"
-#include "schema/schema.hh"
 #include "db/system_keyspace.hh"
 #include "mutation/mutation_compactor.hh"
 #include "leveled_manifest.hh"

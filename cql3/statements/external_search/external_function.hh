@@ -13,9 +13,7 @@
 #include "cql3/selection/selector.hh"
 
 import std.compat;
-
-class schema;
-class column_definition;
+import scylla;
 
 namespace cql3::selection {
 

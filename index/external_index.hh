@@ -9,11 +9,9 @@
 #pragma once
 
 import std.compat;
-
-#include "schema/schema.hh"
+import scylla;
 
 #include "cql3/statements/index_target.hh"
-import scylla;
 #include "index/secondary_index.hh"
 #include "index/secondary_index_manager.hh"
 

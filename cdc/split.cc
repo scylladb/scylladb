@@ -7,7 +7,6 @@
  */
 
 #include "mutation/mutation.hh"
-#include "schema/schema.hh"
 import scylla;
 
 #include "split.hh"

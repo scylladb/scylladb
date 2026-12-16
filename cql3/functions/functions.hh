@@ -14,7 +14,6 @@
 #include "cql3/assignment_testable.hh"
 import scylla;
 #include "cql3/functions/function_name.hh"
-#include "schema/schema.hh"
 import std.compat;
 #include "data_dictionary/user_types_metadata.hh"
 

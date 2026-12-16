@@ -8,7 +8,6 @@
 
 #include "cql3/statements/request_validations.hh"
 import scylla;
-#include "schema/schema.hh"
 #include "cql3/prepare_context.hh"
 #include "cql3/expr/expr-utils.hh"
 import std.compat;

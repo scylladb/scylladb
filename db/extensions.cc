@@ -11,11 +11,11 @@ module;
 
 #include "sstables/sstables.hh"
 #include "commitlog/commitlog_extensions.hh"
-#include "schema/schema.hh"
 
 module scylla:db.extensions_impl;
 
 import :db.extensions;
+import :schema.schema;
 
 db::extensions::extensions()
 {}

@@ -9,8 +9,6 @@
 #pragma once
 
 import scylla;
-
-#include "schema/schema.hh"
 #include "service/migration_manager.hh"
 import std.compat;
 

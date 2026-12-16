@@ -9,6 +9,7 @@
 #pragma once
 
 #include "locator/abstract_replication_strategy.hh"
+import scylla;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
 

@@ -18,9 +18,7 @@ namespace data_dictionary {
 class keyspace_metadata;
 }
 using keyspace_metadata = data_dictionary::keyspace_metadata;
-class view_ptr;
 using user_type = seastar::shared_ptr<const user_type_impl>;
-class schema;
 using schema_ptr = seastar::lw_shared_ptr<const schema>;
 using data_type = seastar::shared_ptr<const abstract_type>;
 namespace db::functions {
@@ -32,7 +30,6 @@ class tablet_map;
 }
 
 class mutation;
-class schema;
 
 namespace service {
 

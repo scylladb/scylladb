@@ -10,7 +10,6 @@
 
 #include "dht/decorated_key.hh"
 import scylla;
-#include "schema/schema.hh"
 
 /*
  * Utilities for converting mutations, mutation-fragments and their parts into json.

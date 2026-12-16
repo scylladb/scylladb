@@ -10,7 +10,6 @@ import scylla;
 #include "impl.hh"
 #include "user_types_metadata.hh"
 #include "keyspace_metadata.hh"
-#include "schema/schema.hh"
 #include "cql3/util.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"

@@ -5,12 +5,13 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-import scylla;
+
+module;
+
 #include "db/view/view.hh"
 #include "utils/assert.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
-#include "schema.hh"
 #include "schema_builder.hh"
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"
@@ -35,7 +36,36 @@ import std.compat;
 
 #include "cql3/statements/index_target.hh"
 
+module scylla:schema.schema_impl;
+
+import :schema.schema;
+import :bytes_ostream;
+import :cql3.description;
+import :db.tablet_options;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :utils.UUID_gen;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :db.extensions;
+import :utils.rjson;
+import :tombstone_gc_options;
+import :utils.hashing;
+import :utils.simple_hashers;
+import :utils.hash;
+import :utils.hashers;
+import :utils.xx_hasher;
+import :utils.managed_string;
+
+extern "C++" {
 extern logging::logger dblog;
+}
 
 sstring
 speculative_retry::to_sstring() const {
@@ -1791,6 +1821,7 @@ void schema_builder::restore_schema_initializers_checkpoint(schema_initializers_
     initializers.resize(checkpoint.size);
 }
 
+extern "C++" {
 void register_speculative_retry_initializer(db::config& cfg) {
     if (cfg.speculative_retry_user_table_default.is_set()) {
         try {
@@ -1822,6 +1853,7 @@ void register_speculative_retry_initializer(db::config& cfg) {
             builder.set_speculative_retry(*last_retry);
         }
     });
+}
 }
 
 void schema_builder::set_properties(schema::user_properties props) {

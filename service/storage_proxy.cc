@@ -29,7 +29,6 @@ import scylla;
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "utils/assert.hh"
-#include "schema/schema.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_registry.hh"
 #include "replica/multishard_query.hh"

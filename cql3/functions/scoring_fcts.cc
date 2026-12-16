@@ -10,7 +10,6 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/functions.hh"
 import scylla;
-#include "schema/schema.hh"
 
 import std.compat;
 #include <cctype>

@@ -10,7 +10,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "sstables/sstables.hh"
 #include "compaction/incremental_compaction_strategy.hh"
-#include "schema/schema.hh"
+import scylla;
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
 #include "sstable_test.hh"
@@ -32,7 +32,6 @@
 #include "test/lib/test_services.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
-import scylla;
 import fmt;
 import boost;
 import std.compat;

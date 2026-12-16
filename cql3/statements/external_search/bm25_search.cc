@@ -12,9 +12,8 @@
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "index/secondary_index_manager.hh"
-#include "schema/schema.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 
 namespace cql3::statements::bm25_search {
 

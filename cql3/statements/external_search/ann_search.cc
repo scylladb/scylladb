@@ -13,7 +13,6 @@
 import scylla;
 #include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
-#include "schema/schema.hh"
 #include "utils/assert.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/util.hh"

@@ -7,7 +7,7 @@
  */
 
 #include "db/virtual_table.hh"
-#include "schema/schema.hh"
+import scylla;
 
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/sstable_utils.hh"

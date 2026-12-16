@@ -11,7 +11,6 @@
 #include "db/consistency_level.hh"
 #include "db/consistency_level_validations.hh"
 import scylla;
-#include "schema/schema.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"

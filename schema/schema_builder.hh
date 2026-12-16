@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "schema.hh"
 import scylla;
 
 namespace cdc {

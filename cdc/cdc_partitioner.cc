@@ -8,7 +8,6 @@
 
 #include "cdc_partitioner.hh"
 import scylla;
-#include "schema/schema.hh"
 #include "sstables/key.hh"
 #include "cdc/generation.hh"
 #include "keys/keys.hh"

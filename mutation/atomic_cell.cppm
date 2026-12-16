@@ -428,7 +428,7 @@ struct fmt::formatter<atomic_cell::printer> {
     }
 };
 
-extern "C++" class column_definition;
+class column_definition;
 
 std::strong_ordering compare_atomic_cell_for_merge(atomic_cell_view left, atomic_cell_view right);
 void merge_column(const abstract_type& def,

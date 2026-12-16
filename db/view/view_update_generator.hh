@@ -16,7 +16,6 @@ struct frozen_mutation_and_schema;
 class mutation;
 class reader_permit;
 class mutation_reader;
-class view_ptr;
 using mutation_reader_opt = optimized_optional<mutation_reader>;
 
 namespace tracing {

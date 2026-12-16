@@ -14,7 +14,6 @@
 #include "cql3/untyped_result_set.hh"
 import scylla;
 #include "db/system_keyspace.hh"
-#include "schema/schema.hh"
 import std.compat;
 
 namespace auth {

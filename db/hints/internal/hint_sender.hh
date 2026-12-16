@@ -15,7 +15,6 @@ import scylla;
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "mutation/frozen_mutation.hh"
-#include "schema/schema.hh"
 import std.compat;
 
 // STD.

@@ -13,6 +13,7 @@
 #include "utils/assert.hh"
 #include "types/comparable_bytes.hh"
 import std.compat;
+import scylla;
 
 namespace sstables {
     class file_writer;
@@ -32,7 +33,6 @@ namespace utils {
     class hashed_key;
 }
 
-class schema;
 class cached_file;
 class reader_permit;
 

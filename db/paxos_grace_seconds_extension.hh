@@ -7,7 +7,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema.hh"
 import std.compat;
 
 extern logging::logger dblog;

@@ -11,7 +11,6 @@
 import std.compat;
 
 import scylla;
-#include "schema/schema.hh"
 
 namespace db {
 class config;

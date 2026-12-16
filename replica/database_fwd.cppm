@@ -28,9 +28,9 @@ extern "C++" class mutation;
 extern "C++" class mutation_partition;
 
 // schema/schema.hh
-extern "C++" class schema;
-extern "C++" class column_definition;
-extern "C++" class column_mapping;
+class schema;
+class column_definition;
+class column_mapping;
 
 // schema_mutations.hh
 extern "C++" class schema_mutations;

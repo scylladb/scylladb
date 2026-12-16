@@ -14,8 +14,7 @@
 #include "cql3/functions/native_scalar_function.hh"
 
 import std.compat;
-
-class schema;
+import scylla;
 
 namespace data_dictionary {
 class database;

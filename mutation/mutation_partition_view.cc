@@ -9,7 +9,6 @@
 #include "utils/assert.hh"
 
 #include "mutation_partition_view.hh"
-#include "schema/schema.hh"
 import scylla;
 #include "mutation_partition.hh"
 #include "counters.hh"

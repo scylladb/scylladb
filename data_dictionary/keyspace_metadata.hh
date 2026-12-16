@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/storage_options.hh"

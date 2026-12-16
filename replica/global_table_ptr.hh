@@ -8,6 +8,7 @@
 
 #pragma once
 import scylla;
+import std.compat;
 
 namespace replica {
 class database;

@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema.hh"
 
 namespace db {
 

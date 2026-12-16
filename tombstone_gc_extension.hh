@@ -9,7 +9,6 @@
 
 import std.compat;
 import scylla;
-#include "schema/schema.hh"
 
 class tombstone_gc_extension : public schema_extension {
     tombstone_gc_options _tombstone_gc_options;

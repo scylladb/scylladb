@@ -12,7 +12,6 @@
 #include "cql3/statements/external_search/values_provider.hh"
 import scylla;
 #include "index/secondary_index.hh"
-#include "schema/schema.hh"
 #include "vector_search/vector_store_client.hh"
 
 import std.compat;

@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "mutation/mutation.hh"
-#include "schema/schema.hh"
 #include "service/topology_state_machine.hh"
 import std.compat;
 

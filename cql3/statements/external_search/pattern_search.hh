@@ -11,7 +11,6 @@
 #include "cql3/statements/external_search/external_search_plan.hh"
 import scylla;
 #include "index/secondary_index.hh"
-#include "schema/schema.hh"
 
 import std.compat;
 

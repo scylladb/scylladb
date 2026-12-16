@@ -20,7 +20,6 @@ import std.compat;
 import scylla;
 #include "tracing/trace_state.hh"
 
-class schema;
 using schema_ptr = seastar::lw_shared_ptr<const schema>;
 
 namespace locator {

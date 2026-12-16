@@ -10,7 +10,6 @@
 
 #include "mutation/mutation.hh"
 import scylla;
-#include "schema/schema.hh"
 
 namespace tests::data_model {
 

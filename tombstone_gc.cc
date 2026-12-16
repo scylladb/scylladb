@@ -8,7 +8,6 @@
 
 module;
 
-#include "schema/schema.hh"
 #include "tombstone_gc-internals.hh"
 #include "locator/token_metadata.hh"
 #include "db/system_keyspace.hh"
@@ -22,6 +21,8 @@ import std.compat;
 module scylla:tombstone_gc_impl;
 
 import :tombstone_gc;
+import :schema.schema;
+import :tombstone_gc_options;
 import :clocks_impl;
 import :gc_clock;
 import :db_clock;

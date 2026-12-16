@@ -10,14 +10,10 @@
 
 #include "mutation/mutation_partition_visitor.hh"
 import scylla;
-#include "schema/schema.hh" // temporary: bring in definition of `column_kind`
 
-class schema;
 class row;
 class mutation_partition;
-class column_mapping;
 class deletable_row;
-class column_definition;
 class atomic_cell_or_collection;
 namespace db { class large_data_cache_tracker; }
 

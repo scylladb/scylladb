@@ -14,7 +14,6 @@ import scylla;
 #include "error.hh"
 import std.compat;
 
-class schema;
 namespace db {
 class config;
 }

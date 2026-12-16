@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "schema/schema.hh"
 import scylla;
 #include "cql3/statements/index_target.hh"
 #include "index/external_index.hh"

@@ -21,8 +21,6 @@ import scylla;
 #include "exceptions/coordinator_result.hh"
 import std.compat;
 
-class index_metadata;
-
 namespace query { class partition_slice; class result; }
 namespace cql3::selection { class selection; }
 namespace data_dictionary { class database; }

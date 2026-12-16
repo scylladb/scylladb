@@ -10,7 +10,8 @@
 
 import std.compat;
 import scylla;
-#include "schema/schema.hh"
+import seastar;
+import fmt;
 
 //FIXME: de-inline methods and define this as static in a .cc file.
 extern logging::logger compound_logger;

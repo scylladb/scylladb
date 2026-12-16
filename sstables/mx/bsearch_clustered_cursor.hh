@@ -11,9 +11,8 @@
 #include "sstables/index_entry.hh"
 #include "sstables/column_translation.hh"
 #include "parsers.hh"
-#include "schema/schema.hh"
-#include "utils/cached_file.hh"
 import scylla;
+#include "utils/cached_file.hh"
 
 import std.compat;
 import fmt;

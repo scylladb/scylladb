@@ -21,7 +21,6 @@ import scylla;
 #include "query/query-request.hh"
 #include "query/query-result-set.hh"
 #include "replica/database.hh"
-#include "schema/schema.hh"
 #include "service_permit.hh"
 #include "service/client_state.hh"
 #include "service/pager/paging_state.hh"

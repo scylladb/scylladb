@@ -16,9 +16,6 @@ import scylla;
 
 import std.compat;
 
-class schema;
-class column_definition;
-
 namespace query {
 class result;
 class partition_slice;

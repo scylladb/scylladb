@@ -8,12 +8,14 @@
 
 module;
 
+import seastar;
 #include "atomic_cell_or_collection.hh"
 #include "counters.hh"
 
 module scylla:mutation.atomic_cell_impl;
 
 import :mutation.atomic_cell;
+import :seastarx;
 import :utils.contiguous_shared_buffer;
 import :utils.fragmented_temporary_buffer;
 import :serializer;

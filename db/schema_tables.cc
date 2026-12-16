@@ -8,6 +8,7 @@
  */
 
 #include "db/schema_tables.hh"
+import scylla;
 #include "cql3/statements/property_definitions.hh"
 #include "unimplemented.hh"
 
@@ -23,7 +24,6 @@
 #include "schema/schema_builder.hh"
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
 #include "cdc/cdc_options.hh"

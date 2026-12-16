@@ -13,7 +13,7 @@ import :seastarx;
 
 export {
 
-extern "C++" class schema;
+class schema;
 
 class caching_options {
     // For Origin, the default value for the row is "NONE". However, since our

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "cql3/statements/index_target.hh"
+import scylla;
 
 namespace secondary_index {
 

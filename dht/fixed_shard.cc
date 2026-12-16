@@ -8,7 +8,6 @@
 
 #include "dht/fixed_shard.hh"
 import scylla;
-#include "schema/schema.hh"
 #include "sstables/key.hh"
 #include "keys/keys.hh"
 #include "keys/compound_compat.hh"

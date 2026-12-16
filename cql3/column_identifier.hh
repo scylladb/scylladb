@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "schema/schema.hh"
+import scylla;
 
 import std.compat;
 

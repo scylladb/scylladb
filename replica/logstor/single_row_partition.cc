@@ -9,7 +9,7 @@
 #include "keys/keys.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition.hh"
-#include "schema/schema.hh"
+import scylla;
 
 namespace replica::logstor {
 

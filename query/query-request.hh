@@ -11,9 +11,9 @@
 
 
 #include "db/functions/function_name.hh"
+import scylla;
 #include "db/functions/function.hh"
 #include "db/functions/aggregate_function.hh"
-import scylla;
 #include "keys/keys.hh"
 #include "dht/ring_position.hh"
 #include "tracing/tracing_fwd.hh"
