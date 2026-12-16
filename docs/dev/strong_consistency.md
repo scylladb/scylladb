@@ -1299,6 +1299,41 @@ raft commits its entry. That is harmless, because a replica applies a marker whi
 already as a no-op, and a second `end_resize` can only raise the lower bound of the timestamps
 of the writes of the children.
 
+## Finalizing the split
+
+The topology coordinator finalizes the split of a strongly consistent table in the tablet resize
+finalization, like the split of any other table, once every replica reports that it has split the
+storage of the table. Before it replaces the tablet map, it has the replicas carry the split out.
+
+1. The write which enters the finalization records the ids of the two children of every tablet
+   of the table in the tablet map, and opens a topology session. Every replica starts the children
+   when it applies the write. A tablet whose children are recorded already keeps them.
+2. The global barrier at the start of the finalization waits until every node uses a tablet map
+   which names the children.
+3. The topology coordinator releases the group0 guard. For every tablet, it calls
+   `process_raft_resize` in the drive mode until a replica reports that the markers are committed,
+   and then in the wait mode until every replica which is not excluded reports that it has applied
+   `end_resize` and flushed the tablet.
+4. Under a new guard, the topology coordinator replaces the tablet map. `split_tablets()` makes the
+   recorded children the groups of the two halves of each tablet. The same write closes the
+   session, and the barrier after the replacement waits for the calls which still run under it.
+
+The calls run without the guard because they can take long. A call in the wait mode fails on a
+replica which is down until the replica comes back or is excluded, and excluding it is a group0
+write. A topology
+coordinator which takes the finalization over calls `process_raft_resize` for every tablet again,
+and the replicas skip the markers which they have already applied.
+
+Once the children are recorded, the split cannot be undone, because the replicas may have appended
+the markers. Disabling the tablet balancing, or tablet splits and merges, therefore keeps the split
+decision of the table, the load balancer leaves the table out of its plans, and the finalization
+finalizes the table whatever the plan says. A strongly consistent table which
+becomes ready for the finalization after the finalization has started has no children recorded, so
+it waits for the next finalization. The finalization skips a table which is dropped meanwhile.
+
+The finalization of the other tables which are ready waits for the calls too, because one
+finalization replaces the maps of all of them.
+
 # Leader placement
 
 Reads and writes for a strongly consistent tablet go through the leader of its Raft group,

@@ -3030,9 +3030,9 @@ public:
         for (auto&& [table, table_plan] : table_sizing_plan.tables) {
             auto& tmap = _tm->tablets().get_tablet_map(table);
 
-            // A strongly consistent tablet can't be split or merged yet: that would need
-            // its raft group split or merged too.
-            if (!table_plan.avg_tablet_size || tmap.has_raft_info()) {
+            // We leave out a strongly consistent table whose tablets have children recorded, because
+            // the topology coordinator finalizes its split whatever the plan says.
+            if (!table_plan.avg_tablet_size || tmap.has_raft_resizes()) {
                 continue;
             }
 
@@ -3044,6 +3044,11 @@ public:
 
             resize_decision new_resize_decision;
             new_resize_decision.way = table_plan.resize_decision;
+            // A strongly consistent table can't be merged yet, because that would need a child with
+            // several parents.
+            if (tmap.has_raft_info() && std::holds_alternative<resize_decision::merge>(new_resize_decision.way)) {
+                new_resize_decision.way = resize_decision::none{};
+            }
 
             table_size_desc size_desc {
                 .avg_tablet_size = *table_plan.avg_tablet_size,
