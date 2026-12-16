@@ -546,6 +546,12 @@ they should be easy to detect. Here is a list of these unimplemented features:
 * Alternator does not support the table option DeletionProtectionEnabled
   that can be used to forbid table deletion. This table option was added to
   DynamoDB in March 2023.
+  Instead, when `alternator_enforce_authorization` is enabled, a role can
+  delete a table only with the `DROP` permission on it (see
+  [Authentication and Authorization](#authentication-and-authorization)).
+  The role which creates a table gets all permissions on it, so create
+  the table with another role than the application's, or revoke `DROP`
+  from the creator. A superuser role can always delete a table.
   <https://github.com/scylladb/scylla/issues/14482>
 
 * Alternator does not support the table option WarmThroughput that can be
