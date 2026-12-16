@@ -12,9 +12,17 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import cassandra.cluster as cassandra_cluster  # type: ignore
-from cassandra.cluster import Cluster  # type: ignore # pylint: disable=no-name-in-module
+from cassandra.cluster import Cluster, NoHostAvailable  # type: ignore # pylint: disable=no-name-in-module
+from cassandra.protocol import ServerError  # type: ignore
 
 logger = logging.getLogger(__name__)
+
+# The exceptions a SERVER_ERROR response reaches the caller as. Driver versions
+# before scylladb/python-driver#1304 retry it on every host and raise
+# NoHostAvailable wrapping it; later ones retry only statements marked
+# idempotent, and raise the ServerError itself for the rest. Both carry the
+# server's message, so pass match= to pytest.raises to check it.
+SERVER_ERROR = (ServerError, NoHostAvailable)
 
 # How long to wait for the driver's Task Scheduler thread to finish
 _SCHEDULER_JOIN_TIMEOUT = 2.0

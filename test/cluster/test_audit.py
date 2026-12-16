@@ -40,7 +40,7 @@ from test.cluster.dtest.tools.assertions import assert_invalid
 from test.cluster.dtest.tools.data import rows_to_list, run_in_parallel
 
 from test.cluster.test_alternator import alternator_config, get_alternator, get_secret_key, unique_table_name
-from test.pylib.driver_utils import safe_driver_shutdown
+from test.pylib.driver_utils import SERVER_ERROR, safe_driver_shutdown
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import read_barrier
 from test.pylib.skip_types import skip_env
@@ -1452,8 +1452,7 @@ class CQLAuditTester(AuditTester):
             expected_entry = AuditEntry(category="DCL", cl="ONE", error=True, ks="", table="", user="cassandra",
                                         statement="ALTER ROLE role3 WITH HASHED PASSWORD = '***'")
             with self.assert_entries_were_added(session, [expected_entry]):
-                # The driver wraps the server error in NoHostAvailable.
-                with pytest.raises(NoHostAvailable, match="Server error"):
+                with pytest.raises(SERVER_ERROR, match="Server error"):
                     session.execute(f"ALTER ROLE role3 WITH HASHED PASSWORD = '{hashed_password}'")
             self.execute_and_validate_new_audit_entry(
                 session,

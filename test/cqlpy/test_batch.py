@@ -8,8 +8,8 @@
 import time
 
 from cassandra import ConsistencyLevel, InvalidRequest
-from cassandra.cluster import NoHostAvailable
 from cassandra.query import BatchStatement, SimpleStatement
+from test.pylib.driver_utils import SERVER_ERROR
 from .util import new_test_table, new_test_keyspace, unique_name, unique_key_int, is_scylla, is_cassandra_older_than
 from . import rest_api
 from .rest_api import scylla_inject_error
@@ -133,8 +133,8 @@ def test_error_is_raised_for_batch_size_above_threshold(cql, table1):
 def test_batch_with_error(cql, table1):
     injection_key = 'query_processor-parse_statement-test_failure'
     with scylla_inject_error(cql, injection_key, one_shot=False):
-        # exceptions::exception_code::SERVER_ERROR, it gets converted to NoHostAvailable by the driver
-        with pytest.raises(NoHostAvailable, match="Value too large"):
+        # exceptions::exception_code::SERVER_ERROR, the driver raises it as ServerError or NoHostAvailable
+        with pytest.raises(SERVER_ERROR, match="Value too large"):
             cql.execute(generate_big_batch(table1, 100) + injection_key)
 
 #############################################################################

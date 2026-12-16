@@ -14,10 +14,11 @@ import time
 import uuid
 
 import pytest
-from cassandra.cluster import ConsistencyLevel, NoHostAvailable
+from cassandra.cluster import ConsistencyLevel
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
+from test.pylib.driver_utils import SERVER_ERROR
 
 from . import nodetool
 from .test_service_levels import new_service_level
@@ -1067,7 +1068,7 @@ def test_result_size_limit_is_configurable(cql, large_partition_tables, order):
     query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 ORDER BY ck {order} LIMIT 80"
     with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
             config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
-        with pytest.raises(NoHostAvailable, match=f"exceeds hard limit of {limit}"):
+        with pytest.raises(SERVER_ERROR, match=f"exceeds hard limit of {limit}"):
             cql.execute(SimpleStatement(query, fetch_size=10))
     assert len(list(cql.execute(SimpleStatement(query, fetch_size=10)))) == 80
 
@@ -1082,7 +1083,7 @@ def test_filter_with_limit_on_large_partition(cql, large_partition_tables):
     query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 AND v > 0x LIMIT 2 ALLOW FILTERING"
     with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
             config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
-        with pytest.raises(NoHostAvailable, match=f"exceeds hard limit of {limit}"):
+        with pytest.raises(SERVER_ERROR, match=f"exceeds hard limit of {limit}"):
             cql.execute(query)
 
 
