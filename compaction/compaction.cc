@@ -606,6 +606,7 @@ protected:
     db::replay_position _rp;
     encoding_stats_collector _stats_collector;
     const bool _can_split_large_partition = false;
+    const input_filter _filter;
     bool _contains_multi_fragment_runs = false;
     mutation_source_metadata _ms_metadata = {};
     const compaction_sstable_replacer_fn _replacer;
@@ -671,6 +672,7 @@ protected:
         , _max_sstable_size(descriptor.max_sstable_bytes)
         , _sstable_level(descriptor.level)
         , _can_split_large_partition(descriptor.can_split_large_partition)
+        , _filter(std::move(descriptor.filter))
         , _replacer(std::move(descriptor.replacer))
         , _run_identifier(descriptor.run_identifier)
         , _sstable_set(std::move(descriptor.all_sstables_snapshot))
@@ -850,6 +852,11 @@ private:
                                                         mutation_reader::forwarding) = 0;
 
     mutation_reader setup_sstable_reader() {
+        auto reader = make_input_reader();
+        return _filter ? _filter(std::move(reader)) : std::move(reader);
+    }
+
+    mutation_reader make_input_reader() {
         if (!_owned_ranges_checker) {
             return make_sstable_reader(_schema,
                                        _permit,
@@ -1115,6 +1122,12 @@ private:
     virtual void update_pending_ranges() {}
 
     virtual void on_end_of_compaction() {};
+
+    // Whether to complete the current output sstable, after the partition with the given key,
+    // although it didn't reach the maximum size - to release input sstables which were read.
+    virtual bool should_release_inputs(const dht::decorated_key& dk) const {
+        return false;
+    }
 
     // create a writer based on decorated key, writing an sstable of the given output run.
     virtual compaction_writer create_compaction_writer(const dht::decorated_key& dk, sstables::run_id run_identifier) = 0;
@@ -1400,7 +1413,12 @@ stop_iteration compacted_fragments_writer::consume_end_of_partition() {
     // directly (consume_without_gc_writer()), not through the mutation
     // compactor that ignores this result, stopping would end the compaction
     // after the first output sstable and lose the rest of its input.
-    if (do_consume_end_of_partition() == stop_iteration::yes) {
+    //
+    // Only completing a regular output sstable releases input sstables, so
+    // the writer of garbage-collected data, which is the one with an
+    // observer of stop requests, doesn't do it for that.
+    if (do_consume_end_of_partition() == stop_iteration::yes
+            || (!_stop_request_observer && _c.should_release_inputs(*_current_partition.dk))) {
         stop_current_writer();
     }
     return stop_iteration::no;
@@ -1472,6 +1490,22 @@ public:
 
     virtual void on_end_of_compaction() override {
         replace_remaining_exhausted_sstables();
+    }
+
+    virtual bool should_release_inputs(const dht::decorated_key& dk) const override {
+        // See compaction_descriptor::filter. Counting the bytes of the input, rather than
+        // completing an output sstable whenever an input sstable ends, bounds the number of small
+        // output sstables: otherwise each such compaction could write more sstables than it read.
+        if (!_filter || !enable_garbage_collected_sstable_writer()) {
+            return false;
+        }
+        uint64_t exhausted_bytes = 0;
+        for (const auto& sst : _sstables) {
+            if (sst->get_last_decorated_key().tri_compare(*_schema, dk) <= 0) {
+                exhausted_bytes += sst->bytes_on_disk();
+            }
+        }
+        return exhausted_bytes >= std::max<uint64_t>(_max_sstable_size, 1);
     }
 private:
     void maybe_replace_exhausted_sstables_by_sst(sstables::shared_sstable sst) {

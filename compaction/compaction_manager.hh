@@ -539,14 +539,19 @@ public:
     // holds a snapshot of the gc state taken before that flush. It is a precondition for narrowing
     // tombstone GC to skip the memtable check, so a major that did not flush keeps consulting the
     // memtables. See tombstone_gc_scope.
+    // The options are for a major compaction which the user didn't ask for -
+    // say, one which runs often:
     // With postpone_smaller_compactions::no, the major compaction doesn't
     // postpone the regular compactions which merge fewer sstables than it
-    // does, see can_register_compaction(). For a major compaction which
-    // runs often, and which the regular compactions of other tables
-    // shouldn't wait for.
+    // does, see can_register_compaction(), so the regular compactions of
+    // other tables don't wait for it.
+    // With take_maintenance_slot::no, it doesn't wait for the shard's other
+    // maintenance operations, such as the user's major compactions - which
+    // may take hours - nor do they wait for it. The caller limits how many
+    // such compactions run at a time.
     future<> perform_major_compaction(compaction::compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data = false,
             std::optional<tombstone_gc_state> pre_flush_gc_state = {},
-            compaction::postpone_smaller_compactions postpone = compaction::postpone_smaller_compactions::yes);
+            compaction::major_compaction_options options = {});
 
     // Splits a compaction group by segregating all its sstable according to the classifier[1].
     // [1]: See compaction_type_options::splitting::classifier.
