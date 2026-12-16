@@ -396,6 +396,12 @@ public:
     // when it starts, so a change takes effect on the next sstable. Without
     // the cluster config manager, every option has its default.
     void resolve_parquet_writer_tunables(const schema& s, sstable_writer_config& cfg) const;
+    // The largest row group, in bytes of the Data file, that a sequential read
+    // of a Parquet sstable of the table with schema `s` streams: the
+    // parquet_max_streamed_row_group_size_in_kb option, which resolves like
+    // the tunables above. The sstable reader calls it when a sequential read
+    // starts, so a change takes effect on the next read.
+    uint64_t parquet_max_streamed_row_group_size(const schema& s) const;
     const config& get_config() const noexcept { return _config; }
 
     // The writer memory budget of the Parquet writers.

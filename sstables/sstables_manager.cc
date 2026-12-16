@@ -809,6 +809,11 @@ void sstables_manager::resolve_parquet_writer_tunables(const schema& s, sstable_
     resolve(cfg.parquet_dictionary_page_limit, name::parquet_dictionary_page_size_limit_in_kb);
 }
 
+uint64_t sstables_manager::parquet_max_streamed_row_group_size(const schema& s) const {
+    return resolve_parquet_size(_cluster_config_manager, db::cluster_config_registry::option_name::parquet_max_streamed_row_group_size_in_kb,
+            table_lookup_context(s));
+}
+
 // Counts the writer as active, and its last memory report as used, for its lifetime.
 class sstables_manager::parquet_writer_memory_handle final : public parquet::writer_memory_handle {
     sstables_manager& _manager;

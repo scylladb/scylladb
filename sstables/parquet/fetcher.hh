@@ -81,7 +81,9 @@
 //
 // Measured (test_read_ahead_counters in parquet_sstable_reader_test.cc,
 // dev mode, row groups of 8 MiB, files of 8 to 10 MiB, random int values,
-// so no dictionaries):
+// so no dictionaries), before full scans and compaction streamed. A
+// streaming full scan makes about 8 to 10 requests per MiB: the stream's
+// buffers of 128 KiB.
 //
 // | Table | Full scan | Peak memory of a scan | Point read | Compaction of 4 |
 // |---|---|---|---|---|
@@ -213,7 +215,8 @@ struct fetch_policy {
     /// of the file's alignment, and up to one block.
     uint64_t max_request_size = 128 << 10;
     /// A sequential read streams a row group whose region and OffsetIndex
-    /// block span at most this many bytes.
+    /// block span at most this many bytes. The sstable reader takes it from
+    /// the table's parquet_max_streamed_row_group_size_in_kb option.
     uint64_t max_streamed_row_group = 2 << 20;
     /// The buffer size and the read-ahead of the stream of a sequential read.
     uint64_t stream_buffer_size = 128 << 10;

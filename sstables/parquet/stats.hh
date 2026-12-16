@@ -27,6 +27,7 @@ struct shard_stats {
     uint64_t data_pages_read = 0;
     uint64_t dictionary_pages_read = 0;
     uint64_t offset_index_reads = 0;
+    uint64_t streamed_row_groups = 0;
 
     // The caches of the OffsetIndexes and the dictionaries.
     uint64_t offset_index_cache_hits = 0;
