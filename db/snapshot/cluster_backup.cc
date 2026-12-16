@@ -310,6 +310,8 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
             );
         }
 
+        // The backup of an Alternator export repeats this selection of the repaired SSTables, to find
+        // the nodes that the backup needs (export_coordinator::backup() in alternator/export_service.cc).
         struct dedup_state {
             locator::host_id owner;
             std::unordered_set<locator::host_id> others;

@@ -101,6 +101,11 @@ public:
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_EXPORTS = "alternator_export_to_s3_exports";
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_CLIENT_TOKENS = "alternator_export_to_s3_client_tokens";
 
+    /* The data files of the Alternator exports to S3 in progress: one row for each data file that
+     * a conversion of a tablet uploaded. The finalization of the export writes the manifests from
+     * these rows, and deletes them. */
+    static constexpr auto ALTERNATOR_EXPORT_FILES = "alternator_export_files";
+
     /* This table is used by the Alternator import from S3 code to store the metadata of each
      * import, keyed by its ARN. The node driving an import writes its progress here, and
      * DescribeImport/ListImports read from it. */

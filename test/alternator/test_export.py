@@ -19,13 +19,18 @@ import hashlib
 import datetime
 import gzip
 import decimal
+import os
+import random
 import re
+import requests
 
 from botocore.exceptions import ClientError
+from cassandra import ConsistencyLevel
+from cassandra.query import SimpleStatement
 from contextlib import contextmanager, ExitStack
 
-from test.alternator.util import (get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string,
-                                  scylla_inject_error, wait_for_injection_enter, read_exported_items)
+from test.alternator.util import get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string, scylla_config_read, scylla_config_temporary, scylla_inject_error, wait_for_injection_enter, message_injection, full_scan, export_id_of, read_exported_items, unique_table_name
+from test.pylib.s3mock_server import S3MockServer
 from test.pylib.skip_types import skip_env
 
 # Helper to check if table is deleted.
@@ -54,17 +59,31 @@ def unique_bucket_name():
 
 # An S3 client in the "dynamodb" fixture's region. DynamoDB allows a bucket
 # in another region, but keeping it in the table's region saves cost and
-# latency. On Scylla, the tests use no S3 server, because Alternator does not
-# write to S3 yet.
+# latency. Local testing uses the S3 server of the test framework
+# (test/pylib/s3mock_server.py). The address and the credentials are in the
+# environment. If there is no S3 server, or Scylla does not know it, the test
+# is skipped. test/alternator/run starts a server only with "--s3".
 def make_s3_client(dynamodb):
     if is_aws(dynamodb):
         return boto3.client('s3', region_name=dynamodb.meta.client.meta.region_name)
-    raise NotImplementedError('Alternator does not write to S3 yet, so the tests use no S3 server on Scylla')
+    if S3MockServer.ENV_ADDRESS not in os.environ:
+        skip_env('No S3 server was started for this run (test/alternator/run needs the "--s3" option to start one)')
+    # Scylla does the export, so it must have the server in
+    # object_storage_endpoints.
+    if not json.loads(scylla_config_read(dynamodb, 'object_storage_endpoints') or '{}'):
+        skip_env('Scylla was not configured with any object_storage_endpoints')
+    return boto3.client('s3',
+        endpoint_url=f"http://{os.environ[S3MockServer.ENV_ADDRESS]}:{os.environ[S3MockServer.ENV_PORT]}",
+        aws_access_key_id=os.environ[S3MockServer.ENV_ACCESS_KEY],
+        aws_secret_access_key=os.environ[S3MockServer.ENV_SECRET_KEY],
+        region_name=S3MockServer.DEFAULT_REGION,
+        config=boto3.session.Config(signature_version='s3v4'))
 
-# An S3 client for the bucket of a test. See make_s3_client(). Only the tests
-# that read the objects of an export use it.
+# An S3 client for the bucket of a test. The test is skipped if there is no S3 server, or if
+# Scylla does not know it. See make_s3_client(). On Scylla, the fixture also configures the bucket of
+# the backups of the exports.
 @pytest.fixture
-def s3(dynamodb):
+def s3(dynamodb, backup_bucket):
     return make_s3_client(dynamodb)
 
 # Create an S3 bucket and delete it, with its contents, on exit.
@@ -88,41 +107,72 @@ def new_s3_bucket(s3_client, bucket_name=None):
         # and leak the bucket. Denying Put makes the export's next write
         # fail, so DynamoDB ends the export as FAILED and stops writing.
         # Delete/List stay allowed for our cleanup.
-        policy = {
-            'Version': '2012-10-17',
-            'Statement': [{
-                'Sid': 'BlockWrites',
-                'Effect': 'Deny',
-                'Principal': '*',
-                'Action': ['s3:PutObject', 's3:PutObjectAcl'],
-                'Resource': f'arn:aws:s3:::{bucket_name}/*',
-            }],
-        }
-        try:
-            s3_client.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps(policy))
-        except ClientError as ce:
-            logging.error("Failed to block bucket writes on S3 for bucket %s: %s", bucket_name, ce)
-            # Not yet fatal - fall through to the retry loop below.
-
-        # Delete all objects, then the bucket.
-        deadline = time.time() + 60 # 60-second timeout for bucket deletion
-        while time.time() < deadline:
-            paginator = s3_client.get_paginator('list_objects_v2')
-            for page in paginator.paginate(Bucket=bucket_name):
-                if 'Contents' in page:
-                    s3_client.delete_objects(
-                        Bucket=bucket_name,
-                        Delete={'Objects': [{'Key': obj['Key']} for obj in page['Contents']]}
-                    )
+        # We do not clean up on S3Mock: the cleanup below sometimes takes more than 1 minute.
+        # The S3Mock shutdown removes the data.
+        if is_aws(s3_client):
+            policy = {
+                'Version': '2012-10-17',
+                'Statement': [{
+                    'Sid': 'BlockWrites',
+                    'Effect': 'Deny',
+                    'Principal': '*',
+                    'Action': ['s3:PutObject', 's3:PutObjectAcl'],
+                    'Resource': f'arn:aws:s3:::{bucket_name}/*',
+                }],
+            }
             try:
-                s3_client.delete_bucket(Bucket=bucket_name)
-                break
+                s3_client.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps(policy))
             except ClientError as ce:
-                if ce.response['Error']['Code'] != 'BucketNotEmpty':
-                    raise
-                time.sleep(2)
-        else:
-            assert False, f"Failed to delete S3 bucket {bucket_name} within the timeout of 1 minute"
+                logging.error("Failed to block bucket writes on S3 for bucket %s: %s", bucket_name, ce)
+                # Not yet fatal - fall through to the retry loop below.
+
+            # Delete all objects, then the bucket.
+            deadline = time.time() + 60 # 60-second timeout for bucket deletion
+            while time.time() < deadline:
+                paginator = s3_client.get_paginator('list_objects_v2')
+                for page in paginator.paginate(Bucket=bucket_name):
+                    if 'Contents' in page:
+                        s3_client.delete_objects(
+                            Bucket=bucket_name,
+                            Delete={'Objects': [{'Key': obj['Key']} for obj in page['Contents']]}
+                        )
+                try:
+                    s3_client.delete_bucket(Bucket=bucket_name)
+                    break
+                except ClientError as ce:
+                    if ce.response['Error']['Code'] != 'BucketNotEmpty':
+                        raise
+                    time.sleep(2)
+            else:
+                assert False, f"Failed to delete S3 bucket {bucket_name} within the timeout of 1 minute"
+
+
+# On Scylla, the bucket of the backups of the exports: an export backs up the table to it, and then
+# converts the backup (see alternator/export_service.hh). The fixture sets the cluster configuration
+# option alternator_export_backup_bucket, and removes it at the end. DynamoDB needs no such bucket.
+# The export needs tablets, so the fixture skips the test on Scylla without them, for example with
+# "test/alternator/run --vnodes".
+@pytest.fixture(scope='module')
+def backup_bucket(dynamodb, request):
+    if is_aws(dynamodb):
+        yield None
+        return
+    if not request.getfixturevalue('has_tablets'):
+        skip_env('The export needs tablets')
+    cql = request.getfixturevalue('cql')
+    with new_s3_bucket(make_s3_client(dynamodb)) as bucket, cluster_option(cql, 'alternator_export_backup_bucket', f"'{bucket}'"):
+        yield bucket
+
+
+# Sets the cluster configuration option `name` to `value`, a CQL literal such as "'text'", "1" or
+# "true", and resets the option to its default at the end.
+@contextmanager
+def cluster_option(cql, name, value):
+    cql.execute(f"ALTER CLUSTER WITH {name} = {value}")
+    try:
+        yield
+    finally:
+        cql.execute(f"ALTER CLUSTER WITH {name} = NULL")
 
 
 # A new table with a string partition key `p` and no sort key.
@@ -203,13 +253,20 @@ def wait_for_export(client, export_arn):
     raise TimeoutError(f"Export {export_arn} did not complete within {timeout}s")
 
 
+# Helper: wait for exports whose result the test does not examine. A test that leaves an export
+# running keeps a slot of the limit, and the export keeps writing to the bucket. This can make a
+# later test fail.
+def wait_for_exports(client, *export_arns):
+    for export_arn in export_arns:
+        wait_for_export(client, export_arn)
+
+
 # ---------------------------------------------------------------------------
 # ExportTableToPointInTime tests
 # ---------------------------------------------------------------------------
 
 # Test that ExportTableToPointInTime starts an export and returns an
 # ExportDescription with expected fields.
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
 def test_export_basic(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
@@ -242,48 +299,47 @@ def test_export_basic(test_table_s, s3):
 # Amazon seems to delete the table asynchronously - after the delete request, the table exists for some time and export still goes on
 # (IN_PROGRESS status). Once the table gets actually deleted the export status (asynchronously) goes to FAILED / COMPLETED.
 # Note, that it's theoritically possible in this test to complete an export before the table actually gets deleted.
-# The bucket does not exist, because the test needs only the record of the export. Alternator records
-# the export as FAILED, because it does not export the table yet.
-def test_export_start_and_delete_table(dynamodb):
-    bucket = unique_bucket_name()
-    with new_table_s(dynamodb) as table:
-        client = enable_pitr(table)
-        table_arn = get_table_arn(table)
+def test_export_start_and_delete_table(dynamodb, s3):
+    with new_s3_bucket(s3) as bucket:
+        with new_table_s(dynamodb) as table:
+            client = enable_pitr(table)
+            table_arn = get_table_arn(table)
 
-        response = client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket=bucket,
-        )
-        desc = response['ExportDescription']
-        assert 'ExportArn' in desc
-        export_arn = desc['ExportArn']
-        assert desc['ExportStatus'] in ('IN_PROGRESS', 'COMPLETED', 'FAILED')
+            response = client.export_table_to_point_in_time(
+                TableArn=table_arn,
+                S3Bucket=bucket,
+            )
+            desc = response['ExportDescription']
+            assert 'ExportArn' in desc
+            export_arn = desc['ExportArn']
+            assert desc['ExportStatus'] in ('IN_PROGRESS', 'COMPLETED')
+            assert desc['TableArn'] == table_arn
+            assert desc['S3Bucket'] == bucket
+            assert desc['ExportFormat'] == 'DYNAMODB_JSON'  # default format is DYNAMODB_JSON
+            assert 'ExportType' not in desc # default is FULL_EXPORT, but AWS does not return it in the response for some reason.
+
+        wait_for_table_deleted(client, table.name)
+
+        # For some reason Amazon doesn't list the export in ListExports.
+        for ex in iterate_over_exports(client, table_arn):
+            if ex['ExportArn'] == export_arn:
+                assert False, f"Export {export_arn} found in list_exports"
+
+        desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
+        assert desc['ExportArn'] == export_arn
         assert desc['TableArn'] == table_arn
         assert desc['S3Bucket'] == bucket
-        assert desc['ExportFormat'] == 'DYNAMODB_JSON'  # default format is DYNAMODB_JSON
-        assert 'ExportType' not in desc # default is FULL_EXPORT, but AWS does not return it in the response for some reason.
+        # We might be fast enough here to still get IN_PROGRESS (rare, but happens)
+        assert desc['ExportStatus'] in ('IN_PROGRESS', 'COMPLETED', 'FAILED')
+        assert 'StartTime' in desc
+        assert 'ExportFormat' in desc
 
-    wait_for_table_deleted(client, table.name)
-
-    # For some reason Amazon doesn't list the export in ListExports.
-    for ex in iterate_over_exports(client, table_arn):
-        if ex['ExportArn'] == export_arn:
-            assert False, f"Export {export_arn} found in list_exports"
-
-    desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
-    assert desc['ExportArn'] == export_arn
-    assert desc['TableArn'] == table_arn
-    assert desc['S3Bucket'] == bucket
-    # We might be fast enough here to still get IN_PROGRESS (rare, but happens)
-    assert desc['ExportStatus'] in ('IN_PROGRESS', 'COMPLETED', 'FAILED')
-    assert 'StartTime' in desc
-    assert 'ExportFormat' in desc
+        wait_for_exports(client, export_arn)
 
 
 # Test that ExportTableToPointInTime starts an export and returns an
 # ExportDescription with expected fields. Wait for completion and verify that final description
 # is also valid.
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
 def test_export_basic_with_export_type(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
@@ -345,7 +401,6 @@ def fetch_all_exported_items(s3, bucket):
     [(10, 'ION', p) for p in [None, 'dira/dirb/dirc', 'dira/dirb/']] +
     [(0, 'DYNAMODB_JSON', None)] +
     [pytest.param(10, 'DYNAMODB_JSON', ('x' * 188 + '/') * 5 + 'xxx', id='10-DYNAMODB_JSON-longest_prefix')])
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
 def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, num_items, s3, request):
     if export_format_value == 'ION' and not is_aws(dynamodb):
         request.node.add_marker(pytest.mark.xfail(reason="ION export format not yet implemented on Scylla"))
@@ -633,7 +688,6 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
 
 # Test that an export of a table with a sort key writes each item once, with both key attributes.
 # Several items share a partition, so the scan of a partition with several rows is covered too.
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
 def test_export_table_with_sort_key(dynamodb, s3):
     with new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}, {'AttributeName': 'c', 'KeyType': 'RANGE'}],
@@ -655,41 +709,46 @@ def test_export_table_with_sort_key(dynamodb, s3):
 
 
 # Test that sending the same ClientToken twice returns the same export.
-def test_export_client_token_idempotent(test_table_s):
+def test_export_client_token_idempotent(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
     token = str(uuid.uuid4())
-    bucket = unique_bucket_name()
 
-    resp1 = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=bucket,
-        ClientToken=token,
-    )
-    resp2 = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=bucket,
-        ClientToken=token,
-    )
-    assert resp1['ExportDescription']['ExportArn'] == resp2['ExportDescription']['ExportArn']
-    assert resp1['ExportDescription']['ClientToken'] == resp2['ExportDescription']['ClientToken'] == token
+    with new_s3_bucket(s3) as bucket:
+        resp1 = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket,
+            ClientToken=token,
+        )
+        resp2 = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket,
+            ClientToken=token,
+        )
+        assert resp1['ExportDescription']['ExportArn'] == resp2['ExportDescription']['ExportArn']
+        assert resp1['ExportDescription']['ClientToken'] == resp2['ExportDescription']['ClientToken'] == token
+
+        wait_for_exports(client, resp1['ExportDescription']['ExportArn'])
 
 
 # Test that a retry gets TableNotFoundException after the source table was deleted. As DynamoDB
 # does, Alternator checks the table before the ClientToken, so the retry does not find its export.
-def test_export_client_token_after_table_deleted(dynamodb):
+def test_export_client_token_after_table_deleted(dynamodb, s3):
     token = str(uuid.uuid4())
 
-    with new_table_s(dynamodb) as table:
-        client = enable_pitr(table)
-        request = {'TableArn': get_table_arn(table), 'S3Bucket': unique_bucket_name(), 'ClientToken': token}
-        client.export_table_to_point_in_time(**request)
+    with new_s3_bucket(s3) as bucket:
+        with new_table_s(dynamodb) as table:
+            client = enable_pitr(table)
+            request = {'TableArn': get_table_arn(table), 'S3Bucket': bucket, 'ClientToken': token}
+            desc1 = client.export_table_to_point_in_time(**request)['ExportDescription']
 
-    wait_for_table_deleted(client, table.name)
+        wait_for_table_deleted(client, table.name)
 
-    with pytest.raises(ClientError, match='TableNotFoundException.*not found'):
-        client.export_table_to_point_in_time(**request)
+        with pytest.raises(ClientError, match='TableNotFoundException.*not found'):
+            client.export_table_to_point_in_time(**request)
+
+        wait_for_exports(client, desc1['ExportArn'])
 
 
 # Test that a request without a ClientToken is refused with a ValidationException, as in DynamoDB.
@@ -712,50 +771,54 @@ def test_export_table_arn_too_long(test_table_s):
 
 
 # Send two requests with the same client token and the same payload, but a different order of fields.
-def test_export_client_token_idempotent_different_order_of_members(dynamodb, test_table_s):
-    table = test_table_s
-    enable_pitr(table)
-    table_arn = get_table_arn(table)
-    token = str(uuid.uuid4())
-    bucket = unique_bucket_name()
-
-    # We do not use json.dumps, so that the order of the fields is known.
-    payload = f"""{{
-        "TableArn": "{table_arn}",
-        "S3Bucket": "{bucket}",
-        "ClientToken": "{token}"
-    }}"""
-    resp1 = manual_request(dynamodb, 'ExportTableToPointInTime', payload)
-
-    # Same request, different order
-    payload = f"""{{
-        "ClientToken": "{token}",
-        "S3Bucket": "{bucket}",
-        "TableArn": "{table_arn}"
-    }}"""
-    resp2 = manual_request(dynamodb, 'ExportTableToPointInTime', payload)
-    assert resp1['ExportDescription']['ExportArn'] == resp2['ExportDescription']['ExportArn']
-    assert resp1['ExportDescription']['ClientToken'] == resp2['ExportDescription']['ClientToken'] == token
-
-
-# Test that a retry which writes the default ExportFormat or ExportType gets the same export.
-# DynamoDB makes a parameter with its default value equal to the absent parameter.
-def test_export_client_token_idempotent_explicit_defaults(test_table_s):
+def test_export_client_token_idempotent_different_order_of_members(dynamodb, test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
     token = str(uuid.uuid4())
-    bucket = unique_bucket_name()
 
-    arn = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=bucket,
-            ClientToken=token)['ExportDescription']['ExportArn']
-    for defaults in [{'ExportFormat': 'DYNAMODB_JSON'},
-                     {'ExportType': 'FULL_EXPORT'},
-                     {'ExportFormat': 'DYNAMODB_JSON', 'ExportType': 'FULL_EXPORT'}]:
-        desc = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=bucket,
-                ClientToken=token, **defaults)['ExportDescription']
-        assert desc['ExportArn'] == arn
-        assert desc['ClientToken'] == token
+    with new_s3_bucket(s3) as bucket:
+        # We do not use json.dumps, so that the order of the fields is known.
+        payload = f"""{{
+            "TableArn": "{table_arn}",
+            "S3Bucket": "{bucket}",
+            "ClientToken": "{token}"
+        }}"""
+        resp1 = manual_request(dynamodb, 'ExportTableToPointInTime', payload)
+
+        # Same request, different order
+        payload = f"""{{
+            "ClientToken": "{token}",
+            "S3Bucket": "{bucket}",
+            "TableArn": "{table_arn}"
+        }}"""
+        resp2 = manual_request(dynamodb, 'ExportTableToPointInTime', payload)
+        assert resp1['ExportDescription']['ExportArn'] == resp2['ExportDescription']['ExportArn']
+        assert resp1['ExportDescription']['ClientToken'] == resp2['ExportDescription']['ClientToken'] == token
+
+        wait_for_exports(client, resp1['ExportDescription']['ExportArn'])
+
+
+# Test that a retry which writes the default ExportFormat or ExportType gets the same export.
+# DynamoDB makes a parameter with its default value equal to the absent parameter.
+def test_export_client_token_idempotent_explicit_defaults(test_table_s, s3):
+    table = test_table_s
+    client = enable_pitr(table)
+    table_arn = get_table_arn(table)
+    token = str(uuid.uuid4())
+
+    with new_s3_bucket(s3) as bucket:
+        arn = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=bucket,
+                ClientToken=token)['ExportDescription']['ExportArn']
+        for defaults in [{'ExportFormat': 'DYNAMODB_JSON'},
+                         {'ExportType': 'FULL_EXPORT'},
+                         {'ExportFormat': 'DYNAMODB_JSON', 'ExportType': 'FULL_EXPORT'}]:
+            desc = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=bucket,
+                    ClientToken=token, **defaults)['ExportDescription']
+            assert desc['ExportArn'] == arn
+            assert desc['ClientToken'] == token
+
+        wait_for_exports(client, arn)
 
 
 # Following tests check idempotency of export with respect to ClientToken - they verify that
@@ -764,36 +827,40 @@ def test_export_client_token_idempotent_explicit_defaults(test_table_s):
 # Note: we postpone test for `S3SseKmsKeyId` (due to complexity of setting up KMS)
 
 # Test that trying to export a different table reusing the same client token fails with ExportConflictException.
-def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_table_s_2, request):
+def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_table_s_2, request, s3):
     client1 = enable_pitr(test_table_s)
     table_arn1 = get_table_arn(test_table_s)
     client2 = enable_pitr(test_table_s_2)
     table_arn2 = get_table_arn(test_table_s_2)
     token = str(uuid.uuid4())
-    bucket = unique_bucket_name()
 
-    client1.export_table_to_point_in_time(
-        TableArn=table_arn1,
-        S3Bucket=bucket,
-        ExportFormat='DYNAMODB_JSON',
-        ClientToken=token,
-    )
-    if not is_aws(dynamodb):
-        # Scylla does not support ION, and checks the parameters before the ClientToken. Thus
-        # the request below gets ValidationException. Mark the test here, so that a failure
-        # of the request above is not taken for this one.
-        request.node.add_marker(pytest.mark.xfail(reason="ION export format not yet implemented on Scylla"))
-    with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
-        client2.export_table_to_point_in_time(
-            TableArn=table_arn2,
+    with new_s3_bucket(s3) as bucket:
+        desc = client1.export_table_to_point_in_time(
+            TableArn=table_arn1,
             S3Bucket=bucket,
-            ExportFormat='ION',
+            ExportFormat='DYNAMODB_JSON',
             ClientToken=token,
-            )
+        )['ExportDescription']
+        # Wait here, and not at the end: on Scylla the request below makes the test xfail.
+        wait_for_exports(client1, desc['ExportArn'])
+        if not is_aws(dynamodb):
+            # Scylla does not support ION, and checks the parameters before the ClientToken. Thus
+            # the request below gets ValidationException. Mark the test here, so that a failure
+            # of the request above is not taken for this one.
+            request.node.add_marker(pytest.mark.xfail(reason="ION export format not yet implemented on Scylla"))
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            client2.export_table_to_point_in_time(
+                TableArn=table_arn2,
+                S3Bucket=bucket,
+                ExportFormat='ION',
+                ClientToken=token,
+                )
 
 
 # Test that trying to export the table twice using the same client token but changing some parameter value fails with ExportConflictException.
-# S3Bucket has no values in the parameters: the test makes a unique bucket name, and then changes it by appending "a".
+# S3Bucket is treated differently, because parametrize is run once per import and values for S3Bucket in parametrize call would stay the same
+# when reruning the test. That would produce BucketAlreadyOwnedByYou error on S3Mock (we are reusing bucket essentially),
+# failing the test (note: we do not remove buckets from S3Mock as that was taking too much time).
 @pytest.mark.parametrize("param_values", [
     ('ExportFormat', 'DYNAMODB_JSON', 'ION'),
     ('S3Bucket', None, None ),
@@ -801,7 +868,7 @@ def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_
     ('S3Prefix', None, 'prefix' ),
     ('S3SseAlgorithm', 'AES256', 'KMS'),
 ])
-def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_values, request):
+def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_values, request, s3):
     param_name, first_param_value, second_param_value = param_values
 
     # Scylla checks the parameters before the ClientToken. If Scylla does not support a value, the
@@ -819,30 +886,33 @@ def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_va
     client1 = enable_pitr(test_table_s)
     table_arn1 = get_table_arn(test_table_s)
     token = str(uuid.uuid4())
-    bucket = unique_bucket_name()
+    bucket_name = unique_bucket_name()
 
-    kwargs = {
-        'S3Bucket': bucket,
-    }
-    if param_name != 'S3Bucket':
-        kwargs[param_name] = first_param_value
-    client1.export_table_to_point_in_time(
-        TableArn=table_arn1,
-        ClientToken=token,
-        **{ k: v for k, v in kwargs.items() if v is not None }
-    )
-    if param_name in ('ExportFormat', 'S3BucketOwner'):
-        mark_unsupported_on_scylla()
-    with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+    with new_s3_bucket(s3, bucket_name=(bucket_name if param_name == 'S3Bucket' else None)) as bucket:
         kwargs = {
             'S3Bucket': bucket,
         }
-        kwargs[param_name] = bucket + 'a' if param_name == 'S3Bucket' else second_param_value
-        client1.export_table_to_point_in_time(
+        if param_name != 'S3Bucket':
+            kwargs[param_name] = first_param_value
+        desc = client1.export_table_to_point_in_time(
             TableArn=table_arn1,
             ClientToken=token,
             **{ k: v for k, v in kwargs.items() if v is not None }
-        )
+        )['ExportDescription']
+        # Wait here, and not at the end: on Scylla the request below makes the test xfail.
+        wait_for_exports(client1, desc['ExportArn'])
+        if param_name in ('ExportFormat', 'S3BucketOwner'):
+            mark_unsupported_on_scylla()
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            kwargs = {
+                'S3Bucket': bucket,
+            }
+            kwargs[param_name] = bucket_name + 'a' if param_name == 'S3Bucket' else second_param_value
+            client1.export_table_to_point_in_time(
+                TableArn=table_arn1,
+                ClientToken=token,
+                **{ k: v for k, v in kwargs.items() if v is not None }
+            )
 
 
 # Test that setting fields to unsupported, weird values fail with consistent error.
@@ -938,7 +1008,6 @@ def test_export_bad_s3_prefix(test_table_s, scylla_only, prefix):
     'alternator?export=test&x=y',
     'alternator-\u00fc/\u20ac',
 ], ids=['space', 'query', 'not_ascii'])
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
 def test_export_unusual_s3_prefix(test_table_s, s3, prefix):
     client = enable_pitr(test_table_s)
     with new_s3_bucket(s3) as bucket:
@@ -975,30 +1044,30 @@ def test_export_setting_fields_to_weird_values_or_skipping_fail_for_S3SseKmsKeyI
 
 # Test that trying to export the table with incremental export specifications times (ExportFromTime and ExportToTime) too close to each other -
 # (less than 15 minutes) - should fail with InvalidExportTimeException
-def test_export_incremental_export_time_too_close(test_table_s, request):
+def test_export_incremental_export_time_too_close(test_table_s, s3, request):
     if not is_aws(test_table_s.meta.client):
         request.node.add_marker(pytest.mark.xfail(reason="INCREMENTAL_EXPORT is not supported on scylla"))
     client1 = enable_pitr(test_table_s)
     table_arn1 = get_table_arn(test_table_s)
     token = str(uuid.uuid4())
     export_time = int(datetime.datetime.now().timestamp())
-    bucket = unique_bucket_name()
-    with pytest.raises(ClientError, match='InvalidExportTimeException.*Difference between export period'):
-        client1.export_table_to_point_in_time(
-            TableArn=table_arn1,
-            S3Bucket=bucket,
-            ClientToken=token,
-            ExportType='INCREMENTAL_EXPORT',
-            IncrementalExportSpecification={
-                'ExportFromTime': export_time - 2,
-                'ExportToTime': export_time,
-                'ExportViewType': 'NEW_IMAGE',
-            }
-        )
+    with new_s3_bucket(s3) as bucket:
+        with pytest.raises(ClientError, match='InvalidExportTimeException.*Difference between export period'):
+            client1.export_table_to_point_in_time(
+                TableArn=table_arn1,
+                S3Bucket=bucket,
+                ClientToken=token,
+                ExportType='INCREMENTAL_EXPORT',
+                IncrementalExportSpecification={
+                    'ExportFromTime': export_time - 2,
+                    'ExportToTime': export_time,
+                    'ExportViewType': 'NEW_IMAGE',
+                }
+            )
 
 
 # Test that trying to export the table twice using the same client token but different IncrementalExportSpecification fails with ExportConflictException.
-def test_export_client_token_changed_incremental_export_spec_fields(test_table_s, test_table_s_2, request):
+def test_export_client_token_changed_incremental_export_spec_fields(test_table_s, test_table_s_2, s3, request):
     if not is_aws(test_table_s.meta.client):
         request.node.add_marker(pytest.mark.xfail(reason="INCREMENTAL_EXPORT is not supported on scylla"))
     client1 = enable_pitr(test_table_s)
@@ -1014,49 +1083,8 @@ def test_export_client_token_changed_incremental_export_spec_fields(test_table_s
         # Amazon requires from and to times to be at least 15 minutes apart and we can't set to time in the future, so we need to wait.
         time.sleep(min_export_time_diff + 1)
 
-    bucket = unique_bucket_name()
-    client1.export_table_to_point_in_time(
-        TableArn=table_arn1,
-        S3Bucket=bucket,
-        ClientToken=token,
-        ExportType='INCREMENTAL_EXPORT',
-        IncrementalExportSpecification={
-            'ExportFromTime': export_time,
-            'ExportToTime': export_time + min_export_time_diff + 1,
-            'ExportViewType': 'NEW_IMAGE',
-        }
-    )
-    # ExportFromTime is different
-    with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
-        client2.export_table_to_point_in_time(
-            TableArn=table_arn1,
-            S3Bucket=bucket,
-            ClientToken=token,
-            ExportType='INCREMENTAL_EXPORT',
-            IncrementalExportSpecification={
-                'ExportFromTime': export_time + 1,
-                'ExportToTime': export_time + min_export_time_diff + 1,
-                'ExportViewType': 'NEW_IMAGE',
-            }
-        )
-
-    # ExportToTime is different
-    with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
-        client2.export_table_to_point_in_time(
-            TableArn=table_arn1,
-            S3Bucket=bucket,
-            ClientToken=token,
-            ExportType='INCREMENTAL_EXPORT',
-            IncrementalExportSpecification={
-                'ExportFromTime': export_time,
-                'ExportToTime': export_time + min_export_time_diff,
-                'ExportViewType': 'NEW_IMAGE',
-            }
-        )
-
-    # ExportViewType is different
-    with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
-        client2.export_table_to_point_in_time(
+    with new_s3_bucket(s3) as bucket:
+        client1.export_table_to_point_in_time(
             TableArn=table_arn1,
             S3Bucket=bucket,
             ClientToken=token,
@@ -1064,70 +1092,129 @@ def test_export_client_token_changed_incremental_export_spec_fields(test_table_s
             IncrementalExportSpecification={
                 'ExportFromTime': export_time,
                 'ExportToTime': export_time + min_export_time_diff + 1,
-                'ExportViewType': 'NEW_AND_OLD_IMAGES',
+                'ExportViewType': 'NEW_IMAGE',
             }
         )
+        # ExportFromTime is different
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            client2.export_table_to_point_in_time(
+                TableArn=table_arn1,
+                S3Bucket=bucket,
+                ClientToken=token,
+                ExportType='INCREMENTAL_EXPORT',
+                IncrementalExportSpecification={
+                    'ExportFromTime': export_time + 1,
+                    'ExportToTime': export_time + min_export_time_diff + 1,
+                    'ExportViewType': 'NEW_IMAGE',
+                }
+            )
+
+        # ExportToTime is different
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            client2.export_table_to_point_in_time(
+                TableArn=table_arn1,
+                S3Bucket=bucket,
+                ClientToken=token,
+                ExportType='INCREMENTAL_EXPORT',
+                IncrementalExportSpecification={
+                    'ExportFromTime': export_time,
+                    'ExportToTime': export_time + min_export_time_diff,
+                    'ExportViewType': 'NEW_IMAGE',
+                }
+            )
+
+        # ExportViewType is different
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            client2.export_table_to_point_in_time(
+                TableArn=table_arn1,
+                S3Bucket=bucket,
+                ClientToken=token,
+                ExportType='INCREMENTAL_EXPORT',
+                IncrementalExportSpecification={
+                    'ExportFromTime': export_time,
+                    'ExportToTime': export_time + min_export_time_diff + 1,
+                    'ExportViewType': 'NEW_AND_OLD_IMAGES',
+                }
+            )
 
 
 # Test that starts two exports on the same table (boto generates a different ClientToken for each)
-def test_export_two_exports_without_client_token(test_table_s):
+def test_export_two_exports_without_client_token(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
-    bucket = unique_bucket_name()
 
-    resp1 = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=bucket
-    )
-    resp2 = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=bucket
-    )
-    assert resp1['ExportDescription']['ExportArn'] != resp2['ExportDescription']['ExportArn']
+    with new_s3_bucket(s3) as bucket:
+        resp1 = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket
+        )
+        resp2 = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket
+        )
+        assert resp1['ExportDescription']['ExportArn'] != resp2['ExportDescription']['ExportArn']
+
+        wait_for_exports(client, resp1['ExportDescription']['ExportArn'],
+                         resp2['ExportDescription']['ExportArn'])
 
 
 # Test that trying to export from two tables using the same client token fails.
-def test_export_client_token_doesnt_work_on_two_tables(test_table_s, test_table_s_2):
+def test_export_client_token_doesnt_work_on_two_tables(test_table_s, test_table_s_2, s3):
     client1 = enable_pitr(test_table_s)
     table_arn1 = get_table_arn(test_table_s)
     client2 = enable_pitr(test_table_s_2)
     table_arn2 = get_table_arn(test_table_s_2)
     token = str(uuid.uuid4())
-    bucket = unique_bucket_name()
 
-    client1.export_table_to_point_in_time(
-        TableArn=table_arn1,
-        S3Bucket=bucket,
-        ClientToken=token,
-    )
-    with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
-        client2.export_table_to_point_in_time(
-            TableArn=table_arn2,
+    with new_s3_bucket(s3) as bucket:
+        desc = client1.export_table_to_point_in_time(
+            TableArn=table_arn1,
             S3Bucket=bucket,
             ClientToken=token,
-        )
+        )['ExportDescription']
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            client2.export_table_to_point_in_time(
+                TableArn=table_arn2,
+                S3Bucket=bucket,
+                ClientToken=token,
+            )
+
+        wait_for_exports(client1, desc['ExportArn'])
 
 
 # Test that requests with the same ClientToken which arrive at the same time start one export. This
 # is the case of an SDK retry that overlaps the first request. One group0 command checks the token
 # and writes the export, so only one of the requests starts an export. On Scylla, both requests wait
 # after their own lookup of the token, so that both reach the group0 command.
-def test_export_client_token_concurrent_requests(test_table_s, optional_rest_api):
+def test_export_client_token_concurrent_requests(test_table_s, s3, optional_rest_api):
     client = enable_pitr(test_table_s)
-    request = {'TableArn': get_table_arn(test_table_s), 'S3Bucket': unique_bucket_name(), 'ClientToken': str(uuid.uuid4())}
-    def start_export(_):
-        return client.export_table_to_point_in_time(**request)['ExportDescription']
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        with ExitStack() as stack:
-            if optional_rest_api:
-                stack.enter_context(scylla_inject_error(optional_rest_api, 'alternator_export_before_accept'))
-            futures = [pool.submit(start_export, i) for i in range(2)]
-            if optional_rest_api:
-                wait_for_injection_enter(optional_rest_api, 'alternator_export_before_accept', count=2)
-        # The disabled injection releases both requests.
-        descs = [f.result() for f in futures]
-    assert len({desc['ExportArn'] for desc in descs}) == 1, descs
+    with new_s3_bucket(s3) as bucket:
+        request = {'TableArn': get_table_arn(test_table_s), 'S3Bucket': bucket, 'ClientToken': str(uuid.uuid4())}
+        # The two requests write and delete probe objects in the same buckets at the same time. The
+        # local S3 server keeps the objects as files, and it can fail one of the requests then. The
+        # request gets an InternalServerError. An SDK sends such a request again, so the test does too.
+        def start_export(_):
+            for attempt in range(3):
+                try:
+                    return client.export_table_to_point_in_time(**request)['ExportDescription']
+                except ClientError as e:
+                    if attempt == 2 or e.response['Error']['Code'] != 'InternalServerError':
+                        raise
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with ExitStack() as stack:
+                if optional_rest_api:
+                    stack.enter_context(scylla_inject_error(optional_rest_api, 'alternator_export_before_accept'))
+                futures = [pool.submit(start_export, i) for i in range(2)]
+                if optional_rest_api:
+                    wait_for_injection_enter(optional_rest_api, 'alternator_export_before_accept', count=2)
+            # The disabled injection releases both requests.
+            descs = [f.result() for f in futures]
+        assert len({desc['ExportArn'] for desc in descs}) == 1, descs
+        assert wait_for_export(client, descs[0]['ExportArn'])['ExportStatus'] == 'COMPLETED'
+        # One export wrote to the bucket: all keys are in one directory AWSDynamoDB/<export id>/.
+        keys = [obj['Key'] for obj in s3.list_objects_v2(Bucket=bucket)['Contents']]
+        assert len({key.split('/')[1] for key in keys}) == 1, keys
 
 # Test that exporting a nonexistent table returns TableNotFoundException.
 def test_export_nonexistent_table(dynamodb, test_table_s):
@@ -1144,8 +1231,7 @@ def test_export_nonexistent_table(dynamodb, test_table_s):
 # Test that exporting to a nonexistent S3 bucket fails.
 # This one is little different, as - it seems - DynamoDB actually accepts nonexistent bucket and starts the export,
 # returns the FAILED and an error message later on.
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
-def test_export_nonexistent_bucket(test_table_s):
+def test_export_nonexistent_bucket(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
@@ -1169,6 +1255,22 @@ def test_export_nonexistent_bucket(test_table_s):
     assert_listed_with_status(client, table_arn, export_arn, 'FAILED')
 
 
+# Test that the request also probes the backup location of the export, on Scylla: with a backup bucket
+# that does not exist, the response of the request already shows the export as FAILED. The probe of
+# the export bucket, which passed, leaves no object there.
+def test_export_nonexistent_backup_bucket(cql, scylla_only, test_table_s, s3, backup_bucket):
+    client = test_table_s.meta.client
+    cql.execute(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{unique_bucket_name()}'")
+    try:
+        with new_s3_bucket(s3) as bucket:
+            desc = client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=bucket,
+                    ClientToken=str(uuid.uuid4()))['ExportDescription']
+            assert (desc['ExportStatus'], desc['FailureCode']) == ('FAILED', 'S3NoSuchBucket'), desc
+            assert s3.list_objects_v2(Bucket=bucket).get('Contents', []) == []
+    finally:
+        cql.execute(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{backup_bucket}'")
+
+
 # Test that a request that fails validation does not reserve its ClientToken. After it, ListExports
 # shows no new export, and the corrected request with the same token starts an export.
 @pytest.mark.parametrize('invalid, error', [
@@ -1176,7 +1278,7 @@ def test_export_nonexistent_bucket(test_table_s):
     ('ExportFormat', 'ValidationException'),
     ('ExportTime', 'InvalidExportTimeException'),
 ])
-def test_export_failed_does_not_reserve_client_token(test_table_s, invalid, error):
+def test_export_failed_does_not_reserve_client_token(test_table_s, invalid, error, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
@@ -1187,18 +1289,21 @@ def test_export_failed_does_not_reserve_client_token(test_table_s, invalid, erro
         'ExportTime': datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10),
     }[invalid]
 
-    request = {'TableArn': table_arn, 'S3Bucket': unique_bucket_name(), 'ClientToken': token}
-    listed_before = {ex['ExportArn'] for ex in iterate_over_exports(client, table_arn)}
+    with new_s3_bucket(s3) as bucket:
+        request = {'TableArn': table_arn, 'S3Bucket': bucket, 'ClientToken': token}
+        listed_before = {ex['ExportArn'] for ex in iterate_over_exports(client, table_arn)}
 
-    with pytest.raises(ClientError, match=error):
-        client.export_table_to_point_in_time(**{**request, invalid: invalid_value})
+        with pytest.raises(ClientError, match=error):
+            client.export_table_to_point_in_time(**{**request, invalid: invalid_value})
 
-    # The rejected request did not write an export...
-    assert {ex['ExportArn'] for ex in iterate_over_exports(client, table_arn)} == listed_before
-    # ...and did not reserve its ClientToken, so the corrected request starts an export.
-    desc = client.export_table_to_point_in_time(**request)['ExportDescription']
-    assert desc['ClientToken'] == token
-    assert desc['ExportArn'] not in listed_before
+        # The rejected request did not write an export...
+        assert {ex['ExportArn'] for ex in iterate_over_exports(client, table_arn)} == listed_before
+        # ...and did not reserve its ClientToken, so the corrected request starts an export.
+        desc = client.export_table_to_point_in_time(**request)['ExportDescription']
+        assert desc['ClientToken'] == token
+        assert desc['ExportArn'] not in listed_before
+
+        wait_for_exports(client, desc['ExportArn'])
 
 
 # ---------------------------------------------------------------------------
@@ -1207,7 +1312,6 @@ def test_export_failed_does_not_reserve_client_token(test_table_s, invalid, erro
 
 # Test that DescribeExport returns the full ExportDescription for a
 # known export.
-@pytest.mark.xfail(reason="Not yet implemented on Scylla")
 def test_describe_export(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
@@ -1511,27 +1615,30 @@ def test_list_exports_invalid_table_name(test_table_s):
 
 # Test that after starting an export, ListExports includes it, both filtered by its table and
 # not filtered at all.
-def test_list_exports_contains_export(test_table_s):
+def test_list_exports_contains_export(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
 
-    response = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=unique_bucket_name(),
-    )
-    export_arn = response['ExportDescription']['ExportArn']
+    with new_s3_bucket(s3) as bucket:
+        response = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket,
+        )
+        export_arn = response['ExportDescription']['ExportArn']
 
-    for filter_table_arn in [table_arn, None]:
-        for e in iterate_over_exports(client, filter_table_arn):
-            if e['ExportArn'] == export_arn:
-                break
-        else:
-            pytest.fail(f"Export {export_arn} not found in ListExports with TableArn={filter_table_arn}")
+        for filter_table_arn in [table_arn, None]:
+            for e in iterate_over_exports(client, filter_table_arn):
+                if e['ExportArn'] == export_arn:
+                    break
+            else:
+                pytest.fail(f"Export {export_arn} not found in ListExports with TableArn={filter_table_arn}")
+
+        wait_for_exports(client, export_arn)
 
 
 # Test that ListExports pagination via MaxResults and NextToken works.
-def test_list_exports_pagination(dynamodb):
+def test_list_exports_pagination(dynamodb, s3):
     max_tables = 5
     exports_per_table = 2 if is_aws(dynamodb) else 5
 
@@ -1552,12 +1659,23 @@ def test_list_exports_pagination(dynamodb):
             client = enable_pitr(table)
             table_arn = get_table_arn(table)
             for _ in range(exports_per_table):
-                resp = client.export_table_to_point_in_time(
-                    TableArn=table_arn,
-                    S3Bucket=unique_bucket_name(),
-                    S3Prefix=f'prefix-{uuid.uuid4()}',
-                    ClientToken=str(uuid.uuid4()),
-                )
+                request = {
+                    'TableArn': table_arn,
+                    'S3Bucket': unique_bucket_name(),
+                    'S3Prefix': f'prefix-{uuid.uuid4()}',
+                    'ClientToken': str(uuid.uuid4()),
+                }
+                # The exports run at the same time, so a request can exceed the limit of
+                # exports per shard. A refused request writes nothing, so retry it.
+                deadline = time.time() + 60
+                while True:
+                    try:
+                        resp = client.export_table_to_point_in_time(**request)
+                        break
+                    except ClientError as e:
+                        if 'LimitExceededException' not in str(e) or time.time() > deadline:
+                            raise
+                        time.sleep(0.1)
                 export_arns.append(resp['ExportDescription']['ExportArn'])
 
         # List with max_results set to 4, so we get some pagination.
@@ -1579,17 +1697,28 @@ def test_list_exports_pagination(dynamodb):
         # we're not filtering, so we will get more stuff in the list, but at least all our exports should be there
         assert len(export_arns) <= len(all_arns)
         assert set(export_arns).issubset(set(all_arns))
+        # A running export holds a slot of the limit, which a later test can need.
+        if not is_aws(dynamodb):
+            wait_for_exports(client, *export_arns)
 
 
 # Puts two exports of `table` in the export history that ListExports reads, and returns their
-# ARNs. The exports fail quickly, but they stay listed. DynamoDB fails them because the bucket does
-# not exist. Alternator fails them because it does not export the table yet.
+# ARNs. The exports go to a bucket that does not exist, so they fail quickly, but they stay listed.
+# On Scylla, an export needs the S3 server of the test, so the test is skipped without it.
 @contextmanager
-def two_listed_exports(table):
+def two_listed_exports(request, table):
     client = table.meta.client
     table_arn = get_table_arn(table)
-    yield [client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=unique_bucket_name(),
-               ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn'] for _ in range(2)]
+    if not is_aws(client):
+        request.getfixturevalue('s3')
+    arns = []
+    try:
+        for _ in range(2):
+            arns.append(client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=unique_bucket_name(),
+                ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn'])
+        yield arns
+    finally:
+        wait_for_exports(client, *arns)
 
 
 # DynamoDB ties a NextToken to the TableArn filter of the listing that handed it out, and answers a
@@ -1602,10 +1731,10 @@ next_token_tied_to_filter = pytest.mark.xfail(raises=pytest.fail.Exception,
 
 # Test that a NextToken of a listing filtered by TableArn is rejected without the filter.
 @next_token_tied_to_filter
-def test_list_exports_filtered_next_token_without_filter(test_table_s_for_export_only):
+def test_list_exports_filtered_next_token_without_filter(request, test_table_s_for_export_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
-    with two_listed_exports(test_table_s_for_export_only):
+    with two_listed_exports(request, test_table_s_for_export_only):
         next_token = client.list_exports(TableArn=table_arn, MaxResults=1)['NextToken']
         with pytest.raises(ClientError, match='ValidationException.*[Nn]ext[Tt]oken'):
             client.list_exports(MaxResults=1, NextToken=next_token)
@@ -1614,10 +1743,10 @@ def test_list_exports_filtered_next_token_without_filter(test_table_s_for_export
 # Test that a NextToken of an unfiltered listing is rejected with a TableArn filter, even one naming
 # the table of the export the token ends on.
 @next_token_tied_to_filter
-def test_list_exports_unfiltered_next_token_with_filter(test_table_s_for_export_only):
+def test_list_exports_unfiltered_next_token_with_filter(request, test_table_s_for_export_only):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
-    with two_listed_exports(test_table_s_for_export_only) as arns:
+    with two_listed_exports(request, test_table_s_for_export_only) as arns:
         # Page the unfiltered listing until a page ends on one of this table's exports.
         kwargs = {'MaxResults': 1}
         while True:
@@ -1630,45 +1759,65 @@ def test_list_exports_unfiltered_next_token_with_filter(test_table_s_for_export_
 
 
 # Test that ExportSummary from ListExports contains the expected
-# fields: ExportArn, ExportStatus, ExportType. The export fails: the bucket does
-# not exist, and Alternator does not export the table yet. The summary shows the
-# status that DescribeExport shows.
-def test_list_exports_summary_fields(test_table_s):
+# fields: ExportArn, ExportStatus, ExportType.
+def test_list_exports_summary_fields(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
     table_arn = get_table_arn(table)
 
-    resp = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=unique_bucket_name(),
-    )
-    export_arn = resp['ExportDescription']['ExportArn']
-    final = wait_for_export(client, export_arn)
+    with new_s3_bucket(s3) as bucket:
+        resp = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket,
+        )
+        export_arn = resp['ExportDescription']['ExportArn']
+        wait_for_export(client, export_arn)
 
-    for summary in iterate_over_exports(client, table_arn):
-        if summary['ExportArn'] == export_arn:
-            assert 'ExportArn' in summary
-            assert 'ExportStatus' in summary
-            assert summary['ExportStatus'] == final['ExportStatus']
-            assert 'ExportType' in summary
-            assert summary['ExportType'] == 'FULL_EXPORT'
-            break
-    else:
-        pytest.fail(f"Export {export_arn} not found in ListExports for table {table_arn}")
+        for summary in iterate_over_exports(client, table_arn):
+            if summary['ExportArn'] == export_arn:
+                assert 'ExportArn' in summary
+                assert 'ExportStatus' in summary
+                assert summary['ExportStatus'] == 'COMPLETED'
+                assert 'ExportType' in summary
+                assert summary['ExportType'] == 'FULL_EXPORT'
+                break
+        else:
+            pytest.fail(f"Export {export_arn} not found in ListExports for table {table_arn}")
+
+
+# Test that without an S3 endpoint in object_storage_endpoints, Scylla refuses every export
+# request before it writes anything. This test runs only if Scylla has no endpoint, which is the
+# default mode of test/alternator/run (without the "--s3" option). test.py always configures one
+# endpoint.
+def test_export_table_refused_without_s3_endpoint(dynamodb, test_table_s_for_export_only, scylla_only):
+    if json.loads(scylla_config_read(dynamodb, 'object_storage_endpoints') or '{}'):
+        skip_env('Scylla has an object storage endpoint')
+    client = test_table_s_for_export_only.meta.client
+    table_arn = get_table_arn(test_table_s_for_export_only)
+    token = random_string(20)
+    for _ in range(2):
+        # The refused request writes nothing, so the token stays free. Scylla refuses the second
+        # request with the same token in the same way.
+        with pytest.raises(ClientError, match='ValidationException.*exactly one S3 endpoint'):
+            client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-test-bucket', ClientToken=token)
 
 
 # Test that ExportTableToPointInTime echoes ExportType only when the request carried one. The
 # bucket does not exist, so on DynamoDB the export fails by itself without writing anything.
-def test_export_table_export_type_echoed_only_when_requested(test_table_s_for_export_only):
+def test_export_table_export_type_echoed_only_when_requested(test_table_s_for_export_only, s3):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
 
     desc = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=unique_bucket_name())['ExportDescription']
     assert 'ExportType' not in desc
+    first_export_arn = desc['ExportArn']
 
     desc = client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=unique_bucket_name(),
                                                 ExportType='FULL_EXPORT')['ExportDescription']
     assert desc['ExportType'] == 'FULL_EXPORT'
+    # A running export holds a slot of the limit, which a later test can need.
+    if not is_aws(client):
+        wait_for_exports(client, first_export_arn, desc['ExportArn'])
 
 
 # Test that the parameters of the export features which Alternator does not support are refused:
@@ -1710,7 +1859,7 @@ def test_update_continuous_backups_rejected(test_table_s_for_export_only, scylla
 # request is written out here. The bucket does not exist, so on DynamoDB the export fails by itself
 # without writing anything.
 @pytest.mark.parametrize('now', [False, True], ids=['before_now', 'now'])
-def test_export_table_export_time_now(dynamodb, test_table_s_for_export_only, now):
+def test_export_table_export_time_now(dynamodb, test_table_s_for_export_only, s3, now):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     # DynamoDB exports only from its point-in-time recovery window, which can start after the
@@ -1728,6 +1877,9 @@ def test_export_table_export_time_now(dynamodb, test_table_s_for_export_only, no
     reported = response['ExportDescription']['ExportTime']
     assert reported * 1000 == pytest.approx(round(reported * 1000), abs=1e-3)
     assert abs(reported - export_time) <= 0.0005 + 1e-6
+    # A running export holds a slot of the limit, which a later test can need.
+    if not is_aws(client):
+        wait_for_export(client, response['ExportDescription']['ExportArn'])
 
 
 # Test that an ExportTime out of the last 5 minutes is refused: a time more than 5 minutes before
@@ -1752,39 +1904,372 @@ def test_export_table_invalid_export_time(dynamodb, test_table_s_for_export_only
 
 
 # ---------------------------------------------------------------------------
-# Tests of the exports on Scylla
+# Tests of the backup, the limit and the failures of an export on Scylla
 # ---------------------------------------------------------------------------
 
-# Test that Alternator records an export as FAILED, because it does not export the table yet. The
-# response describes the request and the failure. DescribeExport reads the same description from the
-# record of the export.
-def test_export_table_basic(test_table_s_for_export_only, scylla_only):
+# The objects of the backup of an export in the backup bucket. The backup prefix is not set, so
+# the backup of an export is under its id.
+def backup_objects(s3, backup_bucket, export_arn):
+    response = s3.list_objects_v2(Bucket=backup_bucket, Prefix=export_id_of(export_arn) + '/')
+    return [o['Key'] for o in response.get('Contents', [])]
+
+
+# Deletes the object `key`. The local S3 server answers NoSuchKey for a missing key, where S3 answers
+# success, so a missing key is not an error here either.
+def delete_object(s3, bucket, key):
+    try:
+        s3.delete_object(Bucket=bucket, Key=key)
+    except s3.exceptions.NoSuchKey:
+        pass
+
+
+# The tags of the snapshots on the node.
+def snapshot_tags(rest_api):
+    response = requests.get(f'{rest_api}/storage_service/snapshots', timeout=30)
+    response.raise_for_status()
+    return [s['key'] for s in response.json()]
+
+
+# Error injections in alternator/export_service.cc that stop an export: before its snapshot, after
+# the upload of its backup, and before each conversion of a tablet uploads its data file.
+EXPORT_PAUSE_INJECTION = 'alternator_export_before_snapshot'
+AFTER_BACKUP_UPLOAD_INJECTION = 'alternator_export_after_backup_upload'
+CONVERSION_PAUSE_INJECTION = 'alternator_export_conversion_pause'
+FINALIZATION_PAUSE_INJECTION = 'alternator_export_finalization_pause'
+
+# Stops each export at `injection`, so that a test can keep exports in progress. On exit, a message
+# releases the stopped exports, and the injection is disabled.
+@contextmanager
+def paused_exports(rest_api, injection=EXPORT_PAUSE_INJECTION):
+    with scylla_inject_error(rest_api, injection):
+        try:
+            yield
+        finally:
+            message_injection(rest_api, injection)
+
+
+# The rows of a query of a table of system_distributed. These tables have 3 replicas, and the test
+# cluster can have one node, so the query reads one replica.
+def system_distributed_rows(cql, query):
+    return cql.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.ONE))
+
+
+# The phase of an export in system.alternator_exports.
+def export_phase(cql, export_arn):
+    return next(row.phase for row in cql.execute('SELECT export_arn, phase FROM system.alternator_exports') if row.export_arn == export_arn)
+
+
+# Waits until the ended export completes its cleanup in S3: the deletion of its backup follows the end.
+def wait_for_cleanup(cql, export_arn):
+    deadline = time.time() + 60
+    while export_phase(cql, export_arn) == 'CLEANUP':
+        assert time.time() < deadline, f'The cleanup of export {export_arn} did not complete within 60 s'
+        time.sleep(0.1)
+
+
+# Error injections in alternator/export_service.cc that refuse a deletion in S3 of the cleanup of a
+# failed export, as S3 refuses an access.
+BACKUP_DELETION_FAIL_INJECTION = 'alternator_export_backup_deletion_fail'
+SNAPSHOT_RELEASE_FAIL_INJECTION = 'alternator_export_snapshot_release_fail'
+# An error injection that stops the deletion of the backup, as when S3 does not answer.
+BACKUP_DELETION_PAUSE_INJECTION = 'alternator_export_backup_deletion_pause'
+
+# An error injection in alternator/export_service.cc that fails an export after the upload of its
+# backup.
+FAILURE_AFTER_BACKUP_UPLOAD_INJECTION = 'alternator_export_failure_after_backup_upload'
+
+# Starts an export of `table` to `bucket`, and makes it fail in the phase CLEANUP: an error injection
+# fails the export after the upload of its backup, and the error injection `refusal` refuses a deletion
+# of the cleanup. The main loop runs the cleanup again each second. At the end, S3 accepts the deletion
+# again, and the context waits until the cleanup completes. Gives the export ARN.
+@contextmanager
+def export_in_cleanup(rest_api, cql, table, bucket, refusal):
+    client = table.meta.client
+    with scylla_inject_error(rest_api, 'alternator_export_check_period_seconds', parameters={'value': '1'}), \
+            scylla_inject_error(rest_api, 'alternator_export_cleanup_retry_period_seconds', parameters={'value': '1'}):
+        with scylla_inject_error(rest_api, refusal):
+            with scylla_inject_error(rest_api, FAILURE_AFTER_BACKUP_UPLOAD_INJECTION):
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                desc = wait_for_export(client, export_arn)
+            assert (desc['ExportStatus'], desc['FailureCode']) == ('FAILED', 'InternalError'), desc
+            assert export_phase(cql, export_arn) == 'CLEANUP'
+            yield export_arn
+        wait_for_cleanup(cql, export_arn)
+
+
+# Test that an export starts IN_PROGRESS, and completes. The response describes the request.
+def test_export_table_basic(test_table_s_for_export_only, scylla_only, s3):
     client = test_table_s_for_export_only.meta.client
     table_arn = get_table_arn(test_table_s_for_export_only)
     client_token = random_string(20)
-    bucket = unique_bucket_name()
-    export_desc = client.export_table_to_point_in_time(
-        TableArn=table_arn,
-        S3Bucket=bucket,
-        S3Prefix='exports/test',
-        ExportFormat='DYNAMODB_JSON',
-        ClientToken=client_token,
-    )['ExportDescription']
-    assert export_desc['ExportStatus'] == 'FAILED'
-    assert export_desc['FailureCode'] == 'NotImplemented'
-    assert export_desc['S3Bucket'] == bucket
-    assert export_desc['S3Prefix'] == 'exports/test'
-    assert export_desc['ExportFormat'] == 'DYNAMODB_JSON'
-    assert export_desc['ClientToken'] == client_token
-    assert export_desc['TableArn'] == table_arn
-    assert client.describe_export(ExportArn=export_desc['ExportArn'])['ExportDescription'] == export_desc
+    with new_s3_bucket(s3) as bucket:
+        export_desc = client.export_table_to_point_in_time(
+            TableArn=table_arn,
+            S3Bucket=bucket,
+            S3Prefix='exports/test',
+            ExportFormat='DYNAMODB_JSON',
+            ClientToken=client_token,
+        )['ExportDescription']
+        assert export_desc['ExportStatus'] == 'IN_PROGRESS'
+        assert export_desc['S3Bucket'] == bucket
+        assert export_desc['S3Prefix'] == 'exports/test'
+        assert export_desc['ExportFormat'] == 'DYNAMODB_JSON'
+        assert export_desc['ClientToken'] == client_token
+        assert export_desc['TableArn'] == table_arn
+        assert wait_for_export(client, export_desc['ExportArn'])['ExportStatus'] == 'COMPLETED'
+
+
+# Test the limit of the exports in progress in the cluster, alternator_max_concurrent_exports. A
+# request above the limit gets LimitExceededException, and writes nothing, so its ClientToken starts
+# an export later. A retry of an export in progress starts no export, so Scylla answers it also at
+# the limit.
+def test_export_concurrency_limit(cql, scylla_only, rest_api, test_table_s, s3):
+    client = enable_pitr(test_table_s)
+    table_arn = get_table_arn(test_table_s)
+    with new_s3_bucket(s3) as bucket:
+        first = {'TableArn': table_arn, 'S3Bucket': bucket, 'ClientToken': str(uuid.uuid4())}
+        second = {'TableArn': table_arn, 'S3Bucket': bucket, 'ClientToken': str(uuid.uuid4())}
+        with cluster_option(cql, 'alternator_max_concurrent_exports', '1'):
+            with paused_exports(rest_api):
+                export_arn = client.export_table_to_point_in_time(**first)['ExportDescription']['ExportArn']
+                with pytest.raises(ClientError, match='LimitExceededException.*alternator_max_concurrent_exports'):
+                    client.export_table_to_point_in_time(**second)
+                assert client.export_table_to_point_in_time(**first)['ExportDescription']['ExportArn'] == export_arn
+            # An ended export does not count against the limit.
+            assert wait_for_export(client, export_arn)['ExportStatus'] == 'COMPLETED'
+            desc = client.export_table_to_point_in_time(**second)['ExportDescription']
+            assert wait_for_export(client, desc['ExportArn'])['ExportStatus'] == 'COMPLETED'
+
+
+# Test that the export of a table that is deleted before its snapshot, or after the upload of its
+# backup, fails without a manifest. The snapshot of the deleted table does not stay.
+@pytest.mark.parametrize('injection', [EXPORT_PAUSE_INJECTION, AFTER_BACKUP_UPLOAD_INJECTION])
+def test_export_table_deleted_during_export(dynamodb, scylla_only, rest_api, s3, injection):
+    with new_s3_bucket(s3) as bucket:
+        with paused_exports(rest_api, injection):
+            with new_table_s(dynamodb) as table:
+                table.put_item(Item={'p': 'item'})
+                client = table.meta.client
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                wait_for_injection_enter(rest_api, injection)
+            wait_for_table_deleted(client, table.name)
+        desc = wait_for_export(client, export_arn)
+        assert desc['ExportStatus'] == 'FAILED', desc
+        assert desc['FailureCode'] == 'TableNotFoundException'
+        assert 'ExportManifest' not in desc
+        assert export_id_of(export_arn) not in snapshot_tags(rest_api)
+
+
+# Test that an S3 error of the conversion fails the export at once, with the failure code of the S3
+# error: the backup objects are deleted before the conversion opens the SSTables, or after it opened
+# them, or S3 refuses a request of the conversion. A missing object is not a missing bucket. The table
+# has one tablet, so the paused conversion is the only one: no other conversion can fail first, at
+# another stage.
+@pytest.mark.parametrize('error', ['deleted_before_open', 'deleted_after_open', 'access_denied'])
+def test_export_s3_error_in_conversion(dynamodb, scylla_only, rest_api, s3, backup_bucket, error):
+    with new_test_table(dynamodb, KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+            Tags=[{'Key': 'system:initial_tablets', 'Value': '1'}]) as table:
+        client = enable_pitr(table)
+        table.put_item(Item={'p': random_string()})
+        injection = AFTER_BACKUP_UPLOAD_INJECTION if error == 'deleted_before_open' else CONVERSION_PAUSE_INJECTION
+        with new_s3_bucket(s3) as bucket, ExitStack() as s3_error:
+            with paused_exports(rest_api, injection):
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                # The backup is complete at both injections.
+                wait_for_injection_enter(rest_api, injection)
+                if error == 'access_denied':
+                    # One S3 request of Scylla fails: the next one after the conversion continues.
+                    s3_error.enter_context(scylla_inject_error(rest_api, 's3_client_fail_authorization', one_shot=True))
+                else:
+                    for key in backup_objects(s3, backup_bucket, export_arn):
+                        delete_object(s3, backup_bucket, key)
+            desc = wait_for_export(client, export_arn)
+            assert desc['ExportStatus'] == 'FAILED', desc
+            assert desc['FailureCode'] == ('S3AccessDenied' if error == 'access_denied' else 'S3NoSuchKey')
+            assert ('denied' if error == 'access_denied' else 'does not exist') in desc['FailureMessage']
+            assert 'ExportManifest' not in desc
+
+
+# Test that an export holds each item when the backup of an SSTable fails: the upload mark of the
+# SSTable fails, or the node does not find the SSTable in the snapshot catalog. The backup fails until
+# the test stops the failure, and then it runs again. The conversion finds the uploaded SSTables by
+# their mark. In the last case the failure does not stop: the upload of the backup keeps failing for
+# the failure timeout, 2 seconds here, and the export fails with InternalError.
+@pytest.mark.parametrize('injection,keeps_failing', [
+    ('cluster_backup_mark_failure', False), ('cluster_backup_sstables_not_found', False), ('cluster_backup_mark_failure', True)])
+def test_export_backup_failure(dynamodb, scylla_only, rest_api, s3, injection, keeps_failing):
+    with new_table_s(dynamodb) as table:
+        items = [{'p': random_string()} for _ in range(20)]
+        with table.batch_writer() as batch:
+            for item in items:
+                batch.put_item(Item=item)
+        client = table.meta.client
+        with new_s3_bucket(s3) as bucket:
+            with scylla_inject_error(rest_api, injection), ExitStack() as short_timeout:
+                if keeps_failing:
+                    short_timeout.enter_context(scylla_inject_error(rest_api, 'alternator_export_failure_timeout_seconds',
+                            parameters={'value': '2'}))
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                wait_for_injection_enter(rest_api, injection)
+                if keeps_failing:
+                    desc = wait_for_export(client, export_arn)
+                    assert (desc['ExportStatus'], desc['FailureCode']) == ('FAILED', 'InternalError'), desc
+                    assert 'The upload of the backup kept failing' in desc['FailureMessage']
+                    return
+            desc = wait_for_export(client, export_arn)
+            assert desc['ExportStatus'] == 'COMPLETED', desc
+            assert sorted(item['p'] for item in read_exported_items(s3, bucket, desc)) == sorted(item['p'] for item in items)
+
+
+# Test that an export holds each item when the object of a data file is missing at the finalization.
+# For example, a conversion whose row write timed out can add its row after an earlier finalization
+# deleted the object as an extra data file. The finalization then converts the tablet again, so each
+# data file in the manifests exists. The test also checks which other objects under data/ the
+# finalization deletes: an extra object directly under data/ goes, and an object in a folder under
+# data/ stays. Such a folder can hold the directory of another export, whose S3Prefix is there.
+def test_export_data_file_missing_at_finalization(dynamodb, scylla_only, rest_api, cql, s3):
+    with new_test_table(dynamodb, KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+            Tags=[{'Key': 'system:initial_tablets', 'Value': '4'}]) as table:
+        items = [{'p': random_string()} for _ in range(20)]
+        with table.batch_writer() as batch:
+            for item in items:
+                batch.put_item(Item=item)
+        client = table.meta.client
+        with new_s3_bucket(s3) as bucket:
+            with paused_exports(rest_api, FINALIZATION_PAUSE_INJECTION):
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                wait_for_injection_enter(rest_api, FINALIZATION_PAUSE_INJECTION)
+                data_prefix = f'AWSDynamoDB/{export_id_of(export_arn)}/data/'
+                keys = [obj['Key'] for obj in s3.list_objects_v2(Bucket=bucket, Prefix=data_prefix)['Contents']]
+                delete_object(s3, bucket, keys[0])
+                extra_key = data_prefix + 'extra.json.gz'
+                nested_key = data_prefix + 'folder/AWSDynamoDB/other/data/file.json.gz'
+                s3.put_object(Bucket=bucket, Key=extra_key, Body=b'')
+                s3.put_object(Bucket=bucket, Key=nested_key, Body=b'')
+                # A second data file of another tablet, as a conversion that ran two times leaves it: a
+                # copy of the object, and a row whose key sorts before the key of the first row.
+                [first] = [row for row in system_distributed_rows(cql, 'SELECT * FROM system_distributed.alternator_export_files')
+                        if row.data_file_key == keys[1]]
+                second_key = keys[1].rsplit('-', 1)[0] + '-00000000.json.gz'
+                s3.copy_object(Bucket=bucket, Key=second_key, CopySource={'Bucket': bucket, 'Key': keys[1]})
+                cql.execute(SimpleStatement('INSERT INTO system_distributed.alternator_export_files '
+                        '(export_id, last_token, data_file_key, etag, item_count, md5, size_bytes) VALUES (%s, %s, %s, %s, %s, %s, %s)',
+                        consistency_level=ConsistencyLevel.ONE),
+                        [first.export_id, first.last_token, second_key, first.etag, first.item_count, first.md5, first.size_bytes])
+            desc = wait_for_export(client, export_arn)
+            assert desc['ExportStatus'] == 'COMPLETED', desc
+            assert sorted(item['p'] for item in read_exported_items(s3, bucket, desc)) == sorted(item['p'] for item in items)
+            keys = {obj['Key'] for obj in s3.list_objects_v2(Bucket=bucket, Prefix=data_prefix)['Contents']}
+            assert extra_key not in keys
+            assert nested_key in keys
+            # The finalization keeps the first data file of the tablet by its key, and deletes the other.
+            assert second_key in keys
+            assert first.data_file_key not in keys
+
+
+# Test the export of a table that keeps its data in object storage. As cluster backup does, the export
+# backs up such a table in place: a backup reference pins each SSTable in the bucket of the table, and
+# the export releases the references when it ends. The table keeps its items. Alternator creates
+# such a table only in a keyspace with object storage that CQL created before the table, and only if
+# restrict_mixed_storage_clusters is not true. A failed export also releases each reference. Its
+# cleanup releases the snapshot references before it deletes the backup, because the deletion clears
+# the snapshot catalog, through which the release finds the references.
+@pytest.mark.parametrize('outcome', ['completed', 'failed'])
+def test_export_table_in_object_storage(dynamodb, scylla_only, cql, rest_api, s3, backup_bucket, outcome):
+    # The configuration maps the name of each endpoint to its settings.
+    endpoint = next(iter(json.loads(scylla_config_read(dynamodb, 'object_storage_endpoints'))))
+    table_name = unique_table_name()
+    keyspace = f'"alternator_{table_name}"'
+    with scylla_config_temporary(dynamodb, 'restrict_mixed_storage_clusters', 'warn'), \
+            new_s3_bucket(s3) as storage_bucket, new_s3_bucket(s3) as bucket:
+        cql.execute(f"CREATE KEYSPACE {keyspace} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} "
+                f"AND storage = {{'type': 'S3', 'endpoint': '{endpoint}', 'bucket': '{storage_bucket}'}}")
+        try:
+            table = dynamodb.create_table(TableName=table_name, BillingMode='PAY_PER_REQUEST',
+                    KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                    AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+            items = [{'p': random_string()} for _ in range(20)]
+            with table.batch_writer() as batch:
+                for item in items:
+                    batch.put_item(Item=item)
+            client = table.meta.client
+            expected = sorted(item['p'] for item in items)
+            # A backup in place needs no backup bucket.
+            cql.execute("ALTER CLUSTER WITH alternator_export_backup_bucket = NULL")
+            if outcome == 'completed':
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                desc = wait_for_export(client, export_arn)
+                assert desc['ExportStatus'] == 'COMPLETED', desc
+                assert sorted(item['p'] for item in read_exported_items(s3, bucket, desc)) == expected
+                wait_for_cleanup(cql, export_arn)
+            else:
+                # The first cleanup cannot release the snapshot references, so it keeps the backup.
+                with export_in_cleanup(rest_api, cql, table, bucket, SNAPSHOT_RELEASE_FAIL_INJECTION) as export_arn:
+                    keys = [obj['Key'] for obj in s3.list_objects_v2(Bucket=storage_bucket).get('Contents', [])]
+                    assert [key for key in keys if '/refs/backups/' in key], keys
+            assert sorted(item['p'] for item in full_scan(table)) == expected
+            assert backup_objects(s3, backup_bucket, export_arn) == []
+            keys = [obj['Key'] for obj in s3.list_objects_v2(Bucket=storage_bucket).get('Contents', [])]
+            # No backup reference, no snapshot reference and no manifest of the backup stays.
+            assert not [key for key in keys if '/refs/backups/' in key or '/refs/snapshot-' in key or '/snapshots/' in key], keys
+        finally:
+            cql.execute(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{backup_bucket}'")
+            cql.execute(f"DROP KEYSPACE IF EXISTS {keyspace}")
+
+
+# Test that the request refuses an export directory in its own backup location: the deletion of the
+# backup would delete the export. Without S3Prefix, the export directory is AWSDynamoDB/<export id>/,
+# and the backup prefix AWSDynamoDB puts the backup there too.
+def test_export_directory_in_own_backup(cql, scylla_only, test_table_s, s3, backup_bucket):
+    with cluster_option(cql, 'alternator_export_backup_prefix', "'AWSDynamoDB'"):
+        with pytest.raises(ClientError, match='ValidationException.*backup location'):
+            test_table_s.meta.client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=backup_bucket,
+                    ClientToken=str(uuid.uuid4()))
+
+
+# Test that the request refuses an export directory in the backup location of another export, whatever
+# its status: in progress, failed with its cleanup in S3 still to run, or completed. The deletion of
+# that backup would delete the export. The backup location of an export is <backup prefix>/<export id>,
+# or <export id> without a backup prefix.
+@pytest.mark.parametrize('backup_prefix,state', [(None, 'running'), ('backups', 'running'), (None, 'cleanup')])
+def test_export_directory_in_backup_of_running_export(cql, scylla_only, rest_api, test_table_s, s3, backup_bucket, backup_prefix, state):
+    client = test_table_s.meta.client
+    def check_refused(other_arn):
+        s3_prefix = f'{backup_prefix}/{export_id_of(other_arn)}' if backup_prefix else export_id_of(other_arn)
+        with pytest.raises(ClientError, match='ValidationException.*backup location'):
+            client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=backup_bucket,
+                    S3Prefix=s3_prefix, ClientToken=str(uuid.uuid4()))
+    with cluster_option(cql, 'alternator_export_backup_prefix', repr(backup_prefix) if backup_prefix else 'NULL'), \
+            new_s3_bucket(s3) as bucket:
+        if state == 'running':
+            with paused_exports(rest_api):
+                running_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                check_refused(running_arn)
+            assert wait_for_export(client, running_arn)['ExportStatus'] == 'COMPLETED'
+            # A cleanup on another node can still delete under the location after the end.
+            wait_for_cleanup(cql, running_arn)
+            check_refused(running_arn)
+        else:
+            with export_in_cleanup(rest_api, cql, test_table_s, bucket, BACKUP_DELETION_FAIL_INJECTION) as failed_arn:
+                check_refused(failed_arn)
+            assert backup_objects(s3, backup_bucket, failed_arn) == []
 
 
 # Test that ExportTableToPointInTime does not find a table of Scylla that is not a table in DynamoDB,
 # but is in the keyspace of an Alternator table: the CDC log of a table with a stream, and the Paxos
-# state of a table that uses LWT.
+# state of a table that uses LWT. The conversion of the Paxos state crashed the node: the Paxos state
+# has no attributes column, which the conversion reads.
 @pytest.mark.parametrize('table_kind', ['cdc_log', 'paxos'])
-def test_export_not_a_table(dynamodb, request, table_kind):
+def test_export_not_a_table(dynamodb, s3, request, table_kind):
     if table_kind == 'paxos':
         # The table name of the Paxos state is not a valid table name in DynamoDB.
         request.getfixturevalue('scylla_only')
@@ -1799,15 +2284,180 @@ def test_export_not_a_table(dynamodb, request, table_kind):
         # With LWT, the first write creates the Paxos state.
         table.put_item(Item={'p': random_string()})
         suffix = {'cdc_log': '_scylla_cdc_log', 'paxos': '$paxos'}[table_kind]
-        with pytest.raises(ClientError, match='TableNotFoundException'):
-            client.export_table_to_point_in_time(TableArn=get_table_arn(table) + suffix, S3Bucket=unique_bucket_name(),
-                    ClientToken=str(uuid.uuid4()))
+        with new_s3_bucket(s3) as bucket:
+            with pytest.raises(ClientError, match='TableNotFoundException'):
+                client.export_table_to_point_in_time(TableArn=get_table_arn(table) + suffix, S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))
+
+
+# Test that an export fails at once with the failure code S3NoSuchBucket when a bucket is deleted
+# after the request:
+# - the bucket of the export: the conversion cannot upload its data file;
+# - the bucket of the backup: the nodes cannot upload the backup. A node uploads its part of the backup
+#   in an RPC, which does not carry the type of the S3 error. The check of the locations finds it.
+# wait_for_export() waits for at most one minute, so a retry until the failure timeout of 15 minutes
+# fails the test.
+@pytest.mark.parametrize('deleted', ['export_bucket', 'backup_bucket'])
+def test_export_bucket_deleted(cql, scylla_only, rest_api, test_table_s, s3, backup_bucket, deleted):
+    client = enable_pitr(test_table_s)
+    test_table_s.put_item(Item={'p': random_string()})
+    injection = CONVERSION_PAUSE_INJECTION if deleted == 'export_bucket' else EXPORT_PAUSE_INJECTION
+    with new_s3_bucket(s3) as bucket, new_s3_bucket(s3) as own_backup_bucket:
+        cql.execute(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{own_backup_bucket}'")
+        try:
+            with paused_exports(rest_api, injection):
+                export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=bucket,
+                        ClientToken=str(uuid.uuid4()))['ExportDescription']['ExportArn']
+                # The bucket is deleted while the export waits: before the conversion, or before the
+                # snapshot and the backup.
+                wait_for_injection_enter(rest_api, injection)
+                deleted_bucket = bucket if deleted == 'export_bucket' else own_backup_bucket
+                # The request wrote the _started object.
+                for o in s3.list_objects_v2(Bucket=deleted_bucket).get('Contents', []):
+                    delete_object(s3, deleted_bucket, o['Key'])
+                s3.delete_bucket(Bucket=deleted_bucket)
+            desc = wait_for_export(client, export_arn)
+            assert desc['ExportStatus'] == 'FAILED', desc
+            assert desc['FailureCode'] == 'S3NoSuchBucket'
+            if deleted == 'export_bucket':
+                assert backup_objects(s3, own_backup_bucket, export_arn) == []
+            assert export_id_of(export_arn) not in snapshot_tags(rest_api)
+        finally:
+            cql.execute(f"ALTER CLUSTER WITH alternator_export_backup_bucket = '{backup_bucket}'")
+
+
+# Test that an export deletes its backup and its snapshot when it ends, and that it keeps the backup
+# with alternator_export_keep_backup. The export reads the option when it ends, so an operator can
+# change it during the export: the test sets it while the export waits before its snapshot. The
+# deletion of the backup follows the end of the export: if S3 refuses it, the export still completes,
+# in the phase CLEANUP, and the main loop deletes the backup when S3 accepts the deletion again. If S3
+# does not answer the deletion, the deletion fails after a time limit, and a later round runs it again.
+@pytest.mark.parametrize('keep_backup,deletion', [(False, 'accepted'), (True, 'accepted'), (False, 'refused'), (False, 'stalled')])
+def test_export_backup_deleted(cql, scylla_only, rest_api, test_table_s, s3, backup_bucket, keep_backup, deletion):
+    client = enable_pitr(test_table_s)
+    test_table_s.put_item(Item={'p': random_string(), 'a': 1})
+    with cluster_option(cql, 'alternator_export_keep_backup', 'false' if keep_backup else 'true'), new_s3_bucket(s3) as bucket, \
+            ExitStack() as periods, ExitStack() as failure:
+        if deletion != 'accepted':
+            # The periods stay short until the cleanup completes. Only the failure of the deletion ends before.
+            periods.enter_context(scylla_inject_error(rest_api, 'alternator_export_check_period_seconds', parameters={'value': '1'}))
+            periods.enter_context(scylla_inject_error(rest_api, 'alternator_export_cleanup_retry_period_seconds', parameters={'value': '1'}))
+            if deletion == 'refused':
+                failure.enter_context(scylla_inject_error(rest_api, BACKUP_DELETION_FAIL_INJECTION))
+            else:
+                periods.enter_context(scylla_inject_error(rest_api, 'alternator_export_s3_deadline_seconds', parameters={'value': '2'}))
+                failure.enter_context(scylla_inject_error(rest_api, BACKUP_DELETION_PAUSE_INJECTION))
+        with paused_exports(rest_api):
+            desc = client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=bucket,
+                    ClientToken=str(uuid.uuid4()))['ExportDescription']
+            wait_for_injection_enter(rest_api, EXPORT_PAUSE_INJECTION)
+            cql.execute(f"ALTER CLUSTER WITH alternator_export_keep_backup = {'true' if keep_backup else 'false'}")
+        assert wait_for_export(client, desc['ExportArn'])['ExportStatus'] == 'COMPLETED'
+        if deletion != 'accepted':
+            if deletion == 'stalled':
+                # The time limit ends the first stopped deletion, so a later round stops again.
+                wait_for_injection_enter(rest_api, BACKUP_DELETION_PAUSE_INJECTION, count=2)
+            assert export_phase(cql, desc['ExportArn']) == 'CLEANUP'
+            assert backup_objects(s3, backup_bucket, desc['ExportArn'])
+            failure.close()
+        wait_for_cleanup(cql, desc['ExportArn'])
+        objects = backup_objects(s3, backup_bucket, desc['ExportArn'])
+        assert bool(objects) == keep_backup, objects
+        assert export_id_of(desc['ExportArn']) not in snapshot_tags(rest_api)
+        # The rows of the snapshot catalog do not expire. They describe the backup, so they go with it.
+        tag = export_id_of(desc['ExportArn'])
+        snapshots = [row.name for row in system_distributed_rows(cql, 'SELECT name FROM system_distributed.snapshots')
+                if row.name.split('/')[0] == tag]
+        sstables = [row for row in system_distributed_rows(cql, 'SELECT snapshot_name FROM system_distributed.snapshot_sstables')
+                if row.snapshot_name.split('/')[0] == tag]
+        assert bool(snapshots) == keep_backup, snapshots
+        assert bool(sstables) == keep_backup
+
+
+# Test that an export holds each item once, in its latest version: the export merges the SSTables of
+# the table, so an overwritten item, an item with a removed attribute and a deleted item show as they
+# are now. The flushes make several SSTables, which the merge reads together. With indexes, the key
+# attributes of the indexes are in columns of their own, and the export holds the items of the table
+# only.
+@pytest.mark.parametrize('indexes', [False, True], ids=['no_indexes', 'indexes'])
+def test_export_latest_versions(dynamodb, scylla_only, rest_api, s3, indexes):
+    index_attributes = [{'AttributeName': 'v', 'AttributeType': 'S'}, {'AttributeName': 'x', 'AttributeType': 'N'}]
+    index_parameters = {
+        'GlobalSecondaryIndexes': [{'IndexName': 'gsi', 'KeySchema': [{'AttributeName': 'v', 'KeyType': 'HASH'}],
+                'Projection': {'ProjectionType': 'ALL'}}],
+        'LocalSecondaryIndexes': [{'IndexName': 'lsi', 'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'},
+                {'AttributeName': 'x', 'KeyType': 'RANGE'}], 'Projection': {'ProjectionType': 'ALL'}}],
+    }
+    with new_test_table(dynamodb,
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}, {'AttributeName': 'c', 'KeyType': 'RANGE'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}, {'AttributeName': 'c', 'AttributeType': 'N'}]
+                    + (index_attributes if indexes else []),
+            **(index_parameters if indexes else {})) as table:
+        def flush():
+            requests.post(f'{rest_api}/storage_service/keyspace_flush/alternator_{table.name}', params={'cf': table.name},
+                    timeout=60).raise_for_status()
+        for i in range(10):
+            table.put_item(Item={'p': f'p{i % 3}', 'c': i, 'v': 'old', 'x': i, 'b': b'bytes', 'l': [1, 'two'], 'm': {'k': True}})
+        flush()
+        for i in range(0, 10, 2):
+            table.put_item(Item={'p': f'p{i % 3}', 'c': i, 'v': 'new'})
+        table.update_item(Key={'p': 'p1', 'c': 1}, UpdateExpression='REMOVE x')
+        table.delete_item(Key={'p': 'p0', 'c': 3})
+        flush()
+        table.update_item(Key={'p': 'p2', 'c': 5}, UpdateExpression='SET v = :v', ExpressionAttributeValues={':v': 'newest'})
+        expected = {(item['p'], item['c']): item for item in full_scan(table)}
+        client = table.meta.client
+        with new_s3_bucket(s3) as bucket:
+            desc = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                    ClientToken=str(uuid.uuid4()))['ExportDescription']
+            desc = wait_for_export(client, desc['ExportArn'])
+            assert desc['ExportStatus'] == 'COMPLETED', desc
+            exported = read_exported_items(s3, bucket, desc)
+        assert len(exported) == len(expected)
+        assert {(item['p'], item['c']): item for item in exported} == expected
+
+
+# Test that an export writes a data file of more than one part of a multipart upload, as for a real
+# tablet, which is larger than one part (5 MiB). The ETag in the manifest is then the ETag of a
+# multipart upload, and the MD5 and the size are those of the whole object. The items are random bytes
+# from a fixed seed, which gzip does not make smaller. A data file that one upload cannot hold goes to
+# S3 in pieces: the test writes pieces of one part, and checks that no piece stays in data/.
+@pytest.mark.parametrize('pieces', [False, True], ids=['one_upload', 'pieces'])
+def test_export_data_file_of_several_parts(dynamodb, scylla_only, rest_api, s3, pieces):
+    with new_test_table(dynamodb, KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+            Tags=[{'Key': 'system:initial_tablets', 'Value': '1'}]) as table:
+        rnd = random.Random(1)
+        for i in range(24):
+            table.put_item(Item={'p': f'p{i}', 'b': rnd.randbytes(300_000)})
+        client = table.meta.client
+        with new_s3_bucket(s3) as bucket, ExitStack() as injection:
+            if pieces:
+                injection.enter_context(scylla_inject_error(rest_api, 'alternator_export_data_file_parts_per_piece', parameters={'value': '1'}))
+            desc = client.export_table_to_point_in_time(TableArn=get_table_arn(table), S3Bucket=bucket,
+                    ClientToken=str(uuid.uuid4()))['ExportDescription']
+            desc = wait_for_export(client, desc['ExportArn'])
+            assert desc['ExportStatus'] == 'COMPLETED', desc
+            assert len(read_exported_items(s3, bucket, desc)) == 24
+            summary = json.loads(s3.get_object(Bucket=bucket, Key=desc['ExportManifest'])['Body'].read())
+            [f] = [json.loads(line) for line in
+                    s3.get_object(Bucket=bucket, Key=summary['manifestFilesS3Key'])['Body'].read().decode().splitlines()]
+            body = s3.get_object(Bucket=bucket, Key=f['dataFileS3Key'])['Body'].read()
+            assert len(body) > 5 * 1024 * 1024
+            # The ETag of a multipart upload ends with the count of its parts.
+            assert re.fullmatch(r'[0-9a-f]{32}-[0-9]+', f['etag']) and int(f['etag'].split('-')[1]) >= 2, f['etag']
+            assert f['etag'] == s3.head_object(Bucket=bucket, Key=f['dataFileS3Key'])['ETag'].strip('"')
+            assert f['md5Checksum'] == base64.b64encode(hashlib.md5(body).digest()).decode()
+            assert desc['BilledSizeBytes'] == len(body)
+            data_dir = f['dataFileS3Key'].rsplit('/', 1)[0] + '/'
+            assert [o['Key'] for o in s3.list_objects_v2(Bucket=bucket, Prefix=data_dir)['Contents']] == [f['dataFileS3Key']]
 
 
 # Test that the rows of an export expire: the export row 90 days after the export ended, as DynamoDB
 # lists the completed exports of the past 90 days, and the ClientToken row 8 hours after the request, as
-# in DynamoDB. Alternator records each export as FAILED, so the export ended at its request.
-def test_export_rows_expire(cql, scylla_only, test_table_s):
+# in DynamoDB. While the export runs, its export row does not expire. A write of a row without its TTL
+# makes a row that never expires.
+def test_export_rows_expire(cql, scylla_only, rest_api, test_table_s, s3):
     client = enable_pitr(test_table_s)
     token = str(uuid.uuid4())
     def ttls(export_arn):
@@ -1815,8 +2465,15 @@ def test_export_rows_expire(cql, scylla_only, test_table_s):
                         if row.export_arn == export_arn]
         [row] = cql.execute("SELECT TTL(export_id) AS ttl FROM system.alternator_export_client_tokens WHERE client_token = %s", [token])
         return export_ttl, row.ttl
-    export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=unique_bucket_name(),
-            ClientToken=token)['ExportDescription']['ExportArn']
+    with new_s3_bucket(s3) as bucket:
+        with paused_exports(rest_api):
+            export_arn = client.export_table_to_point_in_time(TableArn=get_table_arn(test_table_s), S3Bucket=bucket,
+                    ClientToken=token)['ExportDescription']['ExportArn']
+            wait_for_injection_enter(rest_api, EXPORT_PAUSE_INJECTION)
+            export_ttl, token_ttl = ttls(export_arn)
+            assert export_ttl is None
+            assert 7 * 3600 < token_ttl <= 8 * 3600
+        assert wait_for_export(client, export_arn)['ExportStatus'] == 'COMPLETED'
     export_ttl, token_ttl = ttls(export_arn)
     assert 89 * 24 * 3600 < export_ttl <= 90 * 24 * 3600
     assert 7 * 3600 < token_ttl <= 8 * 3600

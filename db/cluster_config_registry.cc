@@ -242,6 +242,38 @@ constexpr std::array registry_options = {
         .default_value = int64_t(10 * 1024 * 1024),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
+    // An Alternator export (ExportTableToPointInTime) records alternator_export_backup_bucket and
+    // alternator_export_backup_prefix when it is accepted, so a change applies only to new exports.
+    // It reads alternator_export_keep_backup when it ends, and again in each later round of its cleanup.
+    option{
+        .name = option_name::alternator_export_backup_bucket,
+        .description = "The S3 bucket of the backups of the Alternator exports to S3. An export backs up the table to this bucket, "
+                "and then converts the backup. An export of a table on local storage needs it",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view(""),
+    },
+    option{
+        .name = option_name::alternator_export_backup_prefix,
+        .description = "The key prefix of the backups of the Alternator exports to S3 in alternator_export_backup_bucket",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view(""),
+    },
+    option{
+        .name = option_name::alternator_export_keep_backup,
+        .description = "If true, an Alternator export to S3 keeps its backup when it ends. If false, it deletes its backup "
+                "when it ends, completed or failed",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+    },
+    option{
+        .name = option_name::alternator_max_concurrent_exports,
+        .description = "The maximum number of Alternator exports to S3 (ExportTableToPointInTime) in progress in the cluster. "
+                "A request for one more export fails with LimitExceededException",
+        .scopes = scope_set::of<scope::cluster>(),
+        // The limit of DynamoDB.
+        .default_value = int64_t{300},
+        .valid_range = integer_range{.min = 1, .max = 100000},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

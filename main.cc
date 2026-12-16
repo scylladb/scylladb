@@ -2666,10 +2666,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_sst_loader = defer_verbose_shutdown("sstables loader", [&sst_loader] {
                 sst_loader.stop().get();
             });
-            // Records the exports to S3 that the Alternator requests of this node start.
+            // Started on every node, whether or not it serves Alternator: all shards of the request
+            // datacenter of an export convert its tablets.
             checkpoint(stop_signal, "starting alternator export service");
             static sharded<alternator::export_service> alternator_export_service;
-            alternator_export_service.start(std::ref(sys_ks), std::ref(group0_client)).get();
+            alternator_export_service.start(std::ref(proxy), std::ref(sys_ks), std::ref(snapshot_ctl), std::ref(cluster_config_manager),
+                    std::ref(messaging), std::ref(gossiper), std::ref(group0_client), std::ref(mm)).get();
+            alternator_export_service.invoke_on_all(&alternator::export_service::start).get();
             auto stop_alternator_export_service = defer_verbose_shutdown("alternator export service", [] {
                 alternator_export_service.stop().get();
             });

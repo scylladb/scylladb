@@ -666,9 +666,14 @@ def new_dynamodb(dynamodb, role, key):
         ret.meta.client.close()
 
 
+# The id of an export, the last part of its ARN.
+def export_id_of(export_arn):
+    return export_arn.split('/export/')[1]
+
+
 # Reads the items of a COMPLETED export through its manifests, and returns them as Python values.
 # Also checks that the objects directly under data/ are exactly the data files that
-# manifest-files.json lists.
+# manifest-files.json lists. The export does not delete objects in a folder under data/.
 def read_exported_items(s3, bucket, desc):
     summary = json.loads(s3.get_object(Bucket=bucket, Key=desc['ExportManifest'])['Body'].read())
     manifest_files = s3.get_object(Bucket=bucket, Key=summary['manifestFilesS3Key'])['Body'].read()
