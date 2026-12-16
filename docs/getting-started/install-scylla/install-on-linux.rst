@@ -49,6 +49,15 @@ Install ScyllaDB
                sudo gpg --homedir /tmp --no-default-keyring --keyring /tmp/temp.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys c503c686b007f39e
                sudo gpg --homedir /tmp --no-default-keyring --keyring /tmp/temp.gpg --export --armor c503c686b007f39e | sudo gpg --dearmor | sudo tee /etc/apt/keyrings/scylladb.gpg > /dev/null
 
+            The ``gpg`` command starts the ``dirmngr`` process, which keeps running in the background.
+            Stop the process, as it is no longer needed:
+
+            .. code-block:: console
+
+               sudo pkill dirmngr
+
+            Add the ScyllaDB APT repository:
+
             .. code-block:: console
                :substitutions:
     
