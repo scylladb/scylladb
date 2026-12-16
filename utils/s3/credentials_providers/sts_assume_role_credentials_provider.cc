@@ -9,6 +9,7 @@
 #include "sts_assume_role_credentials_provider.hh"
 
 #include "utils/UUID.hh"
+#include "utils/aws_sigv4.hh"
 #include "utils/http.hh"
 #include "utils/s3/client.hh"
 #include "utils/s3/default_aws_retry_strategy.hh"
@@ -24,12 +25,14 @@ namespace aws {
 static logging::logger sts_logger("sts");
 
 sts_assume_role_credentials_provider::sts_assume_role_credentials_provider(const std::string& _host, unsigned _port, bool _is_secured,
-        retry_strategy_factory retry_factory)
-    : sts_host(_host), port(_port), is_secured(_is_secured), _retry_factory(std::move(retry_factory)) {
+        aws_credentials_provider_chain source_chain, retry_strategy_factory retry_factory)
+    : sts_host(_host), port(_port), is_secured(_is_secured), _source_chain(std::move(source_chain)), _retry_factory(std::move(retry_factory)) {
 }
 
-sts_assume_role_credentials_provider::sts_assume_role_credentials_provider(const std::string& _region, const std::string& _role_arn)
-    : sts_host(seastar::format("sts.{}.amazonaws.com", _region)), role_arn(_role_arn)
+sts_assume_role_credentials_provider::sts_assume_role_credentials_provider(const std::string& _region, const std::string& _role_arn,
+        aws_credentials_provider_chain source_chain)
+    : sts_host(seastar::format("sts.{}.amazonaws.com", _region)), region(_region), role_arn(_role_arn)
+    , _source_chain(std::move(source_chain))
     , _retry_factory([] { return std::make_unique<default_aws_retry_strategy>(); }) {
 }
 
@@ -38,6 +41,10 @@ future<> sts_assume_role_credentials_provider::reload() {
 }
 
 future<> sts_assume_role_credentials_provider::update_credentials() {
+    const auto source_creds = co_await _source_chain.get_aws_credentials();
+    if (!source_creds) {
+        throw std::runtime_error(seastar::format("No credentials to sign AssumeRole for {} with", role_arn));
+    }
     auto req = http::request::make("POST", sts_host, "/");
     // Just set this version
     // https://github.com/aws/aws-sdk-cpp/blob/8d68be52dcad85095753e069a4355e241f1edb1c/generated/src/aws-cpp-sdk-sts/source/model/AssumeRoleRequest.cpp#L143
@@ -46,6 +53,8 @@ future<> sts_assume_role_credentials_provider::update_credentials() {
     req.set_query_param("Action", "AssumeRole");
     req.set_query_param("RoleSessionName", format("{}", utils::make_random_uuid()));
     req.set_query_param("RoleArn", role_arn);
+    const utils::chunked_vector<temporary_buffer<char>> no_body;
+    utils::aws::sign_request(req, source_creds, region, "sts", &no_body);
     http::client http_client(
         std::make_unique<utils::http::dns_connection_factory>(sts_host, port, is_secured, sts_logger), 1, 1024, _retry_factory());
     co_await http_client.make_request(

@@ -91,6 +91,14 @@ class InjectingHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         return parse_qs(parsed_url.query, keep_blank_values=True)
 
+    def send_error_reply(self, status, content_type, response):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Connection', 'keep-alive')
+        self.send_header('Content-Length', str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+
     # AWS rejects a signed request which has a header that must be signed (Host, Content-MD5 or any x-amz-
     # header), but is not among the headers that the Authorization header lists as signed. Sends that error and
     # returns True if the request has such a header.
@@ -105,12 +113,21 @@ class InjectingHandler(BaseHTTPRequestHandler):
             return False
         response = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Error><Code>AccessDenied</Code><Message>There were headers present in the request which were not signed</Message><HeadersNotSigned>{', '.join(unsigned)}</HeadersNotSigned></Error>""".encode('utf-8')
-        self.send_response(403)
-        self.send_header('Content-Type', 'application/xml')
-        self.send_header('Connection', 'keep-alive')
-        self.send_header('Content-Length', str(len(response)))
-        self.end_headers()
-        self.wfile.write(response)
+        self.send_error_reply(403, 'application/xml', response)
+        return True
+
+    # STS answers only AssumeRoleWithWebIdentity and AssumeRoleWithSAML unsigned; AssumeRole must carry a SigV4
+    # signature for the sts service. Sends STS's error and returns True if an AssumeRole request is not signed so.
+    def reject_unsigned_assume_role(self):
+        if self.parsed_qs().get('Action') != ['AssumeRole']:
+            return False
+        authorization = self.headers['Authorization'] or ''
+        if authorization.startswith('AWS4-HMAC-SHA256 Credential=') and '/sts/aws4_request,' in authorization:
+            return False
+        response = """<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+<Error><Type>Sender</Type><Code>MissingAuthenticationToken</Code><Message>Request is missing Authentication Token</Message></Error>
+</ErrorResponse>""".encode('utf-8')
+        self.send_error_reply(403, 'text/xml', response)
         return True
 
     def do_GET(self):
@@ -142,6 +159,8 @@ class InjectingHandler(BaseHTTPRequestHandler):
         content_length = self.headers['Content-Length']
         put_data = self.rfile.read(int(content_length)) if content_length else b''
         if self.reject_unsigned_headers():
+            return
+        if self.reject_unsigned_assume_role():
             return
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
