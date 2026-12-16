@@ -6,14 +6,23 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.stall_free;
 
 import std.compat;
-import scylla;
+import :utils.allocation_strategy;
+import :utils.managed_ref;
+import :utils.collection_concepts;
+import :utils.neat_object_id;
+import :utils.array_search;
+import :utils.intrusive_btree;
+import :utils.compact_radix_tree;
+import :utils.bptree;
+import :utils.intrusive_array;
+import :seastarx;
 
+export {
 
 namespace utils {
-
 
 // Similar to std::merge but it does not stall. Must run inside a seastar
 // thread. It merges items from list2 into list1. Items from list2 can only be copied.
@@ -336,3 +345,4 @@ future<> reserve_gently(internal::gently_reservable auto& container, size_t size
 
 }
 
+} // export

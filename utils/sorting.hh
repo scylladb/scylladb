@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/stall_free.hh"
+import scylla;
 
 namespace utils {
 

@@ -80,7 +80,6 @@ import scylla;
 #include "repair/row_level.hh"
 #include "gms/generation-number.hh"
 #include "utils/pretty_printers.hh"
-#include "utils/stall_free.hh"
 #include "locator/util.hh"
 #include "idl/storage_service.dist.hh"
 #include "idl/streaming.dist.hh"

@@ -13,7 +13,6 @@
 import scylla;
 #include "partition_range_compat.hh"
 #include "utils/assert.hh"
-#include "utils/stall_free.hh"
 #include "gms/gossiper.hh"
 #include "service/topology_state_machine.hh"
 import boost;

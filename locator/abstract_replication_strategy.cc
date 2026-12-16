@@ -14,7 +14,7 @@
 #include "locator/everywhere_replication_strategy.hh"
 #include "exceptions/exceptions.hh"
 #include "replica/database.hh"
-#include "utils/stall_free.hh"
+import scylla;
 
 import std.compat;
 import boost;

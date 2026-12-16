@@ -9,7 +9,6 @@ import scylla;
 #include "locator/topology.hh"
 #include "locator/production_snitch_base.hh"
 #include "utils/assert.hh"
-#include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 import fmt;
 import std.compat;

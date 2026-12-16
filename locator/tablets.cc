@@ -16,11 +16,10 @@
 #include "gms/gossiper.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
-#include "utils/stall_free.hh"
+import scylla;
 #include "utils/rjson.hh"
 #include "utils/div_ceil.hh"
 #include "gms/feature_service.hh"
-import scylla;
 
 
 

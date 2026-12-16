@@ -31,7 +31,6 @@ import scylla;
 #include "binary_search.hh"
 #include "utils/bloom_filter.hh"
 #include "utils/cached_file.hh"
-#include "utils/stall_free.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/memory_data_sink.hh"
 #include "db/extensions.hh"

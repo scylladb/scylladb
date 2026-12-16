@@ -10,8 +10,6 @@ import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/random_utils.hh"
-
-#include "utils/stall_free.hh"
 import scylla;
 #include "utils/maybe_yield.hh"
 

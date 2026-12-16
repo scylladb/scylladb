@@ -19,7 +19,6 @@ import std.compat;
 #include "types/set.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 
 #include "cdc/generation.hh"
