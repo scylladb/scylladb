@@ -14,7 +14,6 @@ import scylla;
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
 #include "sstables/sstables_manager.hh"
-#include "tombstone_gc.hh"
 #include "tools/json_writer.hh"
 #include "utils/pretty_printers.hh"
 #include "tools/load_system_tables.hh"

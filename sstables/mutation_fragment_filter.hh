@@ -7,12 +7,10 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
+import scylla;
 #include "mutation/mutation_fragment.hh"
 #include "keys/clustering_ranges_walker.hh"
 #include "keys/clustering_key_filter.hh"
-import scylla;
 
 namespace sstables {
 

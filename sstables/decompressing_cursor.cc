@@ -12,7 +12,7 @@
 
 
 #include "sstables/checksum_utils.hh"
-#include "sstables/exceptions.hh"
+import scylla;
 #include "sstables/file_cursor.hh"
 #include "sstables/sstables.hh"
 #include "tracing/traced_file.hh"

@@ -7,7 +7,6 @@
  */
 import scylla;
 #include "sstables/m_format_read_helpers.hh"
-#include "sstables/exceptions.hh"
 #include "sstables/random_access_reader.hh"
 #include "sstables/mx/types.hh"
 

@@ -25,7 +25,6 @@
 #include "schema/schema_registry.hh"
 import scylla;
 #include "repair/incremental.hh"
-#include "sstables/exceptions.hh"
 #include "db/config.hh"
 import boost;
 import std.compat;

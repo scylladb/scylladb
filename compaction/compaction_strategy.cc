@@ -23,7 +23,6 @@ import scylla;
 #include "incremental_compaction_strategy.hh"
 #include "incremental_backlog_tracker.hh"
 #include "sstables/sstable_set_impl.hh"
-#include "tombstone_gc.hh"
 import fmt;
 import std.compat;
 

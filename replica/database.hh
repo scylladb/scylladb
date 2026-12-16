@@ -17,7 +17,6 @@
 import scylla;
 #include "utils/assert.hh"
 #include "cell_locking.hh"
-#include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"
 #include "mutation/frozen_mutation.hh"
 #include "db/snapshot-ctl.hh"

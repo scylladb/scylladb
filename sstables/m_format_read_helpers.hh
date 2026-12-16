@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "sstables/types.hh"
-#include "sstables/exceptions.hh"
 
 namespace sstables {
 

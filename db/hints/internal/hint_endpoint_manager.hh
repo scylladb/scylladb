@@ -11,12 +11,11 @@
 // Seastar features.
 
 // Scylla includes.
-#include "db/commitlog/replay_position.hh"
+import scylla;
 #include "db/hints/internal/common.hh"
 #include "db/hints/internal/hint_sender.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/resource_manager.hh"
-import scylla;
 import std.compat;
 
 // STD.

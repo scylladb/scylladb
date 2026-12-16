@@ -7,10 +7,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:sstables.component_type;
 
-import scylla;
+import :seastarx;
+import std.compat;
 import fmt;
+
+export {
 
 namespace sstables {
 
@@ -35,8 +38,8 @@ enum class component_type {
 
 constexpr size_t num_component_types = size_t(component_type::Unknown);
 
-struct sstable;
-struct component_name {
+extern "C++" struct sstable;
+extern "C++" struct component_name {
     const sstable& sst;
     component_type component;
     seastar::sstring format() const;
@@ -95,3 +98,5 @@ struct fmt::formatter<sstables::component_name> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", name.format());
     }
 };
+
+} // export

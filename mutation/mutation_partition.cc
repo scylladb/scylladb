@@ -24,7 +24,6 @@ import scylla;
 #include "keys/clustering_key_filter.hh"
 #include "frozen_mutation_consumer.hh"
 #include "mutation_partition_view.hh"
-#include "tombstone_gc.hh"
 #include "utils/assert.hh"
 #include "utils/unconst.hh"
 #include "mutation/async_utils.hh"

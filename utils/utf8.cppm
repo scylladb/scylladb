@@ -9,9 +9,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:utils.utf8;
+
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
 import std.compat;
+
+export {
 
 namespace utils {
 
@@ -28,7 +37,6 @@ struct partial_validation_results {
 partial_validation_results validate_partial(const uint8_t* data, size_t len);
 
 }
-
 
 bool validate(const uint8_t *data, size_t len);
 
@@ -105,3 +113,5 @@ std::optional<size_t> validate_with_error_position_fragmented(FragmentedView aut
 } // namespace utf8
 
 } // namespace utils
+
+} // export

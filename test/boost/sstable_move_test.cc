@@ -16,7 +16,6 @@ import scylla;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/error_injection.hh"
 #include "sstable_test.hh"
-#include "sstables/exceptions.hh"
 
 using namespace sstables;
 namespace fs = std::filesystem;

@@ -12,8 +12,6 @@ import std.compat;
 import scylla;
 #include <boost/test/unit_test.hpp>
 
-#include "utils/utf8.hh"
-
 struct test_str {
    const void *data;
    size_t len;

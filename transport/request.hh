@@ -9,7 +9,6 @@
 #pragma once
 
 #include "server.hh"
-#include "utils/utf8.hh"
 import scylla;
 
 namespace cql_transport {

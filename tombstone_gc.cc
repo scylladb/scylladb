@@ -6,9 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 #include "schema/schema.hh"
-import scylla;
-#include "tombstone_gc.hh"
 #include "tombstone_gc-internals.hh"
 #include "locator/token_metadata.hh"
 #include "db/system_keyspace.hh"
@@ -19,7 +19,21 @@ import scylla;
 import boost;
 import std.compat;
 
+module scylla:tombstone_gc_impl;
+
+import :tombstone_gc;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :exceptions.exceptions;
+import :data_dictionary.data_dictionary;
+
+extern "C++" {
 extern logging::logger dblog;
+}
 
 repair_history_map_ptr tombstone_gc_state::get_repair_history_for_table(const table_id& id) const {
     if (!_shared_state) {

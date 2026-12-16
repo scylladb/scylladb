@@ -11,10 +11,9 @@
 #include "compress.hh"
 #include "compressor.hh"
 #include "framed_chunk.hh"
-#include "exceptions.hh"
+import scylla;
 #include "unimplemented.hh"
 #include "sstables/stats.hh"
-#include "sstables/version.hh"
 #include "sstables/checksum_utils.hh"
 #include "segmented_compress_params.hh"
 #include "utils/assert.hh"
@@ -22,7 +21,6 @@
 #include "reader_permit.hh"
 #include "data_source_types.hh"
 #include "utils/div_ceil.hh"
-import scylla;
 import std.compat;
 #include <cstdlib>
 

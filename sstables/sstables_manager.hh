@@ -18,7 +18,6 @@ import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
 #include "sstables/table_storage_handle.hh"
-#include "sstables/version.hh"
 #include "db/cache_tracker.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "reader_concurrency_semaphore.hh"

@@ -8,9 +8,7 @@
  */
 
 #pragma once
-
-
-#include "replay_position.hh"
+import scylla;
 import std.compat;
 
 namespace db {

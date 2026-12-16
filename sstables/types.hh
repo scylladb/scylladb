@@ -11,8 +11,6 @@ import scylla;
 #include "disk_types.hh"
 #include "sstables/key.hh"
 #include "sstables/file_writer.hh"
-#include "db/commitlog/replay_position.hh"
-#include "version.hh"
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
 import boost;

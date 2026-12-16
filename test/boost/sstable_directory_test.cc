@@ -26,7 +26,6 @@ import boost;
 #include "test/lib/gcs_fixture.hh"
 #include "test/lib/cql_assertions.hh"
 #include "db/config.hh"
-#include "sstables/exceptions.hh"
 
 import fmt;
 class distributed_loader_for_tests {

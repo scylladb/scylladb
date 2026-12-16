@@ -57,7 +57,6 @@ import scylla;
 #include "readers/combined.hh"
 #include "utils/assert.hh"
 #include "utils/pretty_printers.hh"
-#include "sstables/exceptions.hh"
 #include "sstables/storage.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_version.hh"

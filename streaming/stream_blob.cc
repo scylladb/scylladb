@@ -11,10 +11,9 @@
 #include "db/config.hh"
 #include "message/messaging_service.hh"
 #include "streaming/stream_blob.hh"
-#include "sstables/exceptions.hh"
+import scylla;
 #include "streaming/stream_plan.hh"
 #include "utils/pretty_printers.hh"
-import scylla;
 #include "replica/database.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "sstables/sstables.hh"

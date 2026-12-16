@@ -12,7 +12,7 @@
 #include "column_translation.hh"
 #include "sstables/mx/parsers.hh"
 #include "sstables/index_entry.hh"
-#include "sstables/exceptions.hh"
+import scylla;
 
 namespace sstables {
 

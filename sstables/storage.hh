@@ -15,7 +15,6 @@
 #include "data_dictionary/storage_options.hh"
 import scylla;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/component_type.hh"
 #include "sstables/types.hh"
 #include "utils/disk-error-handler.hh"
 import std.compat;

@@ -14,7 +14,6 @@
 
 #include "db/config.hh"
 import scylla;
-#include "sstables/exceptions.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"

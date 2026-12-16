@@ -37,7 +37,6 @@
 #include "utils/div_ceil.hh"
 import scylla;
 #include "sstables/types.hh"
-#include "sstables/version.hh"
 #include "sstables/sstable_position.hh"
 #include "checksum_utils.hh"
 import std.compat;

@@ -17,7 +17,6 @@ module;
 #include <cstdlib>
 #include <netinet/in.h>
 #include "utils/date.h"
-#include "utils/utf8.hh"
 #include "utils/ascii.hh"
 import fmt;
 import boost;
@@ -35,6 +34,7 @@ import :utils.serialization;
 import :utils.UUID;
 import :vint_serialization;
 import :utils.big_decimal;
+import :utils.utf8;
 import :utils.managed_bytes_fwd;
 import :utils.bit_cast;
 import :utils.fragment_range;

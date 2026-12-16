@@ -11,12 +11,10 @@
 #pragma once
 
 #include "sstables/types.hh"
-#include "sstables/component_type.hh"
 import scylla;
 #include "utils/extremum_tracking.hh"
 #include "utils/murmur_hash.hh"
 #include "hyperloglog.hh"
-#include "db/commitlog/replay_position.hh"
 #include "mutation/position_in_partition.hh"
 
 

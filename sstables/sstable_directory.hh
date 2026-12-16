@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "sstables/table_storage_handle.hh"
-#include "sstables/version.hh"                   // sstable versions
 #include "data_dictionary/storage_options.hh"
 #include "sstables/open_info.hh"                 // for entry_descriptor and foreign_sstable_open_info, chunked_vector wants to know if they are move constructible
 #include "utils/disk-error-handler.hh"

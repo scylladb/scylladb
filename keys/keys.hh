@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "keys/compound_compat.hh"
-#include "utils/utf8.hh"
 import std.compat;
 
 //

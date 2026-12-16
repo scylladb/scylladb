@@ -18,7 +18,6 @@ import scylla;
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
 #include "utils/moving_average_rate.hh"
-#include "db/commitlog/replay_position.hh"
 import abseil;
 
 #pragma once

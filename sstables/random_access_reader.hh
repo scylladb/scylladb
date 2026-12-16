@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "exceptions.hh"
 import scylla;
 #include "sstables/checksum_utils.hh"
 import std.compat;

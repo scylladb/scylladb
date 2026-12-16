@@ -55,7 +55,6 @@ import scylla;
 
 #include "locator/abstract_replication_strategy.hh"
 #include "timeout_config.hh"
-#include "tombstone_gc.hh"
 #include "service/qos/service_level_controller.hh"
 
 #include "replica/data_dictionary_impl.hh"

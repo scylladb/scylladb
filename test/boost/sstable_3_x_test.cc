@@ -36,7 +36,6 @@ import scylla;
 #include "db/large_data_handler.hh"
 #include "db/config.hh"
 #include "readers/combined.hh"
-#include "sstables/exceptions.hh"
 import boost;
 import std.compat;
 

@@ -14,10 +14,9 @@
 #include "test/lib/error_injection.hh"
 #include "test/lib/log.hh"
 #include "test/lib/sstable_utils.hh"
-#include "sstables/exceptions.hh"
+import scylla;
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
-import scylla;
 #include "schema/schema_builder.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"

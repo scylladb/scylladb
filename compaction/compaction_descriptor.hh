@@ -8,14 +8,11 @@
  */
 
 #pragma once
-
-#include "sstables/component_type.hh"
+import scylla;
 #include "sstables/types_fwd.hh"
 #include "sstables/sstable_set.hh"
 #include "compaction_fwd.hh"
-import scylla;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include "tombstone_gc.hh"
 import std.compat;
 
 namespace compaction {

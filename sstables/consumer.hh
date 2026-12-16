@@ -10,7 +10,6 @@
 import scylla;
 #include "sstables/progress_monitor.hh"
 #include "reader_permit.hh"
-#include "exceptions.hh"
 import std.compat;
 
 

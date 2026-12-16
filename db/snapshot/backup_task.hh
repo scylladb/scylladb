@@ -14,7 +14,6 @@ import std.compat;
 #include "utils/upload_progress.hh"
 import scylla;
 #include "tasks/task_manager.hh"
-#include "sstables/component_type.hh"
 #include "sstables/sstables_manager_subscription.hh"
 #include "db/snapshot_types.hh"
 

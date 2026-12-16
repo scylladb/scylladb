@@ -11,7 +11,7 @@
 
 #include "test/boost/sstable_test.hh"
 #include "test/lib/exception_utils.hh"
-#include "sstables/exceptions.hh"
+import scylla;
 
 using namespace sstables;
 

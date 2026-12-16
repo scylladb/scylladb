@@ -13,7 +13,6 @@ namespace dht {
 class decorated_key;
 }
 
-class tombstone_gc_state;
 struct tombstone_purge_stats;
 
 /// Creates a compacting reader.

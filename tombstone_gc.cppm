@@ -6,21 +6,35 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-#include "db/commitlog/replay_position.hh"
+export module scylla:tombstone_gc;
+
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :seastarx;
+import :db.commitlog.replay_position;
+import :dht.token;
+import :schema.schema_fwd;
+import :utils.interval;
+import :utils.small_vector;
+import :utils.chunked_vector;
 import std.compat;
 
-namespace locator { class abstract_replication_strategy; }
-namespace db { class system_keyspace; }
+export {
+
+namespace locator { extern "C++" class abstract_replication_strategy; }
+namespace db { extern "C++" class system_keyspace; }
 
 namespace replica {
-class database;
+extern "C++" class database;
 }
 
 namespace dht {
 
-class decorated_key;
+extern "C++" class decorated_key;
 
 using token_range = interval<token>;
 
@@ -28,7 +42,7 @@ using token_range = interval<token>;
 
 namespace data_dictionary {
 
-class database;
+extern "C++" class database;
 
 }
 
@@ -37,11 +51,11 @@ class database;
 //
 // The map is used to determine the time when the tombstones can be safely removed from the table (for the tables with
 // the "repair" tombstone GC mode).
-class repair_history_map_ptr;
+extern "C++" class repair_history_map_ptr;
 
 using per_table_history_maps = std::unordered_map<table_id, repair_history_map_ptr>;
 
-class tombstone_gc_options;
+extern "C++" class tombstone_gc_options;
 
 using gc_time_min_source = std::function<gc_clock::time_point(const table_id&, const db::replay_position&)>;
 
@@ -219,3 +233,5 @@ std::map<sstring, sstring> get_default_tombstone_gc_mode(const locator::abstract
 std::map<sstring, sstring> get_default_tombstone_gc_mode(data_dictionary::database db, sstring ks_name, bool supports_repair);
 
 void validate_tombstone_gc_options(const tombstone_gc_options* options, data_dictionary::database db, sstring ks_name);
+
+} // export

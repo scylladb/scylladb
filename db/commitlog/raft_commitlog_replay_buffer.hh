@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "raft/raft.hh"
-#include "db/commitlog/replay_position.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/state_machine.hh"
 import std.compat;

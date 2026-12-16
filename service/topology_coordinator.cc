@@ -35,7 +35,6 @@ import scylla;
 #include "db/schema_tables.hh"
 #include "db/view/view_builder.hh"
 #include "schema/schema_builder.hh"
-#include "tombstone_gc.hh"
 #include "tombstone_gc_extension.hh"
 #include "service/qos/service_level_controller.hh"
 #include "service/migration_manager.hh"

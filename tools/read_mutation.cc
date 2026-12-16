@@ -12,7 +12,6 @@
 #include "partition_slice_builder.hh"
 #include "gms/feature_service.hh"
 import scylla;
-#include "sstables/exceptions.hh"
 
 import std.compat;
 

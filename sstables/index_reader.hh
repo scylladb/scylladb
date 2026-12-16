@@ -10,7 +10,7 @@
 #include "sstables.hh"
 #include "consumer.hh"
 #include "downsampling.hh"
-#include "exceptions.hh"
+import scylla;
 #include "sstables/partition_index_cache.hh"
 #include "tracing/traced_file.hh"
 #include "sstables/scanning_clustered_index_cursor.hh"

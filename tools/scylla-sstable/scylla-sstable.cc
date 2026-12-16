@@ -13,7 +13,6 @@ import scylla;
 #include "compaction/compaction_strategy.hh"
 #include "compaction/compaction_strategy_state.hh"
 #include "compaction/time_window_compaction_strategy.hh"
-#include "tombstone_gc.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/statements/modification_statement.hh"
@@ -60,7 +59,6 @@ import scylla;
 #include "dht/token-sharding.hh"
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
-#include "sstables/exceptions.hh"
 import fmt;
 import std.compat;
 

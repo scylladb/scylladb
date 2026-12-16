@@ -14,7 +14,6 @@ import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/component_type.hh"
 #include "sstables/object_storage_client.hh"
 
 extern logging::logger snap_log;

@@ -14,7 +14,6 @@ import scylla;
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema.hh"
 #include "raft/raft.hh"
-#include "replay_position.hh"
 import std.compat;
 
 namespace detail {

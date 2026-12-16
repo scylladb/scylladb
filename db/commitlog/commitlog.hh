@@ -8,10 +8,8 @@
  */
 
 #pragma once
-
-#include "replay_position.hh"
-#include "commitlog_entry.hh"
 import scylla;
+#include "commitlog_entry.hh"
 
 namespace seastar { class file; }
 

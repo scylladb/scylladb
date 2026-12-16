@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "db/commitlog/replay_position.hh"
 
 namespace db {
 namespace hints {

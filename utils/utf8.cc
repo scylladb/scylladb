@@ -37,7 +37,19 @@
  * +--------------------+------------+-------------+------------+-------------+
  */
 
-#include "utf8.hh"
+module;
+
+import std.compat;
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <smmintrin.h>
+#endif
+
+module scylla:utils.utf8_impl;
+
+import :utils.utf8;
 
 namespace utils {
 
@@ -148,7 +160,6 @@ validate_partial_naive(const uint8_t *data, size_t len) {
 } // namespace utils
 
 #if defined(__aarch64__)
-#include <arm_neon.h>
 
 namespace utils {
 
@@ -352,7 +363,6 @@ internal::validate_partial(const uint8_t *data, size_t len) {
 } // namespace utils
 
 #elif defined(__x86_64__)
-#include <smmintrin.h>
 
 namespace utils {
 

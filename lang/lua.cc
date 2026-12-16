@@ -10,7 +10,6 @@
 import scylla;
 #include "lang/lua_scylla_types.hh"
 #include "utils/assert.hh"
-#include "utils/utf8.hh"
 #include "utils/ascii.hh"
 #include "utils/date.h"
 #include <lua.hpp>

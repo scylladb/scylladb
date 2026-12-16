@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 #pragma once
-
-#include "tombstone_gc.hh"
+import scylla;
 import boost;
+import std.compat;
 
 /**
  * Holds a repair history entry for a given token range.

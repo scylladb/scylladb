@@ -6,11 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:sstables.version;
 
-import scylla;
+import :seastarx;
 import fmt;
 import std.compat;
+
+export {
 
 namespace sstables {
 
@@ -43,19 +45,19 @@ inline auto get_highest_sstable_version() {
     return all_sstable_versions[all_sstable_versions.size() - 1];
 }
 
-sstable_version_types version_from_string(std::string_view s);
-sstable_format_types format_from_string(std::string_view s);
+extern "C++" sstable_version_types version_from_string(std::string_view s);
+extern "C++" sstable_format_types format_from_string(std::string_view s);
 
-bool has_summary_and_index(sstable_version_types v);
-bool uses_legacy_dk_order(sstable_version_types v);
-bool index_keys_have_canonical_nans_and_varints(sstable_version_types v);
-bool index_holds_physical_positions(sstable_version_types v);
-bool chunk_has_length_framing(sstable_version_types v);
-bool supports_incompatible_features(sstable_version_types v);
-bool writes_columns_in_schema_order(sstable_version_types v);
+extern "C++" bool has_summary_and_index(sstable_version_types v);
+extern "C++" bool uses_legacy_dk_order(sstable_version_types v);
+extern "C++" bool index_keys_have_canonical_nans_and_varints(sstable_version_types v);
+extern "C++" bool index_holds_physical_positions(sstable_version_types v);
+extern "C++" bool chunk_has_length_framing(sstable_version_types v);
+extern "C++" bool supports_incompatible_features(sstable_version_types v);
+extern "C++" bool writes_columns_in_schema_order(sstable_version_types v);
 
-extern const std::unordered_map<sstable_version_types, seastar::sstring, seastar::enum_hash<sstable_version_types>> version_string;
-extern const std::unordered_map<sstable_format_types, seastar::sstring, seastar::enum_hash<sstable_format_types>> format_string;
+extern "C++" { extern const std::unordered_map<sstable_version_types, seastar::sstring, seastar::enum_hash<sstable_version_types>> version_string; }
+extern "C++" { extern const std::unordered_map<sstable_format_types, seastar::sstring, seastar::enum_hash<sstable_format_types>> format_string; }
 
 }
 
@@ -74,3 +76,5 @@ struct fmt::formatter<sstables::sstable_format_types> : fmt::formatter<string_vi
         return fmt::format_to(ctx.out(), "{}", sstables::format_string.at(format));
     }
 };
+
+} // export

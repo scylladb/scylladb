@@ -27,7 +27,6 @@ class mutation_fragment;
 class mutation_partition_view;
 class mutation_partition_visitor;
 namespace db { class large_data_cache_tracker; }
-class tombstone_gc_state;
 
 namespace query {
     class clustering_key_filter_ranges;

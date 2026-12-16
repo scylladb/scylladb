@@ -17,7 +17,6 @@ import scylla;
 #include "strategy_control.hh"
 #include "backlog_controller.hh"
 #include "compaction/exceptions.hh"
-#include "tombstone_gc.hh"
 #include "compaction/compaction_reenabler.hh"
 #include "utils/disk_space_monitor.hh"
 import std.compat;

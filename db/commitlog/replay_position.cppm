@@ -7,17 +7,24 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
-import scylla;
-#include "sstables/version.hh"
+export module scylla:db.commitlog.replay_position;
+
+import :schema.schema_fwd;
+import :utils.hash;
+import :utils.hashers;
+import :utils.xx_hasher;
+import :sstables.version;
+import :seastarx;
 import std.compat;
+
+export {
 
 namespace db {
 
 using segment_id_type = uint64_t;
 using position_type = uint32_t;
 
-struct replay_position {
+extern "C++" struct replay_position {
     static constexpr size_t max_cpu_bits = 10; // 1024 cpus. should be enough for anyone
     static constexpr size_t max_ts_bits = 8 * sizeof(segment_id_type) - max_cpu_bits;
     static constexpr segment_id_type ts_mask = (segment_id_type(1) << max_ts_bits) - 1;
@@ -60,14 +67,14 @@ struct replay_position {
     static const replay_position max;
 };
 
-class commitlog;
-class cf_holder;
+extern "C++" class commitlog;
+extern "C++" class cf_holder;
 
 using cf_id_type = table_id;
 
 // One reference in a commitlog segment's per-table use count (segment::_cf_dirty). The
 // destructor drops it; after rp_set::put() or release() the reference outlives the handle.
-class rp_handle {
+extern "C++" class rp_handle {
 public:
     rp_handle() noexcept;
     rp_handle(rp_handle&&) noexcept;
@@ -112,7 +119,9 @@ struct hash<db::replay_position> {
 };
 }
 
-template <> struct fmt::formatter<db::replay_position> {
+extern "C++" template <> struct fmt::formatter<db::replay_position> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
     auto format(const db::replay_position&, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

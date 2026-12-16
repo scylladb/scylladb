@@ -9,9 +9,8 @@
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
-#include "sstables/exceptions.hh"
-#include "compaction/compaction_manager.hh"
 import scylla;
+#include "compaction/compaction_manager.hh"
 #include "sstable_directory.hh"
 #include "utils/assert.hh"
 #include "utils/directories.hh"

@@ -15,7 +15,6 @@
 import scylla;
 #include "mutation/mutation_partition_v2.hh"
 #include "dht/i_partitioner.hh"
-#include "tombstone_gc.hh"
 
 extern logging::logger testlog;
 

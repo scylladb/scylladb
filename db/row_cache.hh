@@ -17,7 +17,6 @@ import scylla;
 #include "db/cache_tracker.hh"
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"
-#include "tombstone_gc.hh"
 import boost;
 
 class row_cache;

@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "sstables/types.hh"
-#include "sstables/version.hh"
 import std.compat;
 
 

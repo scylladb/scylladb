@@ -11,7 +11,6 @@
 import std.compat;
 
 #include "sstables/progress_monitor.hh"
-#include "sstables/component_type.hh"
 import scylla;
 
 namespace sstables {

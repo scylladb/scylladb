@@ -38,7 +38,6 @@ import scylla;
 #include "replica/database.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"
-#include "sstables/exceptions.hh"
 #include "data_dictionary/impl.hh"
 #include "gms/feature_service.hh"
 #include "locator/abstract_replication_strategy.hh"

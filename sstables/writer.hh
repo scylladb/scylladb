@@ -9,10 +9,8 @@
 #pragma once
 
 #include "sstables/types.hh"
-#include "sstables/component_type.hh"
-#include "checksum_utils.hh"
 import scylla;
-#include "version.hh"
+#include "checksum_utils.hh"
 #include "mutation/counters.hh"
 import std.compat;
 

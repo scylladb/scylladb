@@ -12,6 +12,7 @@
 
 // Scylla includes.
 import scylla;
+import seastar;
 import std.compat;
 
 // STD.

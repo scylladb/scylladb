@@ -10,7 +10,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/compress.hh"
-#include "sstables/exceptions.hh"
+import scylla;
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"

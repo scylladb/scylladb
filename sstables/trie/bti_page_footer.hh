@@ -24,8 +24,7 @@
 // See docs/architecture/sstable/sstable3/sstable-mu-format.rst.
 
 #include "sstables/checksum_utils.hh"
-#include "sstables/exceptions.hh"
-#include "sstables/version.hh"
+import scylla;
 #include "common.hh"
 import fmt;
 import std.compat;

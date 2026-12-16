@@ -29,7 +29,7 @@
 #include "readers/queue.hh"
 #include "readers/reversing.hh"
 #include "readers/upgrading_consumer.hh"
-#include "tombstone_gc.hh"
+import scylla;
 import std.compat;
 
 extern logging::logger mrlog;
