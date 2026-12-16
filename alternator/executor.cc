@@ -43,7 +43,6 @@ import scylla;
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
 #include "db/schema_tables.hh"
-#include "utils/rjson.hh"
 #include "alternator/extract_from_attrs.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/ks_prop_defs.hh"

@@ -9,7 +9,6 @@
 #include "caching_options.hh"
 import std.compat;
 import scylla;
-#include "utils/rjson.hh"
 import boost;
 
 caching_options::caching_options(sstring k, sstring r, bool enabled)

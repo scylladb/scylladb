@@ -29,7 +29,6 @@ import scylla;
 #include "idl/frozen_schema.dist.impl.hh"
 #include "message/messaging_service.hh"
 #include "service/storage_proxy.hh"
-#include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
 import std.compat;

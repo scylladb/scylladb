@@ -11,7 +11,6 @@
 #include "cql3/statements/index_target.hh"
 import scylla;
 #include "index/external_index.hh"
-#include "utils/rjson.hh"
 
 using namespace secondary_index;
 using namespace cql3;

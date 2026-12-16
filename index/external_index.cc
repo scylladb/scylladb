@@ -7,6 +7,7 @@
  */
 
 #include "cdc/cdc_options.hh"
+import rapidjson;
 #include "cql3/statements/index_target.hh"
 #include "cql3/util.hh"
 import scylla;
@@ -14,7 +15,6 @@ import scylla;
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
-#include "utils/rjson.hh"
 
 import std.compat;
 import boost;

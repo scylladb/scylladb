@@ -5,9 +5,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "base64.hh"
-import scylla;
+module scylla:utils.base64_impl;
+import :utils.base64;
+import :seastarx;
 import std.compat;
 
 // Arrays for quickly converting to and from an integer between 0 and 63,

@@ -19,7 +19,6 @@ import std.compat;
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
 #include "db/marshal/type_parser.hh"
-#include "utils/rjson.hh"
  
 static std::vector<std::byte> linearize(comparable_bytes_iterator auto&& it) {
     auto result = std::vector<std::byte>(); 

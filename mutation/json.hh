@@ -12,7 +12,6 @@
 import scylla;
 #include "dht/token.hh"
 #include "schema/schema.hh"
-#include "utils/rjson.hh"
 
 /*
  * Utilities for converting mutations, mutation-fragments and their parts into json.

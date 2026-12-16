@@ -9,9 +9,8 @@
 
 #include <string.h> // strsignal()
 #include <cstdlib>
-#include "utils/rjson.hh"
-import std.compat;
 import scylla;
+import std.compat;
 #include "exceptions.hh"
 #include "azure_cli_credentials.hh"
 

@@ -10,7 +10,6 @@
 #include "audit/audit_rule.hh"
 #include "audit/preprocessed_audit_rules.hh"
 import scylla;
-#include "utils/rjson.hh"
 #include "db/config.hh"
 #include "locator/token_metadata.hh"
 #include "cql3/cql_statement.hh"

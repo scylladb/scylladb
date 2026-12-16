@@ -9,8 +9,6 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
 import scylla;
 #include "alternator/error.hh"
 #include "alternator/expressions_types.hh"

@@ -27,7 +27,6 @@
 import scylla;
 #include "utils/io-wrappers.hh"
 #include "utils/http.hh"
-#include "utils/rjson.hh"
 
 #include <seastar/testing/test_fixture.hh>
 import boost;

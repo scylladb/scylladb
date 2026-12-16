@@ -14,10 +14,6 @@
 // checking permissions, constructing auxiliary table names, and more.
 
 #pragma once
-
-
-
-#include "utils/rjson.hh"
 import scylla;
 #include "alternator/stats.hh"
 #include "alternator/attribute_path.hh"

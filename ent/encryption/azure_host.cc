@@ -12,8 +12,6 @@
 #include "db/config.hh"
 import scylla;
 #include "utils/http.hh"
-#include "utils/rjson.hh"
-#include "utils/base64.hh"
 #include "utils/loading_cache.hh"
 #include "utils/rest/client.hh"
 #include "utils/azure/identity/exceptions.hh"

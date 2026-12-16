@@ -13,7 +13,6 @@
 import scylla;
 #include "service/paxos/cas_request.hh"
 #include "service/cas_shard.hh"
-#include "utils/rjson.hh"
 #include "consumed_capacity.hh"
 #include "executor.hh"
 #include "tracing/trace_state.hh"

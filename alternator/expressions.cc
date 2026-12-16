@@ -8,11 +8,10 @@
 
 #include "expressions.hh"
 #include "serialization.hh"
-#include "utils/base64.hh"
+import scylla;
 #include "conditions.hh"
 #include "alternator/expressionsLexer.hpp"
 #include "alternator/expressionsParser.hpp"
-import scylla;
 #include "error.hh"
 
 

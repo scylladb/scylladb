@@ -34,7 +34,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "utils/assert.hh"
 #include "utils/throttle.hh"
-#include "utils/rjson.hh"
+import scylla;
 
 #include "readers/from_mutations.hh"
 #include "readers/delegating_impl.hh"

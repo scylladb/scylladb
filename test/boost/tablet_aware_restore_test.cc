@@ -22,7 +22,6 @@ import scylla;
 #include "sstables/object_storage_client.hh"
 #include "sstables/storage.hh"
 #include "utils/memory_data_sink.hh"
-#include "utils/rjson.hh"
 #include "sstables_loader.hh"
 #include "replica/tablets.hh"
 #include "replica/schema_describe_helper.hh"

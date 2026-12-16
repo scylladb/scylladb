@@ -6,7 +6,21 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.rjson;
+
+import std.compat;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.base64;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :utils.serialization;
+import :utils.UUID;
+import :seastarx;
+import rapidjson;
+
+export {
 
 /*
  * rjson is a wrapper over rapidjson library, providing fast JSON parsing and generation.
@@ -26,12 +40,8 @@
  * or calling Size() on a non-array value.
  */
 
-import std.compat;
-#include "utils/base64.hh"
-import scylla;
-
 namespace seastar {
-    template<typename> class output_stream;
+    extern "C++" template<typename> class output_stream;
 }
 
 namespace rjson {
@@ -47,8 +57,6 @@ public:
 
 // rapidjson is configured (see utils/rjson_config.hh) to throw rjson::error
 // on assertion failures instead of calling assert().
-
-import rapidjson;
 
 namespace rjson {
 
@@ -98,7 +106,6 @@ class missing_value : public error {
 public:
     missing_value(std::string_view name);
 };
-
 
 // Returns an object representing JSON's null
 inline rjson::value null_value() {
@@ -346,7 +353,6 @@ void add(rjson::value& base, rjson::string_ref_type name, T&& member) {
 // Throws if base is not a JSON object.
 void replace_with_string_name(rjson::value& base, std::string_view name, rjson::value&& member);
 
-
 // Adds a value to a JSON list by moving the item to its end.
 // Throws if base_array is not a JSON array.
 void push_back(rjson::value& base_array, rjson::value&& item);
@@ -462,3 +468,5 @@ template <> struct fmt::formatter<rjson::value> {
         return fmt::format_to(ctx.out(), "{}", rjson::print(v));
     }
 };
+
+} // export

@@ -29,7 +29,6 @@ import scylla;
 #include "idl/sstables_loader.dist.hh"
 
 #include "sstables/object_storage_client.hh"
-#include "utils/rjson.hh"
 #include "table_helper.hh"
 
 #include "utils/assert.hh"

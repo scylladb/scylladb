@@ -11,7 +11,6 @@
 import std.compat;
 
 #include "expressions_types.hh"
-#include "utils/rjson.hh"
 import scylla;
 #include "stats.hh"
 

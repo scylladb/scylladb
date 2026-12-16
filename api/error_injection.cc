@@ -11,7 +11,6 @@
 #include "api/api_init.hh"
 #include "api/utils.hh"
 import scylla;
-#include "utils/rjson.hh"
 
 namespace api {
 using namespace seastar::httpd;

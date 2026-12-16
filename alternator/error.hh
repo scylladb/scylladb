@@ -9,7 +9,6 @@
 #pragma once
 
 import scylla;
-#include "utils/rjson.hh"
 
 namespace alternator {
 

@@ -7,8 +7,8 @@
  */
 
 #pragma once
-
-#include "utils/rjson.hh"
+import scylla;
+import std.compat;
 
 namespace alternator {
 

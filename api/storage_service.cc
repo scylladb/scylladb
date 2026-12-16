@@ -44,7 +44,6 @@ import scylla;
 #include "locator/abstract_replication_strategy.hh"
 #include "sstables_loader.hh"
 #include "db/view/view_builder.hh"
-#include "utils/rjson.hh"
 #include "utils/user_provided_param.hh"
 import fmt;
 import boost;

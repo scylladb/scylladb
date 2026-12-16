@@ -7,13 +7,11 @@
  */
 
 import std.compat;
+import rapidjson;
 #include "alternator/conditions.hh"
 #include "alternator/error.hh"
-#include "utils/rjson.hh"
-#include "serialization.hh"
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
 import scylla;
+#include "serialization.hh"
 
 #include "expressions.hh"
 

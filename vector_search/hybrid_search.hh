@@ -9,7 +9,7 @@
 #pragma once
 
 #include "vector_search/vector_store_client.hh"
-#include "utils/rjson.hh"
+import scylla;
 
 import std.compat;
 

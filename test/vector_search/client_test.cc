@@ -11,7 +11,7 @@
 #include "vs_mock_server.hh"
 #include "unavailable_server.hh"
 #include "utils.hh"
-#include "utils/rjson.hh"
+import scylla;
 #include <boost/test/tools/old/interface.hpp>
 #include <seastar/testing/test_case.hh>
 

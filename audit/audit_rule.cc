@@ -8,7 +8,7 @@
 
 #include "audit/audit_rule.hh"
 #include "audit/audit.hh"
-#include "utils/rjson.hh"
+import scylla;
 
 #include <fnmatch.h>
 import fmt;

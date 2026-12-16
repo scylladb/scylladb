@@ -8,8 +8,8 @@
  */
 
 #pragma once
-
-#include "utils/rjson.hh"
+import scylla;
+import std;
 
 namespace azure {
 

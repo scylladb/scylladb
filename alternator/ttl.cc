@@ -22,7 +22,6 @@ import scylla;
 #include "gms/feature_service.hh"
 #include "mutation/mutation.hh"
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/values.hh"
 #include "cql3/query_options.hh"

@@ -10,7 +10,7 @@
 
 #include "utils.hh"
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
+import scylla;
 import std.compat;
 
 namespace test::vector_search {

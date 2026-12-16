@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "keys/keys.hh"
-#include "utils/rjson.hh"
 
 class position_in_partition;
 

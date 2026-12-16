@@ -10,7 +10,6 @@
 
 import scylla;
 #include "service_permit.hh"
-#include "utils/rjson.hh"
 import std.compat;
 
 namespace s3 { class client; }

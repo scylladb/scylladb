@@ -10,7 +10,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/rjson.hh"
+import scylla;
 #include "credentials.hh"
 
 namespace azure {

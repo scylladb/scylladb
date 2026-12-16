@@ -17,7 +17,6 @@
 #include "locator/topology.hh"
 #include "replica/database.hh"
 import scylla;
-#include "utils/rjson.hh"
 #include "utils/div_ceil.hh"
 #include "gms/feature_service.hh"
 

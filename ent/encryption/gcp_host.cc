@@ -25,7 +25,6 @@ import scylla;
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/rjson.hh"
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"

@@ -7,9 +7,8 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
-
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
+import rapidjson;
+import scylla;
 #include "alternator/serialization.hh"
 #include "alternator/error.hh"
 
@@ -20,7 +19,6 @@
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 
 namespace alternator {
     const cdc::stream_id& find_parent_shard_in_previous_generation(db_clock::time_point prev_timestamp, const utils::chunked_vector<cdc::stream_id>& prev_streams, const cdc::stream_id& child);

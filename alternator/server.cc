@@ -16,7 +16,6 @@ import scylla;
 #include "service/qos/service_level_controller.hh"
 #include "utils/assert.hh"
 #include "timeout_config.hh"
-#include "utils/rjson.hh"
 #include "auth.hh"
 #include "service/storage_proxy.hh"
 #include "gms/gossiper.hh"

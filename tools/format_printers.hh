@@ -11,8 +11,7 @@
 import std.compat;
 
 import yaml_cpp;
-
-#include "utils/rjson.hh"
+import scylla;
 
 // inspired by http://wg21.link/p2098
 template<typename T, template<typename...> class C>

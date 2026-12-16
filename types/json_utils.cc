@@ -9,7 +9,6 @@
 #include "types/json_utils.hh"
 import scylla;
 #include "mutation/counters.hh"
-#include "utils/rjson.hh"
 import boost;
 import std.compat;
 

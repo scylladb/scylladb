@@ -7,8 +7,8 @@
  */
 
 #include "tools/json_mutation_stream_parser.hh"
+import rapidjson;
 #include "dht/i_partitioner.hh"
-#include "utils/rjson.hh"
 import scylla;
 
 import fmt;

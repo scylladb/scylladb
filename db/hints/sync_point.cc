@@ -12,7 +12,6 @@ import std.compat;
 #include "sync_point.hh"
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
-#include "utils/base64.hh"
 import scylla;
 
 namespace db {

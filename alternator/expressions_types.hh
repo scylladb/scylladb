@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import scylla;
 
 /*
  * Parsed representation of expressions and their components.

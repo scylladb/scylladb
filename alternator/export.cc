@@ -28,8 +28,6 @@ import scylla;
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
 #include "utils/assert.hh"
-#include "utils/base64.hh"
-#include "utils/rjson.hh"
 #include "utils/s3/client.hh"
 
 #include <zlib.h>

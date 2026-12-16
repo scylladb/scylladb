@@ -15,7 +15,6 @@
 #include "sstables/sstables_manager.hh"
 #include "locator/tablets.hh"
 import scylla;
-#include "utils/rjson.hh"
 
 // Defined in db/snapshot-ctl.cc
 extern logging::logger snap_log;

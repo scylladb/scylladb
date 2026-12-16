@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
+import scylla;
 
 namespace rest {
     class http_log_filter;

@@ -6,19 +6,31 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "rjson.hh"
+module;
+
+import rapidjson;
+import fmt;
 import std.compat;
 #ifdef SANITIZE
 #endif
 
 #include "utils/rjson_config.hh"
 
+module scylla:utils.rjson_impl;
+
+import :utils.rjson;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :seastarx;
+
 namespace rjson {
 
 allocator the_allocator;
 
+extern "C++" {
 void throw_assertion_failure(const char* condition) {
     throw rjson::error(fmt::format("JSON assert failed on condition '{}', at: {}", condition, current_backtrace_tasklocal()));
+}
 }
 
 // chunked_content_stream is a wrapper of a chunked_content which

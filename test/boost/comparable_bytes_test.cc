@@ -15,7 +15,6 @@ import std.compat;
 #include "test/lib/sstable_test_env.hh"
 #include "types/comparable_bytes.hh"
 #include "types/json_utils.hh"
-#include "utils/rjson.hh"
 
 BOOST_AUTO_TEST_CASE(test_comparable_bytes_opt) {
     BOOST_REQUIRE(comparable_bytes::from_data_value(data_value::make_null(int32_type)) == comparable_bytes_opt());

@@ -10,7 +10,8 @@
 #pragma once
 
 import std.compat;
-#include "utils/rjson.hh"
+import scylla;
+import seastar;
 
 namespace seastar {
 class abort_source;

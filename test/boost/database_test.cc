@@ -27,7 +27,6 @@ import scylla;
 
 #include "replica/database.hh"
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/frozen_mutation.hh"
 #include "test/lib/mutation_source_test.hh"

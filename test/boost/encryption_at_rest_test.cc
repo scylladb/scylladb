@@ -41,7 +41,6 @@ import scylla;
 #include "sstables/sstables_manager.hh"
 #include "compaction/compaction_manager.hh"
 #include "cql3/untyped_result_set.hh"
-#include "utils/rjson.hh"
 #include "utils/http.hh"
 #include "utils/azure/identity/exceptions.hh"
 #include "utils/azure/identity/managed_identity_credentials.hh"

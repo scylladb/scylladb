@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import boost;
+import scylla;
 
 import jwt_cpp;
 
@@ -19,12 +20,10 @@ import jwt_cpp;
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
-import scylla;
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 
 #include "db/config.hh"
-#include "utils/base64.hh"
 #include "utils/rest/client.hh"
 #include "exceptions.hh"
 #include "service_principal_credentials.hh"

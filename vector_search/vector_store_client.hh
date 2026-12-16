@@ -12,7 +12,6 @@
 #include "keys/keys.hh"
 import scylla;
 #include "error.hh"
-#include "utils/rjson.hh"
 import std.compat;
 
 class schema;

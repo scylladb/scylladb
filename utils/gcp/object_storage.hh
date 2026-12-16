@@ -9,10 +9,8 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/rjson.hh"
-#include "utils/object_storage_metrics.hh"
 import scylla;
+#include "utils/object_storage_metrics.hh"
 #include "utils/seekable_source.hh"
 
 namespace seastar {

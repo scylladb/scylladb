@@ -31,7 +31,6 @@ import scylla;
 #include "cql3/untyped_result_set.hh"
 #include "log.hh"
 #include "utils/assert.hh"
-#include "utils/rjson.hh"
 #include "tracing/trace_state.hh"
 #include "stats.hh"
 #include "utils/labels.hh"

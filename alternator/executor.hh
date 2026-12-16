@@ -21,8 +21,6 @@ import scylla;
 #include "alternator/stats.hh"
 #include "alternator/executor_util.hh"
 
-#include "utils/rjson.hh"
-
 #include "tracing/trace_state.hh"
 #include "cdc/cdc_options.hh"
 

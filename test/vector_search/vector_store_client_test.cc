@@ -8,7 +8,6 @@
 
 #include "cql3/expr/expression.hh"
 import scylla;
-#include "utils/rjson.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils.hh"
 #include "vs_mock_server.hh"

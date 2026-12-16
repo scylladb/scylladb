@@ -23,7 +23,6 @@ import scylla;
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
 #include "utils/http.hh"
-#include "utils/rjson.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;
