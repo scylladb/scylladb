@@ -10,6 +10,7 @@ export module scylla:utils.stall_free;
 
 import std.compat;
 import :utils.allocation_strategy;
+import :utils.entangled;
 import :utils.managed_ref;
 import :utils.collection_concepts;
 import :utils.neat_object_id;

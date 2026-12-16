@@ -13,6 +13,7 @@ module;
 export module scylla:utils.bptree;
 
 import :utils.allocation_strategy;
+import seastar;
 import :utils.collection_concepts;
 import :utils.neat_object_id;
 import :utils.array_search;

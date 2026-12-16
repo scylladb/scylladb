@@ -9,6 +9,7 @@
 export module scylla:utils.managed_ref;
 
 import :utils.allocation_strategy;
+import std.compat;
 
 export {
 

@@ -13,6 +13,7 @@ module;
 export module scylla:utils.intrusive_btree;
 
 import :utils.collection_concepts;
+import seastar;
 import :utils.neat_object_id;
 import :utils.allocation_strategy;
 import fmt;
