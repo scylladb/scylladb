@@ -36,3 +36,8 @@ The following configuration options can be used to enable or disable RBNO:
 
 See :doc:`Configuration Parameters </reference/configuration-parameters/>` for details.
 
+.. note::
+
+   RBNO and the options above apply only to keyspaces that use vnodes. They do
+   not affect keyspaces with :doc:`tablets </architecture/tablets>` enabled.
+
