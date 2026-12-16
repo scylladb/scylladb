@@ -80,15 +80,14 @@ namespace utils::internal {
 
 using default_nested_exception_type = std::runtime_error;
 
-#if defined(SCYLLA_LIBSTDCXX)
 template<typename Ex>
 class nested_exception : public Ex, public std::nested_exception {
 private:
     void set_nested_exception(std::exception_ptr nested_eptr) {
-        // Hack: libstdc++'s std::nested_exception has just one field
-        // which is a std::exception_ptr. It is initialized
-        // to std::current_exception on its construction, but we override
-        // it here.
+        // Hack: in both libstdc++ and libc++, std::nested_exception has
+        // just a vptr and one field, which is a std::exception_ptr.
+        // It is initialized to std::current_exception on its construction,
+        // but we override it here.
         auto* nex = dynamic_cast<std::nested_exception*>(this);
 
         // std::nested_exception is virtual without any base classes,
@@ -112,7 +111,6 @@ public:
         set_nested_exception(std::move(nested_eptr));
     }
 };
-#endif
 
 } // utils::internal
 
@@ -181,7 +179,6 @@ inline std::exception_ptr make_nested_exception_ptr(Ex&& ex, std::exception_ptr 
     static_assert(std::is_copy_constructible_v<ExDecayed> && std::is_move_constructible_v<ExDecayed>,
             "make_nested_exception_ptr argument must be CopyConstructible");
 
-#if defined(SCYLLA_LIBSTDCXX)
     // std::rethrow_with_nested wraps the exception type if and only if
     // it is a non-final non-union class type
     // and is neither std::nested_exception nor derived from it.
@@ -196,17 +193,6 @@ inline std::exception_ptr make_nested_exception_ptr(Ex&& ex, std::exception_ptr 
     } else {
         return std::make_exception_ptr<Ex>(std::forward<Ex>(ex));
     }
-#else
-    try {
-        std::rethrow_exception(std::move(nested));
-    } catch (...) {
-        try {
-            std::throw_with_nested(std::forward<Ex>(ex));
-        } catch (...) {
-            return std::current_exception();
-        }
-    }
-#endif
 }
 
 namespace exception::internal {
