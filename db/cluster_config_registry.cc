@@ -316,6 +316,20 @@ constexpr std::array registry_options = {
         .default_value = int64_t(4),
         .valid_range = integer_range{.min = 0, .max = 1024},
     },
+    // The sstable reader reads it for every sequential read of an sstable with a Parquet Data
+    // file, through sstables_manager::parquet_max_streamed_row_group_size().
+    option{
+        .name = option_name::parquet_max_streamed_row_group_size_in_kb,
+        .description = "The largest row group of a Parquet Data file that compaction and other reads of whole partitions "
+                "read whole, through one input stream, in KiB of the file: the pages, the dictionary pages, and the OffsetIndexes "
+                "of the row group. They read larger row groups page by page. Such a read holds two or three whole row groups, "
+                "so a larger value takes more memory for each sstable that a compaction reads. "
+                "0 makes them read every row group page by page, which takes less memory and more read requests. "
+                "It affects only reads that start after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(2048),
+        .valid_range = integer_range{.min = 0, .max = 1024 * 1024},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

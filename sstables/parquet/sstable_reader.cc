@@ -24,6 +24,8 @@
 #include "sstables/parquet/stats.hh"
 #include "sstables/sstable_mutation_reader.hh"
 #include "sstables/sstables.hh"
+#include "sstables/sstables_manager.hh"
+#include "sstables/storage.hh"
 #include "utils/error_injection.hh"
 #include "utils/hashers.hh"
 #include "utils/value_or_reference.hh"
@@ -389,13 +391,27 @@ class sstable_mutation_reader final : public mutation_reader::impl {
         // with the columns. It is asked for before they are allocated, so
         // that the read waits for it. The codec reader holds it.
         auto fixed_memory = co_await coroutine::try_future(_permit.request_memory(reader::fixed_memory(projection.size()) + row_decoder::fixed_memory(*_plan)));
-        // The codec reader charges its read buffers to the permit itself.
-        _codec.emplace(_sst->make_untracked_data_file_for_read(_trace_state), summary, state.cache(), projection, reader_options{
+        // The codec reader charges its read buffers to the permit itself,
+        // and the buffers of its stream too.
+        auto data_file = _sst->make_untracked_data_file_for_read(_trace_state);
+        const auto hint = read_hint_of_this_read();
+        fetch_policy policy;
+        if (hint == read_hint::sequential) {
+            // Only a sequential read streams, so the other reads do not
+            // resolve the option.
+            policy.max_streamed_row_group = _sst->manager().parquet_max_streamed_row_group_size(*_schema);
+        }
+        _codec.emplace(data_file, summary, state.cache(), projection, reader_options{
             .begin = begin,
             .end = end,
             .direction = reversed() ? read_direction::backward : read_direction::forward,
-            .hint = _single_partition_read ? read_hint::single_partition : read_hint::scan,
+            .hint = hint,
+            .policy = policy,
             .permit = _permit,
+            .open_stream = [sst = _sst, data_file] (uint64_t offset, uint64_t len, file_input_stream_options options) {
+                return sst->get_storage().make_data_or_index_source(*sst, component_type::Data, data_file, offset, len, std::move(options))
+                        .then([] (data_source src) { return input_stream<char>(std::move(src)); });
+            },
         }, std::move(fixed_memory));
         _rows.emplace(*_schema, *_plan, *_codec, reversed() ? read_direction::backward : read_direction::forward);
         _data_size = _sst->data_size();
@@ -893,9 +909,33 @@ class sstable_mutation_reader final : public mutation_reader::impl {
         co_await coroutine::try_future(consume_rows());
     }
 
+    // A read reads its range in file order, with few skips, unless it reads
+    // one partition, reads backward, or skips within partitions: with a
+    // clustering slice, when the consumer may fast-forward within a
+    // partition, or when it reads only the head of each partition. A full
+    // scan never skips. Compaction reads so.
+    read_hint read_hint_of_this_read() const {
+        if (_single_partition_read) {
+            return read_hint::single_partition;
+        }
+        if (full_scan() || (!reversed() && !_fwd && !will_likely_slice(_slice) && !reads_partition_heads(_slice))) {
+            return read_hint::sequential;
+        }
+        return read_hint::scan;
+    }
+
     static bool will_likely_slice(const query::partition_slice& slice) {
         return (!slice.default_row_ranges().empty() && !slice.default_row_ranges()[0].is_full())
                || slice.get_specific_ranges();
+    }
+
+    // Whether the consumer stops each partition after some rows and skips
+    // to the next one: with a per-partition row limit (PER PARTITION LIMIT),
+    // or with SELECT DISTINCT, for which the compactor stops after one row
+    // (mutation_compactor.hh).
+    static bool reads_partition_heads(const query::partition_slice& slice) {
+        return slice.partition_row_limit() != query::partition_max_rows
+                || slice.options.contains<query::partition_slice::option::distinct>();
     }
 
     // Starts the partition at _next_row with the key and the tombstone that
@@ -1253,10 +1293,11 @@ public:
             const auto& fs = _codec->stats();
             auto& stats = local_shard_stats;
             stats.read_requests += fs.reads;
-            stats.bytes_read += fs.bytes_read;
+            stats.bytes_read += fs.bytes_read + fs.streamed_bytes;
             stats.data_pages_read += fs.pages_taken;
             stats.dictionary_pages_read += fs.dictionary_pages_taken;
             stats.offset_index_reads += fs.index_reads;
+            stats.streamed_row_groups += fs.streamed_row_groups;
         }
         if (_index_reader) {
             try {

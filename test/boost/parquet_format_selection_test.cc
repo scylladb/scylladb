@@ -11,7 +11,8 @@
 // resolution through the table, keyspace, and cluster scopes, the tables
 // that ignore it, the test-only default, and the paths that convert a
 // table: flush, compaction, and `upgradesstables`. Also tests of the
-// cluster config options of the tunables of the Parquet writer.
+// cluster config options of the tunables of the Parquet writer and of
+// `parquet_max_streamed_row_group_size_in_kb`.
 
 #include <array>
 #include <set>
@@ -24,7 +25,9 @@
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "schema/schema_builder.hh"
+#include "sstables/parquet/file_summary.hh"
 #include "sstables/parquet/schema.hh"
+#include "sstables/parquet/stats.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/version.hh"
@@ -479,7 +482,8 @@ SEASTAR_TEST_CASE(test_parquet_writer_tunables_reject_values_out_of_range) {
         create_keyspace_and_table(e);
         const auto out_of_range = exception_predicate::message_contains("expected an integer between");
         for (const auto& [option, max] : {std::pair{"parquet_row_group_size_in_kb", 1048576}, {"parquet_page_set_size_in_kb", 1024},
-                {"parquet_min_page_size_in_kb", 1024}, {"parquet_dictionary_page_size_limit_in_kb", 1024}}) {
+                {"parquet_min_page_size_in_kb", 1024}, {"parquet_dictionary_page_size_limit_in_kb", 1024},
+                {"parquet_max_streamed_row_group_size_in_kb", 1048576}}) {
             for (const auto value : {-1, max + 1}) {
                 BOOST_REQUIRE_EXCEPTION(e.execute_cql(seastar::format("ALTER TABLE tks.t WITH {} = {}", option, value)).get(), std::exception, out_of_range);
             }
@@ -492,5 +496,84 @@ SEASTAR_TEST_CASE(test_parquet_writer_tunables_reject_values_out_of_range) {
         }
         alter(e, "ALTER TABLE tks.t WITH parquet_row_group_size_in_kb = 1");
         BOOST_REQUIRE(tunables_in_kb(e, "tks", "t") == (kb{1, 1024, 1024, 1024}));
+    }, make_config());
+}
+
+namespace {
+
+uint64_t max_streamed_row_group_size_in_kb(cql_test_env& e, std::string_view ks, std::string_view cf) {
+    auto& t = e.local_db().find_column_family(ks, cf);
+    return t.get_sstables_manager().parquet_max_streamed_row_group_size(*t.schema()) >> 10;
+}
+
+// The row groups of the live Parquet sstables of a table, on all shards.
+uint64_t row_groups_on_disk(cql_test_env& e, std::string_view ks, std::string_view cf) {
+    return e.db().map_reduce0([ks = sstring(ks), cf = sstring(cf)] (replica::database& db) {
+        uint64_t row_groups = 0;
+        for (const auto& sst : *db.find_column_family(ks, cf).get_sstables()) {
+            row_groups += sst->get_parquet_file_summary().row_groups();
+        }
+        return row_groups;
+    }, uint64_t(0), std::plus<>()).get();
+}
+
+// The row groups that sequential reads have streamed, on all shards.
+uint64_t streamed_row_groups(cql_test_env& e) {
+    return e.db().map_reduce0([] (replica::database&) {
+        return sstables::parquet::local_shard_stats.streamed_row_groups;
+    }, uint64_t(0), std::plus<>()).get();
+}
+
+void compact(cql_test_env& e, std::string_view ks, std::string_view cf) {
+    e.db().invoke_on_all([ks = sstring(ks), cf = sstring(cf)] (replica::database& db) {
+        return db.find_column_family(ks, cf).compact_all_sstables(tasks::make_empty_task_info());
+    }).get();
+}
+
+}
+
+// `parquet_max_streamed_row_group_size_in_kb` resolves like the tunables of
+// the writer, and sets the largest row group that a compaction streams.
+SEASTAR_TEST_CASE(test_parquet_max_streamed_row_group_size) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_keyspace_and_table(e);
+        e.execute_cql("CREATE MATERIALIZED VIEW tks.mv AS SELECT pk, v FROM tks.t WHERE v IS NOT NULL AND pk IS NOT NULL PRIMARY KEY (v, pk)").get();
+        e.execute_cql("CREATE TABLE tks.other (pk int PRIMARY KEY, v int)").get();
+        BOOST_REQUIRE_EQUAL(max_streamed_row_group_size_in_kb(e, "tks", "t"), 2048u);
+
+        alter(e, "ALTER CLUSTER WITH parquet_max_streamed_row_group_size_in_kb = 8192");
+        alter(e, "ALTER KEYSPACE tks WITH parquet_max_streamed_row_group_size_in_kb = 4096");
+        BOOST_REQUIRE_EQUAL(max_streamed_row_group_size_in_kb(e, "tks", "t"), 4096u);
+        alter(e, "ALTER TABLE tks.t WITH parquet_max_streamed_row_group_size_in_kb = 0");
+        BOOST_REQUIRE_EQUAL(max_streamed_row_group_size_in_kb(e, "tks", "t"), 0u);
+        BOOST_REQUIRE_EQUAL(max_streamed_row_group_size_in_kb(e, "tks", "mv"), 0u);
+        BOOST_REQUIRE_EQUAL(max_streamed_row_group_size_in_kb(e, "tks", "other"), 4096u);
+        alter(e, "ALTER TABLE tks.t WITH parquet_max_streamed_row_group_size_in_kb = NULL");
+        alter(e, "ALTER KEYSPACE tks WITH parquet_max_streamed_row_group_size_in_kb = NULL");
+        alter(e, "ALTER CLUSTER WITH parquet_max_streamed_row_group_size_in_kb = NULL");
+        BOOST_REQUIRE_EQUAL(max_streamed_row_group_size_in_kb(e, "tks", "t"), 2048u);
+
+        // Row groups of about 1 KiB, so that each sstable has several.
+        alter(e, "ALTER TABLE tks.t WITH sstable_data_format = 'parquet' AND parquet_row_group_size_in_kb = 1 "
+                "AND parquet_page_set_size_in_kb = 1");
+        insert_rows(e, "tks.t", 0, 1000);
+        flush(e, "tks", "t");
+        BOOST_REQUIRE(formats_on_disk(e, "tks", "t") == parquet_only);
+
+        // With the default, a compaction streams every row group.
+        auto row_groups = row_groups_on_disk(e, "tks", "t");
+        BOOST_REQUIRE_GT(row_groups, smp::count);
+        auto before = streamed_row_groups(e);
+        compact(e, "tks", "t");
+        BOOST_REQUIRE_EQUAL(streamed_row_groups(e) - before, row_groups);
+
+        // With 0, it streams none, and reads them page by page.
+        alter(e, "ALTER TABLE tks.t WITH parquet_max_streamed_row_group_size_in_kb = 0");
+        const auto generations = generations_on_disk(e, "tks", "t");
+        before = streamed_row_groups(e);
+        compact(e, "tks", "t");
+        BOOST_REQUIRE(generations_on_disk(e, "tks", "t") != generations);
+        BOOST_REQUIRE_EQUAL(streamed_row_groups(e), before);
+        require_rows(e, "tks.t", 1000);
     }, make_config());
 }

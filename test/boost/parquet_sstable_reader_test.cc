@@ -1948,6 +1948,69 @@ SEASTAR_THREAD_TEST_CASE(test_validate) {
     }).get();
 }
 
+// A range scan that reads only the head of each partition skips to the
+// next partition after it, so it does not stream, as a scan with a
+// clustering slice does not. The consumer stops each partition after a
+// few rows with PER PARTITION LIMIT, and after one row with SELECT
+// DISTINCT. Here the reads stop after the first row, as the compactor
+// would.
+SEASTAR_THREAD_TEST_CASE(test_range_scan_of_partition_heads_does_not_stream) {
+    test_env::do_with_async([] (test_env& env) {
+        const auto& stats = parquet::local_shard_stats;
+        simple_schema ss;
+        auto s = ss.schema();
+        std::mt19937 engine(1);
+        utils::chunked_vector<mutation> muts;
+        for (const auto& pk : ss.make_pkeys(20)) {
+            mutation m(s, pk);
+            for (int i = 0; i < 2000; ++i) {
+                ss.add_row(m, ss.make_ckey(i), tests::random::get_sstring(32, engine));
+            }
+            muts.push_back(std::move(m));
+        }
+        auto sst = write(env, s, muts, mu_parquet, [] (sstable_writer_config& cfg) {
+            cfg.parquet_page_set_size = 4096;
+            cfg.parquet_min_page_size = 1024;
+            cfg.parquet_row_group_size = 64 * 1024;
+        });
+        BOOST_REQUIRE_GT(sst->get_parquet_file_summary().row_groups(), 4);
+        struct result {
+            uint64_t streamed_row_groups;
+            uint64_t bytes_read;
+            uint64_t partitions;
+        };
+        // Scans the sstable. With `heads`, skips to the next partition after
+        // the first clustering row of each.
+        auto scan = [&] (const query::partition_slice& slice, bool heads) {
+            const auto before = stats;
+            auto fresh = env.reusable_sst(s, sst).get();
+            auto rd = fresh->make_reader(s, env.make_reader_permit(), query::full_partition_range, slice);
+            auto close = deferred_close(rd);
+            uint64_t partitions = 0;
+            while (auto mf = rd().get()) {
+                partitions += mf->is_partition_start();
+                if (heads && mf->is_clustering_row()) {
+                    rd.next_partition().get();
+                }
+            }
+            close.close_now();
+            return result{stats.streamed_row_groups - before.streamed_row_groups, stats.bytes_read - before.bytes_read, partitions};
+        };
+        const auto whole = scan(s->full_slice(), false);
+        testlog.info("whole partitions: {} row groups streamed, {} bytes read", whole.streamed_row_groups, whole.bytes_read);
+        BOOST_REQUIRE_EQUAL(whole.partitions, muts.size());
+        BOOST_REQUIRE_GT(whole.streamed_row_groups, 0);
+        const auto limited = partition_slice_builder(*s).with_partition_row_limit(1).build();
+        const auto distinct = partition_slice_builder(*s).with_option<query::partition_slice::option::distinct>().build();
+        for (const auto& [name, slice] : {std::pair("per partition limit", &limited), std::pair("distinct", &distinct)}) {
+            const auto r = scan(*slice, true);
+            testlog.info("{}: {} row groups streamed, {} bytes read", name, r.streamed_row_groups, r.bytes_read);
+            BOOST_REQUIRE_EQUAL(r.partitions, muts.size());
+            BOOST_REQUIRE_EQUAL(r.streamed_row_groups, 0);
+        }
+    }).get();
+}
+
 // The shard counters behind the Parquet metrics (sstables/parquet/stats.hh)
 // count the pages and row groups of a file when its writer finishes, the
 // reads of a reader when it closes, and the memory of the footer summary
@@ -1978,12 +2041,16 @@ SEASTAR_THREAD_TEST_CASE(test_shard_stats) {
         BOOST_REQUIRE_GT(stats.dictionary_pages_written, before.dictionary_pages_written);
         BOOST_REQUIRE_EQUAL(stats.footer_summary_bytes - before.footer_summary_bytes, summary.memory_usage());
 
+        // A read with a clustering slice reads with requests. It reads
+        // every row here.
         const auto before_read = stats;
         {
-            auto rd = sst->make_full_scan_reader(s, env.make_reader_permit());
+            const auto slice = partition_slice_builder(*s).with_range(query::clustering_range::make_starting_with(ss.make_ckey(0))).build();
+            auto rd = sst->make_reader(s, env.make_reader_permit(), query::full_partition_range, slice);
             auto close = deferred_close(rd);
             while (rd().get()) {}
         }
+        BOOST_REQUIRE_EQUAL(stats.streamed_row_groups, before_read.streamed_row_groups);
         BOOST_REQUIRE_GT(stats.read_requests, before_read.read_requests);
         BOOST_REQUIRE_GT(stats.bytes_read, before_read.bytes_read);
         BOOST_REQUIRE_GE(stats.data_pages_read - before_read.data_pages_read, summary.row_groups());
@@ -1995,13 +2062,17 @@ SEASTAR_THREAD_TEST_CASE(test_shard_stats) {
         BOOST_REQUIRE_GT(cache.memory_usage(), 0);
         BOOST_REQUIRE_EQUAL(stats.metadata_cache_bytes - before.metadata_cache_bytes, cache.memory_usage());
 
-        // A second read finds the OffsetIndexes in the cache.
+        // A full scan streams every row group, and finds the OffsetIndexes
+        // in the cache.
         const auto before_second_read = stats;
         {
             auto rd = sst->make_full_scan_reader(s, env.make_reader_permit());
             auto close = deferred_close(rd);
             while (rd().get()) {}
         }
+        BOOST_REQUIRE_EQUAL(stats.streamed_row_groups - before_second_read.streamed_row_groups, summary.row_groups());
+        BOOST_REQUIRE_EQUAL(stats.read_requests, before_second_read.read_requests);
+        BOOST_REQUIRE_GT(stats.bytes_read, before_second_read.bytes_read);
         BOOST_REQUIRE_EQUAL(stats.offset_index_reads, before_second_read.offset_index_reads);
         BOOST_REQUIRE_GT(stats.offset_index_cache_hits, before_second_read.offset_index_cache_hits);
 
@@ -2098,8 +2169,11 @@ SEASTAR_THREAD_TEST_CASE(test_metadata_cache_eviction) {
         BOOST_REQUIRE_EQUAL(cache.size(), 0);
         BOOST_REQUIRE_EQUAL(tracker_stats.used_bytes, 0);
         BOOST_REQUIRE_EQUAL(stats.metadata_cache_evictions - evictions, entries);
+        // The read streams the row groups, so it decodes the OffsetIndex
+        // blocks from the streamed bytes.
+        const auto misses_after_eviction = stats.offset_index_cache_misses;
         read();
-        BOOST_REQUIRE_GT(stats.offset_index_reads, index_reads);
+        BOOST_REQUIRE_GE(stats.offset_index_cache_misses - misses_after_eviction, row_groups);
         BOOST_REQUIRE_EQUAL(cache.size(), entries);
 
         // Memory reclaim evicts from the LRU, here all of it, while a reader
@@ -2336,9 +2410,9 @@ SEASTAR_THREAD_TEST_CASE(test_read_ahead_counters) {
             const int partitions = 8;
             const int rows = columns == 100 ? 500 : 2500;
             const auto muts = int_columns_partitions(s, partitions, rows, 7);
-            // Row groups of 1 MiB, so that the files have several with
-            // little data. The numbers in fetcher.hh come from a run with
-            // row groups of 8 MiB and about 8 MiB per file.
+            // Row groups of 1 MiB, the default. The numbers in fetcher.hh
+            // come from a run with row groups of 8 MiB and about 8 MiB per
+            // file, before full scans streamed.
             auto tweak = [] (sstable_writer_config& cfg) {
                 cfg.parquet_row_group_size = 1 << 20;
             };

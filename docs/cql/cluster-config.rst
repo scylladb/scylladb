@@ -431,6 +431,14 @@ Available options
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
      - The size limit of a dictionary page of new Parquet SSTables of a table, in KiB. ``0``
        disables dictionary encoding. Range: ``0`` to ``1024``. Default: ``4``.
+   * - ``parquet_max_streamed_row_group_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The largest row group of a Parquet SSTable of a table that compaction and other reads of
+       whole partitions read whole, in KiB of the Data file. They read larger row groups page by
+       page. ``0`` makes them read every row group page by page. Range: ``0`` to ``1048576``.
+       Default: ``2048``. It applies to reads that start after the change. See
+       :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
 
 .. _cql-cluster-config-yaml-options:
 
