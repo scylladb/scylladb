@@ -1294,6 +1294,39 @@ The leader does not keep its log for a follower which is receiving a snapshot, s
 is written to the tablet during a transfer, the follower needs the whole tablet again when
 it finishes. A large tablet under steady writes may repeat this until the writes slow down.
 
+## Optimized transfer
+
+A seal is promoted once every replica has applied it, so a replica which fell behind
+usually has all the data below the leader's promoted seal, and a transfer of the whole
+tablet sends it again. An optimized transfer sends only the sstables above the seal, and
+the follower adds them to its data.
+
+The follower puts the index up to which it has applied the log into its request. The
+leader reads its seals and lists its sstables in one step, and decides from the two.
+The transfer is optimized if all of these hold:
+
+- the leader has a promoted seal,
+- the follower has applied the log up to that seal,
+- the follower has applied the leader's last truncate.
+
+The leader then leaves out the sstables whose max timestamp is below the seal's and marks
+the state it returns as `optimized`. Otherwise it sends everything, as it does for a new
+replica, which has applied nothing.
+
+An sstable holds data either from below a seal or from above it, never both. So the
+sstables which are left out hold only what the follower already has.
+
+No replica purges a tombstone above the promoted seal, so the sstables which are sent
+still hold every delete the follower missed.
+
+The follower installs an optimized snapshot the way it installs a full one, with one
+difference: its own sstables stay in the tablet and the received ones are added to them, so
+nothing goes on `sstables_to_delete`. The seals and the truncate record are still replaced
+by the leader's. Its own sstables are not cut where the leader's are, but the follower has
+rotated its memtables at every seal it applied, so the leader's seals classify them
+correctly. Writes between the promoted seal and the follower's position in the log are then
+stored twice, with the same timestamps, until a compaction merges them.
+
 Not implemented yet:
 
 - A transfer while the tablets of the table are split or merged. Both sides refuse it.
