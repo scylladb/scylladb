@@ -24,7 +24,7 @@
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
 #include "utils/lister.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/memory_data_sink.hh"
 #include "utils/s3/client.hh"
 #include "utils/exceptions.hh"

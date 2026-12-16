@@ -8,7 +8,7 @@
 
 #include "mutation/position_range_utils.hh"
 #include "utils/assert.hh"
-#include "utils/on_internal_error.hh"
+import scylla;
 
 import std.compat;
 

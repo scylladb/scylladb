@@ -9,7 +9,7 @@
 import std.compat;
 
 #include "api/utils.hh"
-#include "marshal_exception.hh"
+import scylla;
 
 namespace api {
 

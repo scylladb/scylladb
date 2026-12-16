@@ -12,7 +12,6 @@ import std.compat;
 
 import scylla;
 #include "utils/phased_barrier.hh"
-#include "utils/on_internal_error.hh"
 
 namespace utils {
 

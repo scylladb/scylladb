@@ -16,8 +16,6 @@
 #include "utils/chunked_string.hh"
 #include "utils/log.hh"
 #include "utils/logalloc.hh"
-#include "utils/on_internal_error.hh"
-#include "utils/overloaded_functor.hh"
 import scylla;
 import fmt;
 import std.compat;

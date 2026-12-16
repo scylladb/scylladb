@@ -6,14 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.variant_element;
 
 import std.compat;
+
+export {
 
 namespace utils {
 
 // Given type T and an std::variant Variant, return std::true_type if T is a variant element
-template <class T, class Variant>
+extern "C++" template <class T, class Variant>
 struct is_variant_element;
 
 template <class T, class... Elements>
@@ -25,3 +27,5 @@ template <typename T, typename Variant>
 concept VariantElement = is_variant_element<T, Variant>::value;
 
 }
+
+} // export

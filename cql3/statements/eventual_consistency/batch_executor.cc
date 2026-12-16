@@ -21,7 +21,7 @@
 #include "service/storage_proxy.hh"
 #include "transport/cql_protocol_extension.hh"
 #include "utils/error_injection.hh"
-#include "utils/result.hh"
+import scylla;
 #include "utils/unique_view.hh"
 #include "transport/messages/result_message.hh"
 import std.compat;

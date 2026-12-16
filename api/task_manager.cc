@@ -13,7 +13,7 @@
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "tasks/task_handler.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 
 #include <time.h>
 import std.compat;

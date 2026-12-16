@@ -9,10 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "utils/exception_container.hh"
+import scylla;
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/managed_bytes.hh"
-#include "utils/result.hh"
 import std.compat;
 
 namespace utils {

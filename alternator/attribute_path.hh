@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "utils/rjson.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "alternator/error.hh"
 #include "alternator/expressions_types.hh"
 

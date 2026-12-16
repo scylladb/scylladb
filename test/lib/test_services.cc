@@ -21,7 +21,7 @@
 #include "repair/row_level.hh"
 #include "replica/compaction_group.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "sstables/generation_type.hh"
 #include "sstables/storage.hh"
 import fmt;

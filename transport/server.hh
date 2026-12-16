@@ -16,7 +16,7 @@
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "timeout_config.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/result.hh"
+import scylla;
 #include "service_permit.hh"
 #include "utils/updateable_value.hh"
 #include "generic_server.hh"
@@ -26,7 +26,6 @@
 #include "cql3/dialect.hh"
 #include "db/cluster_config_manager.hh"
 #include "transport/messages/result_message.hh"
-import scylla;
 #include "exceptions/coordinator_result.hh"
 #include "exceptions/exceptions.hh"
 #include "db/operation_type.hh"

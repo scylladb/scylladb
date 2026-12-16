@@ -23,7 +23,7 @@
 #include "service/storage_proxy.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 import fmt;
 
 namespace alternator {

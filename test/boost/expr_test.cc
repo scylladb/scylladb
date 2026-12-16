@@ -13,7 +13,7 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "cql3/expr/expression.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/to_string.hh"
 #include "utils/chunked_string.hh"
 #include <cassert>
@@ -33,7 +33,6 @@ import std.compat;
 #include "cql3/functions/native_scalar_function.hh"
 #include "exceptions/exceptions.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 
 import fmt;
 using namespace cql3;

@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/exception_container.hh"
+import scylla;
 
 #include "test/lib/scylla_test_case.hh"
 

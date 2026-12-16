@@ -14,7 +14,6 @@ import std.compat;
 #include "message/messaging_service.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/overloaded_functor.hh"
 #include "service/storage_service.hh"
 #include "gms/gossiper.hh"
 #include "tasks/task_handler.hh"

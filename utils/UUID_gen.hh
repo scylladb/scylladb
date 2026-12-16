@@ -14,7 +14,7 @@
 import std.compat;
 
 #include "UUID.hh"
-#include "on_internal_error.hh"
+import scylla;
 #include "db_clock.hh"
 
 namespace utils {

@@ -18,7 +18,6 @@
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
-#include "utils/on_internal_error.hh"
 import scylla;
 import fmt;
 import std.compat;

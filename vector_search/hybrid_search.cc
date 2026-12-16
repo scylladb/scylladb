@@ -11,7 +11,7 @@
 #include "keys/keys.hh"
 #include "schema/schema.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 
 import std.compat;
 

@@ -11,8 +11,6 @@ import scylla;
 import std.compat;
 #include "utils/assert.hh"
 
-#include "utils/on_internal_error.hh"
-
 namespace {
 
 // Mutation represents state and changes to state.

@@ -16,7 +16,7 @@
 #include "utils/assert.hh"
 #include "utils/lister.hh"
 #include "utils/error_injection.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/directories.hh"
 #include "utils/s3/client.hh"
 #include "replica/database.hh"

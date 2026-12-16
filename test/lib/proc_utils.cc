@@ -8,8 +8,7 @@
 #include "proc_utils.hh"
 
 import std.compat;
-
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/UUID.hh"
 #include "test_utils.hh"
 

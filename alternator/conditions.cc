@@ -13,7 +13,7 @@ import std.compat;
 #include "serialization.hh"
 #include "utils/base64.hh"
 #include "utils/rjson.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 
 #include "expressions.hh"
 

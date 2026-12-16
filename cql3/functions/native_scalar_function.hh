@@ -13,7 +13,7 @@
 #include "native_function.hh"
 #include "scalar_function.hh"
 #include "exceptions/exceptions.hh"
-#include "utils/on_internal_error.hh"
+import scylla;
 
 namespace cql3 {
 namespace functions {

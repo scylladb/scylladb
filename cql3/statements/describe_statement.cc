@@ -39,13 +39,12 @@
 #include "index/secondary_index_manager.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "db/config.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "db/extensions.hh"
-import scylla;
 #include "utils/sorting.hh"
 #include "replica/database.hh"
 #include "cql3/description.hh"

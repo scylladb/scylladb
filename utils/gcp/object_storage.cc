@@ -25,7 +25,7 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/object_storage_metrics.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/assert.hh"
 import boost;
 import std.compat;

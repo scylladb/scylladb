@@ -17,7 +17,7 @@
 import std.compat;
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
-#include "marshal_exception.hh"
+import scylla;
 #include "exceptions/exceptions.hh"
 #include "db/marshal/type_parser.hh"
 #include "types/list.hh"

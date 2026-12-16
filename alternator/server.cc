@@ -22,7 +22,6 @@ import scylla;
 #include "auth.hh"
 #include "service/storage_proxy.hh"
 #include "gms/gossiper.hh"
-#include "utils/overloaded_functor.hh"
 #include "utils/aws_sigv4.hh"
 #include "client_data.hh"
 #include "utils/updateable_value.hh"

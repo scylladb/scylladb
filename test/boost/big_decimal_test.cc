@@ -11,7 +11,7 @@
 #include <boost/test/unit_test.hpp>
 #include "utils/big_decimal.hh"
 #include "types/types.hh"
-#include "marshal_exception.hh"
+import scylla;
 
 namespace {
 

@@ -26,7 +26,7 @@
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
-#include "marshal_exception.hh"
+import scylla;
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;

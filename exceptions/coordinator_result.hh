@@ -9,8 +9,7 @@
 #pragma once
 
 #include "exceptions.hh"
-#include "utils/exception_container.hh"
-#include "utils/result.hh"
+import scylla;
 import boost;
 
 namespace exceptions {

@@ -17,7 +17,6 @@ import scylla;
 #include "partition_slice_builder.hh"
 #include "schema/schema_registry.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
 import fmt;
 import std.compat;
 

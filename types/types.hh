@@ -14,14 +14,12 @@ import std.compat;
 #include "db_clock.hh"
 import scylla;
 #include "duration.hh"
-#include "marshal_exception.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/assert.hh"
 #include "utils/bit_cast.hh"
 #include "utils/lexicographical_compare.hh"
-#include "utils/overloaded_functor.hh"
 #include "tasks/types.hh"
 import boost;
 

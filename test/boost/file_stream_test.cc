@@ -17,7 +17,7 @@
 #include "sstables/exceptions.hh"
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "schema/schema_builder.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"

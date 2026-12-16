@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "utils/on_internal_error.hh"
 import scylla;
 
 import std.compat;

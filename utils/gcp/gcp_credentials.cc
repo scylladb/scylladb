@@ -13,8 +13,7 @@
 
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
-
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/to_string.hh"
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"

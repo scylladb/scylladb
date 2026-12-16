@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "utils/result.hh"
+import scylla;
 
 namespace utils {
 

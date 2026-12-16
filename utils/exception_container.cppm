@@ -6,12 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.exception_container;
 
+import :utils.variant_element;
 import std.compat;
-#include "utils/variant_element.hh"
-import scylla;
+import :seastarx;
 import fmt;
+
+export {
 
 namespace utils {
 
@@ -153,3 +155,5 @@ template <typename... Exs> struct fmt::formatter<utils::exception_container<Exs.
         return out;
     }
 };
+
+} // export

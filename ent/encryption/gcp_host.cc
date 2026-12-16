@@ -33,7 +33,7 @@
 #include "utils/gcp/gcp_credentials.hh"
 #include "utils/http.hh"
 #include "utils/http_client_error_processing.hh"
-#include "marshal_exception.hh"
+import scylla;
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;

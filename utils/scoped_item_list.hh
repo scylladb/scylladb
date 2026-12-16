@@ -69,7 +69,6 @@
 import std.compat;
 
 import scylla;
-#include "utils/on_internal_error.hh"
 import boost;
 
 namespace utils {

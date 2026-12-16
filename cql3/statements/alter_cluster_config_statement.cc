@@ -24,9 +24,8 @@ import std.compat;
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
-#include "utils/on_internal_error.hh"
-#include "auth/service.hh"
 import scylla;
+#include "auth/service.hh"
 
 namespace cql3 {
 

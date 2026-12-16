@@ -39,12 +39,11 @@
 #include "index/secondary_index.hh"
 #include "cql3/statements/index_target.hh"
 #include "utils/assert.hh"
-#include "utils/overloaded_functor.hh"
+import scylla;
 #include "utils/error_injection.hh"
 #include "utils/base64.hh"
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"
-import scylla;
 import std.compat;
 import boost;
 

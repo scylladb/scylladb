@@ -15,7 +15,7 @@
 #include "utils/bptree.hh"
 #include "utils/double-decker.hh"
 #include "utils/logalloc.hh"
-#include "utils/on_internal_error.hh"
+import scylla;
 #include "utils/phased_barrier.hh"
 #include "replica/logstor/cache.hh"
 import std.compat;
