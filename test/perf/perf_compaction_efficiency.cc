@@ -21,7 +21,6 @@
 #include "schema/schema_registry.hh"
 import scylla;
 #include "backlog_controller.hh"
-#include "types/map.hh"
 #include "transport/messages/result_message.hh"
 import jsoncpp;
 import std.compat;

@@ -12,12 +12,7 @@ import scylla;
 #include "mutation/counters.hh"
 #include "types/vector.hh"
 #include "utils/rjson.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
 #include "types/user.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
 import boost;
 import std.compat;
 

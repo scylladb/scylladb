@@ -4,8 +4,6 @@
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
 import scylla;
-#include "types/list.hh"
-#include "types/map.hh"
 #include "types/vector.hh"
 #include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE core
@@ -19,7 +17,6 @@ import std.compat;
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/selection/selector.hh"
-#include "types/set.hh"
 #include "types/user.hh"
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/test_utils.hh"

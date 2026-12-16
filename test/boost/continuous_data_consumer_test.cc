@@ -5,10 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "vint-serialization.hh"
-#include "sstables/consumer.hh"
 import scylla;
+#include "sstables/consumer.hh"
 #include "test/lib/limiting_data_source.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/random_utils.hh"

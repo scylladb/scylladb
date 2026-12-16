@@ -7,9 +7,9 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-#include "vint-serialization.hh"
-import scylla;
+module scylla:vint_serialization_impl;
+import :vint_serialization;
+import :seastarx;
 
 import std.compat;
 

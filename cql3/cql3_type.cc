@@ -7,16 +7,13 @@
  */
 
 #include "utils/assert.hh"
+import scylla;
 
 #include "cql3_type.hh"
 #include "cql3/util.hh"
-import scylla;
 #include "ut_name.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/list.hh"
 #include "types/vector.hh"
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"

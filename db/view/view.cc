@@ -55,8 +55,6 @@ import scylla;
 #include "view_builder.hh"
 #include "view_info.hh"
 #include "view_update_checks.hh"
-#include "types/list.hh"
-#include "types/map.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/labels.hh"
 #include "query/query-result-writer.hh"

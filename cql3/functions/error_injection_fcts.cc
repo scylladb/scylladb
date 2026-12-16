@@ -10,7 +10,6 @@
 
 #include "error_injection_fcts.hh"
 import scylla;
-#include "types/list.hh"
 
 namespace cql3
 {

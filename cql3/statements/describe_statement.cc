@@ -27,8 +27,6 @@ import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "service/storage_proxy.hh"
 #include "cql3/ut_name.hh"
-#include "types/map.hh"
-#include "types/list.hh"
 #include "cql3/functions/functions.hh"
 #include "types/user.hh"
 #include "utils/managed_string.hh"

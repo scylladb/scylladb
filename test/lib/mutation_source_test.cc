@@ -27,11 +27,8 @@ import std.compat;
 #include "test/lib/log.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "types/user.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 
 import fmt;
 // partitions must be sorted by decorated key

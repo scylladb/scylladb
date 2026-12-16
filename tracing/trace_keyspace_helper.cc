@@ -13,8 +13,6 @@ import scylla;
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
-#include "types/set.hh"
-#include "types/map.hh"
 #include "utils/assert.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"

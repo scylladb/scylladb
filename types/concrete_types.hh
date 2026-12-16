@@ -8,10 +8,6 @@
 
 #pragma once
 import scylla;
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
 #include "types/vector.hh"
 #include "types/user.hh"
 #include "utils/big_decimal.hh"

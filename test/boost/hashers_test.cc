@@ -12,7 +12,6 @@ import scylla;
 #include "test/lib/simple_schema.hh"
 #include "test/lib/random_utils.hh"
 #include "schema/schema_builder.hh"
-#include "types/map.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "tracing/trace_state.hh"
 

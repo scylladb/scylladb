@@ -25,8 +25,6 @@ import scylla;
 #include "user_aggregate.hh"
 #include "cql3/expr/expression.hh"
 #include "types/json_utils.hh"
-#include "types/set.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
 
 #include "error_injection_fcts.hh"
 

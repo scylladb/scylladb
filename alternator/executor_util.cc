@@ -21,7 +21,6 @@ import scylla;
 #include "cql3/result_set.hh"
 #include "serialization.hh"
 #include "service/storage_proxy.hh"
-#include "types/map.hh"
 #include "utils/assert.hh"
 import fmt;
 

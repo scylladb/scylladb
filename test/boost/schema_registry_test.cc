@@ -21,7 +21,6 @@
 import scylla;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
-#include "types/list.hh"
 #include "utils/throttle.hh"
 #include "test/lib/cql_test_env.hh"
 #include "gms/feature_service.hh"

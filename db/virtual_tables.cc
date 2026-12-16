@@ -31,8 +31,6 @@ import scylla;
 #include "service/tablet_allocator.hh"
 #include "sstables/sstables.hh"
 #include "locator/load_sketch.hh"
-#include "types/list.hh"
-#include "types/map.hh"
 #include "utils/build_id.hh"
 #include "replica/exceptions.hh"
 #include "service/paxos/paxos_state.hh"

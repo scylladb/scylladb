@@ -30,9 +30,6 @@
 import scylla;
 #include "utils/assert.hh"
 #include "utils/big_decimal.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
 #include "types/vector.hh"
 #include "db/config.hh"
 #include "service/client_state.hh"

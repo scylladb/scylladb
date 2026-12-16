@@ -14,12 +14,9 @@
 #include <seastar/testing/test_case.hh>
 #include "transport/messages/result_message.hh"
 #include "service/pager/paging_state.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
+import scylla;
 #include "cql3/statements/select_statement.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "db/config.hh"
 #include "replica/database.hh"
 #include "schema/schema_builder.hh"

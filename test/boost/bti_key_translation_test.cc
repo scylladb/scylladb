@@ -9,6 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 #include "schema/schema_builder.hh"
 #include "sstables/trie/bti_key_translation.hh"
 #include "test/lib/key_utils.hh"
@@ -17,12 +18,7 @@
 import std.compat;
 #include "test/lib/random_schema.hh"
 #include "test/lib/random_utils.hh"
-import scylla;
 #include "db/marshal/type_parser.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
 #include "utils/rjson.hh"
  
 static std::vector<std::byte> linearize(comparable_bytes_iterator auto&& it) {

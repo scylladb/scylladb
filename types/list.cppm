@@ -6,15 +6,23 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:types.list;
 
 import std.compat;
-import scylla;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
+import :types.types;
+import :types.collection;
 
-class user_type_impl;
+export {
+
+extern "C++" class user_type_impl;
 
 namespace Json {
-class Value;
+extern "C++" class Value;
 }
 
 class list_type_impl final : public concrete_type<std::vector<data_value>, listlike_collection_type_impl> {
@@ -35,3 +43,4 @@ public:
 
 data_value make_list_value(data_type type, list_type_impl::native_type value);
 
+} // export

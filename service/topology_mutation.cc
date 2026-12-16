@@ -10,9 +10,6 @@
 import scylla;
 #include "db/system_keyspace.hh"
 #include "topology_mutation.hh"
-#include "types/tuple.hh"
-#include "types/set.hh"
-#include "types/map.hh"
 
 namespace db {
     extern thread_local data_type cdc_generation_ts_id_type;

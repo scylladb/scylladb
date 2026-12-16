@@ -14,7 +14,6 @@
 import scylla;
 #include "schema_features.hh"
 #include "schema/schema_mutations.hh"
-#include "types/map.hh"
 #include "query/query-result-set.hh"
 #include "db/view/base_info.hh"
 import std.compat;

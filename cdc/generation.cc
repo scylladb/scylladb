@@ -16,9 +16,8 @@ import std.compat;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
 #include "schema/schema_builder.hh"
-#include "types/set.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "utils/to_string.hh"
 
 #include "cdc/generation.hh"

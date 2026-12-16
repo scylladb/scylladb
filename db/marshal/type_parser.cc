@@ -15,9 +15,6 @@ import std.compat;
 
 #include "cql3/cql3_type.hh"
 #include "types/user.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
 #include "types/vector.hh"
 
 class parse_exception : public exceptions::syntax_exception {

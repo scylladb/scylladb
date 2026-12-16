@@ -48,7 +48,7 @@ import boost;
 
 export {
 
-extern "C++" class tuple_type_impl;
+class tuple_type_impl;
 extern "C++" class vector_type_impl;
 extern "C++" class big_decimal;
 
@@ -814,13 +814,13 @@ using reversed_type = shared_ptr<const reversed_type_impl>;
 // as needed.
 data_type reversed(data_type);
 
-extern "C++" class map_type_impl;
+class map_type_impl;
 using map_type = shared_ptr<const map_type_impl>;
 
-extern "C++" class set_type_impl;
+class set_type_impl;
 using set_type = shared_ptr<const set_type_impl>;
 
-extern "C++" class list_type_impl;
+class list_type_impl;
 using list_type = shared_ptr<const list_type_impl>;
 
 inline

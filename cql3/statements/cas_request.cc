@@ -15,7 +15,7 @@
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "transport/messages/result_message.hh"
-#include "types/map.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "cql3/query_processor.hh"
 

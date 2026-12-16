@@ -22,7 +22,7 @@
 #include "reader_permit.hh"
 #include "data_source_types.hh"
 #include "utils/div_ceil.hh"
-#include "vint-serialization.hh"
+import scylla;
 import std.compat;
 #include <cstdlib>
 

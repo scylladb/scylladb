@@ -12,7 +12,6 @@
 #include "mutation_rebuilder.hh"
 #include "mutation/json.hh"
 import scylla;
-#include "types/tuple.hh"
 #include "dht/i_partitioner.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "readers/from_mutations.hh"

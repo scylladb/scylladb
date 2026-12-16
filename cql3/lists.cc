@@ -11,9 +11,8 @@
 #include "column_identifier.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/list.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "mutation/mutation.hh"
 
 namespace cql3 {

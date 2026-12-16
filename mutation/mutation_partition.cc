@@ -21,7 +21,6 @@
 import scylla;
 #include "view_info.hh"
 #include "mutation_cleaner.hh"
-#include "types/map.hh"
 #include "keys/clustering_key_filter.hh"
 #include "frozen_mutation_consumer.hh"
 #include "mutation_partition_view.hh"

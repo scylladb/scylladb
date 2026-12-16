@@ -6,15 +6,27 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:types.map;
 
 import std.compat;
-import scylla;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :exceptions.exceptions;
+import :types.types;
+import :types.collection;
 
-class user_type_impl;
+export {
+
+extern "C++" class user_type_impl;
 
 namespace Json {
-class Value;
+extern "C++" class Value;
 }
 
 class map_type_impl final : public concrete_type<std::vector<std::pair<data_value, data_value>>, collection_type_impl> {
@@ -55,6 +67,8 @@ public:
 };
 
 data_value make_map_value(data_type tuple_type, map_type_impl::native_type value);
+
+} // export
 
 template <std::ranges::range Range>
 requires std::convertible_to<std::ranges::range_value_t<Range>, std::pair<const bytes, bytes>>
@@ -129,3 +143,4 @@ managed_bytes map_type_impl::serialize_to_managed_bytes(const Range& map_range) 
 
     return result;
 }
+

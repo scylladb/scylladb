@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "vint-serialization.hh"
 
 class vector_type_impl : public concrete_type<std::vector<data_value>> {
     using intern = type_interning_helper<vector_type_impl, data_type, vector_dimension_t>;

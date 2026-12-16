@@ -11,10 +11,9 @@
 #include "sstables/types.hh"
 #include "sstables/component_type.hh"
 #include "checksum_utils.hh"
-#include "vint-serialization.hh"
+import scylla;
 #include "version.hh"
 #include "mutation/counters.hh"
-import scylla;
 import std.compat;
 
 namespace sstables {

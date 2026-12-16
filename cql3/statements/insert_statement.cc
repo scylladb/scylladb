@@ -23,9 +23,6 @@ import std.compat;
 #include "cql3/user_types.hh"
 #include "types/json_utils.hh"
 import scylla;
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "validation.hh"

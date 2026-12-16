@@ -17,10 +17,7 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
-#include "types/tuple.hh"
+import scylla;
 import fmt;
 
 BOOST_AUTO_TEST_SUITE(restrictions_test)

@@ -21,7 +21,6 @@ import scylla;
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/map.hh"
 
 #include "readers/from_mutations.hh"
 #include "readers/mutation_fragment_v1_stream.hh"

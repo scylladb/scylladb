@@ -16,7 +16,6 @@ module;
 #include "cql3/util.hh"
 #include "concrete_types.hh"
 #include "utils/assert.hh"
-#include "vint-serialization.hh"
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
@@ -27,12 +26,7 @@ module;
 #include "utils/managed_string.hh"
 
 #include "types/user.hh"
-#include "types/tuple.hh"
 #include "types/vector.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/listlike_partial_deserializing_iterator.hh"
 import fmt;
 import boost;
 import std.compat;
@@ -43,12 +37,18 @@ import :types.types;
 import :mutation.collection_mutation;
 import :utils.serialization;
 import :utils.UUID;
+import :vint_serialization;
 import :utils.managed_bytes_fwd;
 import :utils.bit_cast;
 import :utils.fragment_range;
 import :utils.managed_bytes;
 import :utils.chunked_string;
+import :types.tuple;
 import :types.collection;
+import :types.map;
+import :types.list;
+import :types.set;
+import :types.listlike_partial_deserializing_iterator;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);

@@ -6,10 +6,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:types.listlike_partial_deserializing_iterator;
 
 import std.compat;
-import scylla;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :exceptions.exceptions;
+import :types.types;
+
+export {
 
 int read_collection_size(bytes_view& in);
 bytes_view read_collection_key(bytes_view& in);
@@ -110,3 +120,5 @@ private:
         }
     }
 };
+
+} // export

@@ -7,10 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-
-
-
-#include "types/map.hh"
+import scylla;
 #include "auth/authentication_options.hh"
 #include "auth/service.hh"
 #include "auth/role_manager.hh"
@@ -24,7 +21,6 @@
 #include "cql3/statements/list_roles_statement.hh"
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/request_validations.hh"
-import scylla;
 #include "service/storage_proxy.hh"
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"

@@ -19,14 +19,11 @@
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
+import scylla;
 #include "types/vector.hh"
 #include "types/user.hh"
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"
-import scylla;
 
 #include "gms/feature_service.hh"
 import std.compat;

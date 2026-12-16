@@ -9,11 +9,9 @@
 
 #include "cql3/untyped_result_set.hh"
 #include "db/system_keyspace.hh"
-#include "types/list.hh"
-#include "types/tuple.hh"
+import scylla;
 #include "raft/raft.hh"
 #include "replica/database.hh"
-import scylla;
 #include "idl/raft_storage.dist.hh"
 #include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"

@@ -12,11 +12,10 @@
 #include "encoding_stats.hh"
 #include "schema/schema.hh"
 #include "mutation/mutation_fragment.hh"
-#include "vint-serialization.hh"
+import scylla;
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"

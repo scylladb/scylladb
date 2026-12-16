@@ -8,15 +8,11 @@
 
 #include "test/lib/scylla_test_case.hh"
 import scylla;
-#include "types/tuple.hh"
 #include "keys/compound.hh"
 #include "db/marshal/type_parser.hh"
 #include "cql3/cql3_type.hh"
 #include "utils/big_decimal.hh"
 #include "types/json_utils.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
 #include "types/vector.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"

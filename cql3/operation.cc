@@ -15,12 +15,8 @@ import std.compat;
 #include "user_types.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/tuple.hh"
-#include "types/map.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/user.hh"
 import scylla;
+#include "types/user.hh"
 
 namespace cql3 {
 

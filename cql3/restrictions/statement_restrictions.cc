@@ -24,7 +24,6 @@ import scylla;
 #include "cql3/functions/token_fct.hh"
 #include "dht/i_partitioner.hh"
 #include "db/schema_tables.hh"
-#include "types/tuple.hh"
 import boost;
 import std.compat;
 

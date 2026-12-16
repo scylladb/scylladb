@@ -11,8 +11,6 @@ import scylla;
 #include "schema/schema.hh"
 #include "cql3/prepare_context.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "types/list.hh"
-#include "types/tuple.hh"
 import std.compat;
 
 namespace cql3 {

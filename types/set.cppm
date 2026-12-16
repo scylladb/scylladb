@@ -6,15 +6,26 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:types.set;
 
 import std.compat;
-import scylla;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :types.types;
+import :types.collection;
 
-class user_type_impl;
+export {
+
+extern "C++" class user_type_impl;
 
 namespace Json {
-class Value;
+extern "C++" class Value;
 }
 
 class set_type_impl final : public concrete_type<std::vector<data_value>, listlike_collection_type_impl> {
@@ -39,7 +50,10 @@ public:
 
 data_value make_set_value(data_type tuple_type, set_type_impl::native_type value);
 
+} // export
+
 template <typename NativeType>
 data_value::data_value(const std::unordered_set<NativeType>& v)
     : data_value(external_tag{}, new set_type_impl::native_type(v.begin(), v.end()), set_type_impl::get_instance(data_type_for<NativeType>(), true))
 {}
+

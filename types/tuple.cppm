@@ -6,10 +6,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:types.tuple;
 
 import std.compat;
-import scylla;
+import :utils.serialization;
+import :utils.UUID;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :types.types;
+
+export {
 
 struct tuple_deserializing_iterator {
 public:
@@ -199,4 +211,4 @@ private:
 
 data_value make_tuple_value(data_type tuple_type, tuple_type_impl::native_type value);
 
-
+} // export

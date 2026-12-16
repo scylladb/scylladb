@@ -17,9 +17,7 @@
 #include "test/lib/cql_assertions.hh"
 
 #include "transport/messages/result_message.hh"
-#include "types/list.hh"
-#include "types/set.hh"
-#include "types/map.hh"
+import scylla;
 #include "replica/database.hh"
 import boost;
 

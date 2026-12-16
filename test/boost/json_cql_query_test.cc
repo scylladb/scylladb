@@ -19,9 +19,7 @@ import scylla;
 #include "transport/messages/result_message.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
-#include "types/tuple.hh"
 #include "types/user.hh"
-#include "types/list.hh"
 #include "utils/rjson.hh"
 #include "replica/database.hh"
 import boost;

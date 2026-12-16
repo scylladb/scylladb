@@ -9,7 +9,7 @@
 
 
 #include "keys/compound.hh"
-#include "types/tuple.hh"
+import scylla;
 #include "types/json_utils.hh"
 #include "cql3/cql3_type.hh"
 #include "db/marshal/type_parser.hh"
@@ -19,7 +19,6 @@
 #include "db/config.hh"
 #include "dht/i_partitioner.hh"
 #include "sstables/key.hh"
-import scylla;
 import fmt;
 import std.compat;
 

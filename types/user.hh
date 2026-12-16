@@ -10,7 +10,6 @@
 
 #include "cql3/description.hh"
 import scylla;
-#include "types/tuple.hh"
 
 import std.compat;
 

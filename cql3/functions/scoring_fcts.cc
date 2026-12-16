@@ -11,7 +11,6 @@
 #include "cql3/functions/functions.hh"
 import scylla;
 #include "schema/schema.hh"
-#include "types/tuple.hh"
 
 import std.compat;
 #include <cctype>

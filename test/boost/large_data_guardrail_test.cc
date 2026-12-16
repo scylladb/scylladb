@@ -18,7 +18,6 @@
 #include "mutation/mutation.hh"
 import scylla;
 #include "schema/schema_builder.hh"
-#include "types/set.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"

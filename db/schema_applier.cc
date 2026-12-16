@@ -43,8 +43,6 @@ import scylla;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_aggregate.hh"
-#include "types/list.hh"
-#include "types/set.hh"
 #include "mutation/async_utils.hh"
 import fmt;
 import std.compat;

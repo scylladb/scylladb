@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "vint-serialization.hh"
-#include "sstables/progress_monitor.hh"
 import scylla;
+#include "sstables/progress_monitor.hh"
 #include "reader_permit.hh"
 #include "exceptions.hh"
 import std.compat;

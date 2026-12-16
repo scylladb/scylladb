@@ -13,7 +13,6 @@ import scylla;
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
-#include "types/list.hh"
 #include "utils/assert.hh"
 import std.compat;
 

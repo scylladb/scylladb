@@ -16,7 +16,6 @@ import scylla;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "mutation/mutation.hh"
-#include "types/map.hh"
 
 namespace cql3 {
 void

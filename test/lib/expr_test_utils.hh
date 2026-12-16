@@ -16,9 +16,6 @@ import scylla;
 #include "data_dictionary/impl.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "db/config.hh"
-#include "types/list.hh"
-#include "types/map.hh"
-#include "types/set.hh"
 #include "types/vector.hh"
 
 namespace cql3 {

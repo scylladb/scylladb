@@ -23,7 +23,6 @@
 #include "repair/reader.hh"
 #include "repair/row.hh"
 #include "repair/row_level.hh"
-#include "types/map.hh"
 import scylla;
 import fmt;
 import std.compat;

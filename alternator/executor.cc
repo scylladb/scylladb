@@ -23,7 +23,6 @@ import scylla;
 #include "locator/abstract_replication_strategy.hh"
 #include "schema/schema_builder.hh"
 #include "service/client_state.hh"
-#include "types/map.hh"
 #include "schema/schema.hh"
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
