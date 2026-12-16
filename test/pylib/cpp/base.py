@@ -178,7 +178,8 @@ class CppFile(pytest.File, ABC):
             # accumulate into a single profile instead of each dumping a
             # full separate one -- for a large multi-object boost binary
             # that would balloon disk usage by the number of cases.
-            profile_base = coverage_dir(self.log_dir) / self.stash[TEST_SUITE].name / f"{self.test_name}.%m"
+            # The suite is in the name for scripts/coverage.py, which looks up the executable by it.
+            profile_base = coverage_dir(self.log_dir) / f"{self.stash[TEST_SUITE].name}.{self.test_name}.%m"
             variables.update(coverage_script.env(profile_base))
         return variables
 

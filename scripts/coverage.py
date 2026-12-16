@@ -73,14 +73,14 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
     Arguments:
     * PATH - path to the directory where test.py collects raw profiling
       output for a test run, and where the merged output (profdata, lcov and
-      html report) will be written. This mirrors the layout test.py already
-      uses for a Scylla cluster's own coverage
-      (`<tmpdir>/<mode>/coverage/<suite>/`): raw profiles for the unit-test
-      suites under BUILD_PATH are expected at PATH/<suite>/*.profraw.
+      html report) will be written. This is the layout test.py uses
+      (`<tmpdir>/<mode>/coverage/`): raw profiles of the unit tests are
+      expected at PATH/<suite>.<test_name>.*.profraw, any other raw profile is
+      taken to be Scylla's.
     * BUILD_PATH - path to the directory containing the test executables, one
       subdirectory per suite (e.g. 'boost', 'raft', 'ldap', 'unit'). Used only
-      by the automatic search (see INPUT_FILES below) to enumerate suites and
-      map a raw profile back to the executable that produced it.
+      by the automatic search (see INPUT_FILES below) to map a raw profile
+      back to the executable that produced it.
       The BUILD_PATH is typically 'build/coverage/test' when the script is
       ran from the scylla repository root.
     * SUITE_BUILD_DIR (optional) - a function mapping a suite name to the
@@ -131,44 +131,32 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
     else:
         maybe_print(f"Scanning {path} for input files matching {input_file_re_str}, using executables from {build_path}")
         profraw_files = []
-        # Cluster-based suites (topology, cql, alternator, ...) exercise the
-        # scylla server binary itself rather than a per-suite binary under
-        # build_path, and name their raw profiles after LLVM_PROFILE_FILE's
-        # "%m" placeholder (a value unique to the binary), not a test name.
+        # Scylla, run by the cluster-based suites (cql, cqlpy, alternator, ...)
+        # and as a tool by others, names its raw profiles after
+        # LLVM_PROFILE_FILE's "%m" placeholder (a value unique to the binary).
         scylla_exe = os.path.join(os.path.dirname(os.path.normpath(build_path)), "scylla")
-        # Walk the raw-profile tree itself (one subdirectory per suite that
-        # actually ran), not build_path: a suite with no dedicated binary
-        # directory there (e.g. cql, cqlpy, alternator, cluster, rest_api)
-        # would otherwise be skipped entirely, silently dropping most of the
-        # project's coverage.
-        suite_dirs = sorted(os.scandir(path), key=lambda e: e.name) if os.path.isdir(path) else []
-        for suite_dir in suite_dirs:
-            if not suite_dir.is_dir():
+        files = sorted(os.listdir(path)) if os.path.isdir(path) else []
+        for file in files:
+            match = re.fullmatch(input_file_re, file)
+            if match is None:
                 continue
-            build_suite_dir = suite_build_dir(suite_dir.name) if suite_build_dir else os.path.join(build_path, suite_dir.name)
-            for root, dirs, files in os.walk(suite_dir.path):
-                for file in files:
-                    match = re.fullmatch(input_file_re, file)
-                    if match is None:
-                        continue
-                    profraw_files.append(os.path.join(root, file))
-                    if os.path.isdir(build_suite_dir):
-                        # unit-test raw profiles are named
-                        # `<test_name>.<case>.<run_id>.profraw` (see
-                        # test/pylib/cpp/base.py); the executable lives under
-                        # build_path, not next to the profile itself. Some
-                        # boost tests have no binary of their own and are
-                        # built into a suite-wide `combined_tests` executable
-                        # instead (see COMBINED_TESTS in
-                        # test/pylib/cpp/boost.py), so fall back to that when
-                        # <test_name> doesn't exist as its own executable.
-                        test_name = match.group(1).split(".")[0]
-                        exe_path = os.path.join(build_suite_dir, test_name)
-                        if not os.path.isfile(exe_path):
-                            exe_path = os.path.join(build_suite_dir, "combined_tests")
-                    else:
-                        exe_path = scylla_exe
-                    test_executables.append(exe_path)
+            profraw_files.append(os.path.join(path, file))
+            # unit-test raw profiles are named `<suite>.<test_name>.<%m>.profraw`
+            # (see test/pylib/cpp/base.py), the executable lives under
+            # build_path. Some boost tests have no binary of their own and
+            # are built into a suite-wide `combined_tests` executable instead
+            # (see COMBINED_TESTS in test/pylib/cpp/boost.py), so fall back to
+            # that when <test_name> doesn't exist as its own executable.
+            suite, _, rest = match.group(1).partition(".")
+            test_name = rest.rpartition(".")[0]
+            if not test_name:
+                test_executables.append(scylla_exe)
+                continue
+            build_suite_dir = suite_build_dir(suite) if suite_build_dir else os.path.join(build_path, suite)
+            exe_path = os.path.join(build_suite_dir, test_name)
+            if not os.path.isfile(exe_path):
+                exe_path = os.path.join(build_suite_dir, "combined_tests")
+            test_executables.append(exe_path)
         maybe_print(f"Found {len(profraw_files)} input files")
 
     if not profraw_files:
@@ -185,7 +173,8 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
 
     maybe_print(f"Merging raw profiling data {profraw_files}")
 
-    subprocess.check_call(['llvm-profdata', 'merge', '-sparse', f'-o={profdata_path}'] + profraw_files)
+    # A broken raw profile (e.g. of a process killed while dumping it) only loses its own coverage.
+    subprocess.check_call(['llvm-profdata', 'merge', '-sparse', '--failure-mode=all', f'-o={profdata_path}'] + profraw_files)
 
     maybe_print(f"Profiling data merged to {profdata_path}")
 
