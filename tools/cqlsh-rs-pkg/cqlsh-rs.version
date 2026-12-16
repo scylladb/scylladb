@@ -8,8 +8,8 @@
 # Use tools/cqlsh-rs-pkg/update-cqlsh-rs.sh to bump both together; it rewrites
 # this file with the digests published for the release.
 
-cqlsh_rs_version=0.5.14
+cqlsh_rs_version=0.5.20
 
 # sha256 of the cqlsh-rs-${cqlsh_rs_version}-${rust_target}.tar.gz release assets
-cqlsh_rs_sha256_x86_64=05ba9cdea9e09963156a7a61c11573e9d1990b56d2051c13cbff095986fe9737
-cqlsh_rs_sha256_aarch64=020f2ec72b781230684d7596eae9724e277e9fbbac8e41f3dad573051e34b1ce
+cqlsh_rs_sha256_x86_64=d13a21d9bd4fd2ba9180646656f2c7ebd3596b4590c885332c902df1e94d1966
+cqlsh_rs_sha256_aarch64=446903583e72f70d9d93bc11c4a0d793d5cdeb5bd4c72db81dbfabc486d74382
