@@ -1256,6 +1256,14 @@ for the leadership to change holds no tablet map, so the deletion does not wait 
 deletion aborts the server of the parent, which ends the wait, and the request starts over from
 the current map, which names the children.
 
+Each replica deletes the parent on its own, once no request on it holds an older tablet map. On a
+replica which applies the new map late, a quorum of the replicas of the parent may therefore have
+deleted it already. A request there which waits in the parent for a leader, for the first read
+barrier of a new leader, or for a read barrier needs that quorum, so it would wait until it times
+out. Such a wait also ends once the table has a newer tablet map than the request,
+and the request starts over from that map (`parent_wait_abort_source` in the request
+coordinator).
+
 # Leader placement
 
 Reads and writes for a strongly consistent tablet go through the leader of its Raft group,

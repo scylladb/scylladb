@@ -360,6 +360,12 @@ public:
         return _tablet_id;
     }
 
+    // Fires once the table has a newer effective replication map than the one of this selector,
+    // whose tablet map the request resolved its group from.
+    abort_source& map_validity_abort_source() const {
+        return _erm->get_validity_abort_source();
+    }
+
     raft::group_id group_id() const {
         return _group_id;
     }
@@ -489,6 +495,40 @@ static std::exception_ptr check_aborted(abort_on_expiry<db::timeout_clock>& aoe,
     }
     return aoe.abort_source().abort_requested_exception_ptr();
 }
+
+// Aborts a wait in a parent of a split which needs a quorum of the replicas of the parent, which is
+// a wait for a leader, for the first read barrier of a new leader, or a read barrier, either when the
+// request is aborted or once the table has a newer tablet map than the request. The replicas which
+// apply the newer map delete the parent, so the wait may never end otherwise, and the request starts
+// over from the newer map.
+//
+// It serves only a parent which hands off its requests, and only the waits which come before the
+// request appends anything, because the request starts over after them.
+class parent_wait_abort_source {
+    abort_source& _request_as;
+    abort_source& _map_validity_as;
+    abort_source _as;
+    optimized_optional<abort_source::subscription> _request_sub;
+    optimized_optional<abort_source::subscription> _map_validity_sub;
+
+public:
+    parent_wait_abort_source(abort_source& request_as, abort_source& map_validity_as)
+        : _request_as(request_as)
+        , _map_validity_as(map_validity_as)
+        , _request_sub(utils::chain_abort_source(_as, request_as))
+        , _map_validity_sub(utils::chain_abort_source(_as, map_validity_as))
+    {}
+
+    abort_source& get() {
+        return _as;
+    }
+
+    // Returns true if a failed wait ended because the tablet map of the request went stale, and
+    // not because the request was aborted.
+    bool map_went_stale() const {
+        return _map_validity_as.abort_requested() && !_request_as.abort_requested();
+    }
+};
 
 auto coordinator::create_operation_ctx(const schema& schema, const dht::token& token, db::consistency_level cl,
         abort_source& as, bool needs_leader,
@@ -776,7 +816,23 @@ auto coordinator::mutate(schema_ptr schema,
             co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
         }
 
-        auto disposition = op->raft_server.begin_mutate(aoe.abort_source(), parent_timestamp);
+        std::optional<parent_wait_abort_source> parent_wait;
+        if (_groups_manager.should_handoff_requests(op->replicas.group_id())) {
+            parent_wait.emplace(aoe.abort_source(), op->replicas.map_validity_abort_source());
+        }
+        auto& wait_as = parent_wait ? parent_wait->get() : aoe.abort_source();
+        // Ends the request's use of a parent whose wait ended because the tablet map of the request
+        // went stale. The next pass resolves the group from the current map.
+        const auto restart_from_newer_map = [&] {
+            logger.debug("mutate(): table {}.{}, tablet {}: the tablet map changed while the write waited in "
+                    "raft group {}, a parent of a split, starting over", schema->ks_name(), schema->cf_name(),
+                    op->replicas.tablet_id(), op->replicas.group_id());
+            tracing::trace(trace_state, "The tablet map changed while waiting in raft group {}, starting over",
+                    op->replicas.group_id());
+            op.reset();
+        };
+
+        auto disposition = op->raft_server.begin_mutate(wait_as, parent_timestamp);
         if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
             if (parent) {
                 // A handed-off write has to be timestamped by the clock of the node which led
@@ -827,8 +883,13 @@ auto coordinator::mutate(schema_ptr schema,
 
                 ++get_stats().write_retries_stale_leader;
                 auto f = co_await coroutine::as_future(
-                        op->raft_server.server().wait_for_leader(&aoe.abort_source(), true));
+                        op->raft_server.server().wait_for_leader(&wait_as, true));
                 if (f.failed()) {
+                    if (parent_wait && parent_wait->map_went_stale()) {
+                        f.ignore_ready_future();
+                        restart_from_newer_map();
+                        continue;
+                    }
                     co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
                 }
                 continue;
@@ -848,6 +909,11 @@ auto coordinator::mutate(schema_ptr schema,
             }
             auto f = co_await coroutine::as_future(std::move(wait_for_leader->future));
             if (f.failed()) {
+                if (parent_wait && parent_wait->map_went_stale()) {
+                    f.ignore_ready_future();
+                    restart_from_newer_map();
+                    continue;
+                }
                 co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
             }
             continue;
@@ -1077,7 +1143,21 @@ auto coordinator::query(schema_ptr schema,
                 co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
             }
 
-            auto disposition = op->raft_server.begin_read(aoe.abort_source());
+            std::optional<parent_wait_abort_source> parent_wait;
+            if (_groups_manager.should_handoff_requests(op->replicas.group_id())) {
+                parent_wait.emplace(aoe.abort_source(), op->replicas.map_validity_abort_source());
+            }
+            auto& wait_as = parent_wait ? parent_wait->get() : aoe.abort_source();
+            const auto restart_from_newer_map = [&] {
+                logger.debug("query(): table {}.{}, tablet {}: the tablet map changed while the read waited in "
+                        "raft group {}, a parent of a split, starting over", schema->ks_name(), schema->cf_name(),
+                        op->replicas.tablet_id(), op->replicas.group_id());
+                tracing::trace(trace_state, "The tablet map changed while waiting in raft group {}, starting over",
+                        op->replicas.group_id());
+                op.reset();
+            };
+
+            auto disposition = op->raft_server.begin_read(wait_as);
             if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
                 if (parent) {
                     // The child serves a handed-off read only on the node which leads the parent, so we
@@ -1115,8 +1195,13 @@ auto coordinator::query(schema_ptr schema,
 
                     ++get_stats().read_retries_stale_leader;
                     future<> f = co_await coroutine::as_future(
-                            op->raft_server.server().wait_for_leader(&aoe.abort_source(), true));
+                            op->raft_server.server().wait_for_leader(&wait_as, true));
                     if (f.failed()) {
+                        if (parent_wait && parent_wait->map_went_stale()) {
+                            f.ignore_ready_future();
+                            restart_from_newer_map();
+                            continue;
+                        }
                         co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
                     }
                     continue;
@@ -1136,6 +1221,11 @@ auto coordinator::query(schema_ptr schema,
                 }
                 future<> f = co_await coroutine::as_future(std::move(wait_for_leader->future));
                 if (f.failed()) {
+                    if (parent_wait && parent_wait->map_went_stale()) {
+                        f.ignore_ready_future();
+                        restart_from_newer_map();
+                        continue;
+                    }
                     co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
                 }
                 continue;
@@ -1145,8 +1235,13 @@ auto coordinator::query(schema_ptr schema,
                 utils::wait_for_message(5min));
 
             tracing::trace(trace_state, "Running a read barrier on raft group {}", op->replicas.group_id());
-            future<> f = co_await coroutine::as_future(op->raft_server.server().read_barrier(&aoe.abort_source()));
+            future<> f = co_await coroutine::as_future(op->raft_server.server().read_barrier(&wait_as));
             if (f.failed()) {
+                if (parent_wait && parent_wait->map_went_stale()) {
+                    f.ignore_ready_future();
+                    restart_from_newer_map();
+                    continue;
+                }
                 co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
             }
             tracing::trace(trace_state, "The read barrier on raft group {} completed", op->replicas.group_id());
