@@ -9,12 +9,11 @@
 #include "audit/audit.hh"
 #include "auth/cache.hh"
 #include "db/schema_tables.hh"
-#include "mutation/atomic_cell.hh"
+import scylla;
 #include "cql3/selection/selection.hh"
 #include "dht/i_partitioner.hh"
 #include "dht/token.hh"
 #include "message/messaging_service.hh"
-import scylla;
 #include "mutation/mutation.hh"
 #include "mutation/async_utils.hh"
 #include "schema/schema_mutations.hh"

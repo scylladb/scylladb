@@ -17,7 +17,6 @@ import scylla;
 #include "db/cache_tracker.hh"
 #include "readers/empty.hh"
 #include "readers/mutation_source.hh"
-#include "compaction/compaction_garbage_collector.hh"
 #include "tombstone_gc.hh"
 import boost;
 

@@ -10,7 +10,6 @@
 import scylla;
 import seastar;
 
-class atomic_cell_view;
 class collection_mutation_view;
 class row_marker;
 class row_tombstone;

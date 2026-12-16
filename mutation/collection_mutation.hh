@@ -8,12 +8,9 @@
 
 #pragma once
 import scylla;
-#include "mutation/atomic_cell.hh"
-#include "mutation/compact_and_expire_result.hh"
-#include "compaction/compaction_garbage_collector.hh"
+import fmt;
 import std.compat;
 
-class compaction_garbage_collector;
 class row_tombstone;
 
 namespace ser {

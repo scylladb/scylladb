@@ -6,18 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:compaction.compaction_garbage_collector;
 
 import std.compat;
-import scylla;
+import :seastarx;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :schema.schema_fwd;
+import :dht.i_partitioner_fwd;
+
+export {
 
 using is_shadowable = bool_class<struct is_shadowable_tag>;
 
 // Determines whether tombstone may be GC-ed.
 using can_gc_fn = std::function<bool(tombstone, is_shadowable)>;
 
-extern can_gc_fn always_gc;
-extern can_gc_fn never_gc;
+extern "C++" { extern can_gc_fn always_gc; }
+extern "C++" { extern can_gc_fn never_gc; }
 
 // For the purposes of overlap with live data, a tombstone is purgeable if:
 //      tombstone.timestamp ∈ (-inf, max_purgeable._timestamp)
@@ -29,7 +39,7 @@ extern can_gc_fn never_gc;
 //      tombstone.deletion_time < max_purgeable._expiry_threshold.value_or(gc_clock::time_point::min()) || tombstone.timestamp < max_purgeable._timestamp
 //
 // See can_purge() for more details.
-class max_purgeable {
+extern "C++" class max_purgeable {
 public:
     enum class timestamp_source {
         none,
@@ -93,24 +103,24 @@ public:
     can_purge_result can_purge(tombstone) const;
 };
 
-template <>
+extern "C++" template <>
 struct fmt::formatter<max_purgeable::timestamp_source> : fmt::formatter<string_view> {
     auto format(max_purgeable::timestamp_source, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
 
-template <>
+extern "C++" template <>
 struct fmt::formatter<max_purgeable> : fmt::formatter<string_view> {
     auto format(max_purgeable, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
 
 using max_purgeable_fn = std::function<max_purgeable(const dht::decorated_key&, is_shadowable)>;
 
-extern max_purgeable_fn can_always_purge;
-extern max_purgeable_fn can_never_purge;
+extern "C++" { extern max_purgeable_fn can_always_purge; }
+extern "C++" { extern max_purgeable_fn can_never_purge; }
 
 class atomic_cell;
-class row_marker;
-class collection_mutation;
+extern "C++" class row_marker;
+extern "C++" class collection_mutation;
 
 class compaction_garbage_collector {
 public:
@@ -119,3 +129,5 @@ public:
     virtual void collect(column_id id, collection_mutation) = 0;
     virtual void collect(row_marker) = 0;
 };
+
+} // export

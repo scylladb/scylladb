@@ -12,7 +12,6 @@ import std.compat;
 
 class schema;
 class partition_key;
-struct atomic_cell_view;
 
 namespace db::view {
 struct clustering_or_static_row;
@@ -68,7 +67,6 @@ public:
     virtual bytes serialize() const override;
     virtual bytes compute_value(const schema& schema, const partition_key& key) const override;
 };
-
 
 /*
  * Computes token value of partition key and returns it as long_type.

@@ -19,7 +19,6 @@ import scylla;
  */
 
 class atomic_cell_or_collection;
-class atomic_cell_view;
 class counter_cell_view;
 class row;
 class row_marker;

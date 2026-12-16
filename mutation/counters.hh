@@ -7,11 +7,11 @@
  */
 
 #pragma once
+import scylla;
+import std.compat;
+import fmt;
 
 #include "utils/assert.hh"
-import scylla;
-
-#include "atomic_cell.hh"
 
 class mutation;
 class atomic_cell_or_collection;

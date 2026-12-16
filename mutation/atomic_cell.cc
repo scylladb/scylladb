@@ -6,10 +6,18 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "atomic_cell.hh"
+module;
+
 #include "atomic_cell_or_collection.hh"
 #include "counters.hh"
-import scylla;
+
+module scylla:mutation.atomic_cell_impl;
+
+import :mutation.atomic_cell;
+import :utils.contiguous_shared_buffer;
+import :utils.fragmented_temporary_buffer;
+import :serializer;
+import :types.types;
 
 atomic_cell atomic_cell::make_dead(api::timestamp_type timestamp, gc_clock::time_point deletion_time) {
     return atomic_cell_type::make_dead(timestamp, deletion_time);
@@ -121,18 +129,23 @@ compare_atomic_cell_for_merge(atomic_cell_view left, atomic_cell_view right) {
     return std::strong_ordering::equal;
 }
 
+extern "C++" {
 atomic_cell_or_collection atomic_cell_or_collection::copy(const abstract_type& type) const {
     if (_data.empty()) {
         return atomic_cell_or_collection();
     }
     return atomic_cell_or_collection(managed_bytes(_data));
 }
+}
 
+extern "C++" {
 atomic_cell_or_collection::atomic_cell_or_collection(const abstract_type& type, atomic_cell_view acv)
     : _data(acv._view)
 {
 }
+}
 
+extern "C++" {
 bool atomic_cell_or_collection::equals(const abstract_type& type, const atomic_cell_or_collection& other) const
 {
     if (_data.empty() || other._data.empty()) {
@@ -170,10 +183,13 @@ bool atomic_cell_or_collection::equals(const abstract_type& type, const atomic_c
         return as_collection_mutation().data == other.as_collection_mutation().data;
     }
 }
+}
 
+extern "C++" {
 size_t atomic_cell_or_collection::external_memory_usage(const abstract_type& t) const
 {
     return _data.external_memory_usage();
+}
 }
 
 auto fmt::formatter<atomic_cell_view>::format(const atomic_cell_view& acv, fmt::format_context& ctx) const
@@ -220,6 +236,7 @@ auto fmt::formatter<atomic_cell_view::printer>::format(const atomic_cell_view::p
     }
 }
 
+extern "C++" {
 auto fmt::formatter<atomic_cell_or_collection::printer>::format(const atomic_cell_or_collection::printer& p, fmt::format_context& ctx) const
         -> decltype(ctx.out()) {
     auto out = ctx.out();
@@ -235,4 +252,5 @@ auto fmt::formatter<atomic_cell_or_collection::printer>::format(const atomic_cel
         out = fmt::format_to(out, "{}", atomic_cell_view::printer(*p._cdef.type, p._cell.as_atomic_cell(p._cdef)));
     }
     return fmt::format_to(out, "}}");
+}
 }

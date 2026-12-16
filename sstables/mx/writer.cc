@@ -16,9 +16,8 @@
 #include "sstables/types.hh"
 #include "sstables/mx/types.hh"
 #include "sstables/mx/index_position_resolver.hh"
-#include "mutation/atomic_cell.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "keys/keys.hh"

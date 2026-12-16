@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "compaction/compaction_garbage_collector.hh"
 
 namespace dht {
 class decorated_key;

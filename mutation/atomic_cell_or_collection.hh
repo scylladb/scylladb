@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "atomic_cell.hh"
+import scylla;
 #include "collection_mutation.hh"
 #include "schema/schema.hh"
 

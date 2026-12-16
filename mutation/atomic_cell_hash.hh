@@ -10,7 +10,6 @@
 
 // Not part of atomic_cell.hh to avoid cyclic dependency between types.hh and atomic_cell.hh
 import scylla;
-#include "atomic_cell.hh"
 #include "atomic_cell_or_collection.hh"
 #include "counters.hh"
 

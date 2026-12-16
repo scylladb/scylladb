@@ -8,13 +8,12 @@
 
 #define BOOST_TEST_MODULE partition_data
 #include <boost/test/unit_test.hpp>
+import scylla;
 
 import std.compat;
 
 #include "test/lib/random_utils.hh"
 #include "utils/disk-error-handler.hh"
-#include "mutation/atomic_cell.hh"
-import scylla;
 
 BOOST_AUTO_TEST_CASE(test_atomic_cell) {
     struct test_case {

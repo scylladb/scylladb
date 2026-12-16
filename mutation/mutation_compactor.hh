@@ -7,15 +7,13 @@
  */
 
 #pragma once
-
-#include "compaction/compaction_garbage_collector.hh"
+import scylla;
 #include "mutation_fragment.hh"
 #include "mutation_fragment_stream_validator.hh"
 #include "mutation_tombstone_stats.hh"
 #include "tombstone_gc.hh"
 #include "keys/full_position.hh"
 import std.compat;
-import scylla;
 
 extern logging::logger mclog;
 

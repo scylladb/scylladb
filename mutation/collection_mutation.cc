@@ -12,7 +12,6 @@ import scylla;
 #include "types/user.hh"
 #include "types/concrete_types.hh"
 #include "mutation/mutation_partition.hh"
-#include "compaction/compaction_garbage_collector.hh"
 #include "combine.hh"
 #include "idl/mutation.dist.impl.hh"
 

@@ -8,11 +8,6 @@
 
 /*
  */
-
-
-
-
-#include "compaction/compaction_garbage_collector.hh"
 import scylla;
 #include "compaction/exceptions.hh"
 #include "dht/i_partitioner.hh"

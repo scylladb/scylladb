@@ -13,7 +13,6 @@ import scylla;
 #include "service/topology_mutation.hh"
 #include "service/storage_service.hh"
 #include "db/system_keyspace.hh"
-#include "mutation/atomic_cell.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"

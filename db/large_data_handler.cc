@@ -13,7 +13,6 @@ import scylla;
 #include "db/large_data_handler.hh"
 #include "keys/keys.hh"
 #include "mutation/mutation_partition.hh"
-#include "mutation/atomic_cell.hh"
 #include "mutation/mutation_partition_v2.hh"
 #include "mutation/atomic_cell_or_collection.hh"
 #include "mutation/collection_mutation.hh"

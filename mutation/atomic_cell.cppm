@@ -6,13 +6,36 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+module;
+
 #include "utils/assert.hh"
+
+export module scylla:mutation.atomic_cell;
+
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.contiguous_shared_buffer;
+import :utils.fragmented_temporary_buffer;
+import :serializer;
 import std.compat;
 
-class collection_type_impl;
-class atomic_cell_or_collection;
+export {
+
+class abstract_type;
+extern "C++" class collection_type_impl;
+extern "C++" class atomic_cell_or_collection;
 
 using atomic_cell_value = managed_bytes;
 template <mutable_view is_mutable>
@@ -59,6 +82,7 @@ T get_field(Input in, unsigned offset = 0) {
  *  <live>  := <int8_t:flags><int64_t:timestamp>(<int64_t:expiry><int32_t:ttl>)?<value>
  *  <dead>  := <int8_t:    0><int64_t:timestamp><int64_t:deletion_time>
  */
+extern "C++" class counter_cell_builder;
 class atomic_cell_type final {
 private:
     static constexpr int8_t LIVE_FLAG = 0x01;
@@ -404,7 +428,7 @@ struct fmt::formatter<atomic_cell::printer> {
     }
 };
 
-class column_definition;
+extern "C++" class column_definition;
 
 std::strong_ordering compare_atomic_cell_for_merge(atomic_cell_view left, atomic_cell_view right);
 void merge_column(const abstract_type& def,
@@ -422,3 +446,5 @@ struct fmt::formatter<atomic_cell> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", atomic_cell_view(ac));
     }
 };
+
+} // export

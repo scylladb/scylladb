@@ -16,7 +16,6 @@ import scylla;
 #include "utils/preempt.hh"
 #include "utils/lru.hh"
 #include "utils/immutable-collection.hh"
-#include "mutation/compact_and_expire_result.hh"
 
 #ifdef SEASTAR_DEBUG
 #include "utils/assert.hh"
@@ -68,8 +67,6 @@ struct cell_and_hash {
         , hash(hash)
     { }
 };
-
-class compaction_garbage_collector;
 
 //
 // Container for cells of a row. Cells are identified by column_id.

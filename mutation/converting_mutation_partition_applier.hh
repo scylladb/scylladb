@@ -9,9 +9,8 @@
 #pragma once
 
 #include "mutation/mutation_partition_visitor.hh"
-#include "mutation/atomic_cell.hh"
-#include "schema/schema.hh" // temporary: bring in definition of `column_kind`
 import scylla;
+#include "schema/schema.hh" // temporary: bring in definition of `column_kind`
 
 class schema;
 class row;

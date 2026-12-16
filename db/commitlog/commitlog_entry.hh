@@ -9,9 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
+import scylla;
 #include "commitlog_types.hh"
 #include "mutation/frozen_mutation.hh"
-import scylla;
 #include "schema/schema.hh"
 #include "raft/raft.hh"
 #include "replay_position.hh"

@@ -5,12 +5,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-#include "compaction/compaction_garbage_collector.hh"
+import scylla;
 #include "mutation_query.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/preempt.hh"
 
 

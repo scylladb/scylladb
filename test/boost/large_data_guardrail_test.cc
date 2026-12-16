@@ -16,10 +16,9 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"
 #include "mutation/mutation.hh"
-#include "mutation/atomic_cell.hh"
+import scylla;
 #include "mutation/collection_mutation.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 #include "types/set.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
