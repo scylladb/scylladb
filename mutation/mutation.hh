@@ -19,8 +19,6 @@ import scylla;
 #include "mutation/mutation_consumer_concepts.hh"
 #include "utils/preempt.hh"
 
-#include "utils/hash.hh"
-
 struct mutation_consume_cookie {
     using crs_iterator_type = mutation_partition::rows_type::iterator;
     using rts_iterator_type = range_tombstone_list::iterator;

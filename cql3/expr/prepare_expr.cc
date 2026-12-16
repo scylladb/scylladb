@@ -27,7 +27,7 @@
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"
 #include "utils/chunked_string.hh"
-#include "utils/hash.hh"
+import scylla;
 
 #include "gms/feature_service.hh"
 import std.compat;

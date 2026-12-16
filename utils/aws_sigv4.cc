@@ -8,7 +8,6 @@
 
 #include <gnutls/crypto.h>
 #include "utils/aws_sigv4.hh"
-#include "utils/hashers.hh"
 import scylla;
 
 using namespace std::chrono_literals;

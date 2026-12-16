@@ -12,7 +12,6 @@
 #include "keys/clustering_interval_set.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/xx_hasher.hh"
 import boost;
 
 partition_region parse_partition_region(std::string_view s) {

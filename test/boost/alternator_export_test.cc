@@ -25,7 +25,6 @@
 #include "test/lib/test_utils.hh"
 #include "utils/base64.hh"
 import scylla;
-#include "utils/hashers.hh"
 #include "utils/rjson.hh"
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
@@ -33,7 +32,6 @@ import scylla;
 #include <seastar/testing/test_fixture.hh>
 
 #include "utils/base64.hh"
-#include "utils/hashers.hh"
 
 #include "replica/database.hh"
 import std.compat;

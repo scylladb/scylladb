@@ -25,7 +25,6 @@ import scylla;
 #include "db/data_listeners.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"
-#include "utils/hash.hh"
 #include "storage_service.hh"
 #include "compaction/compaction_manager.hh"
 #include "unimplemented.hh"

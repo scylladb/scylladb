@@ -6,10 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.hashers;
 
 import std.compat;
-import scylla;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.hashing;
+import :utils.simple_hashers;
+
+export {
 
 template<typename H>
 concept HasherReturningBytes = HasherReturning<H, bytes>;
@@ -43,3 +50,5 @@ class md5_hasher final : public cryptopp_hasher<md5_hasher, 16> {};
 class sha256_hasher final : public cryptopp_hasher<sha256_hasher, 32> {};
 
 std::array<std::byte, 32> get_sha256(std::span<const std::byte>);
+
+} // export

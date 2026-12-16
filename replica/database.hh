@@ -16,9 +16,8 @@
 #include "replica/logstor/segment_types.hh"
 #include "types/user.hh"
 #include "utils/assert.hh"
-#include "utils/hash.hh"
-#include "cell_locking.hh"
 import scylla;
+#include "cell_locking.hh"
 #include "types/types.hh"
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"

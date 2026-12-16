@@ -10,7 +10,7 @@
 #include "test/lib/scylla_test_case.hh"
 import std.compat;
 #include "utils/base64.hh"
-#include "utils/xx_hasher.hh"
+import scylla;
 #include "idl/hinted_handoff.dist.hh"
 #include "idl/hinted_handoff.dist.impl.hh"
 

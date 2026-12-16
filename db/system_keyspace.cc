@@ -22,7 +22,6 @@
 #include "schema/schema_builder.hh"
 import scylla;
 #include "utils/assert.hh"
-#include "utils/hashers.hh"
 #include "gms/inet_address.hh"
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"

@@ -11,7 +11,6 @@
 
 #include "db/config.hh"
 import scylla;
-#include "utils/hash.hh"
 #include "utils/http.hh"
 #include "utils/rjson.hh"
 #include "utils/base64.hh"

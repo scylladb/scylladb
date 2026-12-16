@@ -23,7 +23,6 @@
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "utils/assert.hh"
-#include "utils/xx_hasher.hh"
 import scylla;
 #include "replica/database.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
@@ -56,7 +55,6 @@ import scylla;
 #include "repair/reader.hh"
 #include "repair/incremental.hh"
 #include "compaction/compaction_manager.hh"
-#include "utils/xx_hasher.hh"
 #include "locator/tablets.hh"
 #include "gms/feature_service.hh"
 #include "db/hints/sync_point.hh"

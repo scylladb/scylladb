@@ -13,7 +13,6 @@ import scylla;
 #include "sstables/shared_sstable.hh"
 #include "sstables/types.hh"
 #include "utils/assert.hh"
-#include "utils/hash.hh"
 #include "db/large_data_cache_tracker.hh"
 import boost;
 import std.compat;

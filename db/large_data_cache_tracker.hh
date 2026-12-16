@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "schema/schema_fwd.hh"
-#include "utils/hash.hh"
 
 class schema;
 class rows_entry;

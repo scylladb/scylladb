@@ -10,14 +10,12 @@
 #include "compaction/compaction_garbage_collector.hh"
 #include "mutation_query.hh"
 #include "utils/assert.hh"
-#include "utils/hashers.hh"
+import scylla;
 #include "utils/preempt.hh"
-#include "utils/xx_hasher.hh"
 
 
 
 #include "replica/database.hh"
-import scylla;
 #include "keys/clustering_interval_set.hh"
 #include "schema/schema_builder.hh"
 #include "query/query-result-set.hh"

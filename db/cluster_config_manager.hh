@@ -15,7 +15,6 @@
 #include "service/migration_listener.hh"
 import scylla;
 #include "utils/config_file.hh"
-#include "utils/hash.hh"
 import abseil;
 import std.compat;
 

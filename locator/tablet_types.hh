@@ -17,7 +17,6 @@
 #include "locator/host_id.hh"
 #include "schema/schema_fwd.hh"
 import scylla;
-#include "utils/hash.hh"
 #include "utils/tagged_integer.hh"
 #include "dht/token.hh"
 import fmt;

@@ -19,13 +19,18 @@ module;
 
 import std.compat;
 #include <cstdlib>
-#include "utils/hashers.hh"
 
 module scylla:utils.UUID_gen_impl;
 
 import :utils.UUID_gen;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
 import :utils.serialization;
 import :utils.UUID;
+import :utils.hash;
+import :utils.hashers;
+import :utils.xx_hasher;
 
 namespace utils {
 

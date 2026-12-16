@@ -10,7 +10,6 @@
 #include "service/paxos/proposal.hh"
 import scylla;
 #include "utils/digest_algorithm.hh"
-#include "utils/hash.hh"
 import std.compat;
 #include "service/paxos/prepare_response.hh"
 #include "service/migration_listener.hh"

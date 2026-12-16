@@ -20,7 +20,7 @@
 #include "utils/rjson.hh"
 #include "utils/div_ceil.hh"
 #include "gms/feature_service.hh"
-#include "utils/xx_hasher.hh"
+import scylla;
 
 
 

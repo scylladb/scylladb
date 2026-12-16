@@ -10,7 +10,6 @@
 #include "absl-flat_hash_map.hh"
 #include "audit/audit_rule.hh"
 import scylla;
-#include "utils/hash.hh"
 
 import std.compat;
 import boost;

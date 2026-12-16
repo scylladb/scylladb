@@ -11,7 +11,6 @@
 
 import scylla;
 #include "test/lib/scylla_test_case.hh"
-#include "utils/hash.hh"
 
 SEASTAR_TEST_CASE(test_pair_hash){
     auto hash_compare = [](auto p) {

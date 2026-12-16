@@ -10,7 +10,6 @@
 
 #include "utils/digest_algorithm.hh"
 import scylla;
-#include "utils/xx_hasher.hh"
 
 import std.compat;
 

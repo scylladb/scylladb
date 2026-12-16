@@ -45,7 +45,6 @@ import scylla;
 
 #include "db/marshal/type_parser.hh"
 #include "db/extensions.hh"
-#include "utils/hashers.hh"
 
 
 

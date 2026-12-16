@@ -10,7 +10,7 @@
 
 #include "types/json_utils.hh"
 #include "utils/assert.hh"
-#include "utils/hashers.hh"
+import scylla;
 #include "utils/rjson.hh"
 #include "cql3/result_set.hh"
 #include "cql3/column_identifier.hh"

@@ -9,7 +9,7 @@
 #include "dict_trainer.hh"
 #include "utils/alien_worker.hh"
 #include "shared_dict.hh"
-#include "utils/hashers.hh"
+import scylla;
 #include "raft/raft.hh"
 #include <zdict.h>
 #include "utils/assert.hh"

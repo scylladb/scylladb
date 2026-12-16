@@ -5,12 +5,22 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/hashers.hh"
-#include "utils/xx_hasher.hh"
-import scylla;
+module;
 
 #include "utils/assert.hh"
+
+module scylla:utils.hashers_impl;
+import :utils.hash;
+import :utils.hashers;
+import :utils.xx_hasher;
+
+import :utils.hashing;
+import :utils.simple_hashers;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+
 import cryptopp;
 import std.compat;
 
@@ -23,7 +33,7 @@ static_assert(HasherReturningBytes<buffered_xx_hasher>);
 
 static_assert(SimpleHasher<simple_xx_hasher>);
 
-template <typename T> struct hasher_traits;
+extern "C++" template <typename T> struct hasher_traits;
 template <> struct hasher_traits<md5_hasher> { using impl_type = CryptoPP::Weak::MD5; };
 template <> struct hasher_traits<sha256_hasher> { using impl_type = CryptoPP::SHA256; };
 

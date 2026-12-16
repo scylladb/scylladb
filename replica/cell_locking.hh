@@ -13,7 +13,6 @@ import std.compat;
 #include "utils/assert.hh"
 import scylla;
 #include "mutation/mutation_partition.hh"
-#include "utils/xx_hasher.hh"
 
 import boost;
 

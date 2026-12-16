@@ -6,10 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:utils.xx_hasher;
+
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.serialization;
+import :utils.UUID;
 import xxhash;
 import std.compat;
+
+export {
 
 class xx_hasher {
     static constexpr size_t digest_size = 16;
@@ -102,3 +109,5 @@ private:
         }
     }
 };
+
+} // export

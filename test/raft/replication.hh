@@ -17,7 +17,6 @@
 #include "serializer_impl.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "utils/xx_hasher.hh"
 #include "utils/to_string.hh"
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"

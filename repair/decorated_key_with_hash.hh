@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "utils/xx_hasher.hh"
+import scylla;
 #include "repair/hash.hh"
 #include "dht/decorated_key.hh"
 

@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "utils/hash.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "utils/top_k.hh"

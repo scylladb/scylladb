@@ -10,9 +10,8 @@
 #pragma once
 
 #include "schema/schema_fwd.hh"
-#include "utils/hash.hh"
-#include "sstables/version.hh"
 import scylla;
+#include "sstables/version.hh"
 import std.compat;
 
 namespace db {
