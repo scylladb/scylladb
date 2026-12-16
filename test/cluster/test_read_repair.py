@@ -9,10 +9,12 @@ import json
 import logging
 import pytest
 import random
+import struct
 import time
 from typing import TypeAlias, Any
 
 from cassandra.cluster import ConsistencyLevel, Session  # type: ignore
+from cassandra.metadata import Murmur3Token  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 from cassandra.pool import Host  # type: ignore
 
@@ -329,6 +331,208 @@ async def test_incremental_read_repair(data_class: DataClass, manager: ScyllaClu
         check_rows(cql, host2, all_rows)
 
 
+async def write_with_others_down(manager: ScyllaClusterManager, nodes: list[ServerInfo], node: ServerInfo, stmts: list[str]) -> None:
+    """Executes stmts at CL=ONE with the other nodes stopped, so that only node applies them"""
+    others = [n for n in nodes if n != node]
+    for other in others:
+        await manager.server_stop_gracefully(other.server_id)
+    await manager.driver_connect(node)
+    cql, _ = await manager.get_ready_cql([node])
+    for stmt in stmts:
+        await cql.run_async(SimpleStatement(stmt, consistency_level=ConsistencyLevel.ONE))
+    for other in others:
+        await manager.server_start(other.server_id)
+    await manager.servers_see_each_other(nodes)
+
+
+async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterManager):
+    """A replica holding a row tombstone must not receive the older row the
+    tombstone shadows, only the replica missing the tombstone gets repaired.
+
+    Otherwise the shadowed row lands in the tombstone holder's memtable, apart
+    from the tombstone, and can outlive it once the tombstone is purged
+    (SCYLLADB-6092).
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 0, 0) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = 0 AND ck = 0"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE pk = 0", consistency_level=ConsistencyLevel.ALL))
+        assert list(rows) == []
+
+        def clustering_rows(host: Host) -> list[tuple[dict, dict]]:
+            return [(json.loads(r.metadata), json.loads(r.value))
+                    for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host)
+                    if r.partition_region == 2]
+
+        node1_rows = clustering_rows(host1)
+        logger.info(f"node1 clustering rows: {node1_rows}")
+        assert node1_rows, "node1 lost its row tombstone"
+        for metadata, value in node1_rows:
+            assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        node2_rows = clustering_rows(host2)
+        logger.info(f"node2 clustering rows: {node2_rows}")
+        assert any((metadata.get("tombstone") or {}).get("timestamp") == 2 for metadata, _ in node2_rows), "node2 did not receive the row tombstone"
+
+
+@pytest.mark.parametrize("limit, live_ck, shadowed_ck", [("LIMIT 1", 0, 1), ("PER PARTITION LIMIT 1", 0, 1), ("ORDER BY ck DESC LIMIT 1", 1, 0)],
+                         ids=["limit", "per_partition_limit", "reversed"])
+async def test_read_repair_does_not_send_shadowed_data_past_replica_page(manager: ScyllaClusterManager, limit: str, live_ck: int, shadowed_ck: int):
+    """Like test_read_repair_does_not_send_shadowed_data, but the tombstone
+    holder's reply ends before its tombstone because of the row limit or the
+    per-partition limit, so no reply carries the tombstone.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        # node2 holds an old row at shadowed_ck. node1 holds a newer live row at
+        # live_ck, which the read reaches first, and a tombstone shadowing the
+        # row at shadowed_ck.
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, {shadowed_ck}, {shadowed_ck}) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, {live_ck}, {live_ck}) USING TIMESTAMP 10",
+                                                             f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = 0 AND ck = {shadowed_ck}"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE pk = 0 {limit}", consistency_level=ConsistencyLevel.ALL))
+        assert list(rows) == [(0, live_ck, live_ck)]
+
+        node1_rows = [(r.ck, json.loads(r.metadata), json.loads(r.value))
+                      for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host1)
+                      if r.partition_region == 2]
+        logger.info(f"node1 clustering rows: {node1_rows}")
+        for ck, metadata, value in node1_rows:
+            if ck == shadowed_ck:
+                assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        # The row the read returned is still repaired.
+        node2_rows = [(r.ck, json.loads(r.metadata))
+                      for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host2)
+                      if r.partition_region == 2]
+        logger.info(f"node2 clustering rows: {node2_rows}")
+        assert any(ck == live_ck and (metadata.get("marker") or {}).get("timestamp") == 10 for ck, metadata in node2_rows), "node2 did not receive the returned row"
+
+
+@pytest.mark.parametrize("limit, fetch_size", [("LIMIT 1", None), ("", 1)], ids=["limit", "paged"])
+async def test_read_repair_does_not_send_shadowed_data_past_replica_reply(manager: ScyllaClusterManager, limit: str, fetch_size: int | None):
+    """A range read, whose reply from the tombstone holder ends in an earlier
+    partition than the one with its tombstone, so no reply carries the tombstone.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    # pk_a comes before pk_b in token order.
+    pk_a, pk_b = sorted([0, 1], key=lambda pk: Murmur3Token.from_key(struct.pack('>i', pk)).value)
+
+    # A single tablet, so that both partitions are read in one range read. Read
+    # separately, the read of pk_a alone would satisfy the limit, and pk_b, with
+    # node1's tombstone, wouldn't be read at all.
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        # node2 holds an old row in pk_b. node1 holds a live row in pk_a and a
+        # tombstone shadowing the row in pk_b.
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_b}, 1, 1) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_a}, 0, 0) USING TIMESTAMP 10",
+                                                             f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = {pk_b} AND ck = 1"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl {limit}", consistency_level=ConsistencyLevel.ALL, fetch_size=fetch_size))
+        assert list(rows) == [(pk_a, 0, 0)]
+
+        def clustering_rows(host: Host, pk: int) -> list[tuple[dict, dict]]:
+            return [(json.loads(r.metadata), json.loads(r.value))
+                    for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = {pk}", host=host)
+                    if r.partition_region == 2]
+
+        node1_rows = clustering_rows(host1, pk_b)
+        logger.info(f"node1 clustering rows in pk_b: {node1_rows}")
+        for metadata, value in node1_rows:
+            assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        # The row the read returned is still repaired.
+        node2_rows = clustering_rows(host2, pk_a)
+        logger.info(f"node2 clustering rows in pk_a: {node2_rows}")
+        assert any((metadata.get("marker") or {}).get("timestamp") == 10 for metadata, _ in node2_rows), "node2 did not receive the returned row"
+
+
+@pytest.mark.parametrize("limit, fetch_size", [("PER PARTITION LIMIT 1 LIMIT 2", None), ("PER PARTITION LIMIT 1", 5000)], ids=["unpaged", "paged"])
+async def test_read_repair_does_not_send_shadowed_data_past_replica_partition(manager: ScyllaClusterManager, limit: str, fetch_size: int | None):
+    """A range read with PER PARTITION LIMIT, where the tombstone holder has a
+    live row before its tombstone in the lower partition.
+
+    Unpaged, its reply stops that partition at the per-partition limit before
+    the tombstone and goes on to the next one, so no reply carries the
+    tombstone, and the row limit is reached in the next one. Paged, the
+    filtering pager raises the per-partition limit of the read to the page
+    size, so the replicas read past it and send the tombstone.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    # pk_a comes before pk_b in token order.
+    pk_a, pk_b = sorted([0, 1], key=lambda pk: Murmur3Token.from_key(struct.pack('>i', pk)).value)
+
+    # A single tablet, so that both partitions are read in one range read.
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+        await cql.run_async(SimpleStatement(f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_b}, 0, 0) USING TIMESTAMP 1", consistency_level=ConsistencyLevel.ALL))
+
+        # node2 holds an old row at ck=1 in pk_a. node1 holds a newer live row
+        # at ck=0 in pk_a and a tombstone shadowing the row at ck=1.
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_a}, 1, 1) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_a}, 0, 0) USING TIMESTAMP 10",
+                                                             f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = {pk_a} AND ck = 1"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl {limit}", consistency_level=ConsistencyLevel.ALL, fetch_size=fetch_size))
+        assert list(rows) == [(pk_a, 0, 0), (pk_b, 0, 0)]
+
+        node1_rows = [(r.ck, json.loads(r.metadata), json.loads(r.value))
+                      for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = {pk_a}", host=host1)
+                      if r.partition_region == 2]
+        logger.info(f"node1 clustering rows in pk_a: {node1_rows}")
+        for ck, metadata, value in node1_rows:
+            if ck == 1:
+                assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        # The row the read returned is still repaired.
+        node2_rows = [(r.ck, json.loads(r.metadata))
+                      for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = {pk_a}", host=host2)
+                      if r.partition_region == 2]
+        logger.info(f"node2 clustering rows in pk_a: {node2_rows}")
+        assert any(ck == 0 and (metadata.get("marker") or {}).get("timestamp") == 10 for ck, metadata in node2_rows), "node2 did not receive the returned row"
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_read_repair_with_trace_logging(request, manager):
     logger.info("Creating a new cluster")
@@ -404,26 +608,32 @@ async def replica_clustering_rows(cql: Session, host: Host, ks: str) -> tuple[se
     return cks, tombstoned_cks
 
 
-async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, node: ServerInfo, ks: str, stmt, params) -> None:
-    """Executes a CL=ONE write to ks.t while node drops the writes to this table
+async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, nodes: ServerInfo | list[ServerInfo], ks: str, stmt, params=None) -> None:
+    """Executes a CL=ONE write to ks.t while nodes drop the writes to this table
 
-    The write succeeds once the other replica has applied it, which can be before it reached
-    node. So wait until node has failed the write too, before letting it apply writes again.
+    The write succeeds once another replica has applied it, which can be before it reached
+    the nodes. So wait until each of them has failed the write too, before letting them apply
+    writes again.
     """
-    async def failed_writes() -> int:
+    if isinstance(nodes, ServerInfo):
+        nodes = [nodes]
+
+    async def failed_writes(node: ServerInfo) -> int:
         metrics = await manager.metrics.query(node.ip_addr)
         return int(metrics.get("scylla_database_total_writes_failed") or 0)
 
-    failed_writes_before = await failed_writes()
+    failed_writes_before = [await failed_writes(node) for node in nodes]
 
-    async def node_failed_the_write() -> bool | None:
-        return await failed_writes() > failed_writes_before or None
+    async def nodes_failed_the_write() -> bool | None:
+        return all([await failed_writes(node) > before for node, before in zip(nodes, failed_writes_before)]) or None
 
-    await manager.api.enable_injection(node.ip_addr, "database_apply", one_shot=False,
-                                       parameters={"ks_name": ks, "cf_name": "t", "what": "throw"})
+    for node in nodes:
+        await manager.api.enable_injection(node.ip_addr, "database_apply", one_shot=False,
+                                           parameters={"ks_name": ks, "cf_name": "t", "what": "throw"})
     await cql.run_async(stmt, params)
-    await wait_for(node_failed_the_write, time.time() + 60)
-    await manager.api.disable_injection(node.ip_addr, "database_apply")
+    await wait_for(nodes_failed_the_write, time.time() + 60)
+    for node in nodes:
+        await manager.api.disable_injection(node.ip_addr, "database_apply")
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -595,3 +805,106 @@ async def test_read_repair_replica_missing_first_tombstones(manager: ScyllaClust
         assert set(deleted_cks) <= node1_tombstoned_cks, f"deleted={deleted_cks} tombstoned on node1={node1_tombstoned_cks}"
         node2_cks, _ = await replica_clustering_rows(cql, host2, ks)
         assert skipped_ck in node2_cks
+
+
+# Writes of the per-partition limit scenarios: (partition, ck, timestamp, live), where partition
+# is the index of the partition in token order and live=False is a row deletion.
+Writes: TypeAlias = list[tuple[int, int, int, bool]]
+
+
+def live(p: int, cks: list[int], ts: int) -> Writes:
+    return [(p, ck, ts, True) for ck in cks]
+
+
+def deleted(p: int, cks: list[int], ts: int) -> Writes:
+    return [(p, ck, ts, False) for ck in cks]
+
+
+# Each scenario: (writes of each replica, LIMIT, whether the read is restricted to partition 0,
+# expected (partition, ck) rows). The read uses PER PARTITION LIMIT 2.
+per_partition_limit_scenarios = {
+    # A stops its reply at the per-partition limit, at ck2, before its newer deletion of ck4.
+    # The reconciled partition has 4 live rows, more than the row limit, so the check of the
+    # partition against the replicas' replies was skipped, and ck4 was returned.
+    "single_partition": ([live(0, [1, 2, 3], 1) + deleted(0, [4], 10),
+                          deleted(0, [1, 2, 3], 5) + live(0, [4, 5], 2),
+                          live(0, [6, 7], 1)],
+                         3, True, [(0, 5), (0, 6)]),
+    # Same with two replicas: A stops at ck2, before its newer deletion of ck3.
+    "two_replicas": ([live(0, [1, 2], 1) + deleted(0, [3], 10),
+                      deleted(0, [1], 5) + live(0, [3, 4], 2)],
+                     3, True, [(0, 2), (0, 4)]),
+    # A stops at the row limit in partition 1, before its newer deletion in partition 2. The
+    # reconciled partition 1 has 4 live rows, so the row limit was taken to end in partition 1,
+    # and partition 2 was returned without being checked against A's reply.
+    "multi_partition_row_limit": ([live(0, [1], 1) + live(1, [3, 4], 1) + deleted(2, [1], 10),
+                                   deleted(0, [1], 5) + live(1, [1, 2], 1) + live(2, [1], 2)],
+                                  3, False, [(1, 1), (1, 2)]),
+    # A stops at the per-partition limit in partition 1, the partition the row limit ends in,
+    # before its newer deletion of ck3. Its reply has fewer rows than the row limit, so it was
+    # not checked against the result at all.
+    "multi_partition_per_partition_limit": ([live(1, [1, 2], 1) + deleted(1, [3], 10),
+                                             live(0, [1, 2], 1) + deleted(1, [1, 2], 5) + live(1, [3], 2)],
+                                            3, False, [(0, 1), (0, 2)]),
+    # Same, but A goes on to partition 2 and stops at the row limit there, so it does not reach
+    # its end, and its reply ends past the partition the row limit ends in.
+    "multi_partition_per_partition_limit_then_row_limit": ([live(1, [1, 2], 1) + deleted(1, [3], 10) + live(2, [1], 1),
+                                                            live(0, [1, 2], 1) + deleted(1, [1, 2], 5) + live(1, [3], 2)],
+                                                           3, False, [(0, 1), (0, 2), (2, 1)]),
+    # A stops at the per-partition limit in partition 1, but B deleted ck1 there, so the
+    # reconciled partition 1 is short of the per-partition limit and A has to be asked for more.
+    # The reconciled partition 0 has 4 live rows, so partition 1 was taken to be beyond the row
+    # limit, and only its ck2 was returned.
+    "short_partition": ([live(0, [3, 4], 1) + live(1, [1, 2, 3], 1),
+                         live(0, [1, 2], 1) + deleted(1, [1], 10)],
+                        5, False, [(0, 1), (0, 2), (1, 2), (1, 3)]),
+}
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("scenario", per_partition_limit_scenarios.keys())
+async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, scenario: str):
+    """Read repair of an unpaged read with both PER PARTITION LIMIT and LIMIT
+
+    Each write lands on one replica only. The replicas' replies to the
+    limited read differ in where they stop, and the reconciled result has
+    to stay within what each replica replied, or the coordinator has to
+    retry with higher limits. Checks that the result is the same as the
+    limits applied to the fully merged data.
+
+    Reproduces SCYLLADB-6835: the reconciliation counted all live rows of
+    a partition against the row limit, while at most the per-partition
+    limit of them is returned, so it returned rows past a replica's reply,
+    which that replica had deleted.
+
+    The read is unpaged: a paged read with PER PARTITION LIMIT is limited
+    by the filtering pager, which sets both limits of the read to the page
+    size.
+    """
+    replica_writes, limit, single_partition, expected = per_partition_limit_scenarios[scenario]
+    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
+    nodes = await manager.servers_add(len(replica_writes), cmdline=cmdline, auto_rack_dc="dc1")
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
+
+    # Partition keys in token order, the order of a partition range scan.
+    pks = sorted(range(3), key=lambda pk: Murmur3Token.from_key(struct.pack(">i", pk)).value)
+
+    # One tablet, so that a range scan reads all the partitions in one reconciliation.
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {len(nodes)}}}"
+                                          " AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        for node, writes in zip(nodes, replica_writes):
+            others = [n for n in nodes if n != node]
+            for p, ck, ts, is_live in writes:
+                if is_live:
+                    stmt = f"INSERT INTO {ks}.t (pk, ck, v) VALUES ({pks[p]}, {ck}, {ck}) USING TIMESTAMP {ts}"
+                else:
+                    stmt = f"DELETE FROM {ks}.t USING TIMESTAMP {ts} WHERE pk = {pks[p]} AND ck = {ck}"
+                await write_dropped_by(manager, cql, others, ks, SimpleStatement(stmt, consistency_level=ConsistencyLevel.ONE))
+
+        where = f"WHERE pk = {pks[0]}" if single_partition else ""
+        res = cql.execute(SimpleStatement(f"SELECT pk, ck FROM {ks}.t {where} PER PARTITION LIMIT 2 LIMIT {limit}",
+                                          consistency_level=ConsistencyLevel.ALL, fetch_size=None))
+        assert [(pks.index(row.pk), row.ck) for row in res] == expected
