@@ -307,13 +307,17 @@ effective_replication_map_ptr network_topology_strategy::make_replication_map(ta
     return do_make_replication_map(table, shared_from_this(), std::move(tm), _rep_factor);
 }
 
-future<tablet_map> network_topology_strategy::allocate_tablets_for_new_table(schema_ptr s, token_metadata_ptr tm, size_t tablet_count) const {
-    co_return co_await reallocate_tablets(std::move(s), std::move(tm), tablet_map(tablet_count, data_dictionary::is_strongly_consistent(get_consistency())));
+future<tablet_map> network_topology_strategy::allocate_tablets_for_new_table(schema_ptr s, token_metadata_ptr tm, size_t tablet_count,
+        const tablet_capacity_fraction_targets& capacity_fraction_targets) const {
+    co_return co_await reallocate_tablets(std::move(s), std::move(tm), tablet_map(tablet_count, data_dictionary::is_strongly_consistent(get_consistency())),
+            capacity_fraction_targets);
 }
 
-future<tablet_map> network_topology_strategy::reallocate_tablets(schema_ptr s, token_metadata_ptr tm, tablet_map tablets) const {
+future<tablet_map> network_topology_strategy::reallocate_tablets(schema_ptr s, token_metadata_ptr tm, tablet_map tablets,
+        const tablet_capacity_fraction_targets& capacity_fraction_targets) const {
     natural_endpoints_tracker::check_enough_endpoints(*tm, _dc_rep_factor);
     load_sketch load(tm);
+    load.set_capacity_fraction_targets(capacity_fraction_targets);
     co_await load.populate_with_normalized_load();
     co_await load.populate(std::nullopt, s->id());
 
