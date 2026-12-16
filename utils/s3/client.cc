@@ -608,11 +608,6 @@ http::client::reply_handler client::wrap_handler(http::request& request,
         }
         std::exception_ptr eptr;
         try {
-            // We need to be able to simulate a retry in s3 tests
-            if (utils::get_local_injector().enter("s3_client_fail_authorization")) {
-                throw aws::aws_exception(
-                    aws::aws_error{aws::aws_error_type::HTTP_UNAUTHORIZED, "EACCESS fault injected to simulate authorization failure", utils::http::retryable::no});
-            }
             co_await handler(rep, std::move(_in));
         } catch (...) {
             eptr = std::current_exception();
@@ -1540,16 +1535,6 @@ future<> client::multipart_upload::start_upload() {
     }, http::reply::status_type::ok, _as);
 }
 
-// Throws if the s3_upload_part_fail injection names this part index. The parts
-// upload at the same time, so the injection selects one part by its index. It is
-// separate from s3_copy_part_fail, because a jumbo piece and its target share
-// part indexes.
-static void maybe_inject_upload_part_failure(uint64_t part_number) {
-    if (utils::get_local_injector().inject_parameter<uint64_t>("s3_upload_part_fail") == part_number) {
-        throw std::runtime_error(seastar::format("injected failure of the upload of part {}", part_number));
-    }
-}
-
 future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
     if (!upload_started()) {
         co_await start_upload();
@@ -1601,7 +1586,6 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
         if (auto possible_error = aws::aws_error::parse(co_await util::read_entire_stream_contiguous(in))) {
             throw aws::aws_exception(std::move(possible_error.value()));
         }
-        maybe_inject_upload_part_failure(part_number);
         auto etag = rep.get_header("ETag");
         if (etag.empty()) {
             throw std::runtime_error("the reply to UploadPart has no ETag");
@@ -1633,11 +1617,6 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
         // which make_request() does not check.
         if (auto possible_error = aws::aws_error::parse(sstring(body))) {
             throw aws::aws_exception(std::move(possible_error.value()));
-        }
-        // Fails the copy of the part whose number is the injection's value. The ranges are
-        // copied concurrently, so a test picks the part by its number.
-        if (utils::get_local_injector().inject_parameter<unsigned>("s3_copy_part_fail") == part_number) {
-            co_await coroutine::return_exception(std::runtime_error(seastar::format("injected failure of the copy of part {}", part_number)));
         }
         auto etag = parse_multipart_copy_upload_etag(body);
         if (etag.empty()) {
@@ -2131,11 +2110,6 @@ class client::chunked_download_source final : public seastar::data_source_impl {
                         }
                         auto in = std::move(in_);
                         while (_buffers_size < _max_buffers_size && !_is_finished) {
-                            utils::get_local_injector().inject("kill_s3_inflight_req", [] {
-                                // Inject non-retryable error to emulate source failure
-                                throw aws::aws_exception(aws::aws_error(aws::aws_error_type::RESOURCE_NOT_FOUND, "Injected ResourceNotFound", utils::http::retryable::no));
-                            });
-
                             s3l.trace("Fiber for object '{}' will try to read within range {}", _object_name, _range);
                             temporary_buffer<char> buf;
                             if (!units) {
@@ -2165,11 +2139,6 @@ class client::chunked_download_source final : public seastar::data_source_impl {
                             s3l.trace("Fiber for object '{}' pushes {} bytes buffer", _object_name, buff_size);
                             _buffers.emplace_back(std::move(buf));
                             _get_cv.signal();
-                            utils::get_local_injector().inject("break_s3_inflight_req", [] {
-                                // Inject a non-`aws_error` after partial data download to verify proper
-                                // handling and that the fiber retries missing chunks
-                                throw std::system_error(ECONNRESET, std::system_category());
-                            });
                         }
                         co_await in.close();
                     },
@@ -2331,15 +2300,6 @@ future<temporary_buffer<char>> client::download_source::get() {
         std::exception_ptr failure;
         if (_body.has_value()) {
             try {
-                utils::get_local_injector().inject("kill_s3_inflight_req", [] {
-                    // Inject non-retryable error to emulate source failure
-                    throw aws::aws_exception(aws::aws_error(aws::aws_error_type::RESOURCE_NOT_FOUND, "Injected ResourceNotFound", utils::http::retryable::no));
-                });
-                utils::get_local_injector().inject("break_s3_inflight_req", [] {
-                    // Inject a non-`aws_error` while reading the body, to verify that
-                    // get() sends a new request for the rest of the range
-                    throw std::system_error(ECONNRESET, std::system_category());
-                });
                 temporary_buffer<char> buf = co_await _body->b.read_up_to(_range.length());
                 _range += buf.size();
                 s3l.trace("GET {} got the {}-bytes buffer", _object_name, buf.size());
@@ -2449,7 +2409,6 @@ class client::do_upload_file : private multipart_upload {
             if (auto possible_error = aws::aws_error::parse(co_await util::read_entire_stream_contiguous(in))) {
                 throw aws::aws_exception(std::move(possible_error.value()));
             }
-            maybe_inject_upload_part_failure(part_number);
             auto etag = reply.get_header("ETag");
             if (etag.empty()) {
                 throw std::runtime_error("the reply to UploadPart has no ETag");
