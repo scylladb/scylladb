@@ -31,6 +31,8 @@ public:
     [[nodiscard]] utils::http::retryable is_retryable() const { return _is_retryable; }
     static std::optional<aws_error> parse(seastar::sstring&& body);
     static aws_error from_http_code(seastar::http::reply::status_type http_code);
+    // The error of a reply with a failed status: the parsed body, or the HTTP status when the body has no known error
+    static aws_error from_failed_reply(seastar::http::reply::status_type http_code, seastar::sstring&& body);
     static aws_error from_system_error(const std::system_error& system_error);
     static aws_error from_exception_ptr(std::exception_ptr exception);
     static const aws_errors& get_errors();
