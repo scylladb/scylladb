@@ -25,7 +25,6 @@ import scylla;
 #include "test/lib/topology_builder.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
-#include "cql3/util.hh"
 #include "db/schema_tables.hh"
 
 #include "replica/compaction_group.hh"

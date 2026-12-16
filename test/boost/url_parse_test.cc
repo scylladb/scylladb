@@ -9,7 +9,8 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "utils/http.hh"
+import fmt;
+import scylla;
 
 using namespace utils::http;
 

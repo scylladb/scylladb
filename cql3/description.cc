@@ -8,15 +8,17 @@
 
 module;
 
-#include "cql3/util.hh"
+import std;
 
 module scylla:cql3.description_impl;
 
 import :cql3.description;
+import :seastarx;
 import :utils.managed_bytes_fwd;
 import :utils.bit_cast;
 import :utils.fragment_range;
 import :utils.managed_bytes;
+import :cql3.util;
 import :utils.log;
 import :types.types;
 

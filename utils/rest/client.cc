@@ -10,7 +10,7 @@
 import std.compat;
 
 #include "client.hh"
-#include "utils/http.hh"
+import scylla;
 import boost;
 
 rest::request_wrapper::request_wrapper(std::string_view host)

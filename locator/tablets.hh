@@ -11,7 +11,6 @@
 #include "locator/tablet_types.hh"
 import scylla;
 #include "service/session.hh"
-#include "dht/token-sharding.hh"
 #include "locator/topology.hh"
 #include "raft/raft_fwd.hh"
 import std.compat;

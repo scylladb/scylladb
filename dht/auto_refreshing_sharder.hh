@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/token-sharding.hh"
+import scylla;
 #include "locator/abstract_replication_strategy.hh"
 
 namespace replica {

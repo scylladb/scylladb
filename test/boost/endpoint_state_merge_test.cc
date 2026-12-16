@@ -9,7 +9,7 @@
 #include <seastar/testing/test_case.hh>
 
 #include "gms/endpoint_state.hh"
-#include "gms/application_state.hh"
+import scylla;
 #include "gms/versioned_value.hh"
 
 // Unit tests for gms::merge_endpoint_state(), which the gossiper uses to

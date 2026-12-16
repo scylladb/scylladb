@@ -7,6 +7,7 @@
  */
 
 #pragma once
+import seastar;
 
 namespace utils {
 

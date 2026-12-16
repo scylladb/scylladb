@@ -12,7 +12,6 @@ import scylla;
 #include "locator/token_metadata.hh"
 #include "locator/abstract_replication_strategy.hh"
 import std.compat;
-#include "streaming/stream_reason.hh"
 #include "service/topology_guard.hh"
 
 namespace streaming { class stream_manager; }

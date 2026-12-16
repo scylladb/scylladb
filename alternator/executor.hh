@@ -21,7 +21,6 @@ import scylla;
 #include "alternator/executor_util.hh"
 
 #include "tracing/trace_state.hh"
-#include "cdc/cdc_options.hh"
 
 namespace db {
     class system_distributed_keyspace;

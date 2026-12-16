@@ -16,7 +16,6 @@ import scylla;
 #include "gms/versioned_value.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
-#include "gms/application_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "message/messaging_service.hh"
 #include "db/system_keyspace.hh"

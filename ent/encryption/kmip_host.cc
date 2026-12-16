@@ -30,7 +30,6 @@
 #include "key_cache.hh"
 import scylla;
 #include "utils/loading_cache.hh"
-#include "utils/http.hh"
 #include "db/config.hh"
 
 using namespace std::chrono_literals;

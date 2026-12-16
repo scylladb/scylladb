@@ -15,7 +15,6 @@ import scylla;
 #include "cdc/generation.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
-#include "dht/token-sharding.hh"
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
 

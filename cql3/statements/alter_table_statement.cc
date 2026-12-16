@@ -23,7 +23,6 @@ import scylla;
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "validation.hh"
-#include "cql3/util.hh"
 #include "view_info.hh"
 #include "db/view/view.hh"
 #include "cql3/query_processor.hh"

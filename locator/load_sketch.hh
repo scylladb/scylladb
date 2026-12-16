@@ -15,7 +15,6 @@
 #include "locator/tablets.hh"
 import scylla;
 #include "utils/extremum_tracking.hh"
-#include "utils/div_ceil.hh"
 #include "utils/pretty_printers.hh"
 
 

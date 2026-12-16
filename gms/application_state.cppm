@@ -8,8 +8,11 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:gms.application_state;
+
 import fmt;
+
+export {
 
 namespace gms {
 
@@ -47,3 +50,5 @@ struct fmt::formatter<gms::application_state> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
     auto format(gms::application_state, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

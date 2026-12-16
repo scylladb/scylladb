@@ -34,7 +34,6 @@ import scylla;
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
 #include "utils/chain_abort_source.hh"
-#include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"
 
 

@@ -14,7 +14,6 @@ import scylla;
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
-#include "cql3/dialect.hh"
 #include "cql3/query_options.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "schema/schema_registry.hh"

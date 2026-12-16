@@ -8,9 +8,8 @@
  */
 
 #include "replica/database.hh"
-#include "cql3/util.hh"
-#include "cql_type_parser.hh"
 import scylla;
+#include "cql_type_parser.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "utils/sorting.hh"
 import std.compat;

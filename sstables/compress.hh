@@ -35,7 +35,6 @@
 
 #include "utils/assert.hh"
 import scylla;
-#include "utils/div_ceil.hh"
 #include "sstables/types.hh"
 #include "sstables/sstable_position.hh"
 #include "checksum_utils.hh"

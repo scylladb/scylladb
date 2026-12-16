@@ -16,17 +16,15 @@
 
 // Scylla includes.
 #include "db/hints/internal/hint_logger.hh"
-#include "gms/application_state.hh"
+import scylla;
 #include "gms/endpoint_state.hh"
 #include "gms/feature_service.hh"
 #include "gms/gossiper.hh"
-import scylla;
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/token_metadata.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
 #include "utils/directories.hh"
-#include "utils/disk-error-handler.hh"
 
 // STD.
 import fmt;

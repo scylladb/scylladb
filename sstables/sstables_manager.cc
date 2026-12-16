@@ -17,7 +17,6 @@ import scylla;
 #include "gms/feature.hh"
 #include "gms/feature_service.hh"
 #include "utils/assert.hh"
-#include "utils/http.hh"
 import std.compat;
 
 namespace sstables {

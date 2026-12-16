@@ -13,7 +13,6 @@ import scylla;
 import std.compat;
 
 #include "test/lib/random_utils.hh"
-#include "utils/disk-error-handler.hh"
 
 BOOST_AUTO_TEST_CASE(test_atomic_cell) {
     struct test_case {

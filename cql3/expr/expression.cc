@@ -15,7 +15,6 @@ import scylla;
 
 
 #include "cql3/selection/selection.hh"
-#include "cql3/util.hh"
 #include "utils/like_matcher.hh"
 #include "query/query-result-reader.hh"
 #include "cql3/functions/scalar_function.hh"

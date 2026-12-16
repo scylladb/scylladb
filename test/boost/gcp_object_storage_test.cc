@@ -26,7 +26,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "utils/io-wrappers.hh"
-#include "utils/http.hh"
 
 #include <seastar/testing/test_fixture.hh>
 import boost;

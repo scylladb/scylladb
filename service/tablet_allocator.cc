@@ -5,12 +5,10 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cdc/cdc_options.hh"
+import scylla;
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_build_status.hh"
-import scylla;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
@@ -22,7 +20,6 @@ import scylla;
 #include "service/tablet_allocator.hh"
 #include "service/topology_state_machine.hh"
 #include "utils/assert.hh"
-#include "utils/div_ceil.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
 #include "locator/abstract_replication_strategy.hh"

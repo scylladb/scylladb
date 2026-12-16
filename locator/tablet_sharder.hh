@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "dht/token-sharding.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 import fmt;

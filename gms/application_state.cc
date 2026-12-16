@@ -7,10 +7,15 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include "gms/application_state.hh"
+module;
 
 import std.compat;
 import fmt;
+
+module scylla:gms.application_state_impl;
+
+import :gms.application_state;
+
 namespace gms {
 
 static constexpr std::string_view application_state_name(application_state state) {

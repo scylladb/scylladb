@@ -12,7 +12,6 @@ import scylla;
 #include "streaming/stream_transfer_task.hh"
 #include "streaming/stream_session.hh"
 #include "streaming/stream_manager.hh"
-#include "streaming/stream_reason.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "service/topology_guard.hh"
 #include "readers/mutation_fragment_v1_stream.hh"

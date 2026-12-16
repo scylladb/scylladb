@@ -10,7 +10,6 @@ module;
 
 #include "db/view/view.hh"
 #include "utils/assert.hh"
-#include "cql3/util.hh"
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"
 #include "db/marshal/type_parser.hh"
@@ -18,7 +17,6 @@ module;
 #include "view_info.hh"
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
-#include "dht/token-sharding.hh"
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
@@ -52,8 +50,10 @@ import :utils.bit_cast;
 import :utils.fragment_range;
 import :utils.managed_bytes;
 import :cql3.column_identifier;
+import :cql3.util;
 import :schema.schema_builder;
 import :db.extensions;
+import :dht.token_sharding;
 import :utils.rjson;
 import :tombstone_gc_options;
 import :utils.hashing;

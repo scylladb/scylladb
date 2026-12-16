@@ -14,7 +14,6 @@ import scylla;
 #include "partition_slice_builder.hh"
 #include "utils/assert.hh"
 #include "utils/int_range.hh"
-#include "utils/div_ceil.hh"
 #include "test/lib/memtable_snapshot_source.hh"
 
 import fmt;

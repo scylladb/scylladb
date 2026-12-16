@@ -13,7 +13,6 @@ import std.compat;
 
 
 #include "utils/assert.hh"
-#include "utils/disk-error-handler.hh"
 import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"

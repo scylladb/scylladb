@@ -16,7 +16,6 @@ module;
 #include "index/vector_index.hh"
 
 #include "cql3/expr/expression.hh"
-#include "cql3/util.hh"
 #include "index/target_parser.hh"
 #include "utils/histogram_metrics_helper.hh"
 import std.compat;
@@ -26,6 +25,7 @@ module scylla:index.secondary_index_manager_impl;
 import :index.secondary_index_manager;
 import :utils.managed_string;
 import :cql3.description;
+import :cql3.util;
 import :schema.schema;
 
 seastar::metrics::label idx{"idx"};

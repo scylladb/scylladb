@@ -7,9 +7,8 @@
  */
 
 #include "sts_assume_role_credentials_provider.hh"
-import std.compat;
 import scylla;
-#include "utils/http.hh"
+import std.compat;
 #include "utils/s3/client.hh"
 #include "utils/s3/default_aws_retry_strategy.hh"
 

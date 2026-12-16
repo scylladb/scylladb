@@ -10,9 +10,8 @@
 
 #include <sys/uio.h>
 import std.compat;
-#include "utils/disk-error-handler.hh"
-
 import scylla;
+
 
 class checked_file_impl : public file_impl {
 public:

@@ -11,11 +11,8 @@
 #pragma once
 
 import std.compat;
-
-
-#include "cql3/dialect.hh"
-#include "cql3/uninitialized.hh"
 import scylla;
+#include "cql3/uninitialized.hh"
 
 namespace cql3_parser {
 class CqlParser;

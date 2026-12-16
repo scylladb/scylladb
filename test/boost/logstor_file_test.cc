@@ -7,6 +7,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import boost;
 
 
 
@@ -17,7 +18,6 @@ import scylla;
 #include "test/lib/eventually.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
 import fmt;
 import std.compat;
 

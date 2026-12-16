@@ -10,7 +10,6 @@
 #include "audit/audit.hh"
 #include "alternator/executor_util.hh"
 import scylla;
-#include "gms/application_state.hh"
 #include "error.hh"
 #include "service/client_state.hh"
 #include "service/qos/service_level_controller.hh"

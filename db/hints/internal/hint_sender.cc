@@ -22,7 +22,6 @@ import scylla;
 #include "gms/gossiper.hh"
 #include "replica/database.hh"
 #include "service/storage_proxy.hh"
-#include "utils/div_ceil.hh"
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_view.hh"
 import std.compat;

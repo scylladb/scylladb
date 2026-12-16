@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "mutation/frozen_mutation.hh"
 #include "repair/hash.hh"

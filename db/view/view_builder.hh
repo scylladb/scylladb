@@ -14,8 +14,7 @@
 #include "utils/cross-shard-barrier.hh"
 #include "replica/database.hh"
 import std.compat;
-
-
+import scylla;
 
 namespace db {
 
@@ -37,8 +36,6 @@ namespace service {
 namespace replica {
 class database;
 }
-
-class exponential_backoff_retry;
 
 namespace db::view {
 

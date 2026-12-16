@@ -32,7 +32,6 @@ import scylla;
 #include "query/query-request.hh"
 #include "mutation_query.hh"
 #include "repair/repair.hh"
-#include "streaming/stream_reason.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "streaming/stream_blob.hh"
 #include "replica/cache_temperature.hh"

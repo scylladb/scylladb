@@ -13,9 +13,8 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "streaming/stream_plan.hh"
 #include "streaming/stream_state.hh"
-#include "streaming/stream_reason.hh"
-#include "service/topology_guard.hh"
 import scylla;
+#include "service/topology_guard.hh"
 import std.compat;
 
 namespace gms { class gossiper; }

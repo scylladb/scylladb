@@ -5,11 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cdc/cdc_options.hh"
-import rapidjson;
 import scylla;
-#include "cql3/util.hh"
+import rapidjson;
 #include "index/external_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"

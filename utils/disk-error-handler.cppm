@@ -5,20 +5,21 @@
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.disk_error_handler;
 
 import std.compat;
-
-import scylla;
+import :seastarx;
 import boost;
+
+export {
 
 namespace bs2 = boost::signals2;
 
 using disk_error_signal_type = bs2::signal_type<void (), bs2::keywords::mutex_type<bs2::dummy_mutex>>::type;
 
 extern thread_local disk_error_signal_type commit_error;
-extern thread_local disk_error_signal_type sstable_read_error;
-extern thread_local disk_error_signal_type sstable_write_error;
+extern "C++" { extern thread_local disk_error_signal_type sstable_read_error; }
+extern "C++" { extern thread_local disk_error_signal_type sstable_write_error; }
 extern thread_local disk_error_signal_type general_disk_error;
 extern thread_local disk_error_signal_type logstor_error;
 
@@ -80,3 +81,5 @@ template<typename Func, typename... Args>
 auto io_check(Func&& func, Args&&... args) noexcept(is_future<std::invoke_result_t<Func, Args&&...>>::value) {
     return do_io_check(general_disk_error_handler, std::forward<Func>(func), std::forward<Args>(args)...);
 }
+
+} // export

@@ -15,7 +15,6 @@ import scylla;
 
 #include "cdc/log.hh"
 #include "cdc/generation.hh"
-#include "cdc/cdc_options.hh"
 #include "cdc/metadata.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "cql3/selection/selection.hh"

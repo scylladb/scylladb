@@ -10,7 +10,6 @@
 #pragma once
 import scylla;
 import std.compat;
-#include "dht/token-sharding.hh"
 #include "utils/maybe_yield.hh"
 
 namespace dht {

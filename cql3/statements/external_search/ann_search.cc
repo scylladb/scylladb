@@ -14,7 +14,6 @@ import scylla;
 #include "index/vector_index.hh"
 #include "utils/assert.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
 
 import std.compat;
 

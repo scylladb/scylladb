@@ -12,7 +12,6 @@ import scylla;
 #include "alternator/consumed_capacity.hh"
 #include "auth/resource.hh"
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
 #include "cdc/cdc_extension.hh"
 #include "auth/service.hh"
 #include "db/config.hh"

@@ -17,7 +17,6 @@
 import scylla;
 #include "gms/feature_service.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
-#include "streaming/stream_reason.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"

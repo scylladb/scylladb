@@ -35,7 +35,6 @@ import scylla;
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/tmpdir.hh"
-#include "utils/disk-error-handler.hh"
 import std.compat;
 
 using namespace replica::logstor;

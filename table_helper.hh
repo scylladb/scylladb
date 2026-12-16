@@ -19,7 +19,6 @@ class migration_manager;
 
 namespace cql3 {
 class query_processor;
-class dialect;
 namespace statements {
 class modification_statement;
 }}

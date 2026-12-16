@@ -8,29 +8,41 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:cql3.util;
 
 import std.compat;
-import scylla;
-#include "cql3/dialect.hh"
+import :seastarx;
+import :schema.schema;
+import :cql3.column_identifier;
+import :cql3.cql3_type;
+import :cql3.dialect;
+import :types.types;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+
+export {
 
 namespace utils {
+template <mutable_view> class chunked_string_basic_view;
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 }
 
 namespace cql3 {
 
-class cql_config;
-class query_options;
-class attributes;
+extern "C++" class cql_config;
+extern "C++" class query_options;
+extern "C++" class attributes;
 
 namespace expr {
-class expression;
+extern "C++" class expression;
 }
 
 namespace statements::raw {
-class parsed_statement;
-class select_statement;
+extern "C++" class parsed_statement;
+extern "C++" class select_statement;
 }
 
 namespace util {
@@ -62,7 +74,7 @@ sstring rename_columns_in_where_clause(const std::string_view& where_clause, std
 /// build a CQL "select" statement with the desired parameters.
 /// If select_all_columns==true, all columns are selected and the value of
 /// selected_columns is ignored.
-std::unique_ptr<cql3::statements::raw::select_statement> build_select_statement(
+extern "C++" std::unique_ptr<cql3::statements::raw::select_statement> build_select_statement(
         const std::string_view& cf_name,
         const std::string_view& where_clause,
         bool select_all_columns,
@@ -118,3 +130,5 @@ std::vector<T> to_vector(const std::vector<data_value>& values) {
 } // namespace util
 
 } // namespace cql3
+
+} // export

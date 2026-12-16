@@ -33,7 +33,6 @@
 #include "cql3/query_processor.hh"
 import scylla;
 #include "cql3/untyped_result_set.hh"
-#include "cql3/util.hh"
 #include "db/config.hh"
 #include "db/functions/function_name.hh"
 #include "service/migration_manager.hh"

@@ -6,11 +6,17 @@
  * Copyright (C) 2025-present ScyllaDB
  */
 
+module;
+
 #include <strings.h> // strcasecmp()
-#include "http.hh"
 #include "rest/client.hh"
 
 import boost;
+
+module scylla:utils.http_impl;
+
+import :utils.http;
+import :utils.log;
 
 future<shared_ptr<tls::certificate_credentials>> utils::http::system_trust_credentials() {
     static thread_local shared_ptr<tls::certificate_credentials> system_trust_credentials;

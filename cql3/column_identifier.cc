@@ -8,11 +8,19 @@
 
 module;
 
-#include "cql3/util.hh"
+import std.compat;
 
 module scylla:cql3.column_identifier_impl;
 
 import :cql3.column_identifier;
+import :utils.big_decimal;
+import :types.types;
+import :seastarx;
+import :schema.schema;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :cql3.util;
 import :utils.chunked_string;
 
 namespace cql3 {

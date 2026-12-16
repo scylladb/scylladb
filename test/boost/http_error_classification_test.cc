@@ -12,7 +12,6 @@ import std.compat;
 import scylla;
 
 #include "utils/http_client_error_processing.hh"
-#include "utils/exponential_backoff_retry.hh"
 
 using namespace std::chrono_literals;
 

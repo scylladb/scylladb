@@ -11,9 +11,8 @@
 #include <seastar/testing/thread_test_case.hh>
 
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
-#include "cdc/cdc_extension.hh"
 import scylla;
+#include "cdc/cdc_extension.hh"
 #include "cdc/metadata.hh"
 #include "db/system_keyspace.hh"
 #include "test/lib/cql_assertions.hh"

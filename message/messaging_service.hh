@@ -82,12 +82,6 @@ class node_ops_cmd_response;
 class node_ops_cmd_request;
 enum class row_level_diff_detect_algorithm : uint8_t;
 
-namespace streaming {
-
-enum class stream_reason : uint8_t;
-
-}
-
 namespace service {
 
 class group0_peer_exchange;

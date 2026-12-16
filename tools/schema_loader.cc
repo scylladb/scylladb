@@ -10,7 +10,7 @@
 
 #include "cdc/cdc_partitioner.hh"
 #include "cdc/log.hh"
-#include "cdc/cdc_options.hh"
+import scylla;
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/statements/create_keyspace_statement.hh"
@@ -26,7 +26,6 @@
 #include "cql3/statements/raw/delete_statement.hh"
 #include "db/cql_type_parser.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/system_distributed_keyspace.hh"

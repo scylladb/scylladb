@@ -9,8 +9,6 @@
 #include "resource_manager.hh"
 #include "manager.hh"
 import scylla;
-#include "utils/disk-error-handler.hh"
-#include "utils/div_ceil.hh"
 import boost;
 
 namespace db {

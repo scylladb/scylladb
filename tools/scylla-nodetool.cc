@@ -13,15 +13,13 @@
 
 #include "api/stop_compaction.hh"
 #include "api/scrub_status.hh"
-#include "gms/application_state.hh"
+import scylla;
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
-import scylla;
 #include "release.hh"
 #include "tools/format_printers.hh"
 #include "tools/utils.hh"
 #include "utils/assert.hh"
-#include "utils/http.hh"
 #include "utils/pretty_printers.hh"
 #include "locator/token_metadata.hh"
 #include <string.h> // strerror_r()

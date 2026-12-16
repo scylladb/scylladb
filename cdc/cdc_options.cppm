@@ -6,11 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:cdc.cdc_options;
 
-import scylla;
+import :seastarx;
 import fmt;
 import std.compat;
+
+export {
 
 namespace cdc {
 
@@ -32,7 +34,7 @@ enum class image_mode : uint8_t {
     full,
 };
 
-class options final {
+extern "C++" class options final {
     std::optional<bool> _enabled;
     bool _enable_requested = false;
     // When CDC is employed for the purpose of Alternator Streams and tablets are used,
@@ -88,10 +90,12 @@ public:
 
 } // namespace cdc
 
-template <> struct fmt::formatter<cdc::image_mode> : fmt::formatter<string_view> {
+extern "C++" template <> struct fmt::formatter<cdc::image_mode> : fmt::formatter<string_view> {
     auto format(cdc::image_mode, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
 
-template <> struct fmt::formatter<cdc::delta_mode> : fmt::formatter<string_view> {
+extern "C++" template <> struct fmt::formatter<cdc::delta_mode> : fmt::formatter<string_view> {
     auto format(cdc::delta_mode, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

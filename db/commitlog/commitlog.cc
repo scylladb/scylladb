@@ -25,7 +25,6 @@ import scylla;
 #include "commitlog_extensions.hh"
 
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
 import fmt;
 import boost;
 import std.compat;

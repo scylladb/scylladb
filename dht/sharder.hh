@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "dht/token-sharding.hh"
 
 import std.compat;
 

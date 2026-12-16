@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "utils/exponential_backoff_retry.hh"
+import scylla;
 
 namespace utils::gcp::storage {
 

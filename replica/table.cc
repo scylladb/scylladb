@@ -25,7 +25,6 @@ import scylla;
 #include "cell_locking.hh"
 #include "utils/assert.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/div_ceil.hh"
 #include "view_info.hh"
 #include "db/data_listeners.hh"
 #include "memtable-sstable.hh"

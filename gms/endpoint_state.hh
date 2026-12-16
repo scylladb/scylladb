@@ -11,9 +11,8 @@
 #pragma once
 
 #include "gms/heart_beat_state.hh"
-#include "gms/application_state.hh"
-#include "gms/versioned_value.hh"
 import scylla;
+#include "gms/versioned_value.hh"
 #include "locator/types.hh"
 
 namespace gms {

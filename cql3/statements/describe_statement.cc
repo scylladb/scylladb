@@ -5,10 +5,8 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cdc/cdc_options.hh"
-#include "cdc/log.hh"
 import scylla;
+#include "cdc/log.hh"
 #include "cql3/functions/function_name.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "index/vector_index.hh"
@@ -35,7 +33,6 @@ import scylla;
 #include "db/system_keyspace.hh"
 #include "utils/sorting.hh"
 #include "replica/database.hh"
-#include "cql3/util.hh"
 #include "replica/schema_describe_helper.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"

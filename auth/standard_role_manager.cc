@@ -16,7 +16,6 @@ import scylla;
 #include "auth/roles-metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "cql3/util.hh"
 #include "db/system_keyspace.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/migration_manager.hh"

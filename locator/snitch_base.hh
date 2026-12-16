@@ -20,7 +20,6 @@ import boost;
 namespace gms {
 
 class gossiper;
-enum class application_state;
 
 }
 

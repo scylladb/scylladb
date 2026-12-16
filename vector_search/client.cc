@@ -11,7 +11,6 @@
 #include "utils.hh"
 #include "utils/chain_abort_source.hh"
 import scylla;
-#include "utils/exponential_backoff_retry.hh"
 import std.compat;
 #include <netinet/tcp.h>
 

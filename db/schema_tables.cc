@@ -25,7 +25,6 @@ import scylla;
 #include "utils/assert.hh"
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
-#include "cdc/cdc_options.hh"
 #include "mutation_query.hh"
 #include "system_keyspace.hh"
 #include "system_distributed_keyspace.hh"
@@ -35,7 +34,6 @@ import scylla;
 #include "cql3/functions/user_aggregate.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "cql3/util.hh"
 #include "replica/tablets.hh"
 
 #include "db/marshal/type_parser.hh"

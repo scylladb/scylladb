@@ -9,14 +9,10 @@
 #include "db/initial_cluster_config.hh"
 
 import std.compat;
-
-
-#include "cql3/dialect.hh"
-#include "cql3/util.hh"
+import scylla;
 #include "cql3/query_processor.hh"
 #include "cql3/statements/alter_cluster_config_statement.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
-import scylla;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "service/client_state.hh"

@@ -14,7 +14,6 @@
 import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "db/config.hh"
-#include "utils/exponential_backoff_retry.hh"
 import fmt;
 import boost;
 import std.compat;

@@ -12,7 +12,6 @@
 import scylla;
 #include "dht/i_partitioner.hh"
 #include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
 #include "sstables/open_info.hh"
 import fmt;
 import std.compat;

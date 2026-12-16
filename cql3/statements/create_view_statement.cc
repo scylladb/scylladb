@@ -16,7 +16,6 @@ import scylla;
 #include "cql3/statements/create_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/util.hh"
 #include "service/storage_proxy.hh"
 #include "validation.hh"
 #include "gms/feature_service.hh"

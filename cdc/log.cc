@@ -11,7 +11,6 @@
 import scylla;
 #include "cdc/generation.hh"
 #include "cdc/split.hh"
-#include "cdc/cdc_options.hh"
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"

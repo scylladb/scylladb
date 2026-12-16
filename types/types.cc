@@ -11,7 +11,6 @@ module;
 #include "cql3/lists.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
-#include "cql3/util.hh"
 #include "utils/assert.hh"
 #include <ctime>
 #include <cstdlib>
@@ -30,6 +29,7 @@ import :utils.log;
 import :types.duration;
 import :mutation.collection_mutation;
 import :cql3.description;
+import :cql3.util;
 import :types.concrete_types;
 import :utils.serialization;
 import :utils.UUID;

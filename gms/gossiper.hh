@@ -13,7 +13,6 @@ import scylla;
 #include "utils/atomic_vector.hh"
 #include "gms/generation-number.hh"
 #include "gms/versioned_value.hh"
-#include "gms/application_state.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/gossip_digest_syn.hh"
 #include "gms/gossip_digest.hh"

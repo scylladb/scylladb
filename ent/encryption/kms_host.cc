@@ -17,10 +17,8 @@ import scylla;
 #include "encryption_exceptions.hh"
 #include "symmetric_key.hh"
 #include "utils.hh"
-#include "utils/exponential_backoff_retry.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/loading_cache.hh"
-#include "utils/http.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;

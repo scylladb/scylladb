@@ -15,7 +15,6 @@ import scylla;
 #include "db/commitlog/commitlog.hh"
 #include "partition_slice_builder.hh"
 #include "utils/int_range.hh"
-#include "utils/div_ceil.hh"
 
 import fmt;
 static thread_local bool cancelled = false;

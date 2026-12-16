@@ -9,7 +9,7 @@
 #pragma once
 
 #include "sstables/sstable_set.hh"
-#include "streaming/stream_reason.hh"
+import scylla;
 #include "service/topology_guard.hh"
 import std.compat;
 

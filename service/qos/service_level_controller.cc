@@ -5,13 +5,11 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "cql3/util.hh"
+import scylla;
 #include "utils/assert.hh"
 
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"

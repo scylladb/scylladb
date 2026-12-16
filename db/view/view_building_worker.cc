@@ -18,7 +18,6 @@ import scylla;
 #include "service/raft/raft_group0.hh"
 #include "idl/view.dist.hh"
 #include "sstables/sstables.hh"
-#include "utils/exponential_backoff_retry.hh"
 #include "locator/tablets.hh"
 import std.compat;
 

@@ -8,7 +8,6 @@
 
 
 #include "sstables/random_access_reader.hh"
-#include "utils/disk-error-handler.hh"
 import scylla;
 import std.compat;
 

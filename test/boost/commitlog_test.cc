@@ -30,7 +30,6 @@ import scylla;
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/checked-file-impl.hh"
-#include "utils/disk-error-handler.hh"
 #include "idl/commitlog.dist.impl.hh"
 #include "locator/abstract_replication_strategy.hh"
 import fmt;

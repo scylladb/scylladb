@@ -13,10 +13,9 @@
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"
 #include "gms/gossiper.hh"
-#include "gms/application_state.hh"
+import scylla;
 #include "service/qos/service_level_controller.hh"
 #include "service/topology_state_machine.hh"
-import scylla;
 import std.compat;
 #include "db/schema_tables.hh"
 

@@ -9,7 +9,6 @@
 #pragma once
 
 #include "dht/i_partitioner.hh"
-#include "dht/token-sharding.hh"
 import scylla;
 
 namespace sstables {

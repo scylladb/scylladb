@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "streaming/stream_reason.hh"
 import scylla;
 
 namespace replica {

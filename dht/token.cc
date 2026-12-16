@@ -9,7 +9,6 @@
 module;
 
 import seastar;
-#include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 import boost;
 import std.compat;
@@ -28,6 +27,7 @@ import :utils.bit_cast;
 import :utils.fragment_range;
 import :utils.managed_bytes;
 import :seastarx;
+import :dht.token_sharding;
 
 namespace dht {
 

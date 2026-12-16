@@ -71,7 +71,6 @@ import scylla;
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/selection/selectable-expr.hh"
 #include "cql3/functions/scoring_fcts.hh"
-#include "cql3/dialect.hh"
 #include "cql3/keyspace_element_name.hh"
 #include "cql3/constants.hh"
 #include "cql3/operation_impl.hh"

@@ -15,11 +15,10 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/expr/evaluate.hh"
-#include "cql3/util.hh"
+import scylla;
 #include "validation.hh"
 #include "db/consistency_level_validations.hh"
 #include "transport/messages/result_message.hh"
-import scylla;
 #include "replica/database.hh"
 #include "cql3/query_processor.hh"
 #include "service/storage_proxy.hh"

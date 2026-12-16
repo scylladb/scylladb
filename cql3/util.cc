@@ -4,15 +4,27 @@
 
 /* Copyright 2020-present ScyllaDB */
 
+module;
+
 import std.compat;
 #include "utils/assert.hh"
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"
-#include "util.hh"
 #include "cql_config.hh"
 #include "cql3/expr/expr-utils.hh"
-import scylla;
 #include "utils/reusable_buffer.hh"
+
+module scylla:cql3.util_impl;
+
+import :cql3.util;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :utils.chunked_string;
+import :seastarx;
 
 #ifdef DEBUG
 
@@ -63,8 +75,10 @@ static void do_with_parser_impl_impl(utils::chunked_string_view chunked_cql, dia
 
 #ifndef DEBUG
 
+extern "C++" {
 void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_function<void (cql3_parser::CqlParser& parser)> f) {
     return do_with_parser_impl_impl(cql, d, std::move(f));
+}
 }
 
 #else
@@ -161,6 +175,7 @@ static void thunk(int p1, int p2) {
     setcontext(&args->caller_stack);
 };
 
+extern "C++" {
 void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_function<void (cql3_parser::CqlParser& parser)> f) {
     static thread_local parser_stack stack;
     thunk_args args{
@@ -198,6 +213,7 @@ void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_
     if (args.ex) {
         std::rethrow_exception(std::move(args.ex));
     }
+}
 }
 
 #endif

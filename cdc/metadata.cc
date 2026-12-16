@@ -5,8 +5,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "dht/token-sharding.hh"
 import scylla;
 
 #include "cdc/generation.hh"

@@ -15,7 +15,6 @@
 // Scylla includes.
 #include "db/hints/internal/hint_logger.hh"
 #include "db/hints/manager.hh"
-#include "utils/disk-error-handler.hh"
 import scylla;
 
 // STD.

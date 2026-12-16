@@ -6,10 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.http;
 
 import std.compat;
-import scylla;
+import :seastarx;
+import :utils.log;
+
+export {
 
 namespace utils::http {
 
@@ -67,3 +70,5 @@ struct content_range {
 std::optional<content_range> parse_content_range(std::string_view value);
 
 } // namespace utils::http
+
+} // export

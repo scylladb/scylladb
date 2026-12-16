@@ -2,7 +2,6 @@
 import scylla;
 #include "reader_permit.hh"
 #include "service/topology_guard.hh"
-#include "streaming/stream_reason.hh"
 #include "repair/decorated_key_with_hash.hh"
 #include "readers/upgrading_consumer.hh"
 

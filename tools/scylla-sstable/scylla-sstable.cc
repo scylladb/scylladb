@@ -54,7 +54,6 @@ import scylla;
 #include "tools/scylla-sstable/scylla-sstable-layout.hh"
 #include "tools/utils.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include "dht/token-sharding.hh"
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 import fmt;

@@ -10,7 +10,6 @@
 import scylla;
 #include "cql3/functions/scalar_function.hh"
 #include "db/functions/aggregate_function.hh"
-#include "cql3/util.hh"
 #include "aggregate_fcts.hh"
 #include "user_aggregate.hh"
 #include "user_function.hh"

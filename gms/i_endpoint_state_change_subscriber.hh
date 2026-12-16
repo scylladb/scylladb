@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "gms/endpoint_state.hh"
-#include "gms/application_state.hh"
 #include "gms/versioned_value.hh"
 
 namespace gms {

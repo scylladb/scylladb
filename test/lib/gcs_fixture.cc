@@ -15,7 +15,6 @@
 
 #include "utils/gcp/gcp_credentials.hh"
 import scylla;
-#include "utils/http.hh"
 #include "utils/assert.hh"
 import std.compat;
 

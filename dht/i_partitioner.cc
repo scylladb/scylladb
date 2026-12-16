@@ -10,7 +10,6 @@
 #include "sharder.hh"
 #include "auto_refreshing_sharder.hh"
 import scylla;
-#include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 #include "dht/murmur3_partitioner.hh"
 #include "dht/fixed_shard.hh"

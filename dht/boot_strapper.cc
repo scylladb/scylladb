@@ -15,7 +15,6 @@ import fmt;
 #include "gms/gossiper.hh"
 import scylla;
 #include "db/config.hh"
-#include "streaming/stream_reason.hh"
 #include "locator/abstract_replication_strategy.hh"
 import boost;
 

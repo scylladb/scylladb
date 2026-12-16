@@ -9,7 +9,6 @@
 module;
 
 #include "utils/assert.hh"
-#include "cql3/util.hh"
 #include "ut_name.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -20,7 +19,9 @@ import std.compat;
 module scylla:cql3.cql3_type_impl;
 
 import :cql3.cql3_type;
+import :cql3.dialect;
 import :types.collection;
+import :cql3.util;
 import :exceptions.exceptions;
 import :data_dictionary.data_dictionary;
 import :types.map;

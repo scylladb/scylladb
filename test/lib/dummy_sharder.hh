@@ -8,7 +8,7 @@
 
 #pragma once
 import scylla;
-#include "dht/token-sharding.hh"
+import std.compat;
 
 // Shards tokens such that tokens are owned by shards in a round-robin manner.
 class dummy_sharder : public dht::static_sharder {

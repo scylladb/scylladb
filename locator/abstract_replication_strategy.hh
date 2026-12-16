@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "locator/token_range_splitter.hh"
-#include "dht/token-sharding.hh"
 #include "token_metadata.hh"
 #include "utils/maybe_yield.hh"
 #include "utils/sequenced_set.hh"

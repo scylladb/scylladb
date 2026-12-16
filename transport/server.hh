@@ -20,7 +20,6 @@ import scylla;
 #include "generic_server.hh"
 #include "service/query_state.hh"
 #include "cql3/query_options.hh"
-#include "cql3/dialect.hh"
 #include "db/cluster_config_manager.hh"
 #include "transport/messages/result_message.hh"
 #include "exceptions/coordinator_result.hh"

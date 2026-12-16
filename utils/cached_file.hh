@@ -11,7 +11,6 @@
 #include <sys/uio.h>
 #include "reader_permit.hh"
 #include "utils/assert.hh"
-#include "utils/div_ceil.hh"
 import scylla;
 #include "utils/lru.hh"
 #include "tracing/trace_state.hh"

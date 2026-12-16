@@ -11,7 +11,6 @@
 
 #include "auth/service.hh"
 import scylla;
-#include "cdc/cdc_options.hh"
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
 #include "cql3/statements/ks_prop_defs.hh"

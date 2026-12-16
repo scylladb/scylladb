@@ -6,10 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:dht.token_sharding;
+
+import :dht.token;
 import std.compat;
+import :seastarx;
 import boost;
+
+export {
 
 namespace dht {
 
@@ -45,7 +49,7 @@ enum class write_replica_set_selector {
  * For vnode-based replication strategies, the mapping is constant for the lifetime of the local process even
  * across different sharder instances.
  */
-class sharder {
+extern "C++" class sharder {
 protected:
     unsigned _shard_count;
     unsigned _sharding_ignore_msb_bits;
@@ -135,7 +139,7 @@ public:
  * Shard assignment for a given token is constant for a given sharder configuration (shard count and ignore MSB bits).
  * Doesn't change on topology changes.
  */
-class static_sharder : public sharder {
+extern "C++" class static_sharder : public sharder {
     std::vector<uint64_t> _shard_start;
 public:
     static_sharder(unsigned shard_count = this_smp_shard_count(), unsigned sharding_ignore_msb_bits = 0);
@@ -188,3 +192,5 @@ struct fmt::formatter<dht::shard_replica_set> : fmt::formatter<std::string_view>
         return fmt::format_to(ctx.out(), "{{{}}}", fmt::join(rs, ", "));
     }
 };
+
+} // export

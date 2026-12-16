@@ -8,6 +8,7 @@
 #pragma once
 
 import std.compat;
+import seastar;
 import scylla;
 
 class tombstone_gc_extension : public schema_extension {

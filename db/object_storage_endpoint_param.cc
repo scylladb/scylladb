@@ -11,7 +11,7 @@ import std.compat;
 import yaml_cpp;
 
 #include "utils/s3/creds.hh"
-#include "utils/http.hh"
+import scylla;
 #include "object_storage_endpoint_param.hh"
 import boost;
 

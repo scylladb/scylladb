@@ -17,13 +17,12 @@
 #include "replica/database.hh"
 #include "db/config.hh"
 #include "compaction/compaction_strategy.hh"
-#include "dht/token-sharding.hh"
+import scylla;
 #include "repair/hash.hh"
 #include "repair/incremental.hh"
 #include "repair/reader.hh"
 #include "repair/row.hh"
 #include "repair/row_level.hh"
-import scylla;
 import fmt;
 import std.compat;
 

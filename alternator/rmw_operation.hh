@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "cdc/cdc_options.hh"
-#include "cdc/log.hh"
 import scylla;
+#include "cdc/log.hh"
 #include "service/paxos/cas_request.hh"
 #include "service/cas_shard.hh"
 #include "consumed_capacity.hh"

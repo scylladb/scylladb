@@ -9,7 +9,7 @@
 #include "failure_detector.hh"
 #include "api/api.hh"
 #include "api/api-doc/failure_detector.json.hh"
-#include "gms/application_state.hh"
+import scylla;
 #include "gms/gossiper.hh"
 
 extern logging::logger apilog;

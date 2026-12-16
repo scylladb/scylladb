@@ -19,7 +19,6 @@ import scylla;
 #include "utils/unqualified_name.hh"
 #include "reader_permit.hh"
 #include "data_source_types.hh"
-#include "utils/div_ceil.hh"
 import std.compat;
 #include <cstdlib>
 

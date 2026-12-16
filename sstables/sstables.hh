@@ -13,7 +13,6 @@ import scylla;
 #include "sstables_registry.hh"
 #include "encoding_stats.hh"
 #include "filter.hh"
-#include "utils/disk-error-handler.hh"
 #include "sstables/progress_monitor.hh"
 #include "sstables/abstract_index_reader.hh"
 #include "column_translation.hh"

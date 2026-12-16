@@ -14,7 +14,6 @@ import scylla;
 #include "repair/row_level.hh"
 
 #include "locator/network_topology_strategy.hh"
-#include "streaming/stream_reason.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"

@@ -16,7 +16,7 @@
 #include "cql3/cql_statement.hh"
 #include "cql3/role_options.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
-#include "cql3/util.hh"
+import scylla;
 import std.compat;
 
 //

@@ -8,7 +8,6 @@
 
 #include "user_function.hh"
 import scylla;
-#include "cql3/util.hh"
 #include "lang/wasm.hh"
 import std.compat;
 

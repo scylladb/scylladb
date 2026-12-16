@@ -11,13 +11,11 @@ import scylla;
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
-#include "dht/token-sharding.hh"
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
 #include "utils/assert.hh"
 
 #include "cdc/generation.hh"
-#include "cdc/cdc_options.hh"
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "gms/feature_service.hh"
