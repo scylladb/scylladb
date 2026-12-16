@@ -143,12 +143,9 @@ void client::update_config_sync(std::string region, std::string ira) {
     }
     auto holder = _config_update_gate.hold();
 
-    endpoint_config new_cfg = {
-        .port = _cfg->port,
-        .use_https = _cfg->use_https,
-        .region = std::move(region),
-        .role_arn = std::move(ira),
-    };
+    endpoint_config new_cfg = *_cfg;
+    new_cfg.region = std::move(region);
+    new_cfg.role_arn = std::move(ira);
     _cfg = make_lw_shared<endpoint_config>(std::move(new_cfg));
 
     (void)get_units(_creds_sem, 1).then_wrapped([this, self = shared_from_this(), h = std::move(holder)](future<semaphore_units<>> f) {
