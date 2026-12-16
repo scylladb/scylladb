@@ -118,15 +118,47 @@
 // 4 KiB, the current rule merges every gap of less than 4 KiB too, and
 // reads no block that separate requests would not read.
 //
+// Sequential reads. A forward read with read_hint::sequential and a stream
+// opener reads the small row groups through one input stream, in file
+// order. A row group is small if its region and its OffsetIndex block span
+// at most fetch_policy::max_streamed_row_group bytes. The rows of a row
+// group need the first page of every column, and the chunks of the columns
+// follow each other, so a row group can be streamed only whole.
+//
+// - The fetcher loads a small row group whole: it charges the bytes to the
+//   permit, takes them from the stream, and serves the pages, the
+//   dictionary pages, and the OffsetIndex block from them. A page keeps the
+//   row group's bytes, and their charge, while it lives.
+// - When a cursor gets a loaded row group, the fetcher starts loading the
+//   next row group with data in the projection, as read-ahead. If that one
+//   is large, it starts loading its OffsetIndex block instead.
+// - Large row groups are read with requests, as in a scan. The stream
+//   skips them: on a local file, a skip drops the stream's read-ahead and
+//   goes on at the new position. A download stream from object storage
+//   reads the skipped bytes and drops them. The window of a scan stops at
+//   the next small row group, and starts loading it.
+// - One load uses the stream at a time, in the order in which the loads
+//   started. A load that needs bytes before the stream's position, or
+//   after its end, closes the stream and opens a new one. A stream that
+//   starts at the first row group starts at offset 0, so that object
+//   storage serves it with one download. A stream ends at the end of the
+//   last row group of the range set by set_range().
+// - The stream's own buffers are charged once, with the first load, as
+//   stream_buffer_size * (stream_read_ahead + 1).
+// - At the peak, a reader holds about three row groups: the one whose pages
+//   the cursors still hold, the one they read, and the one loaded ahead.
+//
 // The fetcher never reads a chunk that is entirely null, or a chunk of a
 // column outside the projection, beyond the blocks that it shares with a
-// range that the read needs. It reads only bytes of the row group regions,
+// range that the read needs, apart from the row groups that a sequential
+// read streams. It reads only bytes of the row group regions,
 // whose bounds come from the checksummed footer, so every read is within
 // the file, apart from the alignment of its end. The policy is kept in this
 // class and in fetch_policy, apart from the decoders, so it can be changed
 // alone.
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -134,9 +166,11 @@
 #include <boost/intrusive/set.hpp>
 
 #include <seastar/core/file.hh>
+#include <seastar/core/fstream.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/io_intent.hh>
+#include <seastar/core/iostream.hh>
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/shared_ptr.hh>
 
@@ -161,7 +195,14 @@ enum class read_hint {
     scan,
     /// A few rows, typically of one partition.
     single_partition,
+    /// Many rows in file order, with few skips: compaction, and range
+    /// scans of whole partitions. A forward read with a stream opener
+    /// streams the small row groups. Otherwise it is a scan.
+    sequential,
 };
+
+/// Opens an input stream of the bytes [offset, offset + len) of the file.
+using stream_opener = std::function<future<input_stream<char>>(uint64_t offset, uint64_t len, file_input_stream_options options)>;
 
 /// The tunables of read-ahead. The values are indicative, and not tuned
 /// yet.
@@ -171,6 +212,12 @@ struct fetch_policy {
     /// The largest read request. The fetcher rounds it down to a multiple
     /// of the file's alignment, and up to one block.
     uint64_t max_request_size = 128 << 10;
+    /// A sequential read streams a row group whose region and OffsetIndex
+    /// block span at most this many bytes.
+    uint64_t max_streamed_row_group = 2 << 20;
+    /// The buffer size and the read-ahead of the stream of a sequential read.
+    uint64_t stream_buffer_size = 128 << 10;
+    unsigned stream_read_ahead = 4;
 };
 
 /// A reader's copy of the OffsetIndexes of the projected columns of a row
@@ -199,6 +246,13 @@ struct fetch_stats {
     /// The most bytes that were fetched or in flight and not yet taken,
     /// measured after each extension of the window.
     uint64_t max_pending_bytes = 0;
+    /// Streams that a sequential read opened.
+    uint64_t streams_opened = 0;
+    /// Row groups that a sequential read took from its stream, and their bytes.
+    uint64_t streamed_row_groups = 0;
+    uint64_t streamed_bytes = 0;
+    /// Bytes that a sequential read skipped in its stream.
+    uint64_t stream_skipped_bytes = 0;
 };
 
 class fetcher {
@@ -273,6 +327,27 @@ class fetcher {
         consumer_call(const consumer_call&) = delete;
         ~consumer_call() { --_f._consumer_calls; }
     };
+    // A row group that a sequential read takes from the stream: its region
+    // and its OffsetIndex block.
+    struct streamed_row_group {
+        uint32_t row_group = 0;
+        uint64_t start = 0;
+        uint64_t end = 0;
+        // The buffers taken from the stream, which cover [start, end) in
+        // order, and the file offset of each.
+        std::vector<temporary_buffer<char>> buffers;
+        std::vector<uint64_t> offsets;
+        // The charge of the bytes.
+        std::optional<reader_permit::resource_units> memory;
+        // Whether the load used the stream. A load that failed before it
+        // did left the stream as it was.
+        bool used_stream = false;
+        // Resolves when the load is done with the stream, either way.
+        shared_promise<> turn;
+        // Fails with the error of the load.
+        shared_promise<> done;
+    };
+    using streamed_row_group_ptr = lw_shared_ptr<streamed_row_group>;
     enum class step_result {
         stepped,
         // The window passed a row group in which no projected column has data.
@@ -281,6 +356,8 @@ class fetcher {
         end,
         // The window waits for the OffsetIndex block of its row group.
         waiting_for_index,
+        // The window reached a row group that the stream reads.
+        streamed,
     };
 
     file _file;
@@ -338,6 +415,27 @@ class fetcher {
     // futures have not resolved.
     unsigned _consumer_calls = 0;
 
+    // Sequential reads.
+    stream_opener _open_stream;
+    // Whether this read streams its small row groups.
+    bool _sequential = false;
+    std::optional<input_stream<char>> _stream;
+    // The file offset of the stream's next byte, and of its end.
+    uint64_t _stream_pos = 0;
+    uint64_t _stream_end = 0;
+    // A load failed after it used the stream, so the next load opens a new one.
+    bool _stream_broken = false;
+    // The charge of the stream's own buffers, and whether a load asked for it.
+    std::optional<reader_permit::resource_units> _stream_memory;
+    bool _stream_memory_requested = false;
+    // Resolves when the last load that started is done with the stream.
+    std::optional<shared_future<>> _stream_turn;
+    // The streamed row groups that are loading or loaded, and that the
+    // cursors may still ask for.
+    std::map<uint32_t, streamed_row_group_ptr> _streamed;
+    // The row group after which the fetcher last started loading ahead.
+    std::optional<uint32_t> _streamed_ahead_of;
+
     fetch_stats _stats;
     // Cancels the reads that wait in the I/O queue when the fetcher closes.
     io_intent _intent;
@@ -369,17 +467,34 @@ class fetcher {
     void extend(bool on_miss);
     void advance(uint64_t steps, bool on_miss);
     void resume_window() noexcept;
+    future<std::optional<reader_permit::resource_units>> request_memory(uint64_t size);
+    uint64_t stream_memory() const noexcept;
+    bool streamed(uint32_t g) const noexcept;
+    uint64_t streamed_end(uint32_t g) const noexcept;
+    streamed_row_group_ptr start_stream_load(uint32_t g);
+    future<> load_streamed(streamed_row_group_ptr s, bool with_stream_memory, gate::holder);
+    future<> read_streamed(streamed_row_group& s);
+    future<streamed_row_group_ptr> get_streamed(uint32_t g);
+    void stream_ahead(uint32_t g) noexcept;
+    static fragmented_temporary_buffer slice(const streamed_row_group_ptr& s, uint64_t offset, uint64_t size);
 public:
     /// `columns` are the projected columns that are present in the file.
     /// The read buffers and the OffsetIndexes that the fetcher copies from
     /// the cache or decodes are charged to `permit`. `f` must not charge
-    /// its reads to the permit as well.
+    /// its reads to the permit as well. A sequential read takes its
+    /// stream from `open_stream`, whose buffers must not be charged to the
+    /// permit either.
     fetcher(file f, const file_summary& s, metadata_cache& cache, std::vector<leaf_index> columns,
-            read_direction direction, read_hint hint, fetch_policy policy, std::optional<reader_permit> permit = {});
+            read_direction direction, read_hint hint, fetch_policy policy, std::optional<reader_permit> permit = {},
+            stream_opener open_stream = {});
     ~fetcher();
 
-    /// Sets the rows to read, [begin, end). Drops the pages fetched ahead.
+    /// Sets the rows to read, [begin, end). Drops the pages fetched ahead,
+    /// and the streamed row groups outside the range.
     void set_range(uint64_t begin, uint64_t end) noexcept;
+
+    /// Drops the streamed row groups. Pages taken from them keep their bytes.
+    void drop_streamed() noexcept;
 
     /// Returns the OffsetIndexes of the projected columns of row group `g`.
     /// It copies them from the cache, or reads and decodes the OffsetIndex
@@ -396,10 +511,11 @@ public:
     /// the data page first.
     future<fragmented_temporary_buffer> get_dictionary_page(uint32_t g, leaf_index c, const row_group_index& idx);
 
-    /// Stops issuing reads, cancels those that wait in the I/O queue, and
-    /// waits for those in flight. A read that waits for memory is not
-    /// issued once it gets it, but close() waits for it, because a memory
-    /// request cannot be withdrawn. Must be called before destruction.
+    /// Stops issuing reads, cancels those that wait in the I/O queue,
+    /// waits for those in flight, and closes the stream. A read that waits
+    /// for memory is not issued once it gets it, but close() waits for it,
+    /// because a memory request cannot be withdrawn. Must be called before
+    /// destruction.
     future<> close() noexcept;
 
     const fetch_stats& stats() const noexcept { return _stats; }

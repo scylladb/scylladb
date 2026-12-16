@@ -57,6 +57,9 @@ struct reader_options {
     /// The permit to charge the read buffers and the memory of decoded
     /// pages to. See reader.
     std::optional<reader_permit> permit;
+    /// Opens the stream of a sequential read (see fetcher.hh). Its buffers
+    /// must not be charged to the permit.
+    stream_opener open_stream;
 };
 
 class reader;

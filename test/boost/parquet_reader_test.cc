@@ -2247,6 +2247,329 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_budget) {
     }
 }
 
+// Sequential reads
+
+namespace {
+
+// The bytes of row group `g` that a sequential read streams: its region
+// and its OffsetIndex block.
+byte_range streamed_span(const pq::file_summary& s, uint32_t g) {
+    const auto& rg = s.row_group(g);
+    return {s.region_start(g), rg.offset_index_offset + rg.offset_index_length};
+}
+
+// A stream opener over `f` that records the ranges that it opens.
+pq::stream_opener recording_opener(file f, std::vector<byte_range>& opened) {
+    return [f, &opened] (uint64_t offset, uint64_t len, file_input_stream_options options) {
+        opened.push_back({offset, offset + len});
+        return make_ready_future<input_stream<char>>(make_file_input_stream(f, offset, len, std::move(options)));
+    };
+}
+
+// A file of 30 to 40 row groups of slightly different sizes.
+fetch_file make_streamed_file() {
+    pq::writer_config cfg;
+    cfg.row_group_size = 32 << 10;
+    cfg.page_set_size = 4 << 10;
+    cfg.min_page_size = 0;
+    cfg.max_page_set_rows = 256;
+    return make_fetch_file(20000, cfg);
+}
+
+// Reads every row of [begin, end) of every projected column forward.
+void scan_range(pq::reader& r, const model& m, const std::vector<read_column>& info, uint64_t begin, uint64_t end) {
+    r.seek_all(begin).get();
+    for (uint64_t row = begin; row < end; ++row) {
+        seastar::thread::maybe_yield();
+        for (size_t k = 0; k < r.columns(); ++k) {
+            auto& cur = r.cursor(k);
+            if (row > begin) {
+                step(cur, true);
+            }
+            BOOST_REQUIRE_EQUAL(cur.row(), row);
+            check_row(cur, m, info[k]);
+            check_value_of_first_entry(cur, info[k], m);
+        }
+    }
+}
+
+} // anonymous namespace
+
+// A sequential read takes the row groups up to max_streamed_row_group from
+// one stream, and reads the others with requests. The stream starts at
+// offset 0 when the first row group is streamed, ends at the end of the
+// last row group, and skips the row groups that are read with requests.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_streams_small_row_groups) {
+    auto ff = make_streamed_file();
+    auto& o = *ff.o;
+    const uint32_t groups = o.summary.row_groups();
+    BOOST_REQUIRE_GE(groups, 8);
+    std::vector<uint64_t> sizes;
+    for (uint32_t g = 0; g < groups; ++g) {
+        const auto span = streamed_span(o.summary, g);
+        sizes.push_back(span.end - span.start);
+    }
+    auto sorted = sizes;
+    std::ranges::sort(sorted);
+    BOOST_REQUIRE_LT(sorted.front(), sorted.back());
+    auto [projection, info] = projection_of(ff.m, o.summary, {0, 1, 2});
+    for (const uint64_t limit : {sorted[groups / 2], sorted.back(), uint64_t(0)}) {
+        std::vector<uint32_t> small;
+        uint64_t large_bytes = 0;
+        for (uint32_t g = 0; g < groups; ++g) {
+            if (sizes[g] <= limit) {
+                small.push_back(g);
+            } else {
+                large_bytes += sizes[g];
+            }
+        }
+        std::vector<byte_range> opened;
+        local_metadata_cache cache;
+        pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
+            .hint = pq::read_hint::sequential,
+            .policy = pq::fetch_policy{.max_streamed_row_group = limit},
+            .open_stream = recording_opener(o.f, opened),
+        });
+        scan(r, ff.m, info, true);
+        r.close().get();
+        const auto& st = r.stats();
+        BOOST_TEST_MESSAGE(fmt::format("limit {}: {} of {} row groups streamed, {} streams, {} bytes streamed, {} skipped, {} requests of {} bytes",
+                limit, st.streamed_row_groups, groups, st.streams_opened, st.streamed_bytes, st.stream_skipped_bytes, st.reads, st.bytes_read));
+        BOOST_REQUIRE_EQUAL(st.streamed_row_groups, small.size());
+        // The requests read only the large row groups, apart from the
+        // blocks that they share with their neighbours.
+        BOOST_REQUIRE_LE(st.bytes_read, large_bytes + 2 * 4096 * st.reads);
+        if (small.empty()) {
+            BOOST_REQUIRE(opened.empty());
+            continue;
+        }
+        BOOST_REQUIRE_EQUAL(opened.size(), 1);
+        BOOST_REQUIRE_EQUAL(st.streams_opened, 1);
+        BOOST_REQUIRE_EQUAL(opened[0].start, small.front() == 0 ? 0 : streamed_span(o.summary, small.front()).start);
+        BOOST_REQUIRE_EQUAL(opened[0].end, streamed_span(o.summary, groups - 1).end);
+        uint64_t streamed = 0;
+        for (auto g : small) {
+            streamed += sizes[g];
+        }
+        BOOST_REQUIRE_EQUAL(st.streamed_bytes, streamed);
+        // The stream skips the magic bytes, and the large row groups between
+        // the first and the last streamed one.
+        uint64_t skipped = small.front() == 0 ? 4 : 0;
+        for (uint32_t g = small.front(); g < small.back(); ++g) {
+            skipped += sizes[g] > limit ? sizes[g] : 0;
+        }
+        BOOST_REQUIRE_EQUAL(st.stream_skipped_bytes, skipped);
+        if (small.size() == groups) {
+            BOOST_REQUIRE_EQUAL(st.reads, 0);
+        }
+    }
+}
+
+// A sequential read's stream ends at the end of its range. A range that
+// starts before the stream's position, or ends after its end, gets a new
+// stream.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_streams_the_range) {
+    auto ff = make_streamed_file();
+    auto& o = *ff.o;
+    BOOST_REQUIRE_GE(o.summary.row_groups(), 8);
+    auto [projection, info] = projection_of(ff.m, o.summary, {0, 1, 2});
+    std::vector<byte_range> opened;
+    local_metadata_cache cache;
+    const uint64_t begin = o.summary.row_group_first_row(3) + 1;
+    const uint64_t end = o.summary.row_group_end_row(5) - 1;
+    pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
+        .begin = begin,
+        .end = end,
+        .hint = pq::read_hint::sequential,
+        .open_stream = recording_opener(o.f, opened),
+    });
+    scan_range(r, ff.m, info, begin, end);
+    BOOST_REQUIRE_EQUAL(opened.size(), 1);
+    BOOST_REQUIRE_EQUAL(opened[0].start, streamed_span(o.summary, 3).start);
+    BOOST_REQUIRE_EQUAL(opened[0].end, streamed_span(o.summary, 5).end);
+
+    // Backward, into rows that the stream passed.
+    const uint64_t begin2 = o.summary.row_group_first_row(1);
+    const uint64_t end2 = o.summary.row_group_end_row(2);
+    r.fast_forward_to(begin2, end2);
+    scan_range(r, ff.m, info, begin2, end2);
+    BOOST_REQUIRE_EQUAL(opened.size(), 2);
+    BOOST_REQUIRE_EQUAL(opened[1].start, streamed_span(o.summary, 1).start);
+    BOOST_REQUIRE_EQUAL(opened[1].end, streamed_span(o.summary, 2).end);
+
+    // Forward, past the end of the stream.
+    const uint64_t begin3 = o.summary.row_group_first_row(6);
+    const uint64_t end3 = o.summary.rows();
+    r.fast_forward_to(begin3, end3);
+    scan_range(r, ff.m, info, begin3, end3);
+    BOOST_REQUIRE_EQUAL(opened.size(), 3);
+    BOOST_REQUIRE_EQUAL(opened[2].start, streamed_span(o.summary, 6).start);
+    BOOST_REQUIRE_EQUAL(opened[2].end, streamed_span(o.summary, o.summary.row_groups() - 1).end);
+    r.close().get();
+    BOOST_REQUIRE_EQUAL(r.stats().reads, 0);
+}
+
+// A streamed row group is charged to the permit before it is read, and
+// the charge lasts while a page of it lives. The stream's buffers are
+// charged once. A reader holds at most about three row groups.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_charges_streamed_row_groups_to_the_permit) {
+    auto ff = make_streamed_file();
+    auto& o = *ff.o;
+    const uint32_t groups = o.summary.row_groups();
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, "test", 100, 100 << 20, 100);
+    auto stop = deferred_stop(semaphore);
+    auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
+    const auto base = permit.consumed_resources().memory;
+    std::vector<byte_range> opened;
+    local_metadata_cache cache;
+    const pq::fetch_policy policy;
+    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::sequential, policy, permit,
+            recording_opener(o.f, opened));
+    const uint64_t stream_memory = policy.stream_buffer_size * (policy.stream_read_ahead + 1);
+    uint64_t largest = 0;
+    for (uint32_t g = 0; g < groups; ++g) {
+        const auto span = streamed_span(o.summary, g);
+        largest = std::max(largest, span.end - span.start);
+    }
+    const auto& data = o.impl->data();
+    fragmented_temporary_buffer previous;
+    for (uint32_t g = 0; g < groups; ++g) {
+        auto idx = f.get_index(g).get();
+        const auto span = streamed_span(o.summary, g);
+        // The page of the previous row group is still held, as a cursor
+        // holds its page until it moves.
+        fragmented_temporary_buffer page;
+        for (uint32_t j = 0; j < idx->pages(2); ++j) {
+            const auto p = idx->page_at(2, j);
+            page = f.get_page(g, 2, idx, j, o.summary.row_group_first_row(g) + p.first_row).get();
+            BOOST_REQUIRE(string_of(page) == data.substr(p.offset, p.size));
+            if (!j) {
+                previous = {};
+            }
+        }
+        const auto used = permit.consumed_resources().memory - base;
+        BOOST_REQUIRE_GE(used, ssize_t(span.end - span.start + stream_memory));
+        BOOST_REQUIRE_LE(used, ssize_t(3 * largest + stream_memory + 2 * idx->memory_usage()));
+        previous = std::move(page);
+    }
+    BOOST_REQUIRE_EQUAL(f.stats().streamed_row_groups, groups);
+    BOOST_REQUIRE_EQUAL(f.stats().reads, 0);
+    BOOST_REQUIRE_EQUAL(opened.size(), 1);
+    f.close().get();
+    BOOST_REQUIRE_GT(permit.consumed_resources().memory, base);
+    previous = {};
+    BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, base);
+}
+
+// Closing the fetcher waits for a load that reads from the stream.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_close_with_a_stream_load_in_flight) {
+    auto ff = make_streamed_file();
+    auto& o = *ff.o;
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, "test", 100, 100 << 20, 100);
+    auto stop = deferred_stop(semaphore);
+    auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
+    const auto base = permit.consumed_resources().memory;
+    std::vector<byte_range> opened;
+    local_metadata_cache cache;
+    // Small buffers, so that the stream reads row group 0 before the block
+    // where row group 1 starts.
+    const pq::fetch_policy policy{.stream_buffer_size = 4096, .stream_read_ahead = 1};
+    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::sequential, policy, permit,
+            recording_opener(o.f, opened));
+    o.impl->hold_reads(align_up(o.summary.region_start(1), uint64_t(4096)));
+    // Row group 0 loads, and the load of row group 1 starts as read-ahead
+    // and waits for the file.
+    auto idx = f.get_index(0).get();
+    for (int i = 0; i < 100 && !o.impl->held_reads(); ++i) {
+        seastar::yield().get();
+    }
+    BOOST_REQUIRE_GE(o.impl->held_reads(), 1);
+    auto closed = f.close();
+    for (int i = 0; i < 10; ++i) {
+        seastar::yield().get();
+    }
+    BOOST_REQUIRE(!closed.available());
+    o.impl->release_reads();
+    closed.get();
+    idx = nullptr;
+    BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, base);
+}
+
+// A load that read-ahead started may wait for memory when the read is
+// registered as inactive. Its memory request then fails before it uses
+// the stream, so the next call that needs the row group loads it again.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_stream_load_fails_for_memory_while_the_read_is_inactive) {
+    auto ff = make_streamed_file();
+    auto& o = *ff.o;
+    const uint32_t groups = o.summary.row_groups();
+    BOOST_REQUIRE_GE(groups, 8);
+    const ssize_t memory = 1 << 20;
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, "test", 100, memory, 100,
+            utils::updateable_value<uint32_t>(1));
+    auto stop = deferred_stop(semaphore);
+    auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
+    auto sponge = semaphore.obtain_permit(nullptr, "sponge", 0, db::no_timeout, {}).get();
+    const auto base = permit.consumed_resources().memory;
+    // The OffsetIndexes, from a fetcher without a permit, so that taking
+    // pages needs no memory of `permit` apart from the loads.
+    local_metadata_cache other_cache;
+    pq::fetcher other(o.f, o.summary, other_cache, {0}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{});
+    std::vector<pq::row_group_index_ptr> indexes;
+    for (uint32_t g = 0; g < groups; ++g) {
+        indexes.push_back(other.get_index(g).get());
+    }
+    other.close().get();
+
+    std::vector<byte_range> opened;
+    local_metadata_cache cache;
+    pq::fetcher f(o.f, o.summary, cache, {0}, pq::read_direction::forward, pq::read_hint::sequential, pq::fetch_policy{}, permit,
+            recording_opener(o.f, opened));
+    const auto& data = o.impl->data();
+    // Taking a page of a row group starts the load of the next one. The
+    // pages are kept, so that the read releases no memory.
+    std::vector<fragmented_temporary_buffer> pages;
+    auto check_first_page = [&] (uint32_t g) {
+        const auto& idx = indexes[g];
+        const auto p = idx->page_at(0, 0);
+        pages.push_back(f.get_page(g, 0, idx, 0, o.summary.row_group_first_row(g)).get());
+        BOOST_REQUIRE(string_of(pages.back()) == data.substr(p.offset, p.size));
+    };
+    check_first_page(0);
+
+    // The sponge takes the rest of the memory, and becomes the only permit
+    // that gets more. The read takes pages until the load ahead waits for
+    // memory. No memory is left, so registering the read as inactive does
+    // not evict it.
+    auto sponge_units = sponge.request_memory(semaphore.available_resources().memory).get();
+    sponge_units.add(sponge.request_memory(0).get());
+    uint32_t g = 1;
+    for (; semaphore.get_stats().reads_enqueued_for_memory == 0; ++g) {
+        BOOST_REQUIRE_LT(g, groups - 1);
+        check_first_page(g);
+    }
+    const uint64_t streamed = f.stats().streamed_row_groups;
+    BOOST_REQUIRE_EQUAL(streamed, g);
+    auto handle = pause_read(semaphore, permit);
+    BOOST_REQUIRE(handle);
+    for (int i = 0; i < 10; ++i) {
+        seastar::yield().get();
+    }
+    resume_read(semaphore, std::move(handle));
+    sponge_units.reset_to_zero();
+    pages.clear();
+
+    // The load failed before it used the stream, so it is started again,
+    // and the stream goes on.
+    for (; g < groups; ++g) {
+        check_first_page(g);
+        pages.clear();
+    }
+    BOOST_REQUIRE_EQUAL(f.stats().streamed_row_groups, groups);
+    BOOST_REQUIRE_EQUAL(opened.size(), 1);
+    f.close().get();
+    BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, base);
+}
+
 // Corruption
 
 namespace {

@@ -35,7 +35,8 @@ reader::reader(file f, const file_summary& summary, metadata_cache& cache, const
     , _summary(summary)
     , _cache(cache)
     , _options(options)
-    , _fetcher(std::move(f), summary, cache, present_columns(projection), options.direction, options.hint, options.policy, options.permit)
+    , _fetcher(std::move(f), summary, cache, present_columns(projection), options.direction, options.hint, options.policy, options.permit,
+            options.open_stream)
     , _fixed_memory(std::move(fixed_memory))
 {
     if (_options.permit && !_fixed_memory) {
@@ -80,6 +81,7 @@ void reader::release_pages() noexcept {
         c->release();
     }
     _fetcher.set_range(_options.begin, _options.end);
+    _fetcher.drop_streamed();
 }
 
 future<> reader::close() noexcept {
