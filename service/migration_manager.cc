@@ -10,7 +10,7 @@
 
 #include "auth/resource.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
-#include "locator/host_id.hh"
+import scylla;
 #include "schema/schema_registry.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
@@ -20,7 +20,6 @@
 #include "message/messaging_service.hh"
 #include "gms/feature_service.hh"
 #include "db/view/view_building_state.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
 #include "gms/gossiper.hh"

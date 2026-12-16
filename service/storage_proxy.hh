@@ -28,7 +28,6 @@ import scylla;
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "exceptions/coordinator_result.hh"
 #include "replica/exceptions.hh"
-#include "locator/host_id.hh"
 #include "dht/token_range_endpoints.hh"
 #include "service/cas_shard.hh"
 #include "timeout_config.hh"

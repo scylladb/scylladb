@@ -9,8 +9,6 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
 import scylla;
 #include "version_generator.hh"
 #include "dht/token.hh"

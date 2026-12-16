@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
+import scylla;
 
 namespace streaming {
 

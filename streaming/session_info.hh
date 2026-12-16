@@ -14,7 +14,6 @@ import scylla;
 #include "streaming/stream_session_state.hh"
 #include "streaming/progress_info.hh"
 import std.compat;
-#include "locator/host_id.hh"
 
 namespace streaming {
 

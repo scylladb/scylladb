@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "locator/host_id.hh"
 #include "utils/atomic_vector.hh"
 #include "service/client_routes.hh"
 

@@ -20,7 +20,6 @@ import scylla;
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
-#include "locator/host_id.hh"
 #include "utils/disk-error-handler.hh"
 import std.compat;
 

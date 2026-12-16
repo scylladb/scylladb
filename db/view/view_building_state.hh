@@ -10,9 +10,8 @@
 #pragma once
 
 #include "db/view/view_build_status.hh"
-#include "locator/host_id.hh"
-#include "locator/tablet_types.hh"
 import scylla;
+#include "locator/tablet_types.hh"
 #include "schema/schema_fwd.hh"
 import fmt;
 import std.compat;

@@ -12,9 +12,8 @@
 
 #include "schema/schema_fwd.hh"
 #include "dht/token.hh"
-#include "locator/host_id.hh"
-#include "sstables/types.hh"
 import scylla;
+#include "sstables/types.hh"
 import fmt;
 import std.compat;
 

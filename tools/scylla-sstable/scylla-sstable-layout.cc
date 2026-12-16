@@ -11,7 +11,7 @@ import fmt;
 #include "compaction/time_window_compaction_strategy.hh"
 #include "db/config.hh"
 #include "dht/i_partitioner.hh"
-#include "locator/host_id.hh"
+import scylla;
 #include "replica/database.hh"
 #include "sstables/sstables_manager.hh"
 #include "tombstone_gc.hh"

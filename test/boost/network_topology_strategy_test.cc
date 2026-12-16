@@ -12,7 +12,6 @@ import scylla;
 #include "gms/feature_service.hh"
 #include "inet_address_vectors.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "locator/host_id.hh"
 #include "locator/types.hh"
 #include "locator/snitch_base.hh"
 #include "utils/assert.hh"

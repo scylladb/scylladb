@@ -6,9 +6,8 @@
 #include "open_info.hh"
 
 import std.compat;
-#include "locator/host_id.hh"
-#include "schema/schema_fwd.hh"
 import scylla;
+#include "schema/schema_fwd.hh"
 
 namespace sstables {
 

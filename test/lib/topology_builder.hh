@@ -16,7 +16,6 @@ import scylla;
 #include "service/topology_state_machine.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/tablet_allocator_fwd.hh"
-#include "locator/host_id.hh"
 #include "locator/tablets.hh"
 #include "test/lib/log.hh"
 #include "version.hh"

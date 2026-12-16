@@ -14,7 +14,6 @@ import scylla;
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"
 #include "mutation/position_in_partition.hh"
-#include "locator/host_id.hh"
 #include "service/pager/query_plan.hh"
 import std.compat;
 

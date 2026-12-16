@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "locator/host_id.hh"
 
 namespace locator { class topology; }
 

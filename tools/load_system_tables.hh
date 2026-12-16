@@ -14,7 +14,6 @@ import std.compat;
 import scylla;
 #include "reader_permit.hh"
 #include "dht/token.hh"
-#include "locator/host_id.hh"
 #include "locator/tablets.hh"
 #include "schema/schema_fwd.hh"
 #include "sstables/open_info.hh"

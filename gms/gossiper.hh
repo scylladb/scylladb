@@ -9,10 +9,8 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
-#include "utils/atomic_vector.hh"
 import scylla;
+#include "utils/atomic_vector.hh"
 #include "gms/generation-number.hh"
 #include "gms/versioned_value.hh"
 #include "gms/application_state.hh"

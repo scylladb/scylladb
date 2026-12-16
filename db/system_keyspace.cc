@@ -12,7 +12,7 @@
 #include "gms/gossiper.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
-#include "locator/host_id.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "partition_slice_builder.hh"
 #include "db/config.hh"
@@ -20,7 +20,6 @@
 #include "gms/feature_service.hh"
 #include "system_keyspace_view_types.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"

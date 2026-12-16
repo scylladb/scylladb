@@ -7,8 +7,8 @@
  */
 
 #pragma once
+import std.compat;
 import scylla;
-#include "locator/host_id.hh"
 
 using inet_address_vector_replica_set = utils::small_vector<gms::inet_address, 3>;
 

@@ -7,10 +7,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:locator.host_id;
 
+import :utils.serialization;
+import :utils.UUID;
+import :seastarx;
 import std.compat;
+
+export {
 
 namespace locator {
 
@@ -20,3 +24,4 @@ using host_id_or_exception_callback = noncopyable_function<void(host_id_or_excep
 
 }
 
+} // export

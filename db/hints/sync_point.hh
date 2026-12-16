@@ -11,7 +11,6 @@
 import std.compat;
 import scylla;
 #include "db/commitlog/replay_position.hh"
-#include "locator/host_id.hh"
 
 namespace db {
 namespace hints {

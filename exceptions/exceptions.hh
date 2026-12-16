@@ -10,7 +10,7 @@
 
 #pragma once
 import scylla;
-#include "locator/host_id.hh"
+import fmt;
 import std.compat;
 
 namespace exceptions {

@@ -56,10 +56,9 @@
 #include "tools/scylla-sstable/scylla-sstable.hh"
 #include "tools/scylla-sstable/scylla-sstable-layout.hh"
 #include "tools/utils.hh"
-#include "locator/host_id.hh"
+import scylla;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "dht/token-sharding.hh"
-import scylla;
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"

@@ -20,7 +20,7 @@
 #include "dht/boot_strapper.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
-#include "locator/host_id.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "locator/network_topology_strategy.hh"
@@ -49,7 +49,6 @@
 #include "service/hints_batchlog_flusher.hh"
 #include "db/view/view_building_coordinator.hh"
 #include "topology_mutation.hh"
-import scylla;
 #include "utils/chain_abort_source.hh"
 #include "utils/to_string.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"

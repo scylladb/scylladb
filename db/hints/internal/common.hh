@@ -11,7 +11,7 @@
 // Seastar features.
 
 // Scylla includes.
-#include "locator/host_id.hh"
+import scylla;
 import std.compat;
 
 // STD.

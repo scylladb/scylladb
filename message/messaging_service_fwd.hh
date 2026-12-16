@@ -7,11 +7,9 @@
  */
 
 #pragma once
-
-#include "locator/host_id.hh"
+import scylla;
 import std.compat;
 import boost;
-import scylla;
 
 namespace netw {
 

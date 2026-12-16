@@ -13,7 +13,6 @@ import scylla;
 #include "gms/generation-number.hh"
 
 import std.compat;
-#include "locator/host_id.hh"
 import boost;
 
 namespace bi = boost::intrusive;

@@ -14,11 +14,9 @@ import std.compat;
 #include "locator/types.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
-
-#include "locator/host_id.hh"
+import scylla;
 #include "locator/topology.hh"
 #include "locator/load_sketch.hh"
-import scylla;
 
 import fmt;
 extern logging::logger testlog;

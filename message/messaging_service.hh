@@ -13,7 +13,6 @@
 import scylla;
 #include "schema/schema_fwd.hh"
 #include "streaming/stream_fwd.hh"
-#include "locator/host_id.hh"
 #include "service/session.hh"
 #include "service/maintenance_mode.hh"
 #include "gms/gossip_address_map.hh"

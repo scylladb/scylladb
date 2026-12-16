@@ -20,7 +20,6 @@ import scylla;
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "message/messaging_service.hh"
 #include "db/system_keyspace.hh"
-#include "locator/host_id.hh"
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
 #include "utils/assert.hh"
