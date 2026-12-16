@@ -40,7 +40,6 @@ import scylla;
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "compaction/compaction_manager.hh"
-#include "tasks/types.hh"
 #include "cql3/untyped_result_set.hh"
 #include "utils/rjson.hh"
 #include "utils/http.hh"

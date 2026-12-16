@@ -7,9 +7,10 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import scylla;
+import boost;
 
 #include "utils/assert.hh"
-#include "utils/fragmented_temporary_buffer.hh"
 
 #include "test/lib/random_utils.hh"
 

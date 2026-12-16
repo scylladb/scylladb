@@ -10,7 +10,6 @@
 
 #include "server.hh"
 #include "utils/utf8.hh"
-#include "utils/fragmented_temporary_buffer.hh"
 import scylla;
 
 namespace cql_transport {

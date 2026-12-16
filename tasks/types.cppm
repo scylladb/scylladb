@@ -6,9 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:tasks.types;
+
+import :utils.serialization;
+import :utils.UUID;
 import std.compat;
+
+export {
 
 namespace tasks {
 
@@ -77,3 +81,5 @@ inline task_info make_cluster_task_info(task_id id) noexcept {
 }
 
 }
+
+} // export

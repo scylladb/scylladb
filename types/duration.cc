@@ -6,11 +6,17 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "duration.hh"
+module;
+
+import seastar;
 
 #include <cctype>
 import std.compat;
 import boost;
+
+module scylla:types.duration_impl;
+
+import :types.duration;
 
 namespace {
 

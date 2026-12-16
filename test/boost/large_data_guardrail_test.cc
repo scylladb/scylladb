@@ -27,7 +27,6 @@ import scylla;
 #include "test/lib/log.hh"
 #include "test/lib/sstable_utils.hh"
 #include "compaction/compaction_group_view.hh"
-#include "tasks/types.hh"
 import std.compat;
 
 using sstables::large_data_record;

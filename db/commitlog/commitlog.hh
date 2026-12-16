@@ -12,7 +12,6 @@
 #include "replay_position.hh"
 #include "commitlog_entry.hh"
 import scylla;
-#include "utils/fragmented_temporary_buffer.hh"
 
 namespace seastar { class file; }
 

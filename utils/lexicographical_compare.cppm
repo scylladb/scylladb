@@ -1,9 +1,11 @@
 // Copyright 2023-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
-#pragma once
+export module scylla:utils.lexicographical_compare;
 
 import std.compat;
+
+export {
 
 // Specifies position in a lexicographically ordered sequence
 // relative to some value.
@@ -128,3 +130,4 @@ bool is_prefixed_by(TypesIterator types, InputIt1 first1, InputIt1 last1,
     return first2 == last2;
 }
 
+} // export

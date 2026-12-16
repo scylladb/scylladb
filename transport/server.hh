@@ -15,7 +15,6 @@
 #include "auth/authenticator.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "timeout_config.hh"
-#include "utils/fragmented_temporary_buffer.hh"
 import scylla;
 #include "service_permit.hh"
 #include "generic_server.hh"

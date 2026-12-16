@@ -6,11 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:types.duration;
 
-import scylla;
-
+import :seastarx;
 import std.compat;
+
+export {
 
 // Wrapper for a value with a type-tag for differentiating instances.
 template <class Value, class Tag>
@@ -124,3 +125,5 @@ std::ostream& operator<<(std::ostream& os, const cql_duration& d);
 
 // See above.
 seastar::sstring to_string(const cql_duration&);
+
+} // export

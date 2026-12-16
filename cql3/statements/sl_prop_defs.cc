@@ -7,9 +7,8 @@
  */
 
 #include "cql3/statements/sl_prop_defs.hh"
-#include "types/duration.hh"
-#include "types/concrete_types.hh"
 import scylla;
+#include "types/concrete_types.hh"
 import boost;
 
 namespace cql3 {

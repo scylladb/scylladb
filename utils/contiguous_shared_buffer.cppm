@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.contiguous_shared_buffer;
 
 import std.compat;
+
+export {
 
 // A contiguous buffer of char objects which can be trimmed and
 // supports zero-copy sharing of its underlying memory.
@@ -37,3 +39,5 @@ concept ContiguousSharedBuffer = std::movable<T>
         { obj.size() } -> std::same_as<size_t>;
         { obj.empty() } -> std::same_as<bool>;
 };
+
+} // export

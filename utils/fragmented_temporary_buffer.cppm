@@ -6,13 +6,24 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.fragmented_temporary_buffer;
 
+import :utils.contiguous_shared_buffer;
 import std.compat;
-import scylla;
+import :seastarx;
 import seastar;
 import boost;
-#include "contiguous_shared_buffer.hh"
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :bytes_ostream;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.result;
+
+export {
 
 /// Fragmented buffer consisting of multiple Buffer objects.
 template <ContiguousSharedBuffer Buffer>
@@ -119,6 +130,8 @@ public:
         return std::move(_fragments);
     }
 };
+
+} // export
 
 template <ContiguousSharedBuffer Buffer>
 class basic_fragmented_buffer<Buffer>::view {
@@ -283,7 +296,7 @@ public:
     }
 };
 
-using fragmented_temporary_buffer = basic_fragmented_buffer<temporary_buffer<char>>;
+export using fragmented_temporary_buffer = basic_fragmented_buffer<temporary_buffer<char>>;
 
 static_assert(FragmentRange<fragmented_temporary_buffer::view>);
 static_assert(FragmentedView<fragmented_temporary_buffer::view>);
@@ -297,7 +310,7 @@ inline basic_fragmented_buffer<Buffer>::operator view() const noexcept
     return view(_fragments.begin(), 0, _size_bytes);
 }
 
-namespace fragmented_temporary_buffer_concepts {
+export namespace fragmented_temporary_buffer_concepts {
 
 template<typename T>
 concept ExceptionCreator = requires(T obj, size_t n) {
@@ -516,10 +529,11 @@ public:
 
 // The operator below is used only for logging
 
-template <ContiguousSharedBuffer Buffer>
+export template <ContiguousSharedBuffer Buffer>
 inline std::ostream& operator<<(std::ostream& out, const typename basic_fragmented_buffer<Buffer>::view& v) {
     for (bytes_view frag : fragment_range(v)) {
         out << to_hex(frag);
     }
     return out;
 }
+

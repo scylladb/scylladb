@@ -14,7 +14,6 @@ import scylla;
 #include "mutation/frozen_mutation.hh"
 #include "repair/hash.hh"
 #include "repair/sync_boundary.hh"
-#include "tasks/types.hh"
 #include "gms/gossip_address_map.hh"
 import fmt;
 import std.compat;

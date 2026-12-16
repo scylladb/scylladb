@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "tasks/types.hh"
 import std.compat;
 
 namespace repair {

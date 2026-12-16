@@ -13,7 +13,6 @@
 #include "gms/gossiper.hh"
 #include "locator/token_metadata.hh"
 #include "repair/repair.hh"
-#include "tasks/types.hh"
 import scylla;
 import fmt;
 import std.compat;

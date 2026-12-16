@@ -7,7 +7,6 @@
  */
 import scylla;
 #include "query/query_id.hh"
-#include "tasks/types.hh"
 #include "service/session.hh"
 
 namespace utils {

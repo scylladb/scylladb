@@ -12,7 +12,6 @@
 #include "sstables/progress_monitor.hh"
 import scylla;
 #include "reader_permit.hh"
-#include "utils/fragmented_temporary_buffer.hh"
 #include "exceptions.hh"
 import std.compat;
 

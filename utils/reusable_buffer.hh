@@ -10,7 +10,7 @@
 
 #include "utils/assert.hh"
 import scylla;
-#include "utils/fragmented_temporary_buffer.hh"
+import seastar;
 import std.compat;
 
 namespace utils {

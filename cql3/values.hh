@@ -13,8 +13,6 @@
 import scylla;
 
 import std.compat;
-
-#include "utils/fragmented_temporary_buffer.hh"
 import fmt;
 
 namespace cql3 {
