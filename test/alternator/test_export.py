@@ -2014,6 +2014,10 @@ def test_export_table_invalid_export_time(dynamodb, test_table_s_for_export_only
         manual_request(dynamodb, 'ExportTableToPointInTime', payload)
 
 
+# ---------------------------------------------------------------------------
+# Tests of the backup, the limit, the abort and the failures of an export on Scylla
+# ---------------------------------------------------------------------------
+
 # The objects of the backup of an export in the backup bucket. The backup prefix is not set, so
 # the backup of an export is under its id.
 def backup_objects(s3, backup_bucket, export_arn):
@@ -2060,6 +2064,16 @@ def paused_exports(rest_api, injection=EXPORT_PAUSE_INJECTION):
             yield
         finally:
             message_injection(rest_api, injection)
+
+
+# The id of the task of an export in the task manager.
+def export_task_id(rest_api, export_arn):
+    response = requests.get(f'{rest_api}/task_manager/list_module_tasks/alternator_exports', timeout=30)
+    response.raise_for_status()
+    for task in response.json():
+        if task['entity'] == export_arn:
+            return task['task_id']
+    pytest.fail(f'Export {export_arn} has no task in the task manager: {response.json()}')
 
 
 # The rows of a query of a table of system_distributed. These tables have 3 replicas, and the test
@@ -2185,6 +2199,85 @@ def test_export_concurrency_limit(cql, scylla_only, rest_api, test_table_s, s3):
             assert wait_for_export(client, export_arn)['ExportStatus'] == 'COMPLETED'
             desc = client.export_table_to_point_in_time(**second)['ExportDescription']
             assert wait_for_export(client, desc['ExportArn'])['ExportStatus'] == 'COMPLETED'
+
+
+# Test that the task manager lists the task of an export in its finalization. The export sets its end
+# time at the end of its conversion, before the finalization. The task list must not apply the TTL of
+# the ended tasks to it. A TTL of 0 seconds makes the test need no wait. The status of the task gives the
+# progress in tablets, and a wait for the task ends with the export.
+def test_export_task_listed_in_finalization(scylla_only, rest_api, test_table_s, s3, backup_bucket):
+    client = enable_pitr(test_table_s)
+    test_table_s.put_item(Item={'p': random_string()})
+    response = requests.post(f'{rest_api}/task_manager/user_ttl', params={'user_ttl': '0'}, timeout=30)
+    response.raise_for_status()
+    old_ttl = response.json()
+    try:
+        with new_s3_bucket(s3) as bucket:
+            with paused_exports(rest_api, FINALIZATION_PAUSE_INJECTION):
+                export_arn = start_export(test_table_s, bucket)
+                wait_for_injection_enter(rest_api, FINALIZATION_PAUSE_INJECTION)
+                task_id = export_task_id(rest_api, export_arn)
+                status = requests.get(f'{rest_api}/task_manager/task_status/{task_id}', timeout=30).json()
+                assert (status['state'], status['progress_units']) == ('running', 'tablets'), status
+                # Each tablet has its data file before the finalization.
+                assert 0 < status['progress_total'] == status['progress_completed'], status
+            status = requests.get(f'{rest_api}/task_manager/wait_task/{task_id}', timeout=60).json()
+            assert status['state'] == 'done', status
+            assert 0 < status['progress_total'] == status['progress_completed'], status
+            assert wait_for_export(client, export_arn)['ExportStatus'] == 'COMPLETED'
+    finally:
+        requests.post(f'{rest_api}/task_manager/user_ttl', params={'user_ttl': str(old_ttl)}, timeout=30).raise_for_status()
+
+
+# Test that an operator aborts an export through its task in the task manager, here after the upload
+# of the backup. While the export cleans up, it is IN_PROGRESS and reports no failure, as on
+# DynamoDB. The export ends FAILED with the failure code ExportAborted, without a manifest, and it
+# deletes its backup. Then the task manager refuses to abort the export.
+def test_export_abort(scylla_only, rest_api, test_table_s, s3, backup_bucket):
+    client = enable_pitr(test_table_s)
+    test_table_s.put_item(Item={'p': random_string()})
+    with new_s3_bucket(s3) as bucket:
+        with paused_exports(rest_api, AFTER_BACKUP_UPLOAD_INJECTION):
+            export_arn = start_export(test_table_s, bucket)
+            wait_for_injection_enter(rest_api, AFTER_BACKUP_UPLOAD_INJECTION)
+            assert backup_objects(s3, backup_bucket, export_arn)
+            task_id = export_task_id(rest_api, export_arn)
+            requests.post(f'{rest_api}/task_manager/abort_task/{task_id}', timeout=30).raise_for_status()
+            # The abort ends the pause, so the export can have ended already.
+            desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
+            if desc['ExportStatus'] == 'IN_PROGRESS':
+                assert 'FailureCode' not in desc and 'FailureMessage' not in desc, desc
+        desc = wait_for_export(client, export_arn)
+        assert desc['ExportStatus'] == 'FAILED', desc
+        assert desc['FailureCode'] == 'ExportAborted'
+        assert 'ExportManifest' not in desc
+        assert backup_objects(s3, backup_bucket, export_arn) == []
+        assert export_id_of(export_arn) not in snapshot_tags(rest_api)
+        assert requests.post(f'{rest_api}/task_manager/abort_task/{task_id}', timeout=30).status_code == 403
+
+
+# Test that an export which is aborted while its finalization uploads the manifests ends FAILED without a
+# manifest. The stop of the work does not abort an upload that started: S3 can complete it also after an
+# abort. So the stop waits for the upload, and the cleanup then deletes the manifests. The data files stay.
+def test_export_abort_in_manifest_upload(scylla_only, rest_api, test_table_s, s3, backup_bucket):
+    injection = 'alternator_export_manifest_upload_pause'
+    client = enable_pitr(test_table_s)
+    test_table_s.put_item(Item={'p': random_string()})
+    with new_s3_bucket(s3) as bucket:
+        with paused_exports(rest_api, injection):
+            export_arn = start_export(test_table_s, bucket)
+            wait_for_injection_enter(rest_api, injection)
+            task_id = export_task_id(rest_api, export_arn)
+            requests.post(f'{rest_api}/task_manager/abort_task/{task_id}', timeout=30).raise_for_status()
+        desc = wait_for_export(client, export_arn)
+        assert desc['ExportStatus'] == 'FAILED', desc
+        assert desc['FailureCode'] == 'ExportAborted'
+        assert 'ExportManifest' not in desc
+        prefix = f'AWSDynamoDB/{export_id_of(export_arn)}/'
+        objects = [o['Key'][len(prefix):] for o in s3.list_objects_v2(Bucket=bucket, Prefix=prefix)['Contents']]
+        assert not [o for o in objects if o.startswith('manifest-')], objects
+        assert [o for o in objects if o.startswith('data/')], objects
+        assert backup_objects(s3, backup_bucket, export_arn) == []
 
 
 # Test that the export of a table that is deleted before its snapshot, or after the upload of its
@@ -2383,8 +2476,9 @@ def test_export_data_file_deleted_by_another_finalization(dynamodb, scylla_only,
 # such a table only in a keyspace with object storage that CQL created before the table, and only if
 # restrict_mixed_storage_clusters is not true. A failed export also releases each reference. Its
 # cleanup releases the snapshot references before it deletes the backup, because the deletion clears
-# the snapshot catalog, through which the release finds the references.
-@pytest.mark.parametrize('outcome', ['completed', 'failed'])
+# the snapshot catalog, through which the release finds the references. An aborted backup keeps its backup
+# references, and the cleanup of the export releases them.
+@pytest.mark.parametrize('outcome', ['completed', 'failed', 'aborted'])
 def test_export_table_in_object_storage(dynamodb, scylla_only, cql, rest_api, s3, backup_bucket, outcome):
     # The configuration maps the name of each endpoint to its settings.
     endpoint = next(iter(json.loads(scylla_config_read(dynamodb, 'object_storage_endpoints'))))
@@ -2412,6 +2506,16 @@ def test_export_table_in_object_storage(dynamodb, scylla_only, cql, rest_api, s3
                 assert desc['ExportStatus'] == 'COMPLETED', desc
                 assert sorted(item['p'] for item in read_exported_items(s3, bucket, desc)) == expected
                 wait_for_cleanup(cql, export_arn)
+            elif outcome == 'aborted':
+                # The backup adds a reference and then fails, so it runs again until the abort.
+                injection = 'cluster_backup_object_storage_flip'
+                with scylla_inject_error(rest_api, 'alternator_export_cleanup_retry_period_seconds', parameters={'value': '1'}), \
+                        scylla_inject_error(rest_api, injection):
+                    export_arn = start_export(table, bucket)
+                    wait_for_injection_enter(rest_api, injection)
+                    requests.post(f'{rest_api}/task_manager/abort_task/{export_task_id(rest_api, export_arn)}', timeout=30).raise_for_status()
+                    assert wait_for_export(client, export_arn)['FailureCode'] == 'ExportAborted'
+                    wait_for_cleanup(cql, export_arn)
             else:
                 # The first cleanup cannot release the snapshot references, so it keeps the backup.
                 with export_in_cleanup(rest_api, cql, table, bucket, SNAPSHOT_RELEASE_FAIL_INJECTION) as export_arn:
