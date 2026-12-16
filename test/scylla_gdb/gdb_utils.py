@@ -7,7 +7,7 @@ They should be loaded to GDB by "-x {dir}/gdb_utils.py}",
 when loaded, they can be run in gdb e.g. `$get_sstables()`
 
 Depends on helper functions injected to GDB by `scylla-gdb.py` script.
-(sharded, for_each_table, seastar_lw_shared_ptr, find_sstables, schema_ptr, find_vptrs, resolve,
+(find_db, for_each_table, seastar_lw_shared_ptr, find_sstables, schema_ptr, find_vptrs, resolve,
 get_seastar_memory_start_and_size).
 """
 
@@ -22,7 +22,7 @@ class get_schema(gdb.Function):
         super(get_schema, self).__init__('get_schema')
 
     def invoke(self):
-        db = sharded(gdb.parse_and_eval('::debug::the_database')).local()
+        db = find_db()
         table = next(for_each_table(db))
         return seastar_lw_shared_ptr(table['_schema']).get()
 
