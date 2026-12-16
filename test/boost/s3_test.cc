@@ -1534,7 +1534,7 @@ SEASTAR_THREAD_TEST_CASE(test_creds) {
         return chain;
     };
 
-    // The mock rejects an AssumeRole that is not signed for sts (SCYLLADB-7283)
+    // The mock rejects an AssumeRole that is not signed for sts, or asks for a session over 1h (SCYLLADB-7283)
     auto sts_provider = std::make_unique<aws::sts_assume_role_credentials_provider>(host, port, false, instance_profile_source(), make_test_retry_strategy);
     auto creds = sts_provider->get_aws_credentials().get();
     BOOST_REQUIRE_EQUAL(creds.access_key_id, "STS_EXAMPLE_ACCESS_KEY_ID");

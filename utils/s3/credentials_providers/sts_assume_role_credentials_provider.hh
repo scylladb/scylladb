@@ -32,7 +32,8 @@ private:
     std::string region;
     std::string role_arn;
     unsigned port{443};
-    static constexpr unsigned session_duration{43200};
+    // The longest session STS grants a role whose MaxSessionDuration was not raised; asking for more fails AssumeRole.
+    static constexpr unsigned session_duration{3600};
     bool is_secured{true};
     aws_credentials_provider_chain _source_chain;
     retry_strategy_factory _retry_factory;

@@ -251,7 +251,8 @@ future<> client::update_credentials_and_rearm() {
     _credentials = co_await _creds_provider_chain.get_aws_credentials();
     if (_credentials) {
         _creds_invalidation_timer.rearm(_credentials.expires_at);
-        _creds_update_timer.rearm(_credentials.expires_at - 1h);
+        // When 10% of the lifetime is left: 354 s before expiry for STS credentials (3600 - 60 s), 2154 s for IMDS ones.
+        _creds_update_timer.rearm(_credentials.expires_at - (_credentials.expires_at - lowres_clock::now()) / 10);
     }
 }
 
