@@ -14,7 +14,7 @@
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include "schema/schema_builder.hh"
-#include "keys/keys.hh"
+import scylla;
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation_partition_view.hh"

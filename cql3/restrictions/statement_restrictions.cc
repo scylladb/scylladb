@@ -9,10 +9,10 @@
 
 
 #include "cql3/expr/expression.hh"
+import scylla;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "statement_restrictions.hh"
-import scylla;
 #include "cartesian_product.hh"
 
 #include "cql3/cql_config.hh"

@@ -26,7 +26,6 @@ import scylla;
 #include "mutation/mutation_fragment_stream_validator.hh"
 #include "readers/mutation_reader.hh"
 #include "tracing/trace_state.hh"
-#include "dht/decorated_key.hh"
 #include "service/session.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/framed_chunk.hh"

@@ -12,7 +12,6 @@
 import scylla;
 #include "service/session.hh"
 #include "dht/token-sharding.hh"
-#include "dht/ring_position.hh"
 #include "locator/topology.hh"
 #include "raft/raft_fwd.hh"
 import std.compat;

@@ -8,8 +8,6 @@
 
 #pragma once
 import scylla;
-#include "keys/keys.hh"
-#include "keys/compound_compat.hh"
 
 namespace sstables {
 

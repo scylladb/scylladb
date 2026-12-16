@@ -7,10 +7,10 @@
  */
 
 #include "query-request.hh"
+import scylla;
 #include "query-result.hh"
 #include "query-result-writer.hh"
 #include "query-result-set.hh"
-import scylla;
 #include "mutation/mutation_partition_serializer.hh"
 #include "query-result-reader.hh"
 #include "query_result_merger.hh"

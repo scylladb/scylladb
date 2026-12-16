@@ -26,7 +26,6 @@ import scylla;
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "sstables/types.hh"
-#include "keys/keys.hh"
 #include "partition_slice_builder.hh"
 #include "encoding_stats.hh"
 #include "test/lib/simple_schema.hh"

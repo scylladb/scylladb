@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "service/raft/raft_group_registry.hh"
+import scylla;
 #include "raft/raft.hh"
 #include "service/raft/raft_rpc.hh"
 #include "service/raft/raft_timeout.hh"
@@ -13,7 +14,6 @@
 #include "message/messaging_service.hh"
 #include "gms/gossiper.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
-import scylla;
 #include "idl/raft.dist.hh"
 #include "idl/raft_util.dist.hh"
 #include "utils/chain_abort_source.hh"

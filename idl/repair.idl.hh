@@ -5,8 +5,7 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "dht/decorated_key.hh"
+import scylla;
 #include "gms/inet_address_serializer.hh"
 #include "node_ops/id.hh"
 

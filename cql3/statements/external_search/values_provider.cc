@@ -7,11 +7,9 @@
  */
 
 #include "values_provider.hh"
-
-#include "keys/keys.hh"
+import scylla;
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
-import scylla;
 #include "utils/assert.hh"
 import std.compat;
 

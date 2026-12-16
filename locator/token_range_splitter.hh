@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "dht/ring_position.hh"
 import scylla;
 
 import std.compat;

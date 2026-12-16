@@ -9,8 +9,6 @@
 #pragma once
 
 import std.compat;
-
-#include "keys/keys.hh"
 import scylla;
 
 namespace replica::logstor {

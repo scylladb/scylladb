@@ -8,8 +8,8 @@
 
 #pragma once
 #include "raft/raft.hh"
-#include "db/commitlog/commitlog.hh"
 import scylla;
+#include "db/commitlog/commitlog.hh"
 import std.compat;
 
 namespace service::strong_consistency {

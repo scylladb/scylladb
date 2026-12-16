@@ -17,7 +17,7 @@
 #include "readers/empty.hh"
 #include "readers/forwardable.hh"
 #include "sstables/types.hh"
-#include "keys/keys.hh"
+import scylla;
 #include "db/large_data_handler.hh"
 
 namespace replica {

@@ -27,7 +27,7 @@ import std.compat;
 export {
 
 class schema;
-extern "C++" class partition_key;
+class partition_key;
 struct atomic_cell_view;
 
 namespace db::view {

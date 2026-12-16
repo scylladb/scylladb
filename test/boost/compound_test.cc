@@ -7,11 +7,10 @@
  */
 
 #include "test/lib/scylla_test_case.hh"
+import scylla;
 #include <seastar/testing/thread_test_case.hh>
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
-import scylla;
-#include "keys/compound_compat.hh"
 #include "test/boost/range_assert.hh"
 #include "schema/schema_builder.hh"
 #include "dht/murmur3_partitioner.hh"

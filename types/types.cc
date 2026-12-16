@@ -26,6 +26,7 @@ module scylla:types.types_impl;
 
 import :types.types;
 import :cql3.cql3_type;
+import :utils.log;
 import :types.duration;
 import :mutation.collection_mutation;
 import :cql3.description;

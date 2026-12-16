@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "keys/keys.hh"
 #include "keys/clustering_bounds_comparator.hh"
 #include "mutation/position_in_partition.hh"
 

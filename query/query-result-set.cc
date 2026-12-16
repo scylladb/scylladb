@@ -7,10 +7,10 @@
  */
 
 #include "query-result-set.hh"
+import scylla;
 #include "query-result-reader.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/mutation.hh"
-import scylla;
 #include "mutation_query.hh"
 
 import fmt;

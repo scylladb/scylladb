@@ -6,13 +6,22 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-import std.compat;
+module;
 
-#include "keys.hh"
+import std.compat;
 #include "dht/i_partitioner.hh"
 #include "clustering_bounds_comparator.hh"
-import scylla;
 import boost;
+
+module scylla:keys.keys_impl;
+
+import :keys.keys;
+import :utils.log;
+import :keys.compound_compat;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.chunked_string;
 
 logging::logger klog("keys");
 
@@ -64,6 +73,7 @@ partition_key partition_key::from_string_components(const schema_ptr s, const st
     return partition_key::from_range(std::move(r));
 }
 
+extern "C++" {
 auto fmt::formatter<bound_kind>::format(bound_kind k, fmt::format_context& ctx) const
         -> decltype(ctx.out()) {
     std::string_view name;
@@ -83,7 +93,9 @@ auto fmt::formatter<bound_kind>::format(bound_kind k, fmt::format_context& ctx) 
     }
     return fmt::format_to(ctx.out(), "{}", name);
 }
+}
 
+extern "C++" {
 bound_kind invert_kind(bound_kind k) {
     switch (k) {
     case bound_kind::excl_start: return bound_kind::incl_end;
@@ -93,7 +105,9 @@ bound_kind invert_kind(bound_kind k) {
     }
     abort();
 }
+}
 
+extern "C++" {
 bound_kind reverse_kind(bound_kind k) {
     switch (k) {
     case bound_kind::excl_start: return bound_kind::excl_end;
@@ -103,7 +117,9 @@ bound_kind reverse_kind(bound_kind k) {
     }
     on_internal_error(klog, format("reverse_kind(): invalid value for `bound_kind`: {}", static_cast<std::underlying_type_t<bound_kind>>(k)));
 }
+}
 
+extern "C++" {
 int32_t weight(bound_kind k) {
     switch (k) {
     case bound_kind::excl_end:
@@ -117,8 +133,11 @@ int32_t weight(bound_kind k) {
     }
     abort();
 }
+}
 
+extern "C++" {
 const thread_local constinit clustering_key_prefix bound_view::_empty_prefix = clustering_key_prefix::make_empty();
+}
 
 std::ostream&
 operator<<(std::ostream& os, const exploded_clustering_prefix& ecp) {

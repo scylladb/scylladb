@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "keys/keys.hh"
+import scylla;
 #include "index_reader.hh"
 #include "sstables/mx/partition_reversing_data_source.hh"
 #include "sstables/sstables.hh"

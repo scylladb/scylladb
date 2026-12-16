@@ -7,9 +7,8 @@
  */
 
 #pragma once
-
-#include "dht/decorated_key.hh"
 import scylla;
+import std.compat;
 
 struct local_shard_only_tag { };
 using local_shard_only = bool_class<local_shard_only_tag>;

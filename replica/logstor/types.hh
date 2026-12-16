@@ -6,11 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #pragma once
-
-#include "dht/decorated_key.hh"
+import scylla;
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/segment_types.hh"
-import scylla;
 import fmt;
 import std.compat;
 

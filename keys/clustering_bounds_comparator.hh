@@ -10,8 +10,8 @@
 #pragma once
 
 import std.compat;
-#include "keys.hh"
 import scylla;
+import fmt;
 
 /**
  * Represents the kind of bound in a range tombstone.

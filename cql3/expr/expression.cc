@@ -7,6 +7,7 @@
  */
 
 #include "expression.hh"
+import scylla;
 
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
@@ -16,7 +17,6 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/util.hh"
 #include "index/secondary_index_manager.hh"
-import scylla;
 #include "utils/like_matcher.hh"
 #include "query/query-result-reader.hh"
 #include "cql3/functions/scalar_function.hh"

@@ -20,7 +20,6 @@ class sstable;
 class key;
 }
 
-class partition_key_view;
 class mutation_partition;
 
 namespace cql3 {

@@ -40,6 +40,7 @@ module scylla:schema.schema_impl;
 
 import :schema.schema;
 import :bytes_ostream;
+import :keys.compound;
 import :cql3.description;
 import :db.tablet_options;
 import :clocks_impl;

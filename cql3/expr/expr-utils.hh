@@ -6,7 +6,6 @@
 #include "expression.hh"
 import scylla;
 #include "cql3/expr/temporary_allocator.hh"
-#include "keys/keys.hh"
 #include "cql3/expr/restrictions.hh"
 #include "cql3/assignment_testable.hh"
 #include "cql3/dialect.hh"

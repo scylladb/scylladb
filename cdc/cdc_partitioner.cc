@@ -10,7 +10,6 @@
 import scylla;
 #include "sstables/key.hh"
 #include "cdc/generation.hh"
-#include "keys/keys.hh"
 
 namespace cdc {
 

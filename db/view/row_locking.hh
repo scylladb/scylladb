@@ -21,8 +21,6 @@
 
 import std.compat;
 import scylla;
-#include "dht/decorated_key.hh"
-#include "keys/keys.hh"
 
 class row_locker {
 public:

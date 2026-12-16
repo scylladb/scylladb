@@ -7,7 +7,6 @@
  */
 #pragma once
 import scylla;
-#include "keys/keys.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_id_handler.hh"
 #include "mutation/mutation.hh"

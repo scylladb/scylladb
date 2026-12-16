@@ -7,9 +7,9 @@
  */
 
 #include "mutation_writer/token_group_based_splitting_writer.hh"
+import scylla;
 
 #include "mutation_writer/feed_writers.hh"
-import scylla;
 
 namespace mutation_writer {
 

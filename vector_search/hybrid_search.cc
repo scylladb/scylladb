@@ -7,8 +7,6 @@
  */
 
 #include "vector_search/hybrid_search.hh"
-
-#include "keys/keys.hh"
 import scylla;
 #include "utils/chain_abort_source.hh"
 

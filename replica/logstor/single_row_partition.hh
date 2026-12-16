@@ -8,9 +8,8 @@
 #pragma once
 
 import std.compat;
-#include "dht/decorated_key.hh"
-#include "mutation/mutation_partition.hh"
 import scylla;
+#include "mutation/mutation_partition.hh"
 
 class mutation;
 

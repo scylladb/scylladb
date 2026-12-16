@@ -7,11 +7,19 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:dht.ring_position;
 
-#include "keys/keys.hh"
-import scylla;
-#include "dht/decorated_key.hh"
+import :keys.keys;
+import :seastarx;
+import :dht.i_partitioner_fwd;
+import std.compat;
+import :schema.schema;
+import :dht.token;
+import :dht.decorated_key;
+
+// Attached to the global module: ordinary translation units define or
+// forward-declare what this declares.
+export extern "C++" {
 
 namespace dht {
 
@@ -290,7 +298,6 @@ public:
     friend class optimized_optional<ring_position_view>;
 };
 
-
 //
 // Represents position in the ring of partitions, where partitions are ordered
 // according to decorated_key ordering (first by token, then by key value).
@@ -514,3 +521,5 @@ template <> struct fmt::formatter<dht::partition_ranges_view> : fmt::formatter<s
     auto format(const dht::partition_ranges_view&, fmt::format_context& ctx) const
       -> decltype(ctx.out());
 };
+
+} // export

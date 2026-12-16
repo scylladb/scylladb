@@ -7,9 +7,6 @@
  */
 
 #pragma once
-
-#include "dht/decorated_key.hh"
-#include "keys/keys.hh"
 import scylla;
 #include "error.hh"
 import std.compat;

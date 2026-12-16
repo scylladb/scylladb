@@ -7,6 +7,7 @@
  */
 
 #include "readers/mutation_reader.hh"
+import scylla;
 #include "mutation/mutation_rebuilder.hh"
 #include "schema_upgrader.hh"
 

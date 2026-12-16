@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "schema/schema_registry.hh"
-#include "keys/keys.hh"
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"

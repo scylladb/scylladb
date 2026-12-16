@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "repair/hash.hh"
-#include "dht/decorated_key.hh"
 
 class decorated_key_with_hash {
 public:

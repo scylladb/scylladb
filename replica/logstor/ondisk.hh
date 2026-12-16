@@ -8,8 +8,7 @@
 
 #pragma once
 import scylla;
-#include "dht/decorated_key.hh"
-#include "keys/keys.hh"
+import seastar;
 #include "replica/logstor/fixed_serializer.hh"
 #include "replica/logstor/types.hh"
 import std.compat;

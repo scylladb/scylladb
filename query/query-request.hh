@@ -14,8 +14,6 @@
 import scylla;
 #include "db/functions/function.hh"
 #include "db/functions/aggregate_function.hh"
-#include "keys/keys.hh"
-#include "dht/ring_position.hh"
 #include "tracing/tracing_fwd.hh"
 #include "query_id.hh"
 import fmt;

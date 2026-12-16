@@ -9,8 +9,6 @@
 #include "dht/fixed_shard.hh"
 import scylla;
 #include "sstables/key.hh"
-#include "keys/keys.hh"
-#include "keys/compound_compat.hh"
 #include "utils/murmur_hash.hh"
 
 namespace dht {

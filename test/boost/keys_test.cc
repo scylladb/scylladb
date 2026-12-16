@@ -9,7 +9,6 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
-#include "keys/keys.hh"
 import scylla;
 #include "schema/schema_builder.hh"
 

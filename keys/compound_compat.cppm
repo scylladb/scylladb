@@ -6,15 +6,37 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:keys.compound_compat;
 
 import std.compat;
-import scylla;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :types.types;
+import :seastarx;
 import seastar;
 import fmt;
+import :utils.serialization;
+import :utils.UUID;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
+import :utils.lexicographical_compare;
+import :keys.compound;
+import :schema.schema;
+import :sstables.version;
+import :utils.log;
+
+export {
 
 //FIXME: de-inline methods and define this as static in a .cc file.
-extern logging::logger compound_logger;
+extern "C++" { extern logging::logger compound_logger; }
 
 //
 // This header provides adaptors between the representation used by our compound_type<>
@@ -644,10 +666,14 @@ struct fmt::formatter<composite_view> : fmt::formatter<string_view> {
     }
 };
 
+} // export
+
 inline
 composite::composite(const composite_view& v)
     : composite(bytes(v._bytes), v._is_compound)
 { }
+
+export {
 
 template <>
 struct fmt::formatter<composite> : fmt::formatter<string_view> {
@@ -656,6 +682,8 @@ struct fmt::formatter<composite> : fmt::formatter<string_view> {
         return fmt::format_to(ctx.out(), "{}", composite_view(v));
     }
 };
+
+} // export
 
 inline
 std::strong_ordering composite::tri_compare::operator()(const composite& v1, const composite& v2) const {
@@ -689,3 +717,4 @@ std::strong_ordering composite::tri_compare::operator()(composite_view v1, compo
         b_values.begin(), b_values.end(),
         cmp);
 }
+

@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "keys/keys.hh"
 #include "query/query-request.hh"
 #include "db/read_repair_decision.hh"
 #include "mutation/position_in_partition.hh"

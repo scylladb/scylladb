@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "keys/keys.hh"
 
 class position_in_partition;
 

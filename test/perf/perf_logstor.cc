@@ -274,7 +274,7 @@
 #include <seastar/testing/test_runner.hh>
 
 #include "dht/i_partitioner.hh"
-#include "keys/keys.hh"
+import scylla;
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
 #include "mutation/mutation_partition_serializer.hh"
@@ -293,7 +293,6 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/perf/perf.hh"
-import scylla;
 
 // The record size report measures the column mapping a record value carries through the serializer
 // the value is written with.

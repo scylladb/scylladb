@@ -18,7 +18,6 @@ import scylla;
 #include "write_buffer.hh"
 #include "cache.hh"
 #include "mutation/mutation.hh"
-#include "dht/decorated_key.hh"
 #include "replica/logstor/logstor_fwd.hh"
 import std.compat;
 

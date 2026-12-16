@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-#include "keys/keys.hh"
-#include "dht/ring_position.hh"
+import scylla;
 #include "dht/i_partitioner.hh"
 #include "mutation/position_in_partition.hh"
 

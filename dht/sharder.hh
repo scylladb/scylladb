@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "dht/ring_position.hh"
-#include "dht/token-sharding.hh"
 import scylla;
+#include "dht/token-sharding.hh"
 
 import std.compat;
 

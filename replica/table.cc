@@ -5,10 +5,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-
-
-#include "dht/decorated_key.hh"
 import scylla;
 #include <cerrno>
 #include "readers/mutation_reader.hh"

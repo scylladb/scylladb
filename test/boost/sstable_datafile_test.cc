@@ -29,7 +29,6 @@ import scylla;
 #include "test/lib/index_reader_assertions.hh"
 #include "test/lib/make_random_string.hh"
 #include "test/lib/simple_schema.hh"
-#include "dht/ring_position.hh"
 #include "partition_slice_builder.hh"
 #include "replica/memtable-sstable.hh"
 

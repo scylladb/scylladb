@@ -40,7 +40,6 @@ import scylla;
 #include "db/tags/extension.hh"
 #include "dht/sharder.hh"
 #include "gms/feature_service.hh"
-#include "keys/keys.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablet_replication_strategy.hh"

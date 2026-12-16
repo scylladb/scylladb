@@ -9,6 +9,7 @@
  */
 
 #include "streaming/stream_plan.hh"
+import scylla;
 #include "streaming/stream_result_future.hh"
 #include "streaming/stream_state.hh"
 

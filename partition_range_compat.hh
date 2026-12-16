@@ -11,7 +11,6 @@
 
 import std.compat;
 import scylla;
-#include "dht/ring_position.hh"
 
 namespace compat {
 

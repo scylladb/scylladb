@@ -10,7 +10,6 @@
 
 #include "utils/assert.hh"
 import scylla;
-#include "keys/keys.hh"
 #include "keys/clustering_bounds_comparator.hh"
 #include "query/query-request.hh"
 

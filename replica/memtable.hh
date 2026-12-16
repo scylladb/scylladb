@@ -8,8 +8,6 @@
 
 #pragma once
 import scylla;
-#include "dht/decorated_key.hh"
-#include "dht/ring_position.hh"
 #include "encoding_stats.hh"
 #include "dirty_memory_manager.hh"
 #include "db/commitlog/rp_set.hh"

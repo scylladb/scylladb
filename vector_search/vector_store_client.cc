@@ -7,15 +7,14 @@
  */
 
 #include "vector_store_client.hh"
+import scylla;
 #include "dns.hh"
 #include "clients.hh"
 #include "uri.hh"
 #include "utils.hh"
 #include "truststore.hh"
 #include "db/config.hh"
-import scylla;
 #include "dht/i_partitioner.hh"
-#include "keys/keys.hh"
 #include "types/json_utils.hh"
 import std.compat;
 

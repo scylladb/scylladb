@@ -36,11 +36,11 @@ class column_mapping;
 extern "C++" class schema_mutations;
 
 // keys.hh
-extern "C++" class exploded_clustering_prefix;
-extern "C++" class partition_key;
-extern "C++" class partition_key_view;
-extern "C++" class clustering_key_prefix;
-extern "C++" class clustering_key_prefix_view;
+class exploded_clustering_prefix;
+class partition_key;
+class partition_key_view;
+class clustering_key_prefix;
+class clustering_key_prefix_view;
 using clustering_key = clustering_key_prefix;
 using clustering_key_view = clustering_key_prefix_view;
 

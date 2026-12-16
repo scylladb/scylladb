@@ -10,7 +10,6 @@
 
 #include "validation.hh"
 import scylla;
-#include "keys/keys.hh"
 
 namespace validation {
 

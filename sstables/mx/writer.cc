@@ -18,7 +18,6 @@ import scylla;
 #include "utils/assert.hh"
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
-#include "keys/keys.hh"
 
 import boost;
 import std.compat;

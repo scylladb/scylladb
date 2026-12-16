@@ -10,6 +10,7 @@
 
 #pragma once
 import scylla;
+import fmt;
 #include "partition_range_compat.hh"
 import std.compat;
 

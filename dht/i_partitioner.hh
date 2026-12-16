@@ -8,12 +8,9 @@
  */
 
 #pragma once
-
-#include "keys/keys.hh"
 import scylla;
 import std.compat;
 #include "dht/token-sharding.hh"
-#include "dht/decorated_key.hh"
 #include "utils/maybe_yield.hh"
 
 namespace dht {

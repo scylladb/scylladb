@@ -9,7 +9,6 @@
 #pragma once
 
 #include "mutation_partition.hh"
-#include "keys/keys.hh"
 import scylla;
 #include "utils/assert.hh"
 #include "mutation_fragment_v2.hh"

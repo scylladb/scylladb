@@ -10,8 +10,8 @@
 #pragma once
 
 #include "cql3/functions/functions.hh"
-#include "mutation/mutation.hh"
 import scylla;
+#include "mutation/mutation.hh"
 #include "schema_features.hh"
 #include "schema/schema_mutations.hh"
 #include "query/query-result-set.hh"

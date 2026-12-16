@@ -16,7 +16,6 @@ import scylla;
 #include "consumed_capacity.hh"
 #include "executor.hh"
 #include "tracing/trace_state.hh"
-#include "keys/keys.hh"
 
 namespace alternator {
 

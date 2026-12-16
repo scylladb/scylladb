@@ -7,8 +7,7 @@
  */
 
 import std.compat;
-
-#include "keys/keys.hh"
+import scylla;
 #include "replica/database.hh"
 #include "db/system_keyspace.hh"
 #include "db/schema_tables.hh"
@@ -16,7 +15,6 @@ import std.compat;
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 #include "utils/assert.hh"
 
 #include "cdc/generation.hh"

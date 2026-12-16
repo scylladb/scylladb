@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "db/config.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "service/raft/group0_state_machine_merger.hh"
 

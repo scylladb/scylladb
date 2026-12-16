@@ -9,9 +9,9 @@
 #pragma once
 
 import std.compat;
+import scylla;
 
 #include "utils/assert.hh"
-import scylla;
 #include "mutation/mutation_partition.hh"
 
 import boost;

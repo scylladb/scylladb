@@ -7,6 +7,7 @@
  */
 
 #include "expression.hh"
+import scylla;
 #include "expr-utils.hh"
 #include "evaluate.hh"
 #include "cql3/functions/functions.hh"
@@ -19,7 +20,6 @@
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"
 #include "cql3/user_types.hh"
-import scylla;
 #include "exceptions/unrecognized_entity_exception.hh"
 #include "utils/like_matcher.hh"
 

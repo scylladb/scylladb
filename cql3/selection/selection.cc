@@ -9,6 +9,7 @@
  */
 
 #include "cql3/selection/selection.hh"
+import scylla;
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/result_set.hh"
 #include "cql3/query_options.hh"
@@ -17,7 +18,6 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/first_function.hh"
 #include "cql3/functions/aggregate_fcts.hh"
-import scylla;
 import std.compat;
 
 #include "cql3/selection/selector.hh"

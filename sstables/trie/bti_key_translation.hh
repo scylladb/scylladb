@@ -18,9 +18,9 @@
 #pragma once
 
 #include "mutation/position_in_partition.hh"
+import scylla;
 #include "types/comparable_bytes.hh"
 #include "common.hh"
-#include "dht/ring_position.hh"
 #include "comparable_bytes_iterator.hh"
 
 namespace sstables {

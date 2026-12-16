@@ -12,9 +12,6 @@
 import scylla;
 import std.compat;
 
-
-class partition_key_view;
-
 namespace data_dictionary {
 class database;
 }

@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "dht/ring_position.hh"
 #include "service/topology_state_machine_fwd.hh"
 
 #include "locator/types.hh"

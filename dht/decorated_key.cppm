@@ -7,10 +7,16 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:dht.decorated_key;
 
-#include "keys/keys.hh"
-import scylla;
+import :keys.keys;
+import std.compat;
+import fmt;
+import :schema.schema_fwd;
+import :dht.token;
+import :dht.i_partitioner_fwd;
+
+export {
 
 namespace dht {
 
@@ -26,7 +32,7 @@ namespace dht {
 // Wraps partition_key with its corresponding token.
 //
 // Total ordering defined by comparators is compatible with Origin's ordering.
-class decorated_key {
+extern "C++" class decorated_key {
 public:
     raw_token _token;
     partition_key _key;
@@ -104,3 +110,5 @@ template <> struct fmt::formatter<dht::decorated_key> {
         return fmt::format_to(ctx.out(), "{{key: {}, token: {}}}", dk._key, dk.token());
     }
 };
+
+} // export

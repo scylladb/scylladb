@@ -9,14 +9,13 @@
 #include "i_partitioner.hh"
 #include "sharder.hh"
 #include "auto_refreshing_sharder.hh"
-#include "dht/ring_position.hh"
+import scylla;
 #include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 #include "dht/murmur3_partitioner.hh"
 #include "dht/fixed_shard.hh"
 #include "sstables/key.hh"
 #include "replica/database.hh"
-import scylla;
 
 namespace dht {
 

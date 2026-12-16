@@ -37,7 +37,6 @@ class query_state;
 } // namespace service
 
 class mutation;
-class partition_key;
 
 namespace replica {
 class database;

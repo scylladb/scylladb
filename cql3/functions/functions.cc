@@ -7,6 +7,7 @@
  */
 
 #include "utils/assert.hh"
+import scylla;
 #include "functions.hh"
 #include "token_fct.hh"
 #include "cql3/ut_name.hh"
@@ -19,7 +20,6 @@
 #include "cql3/functions/uuid_fcts.hh"
 #include "cql3/functions/vector_similarity_fcts.hh"
 #include "cql3/functions/scoring_fcts.hh"
-import scylla;
 #include "as_json_function.hh"
 #include "cql3/prepare_context.hh"
 #include "user_aggregate.hh"

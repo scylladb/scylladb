@@ -11,7 +11,6 @@ import scylla;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/large_data_handler.hh"
-#include "keys/keys.hh"
 #include "mutation/mutation_partition.hh"
 #include "mutation/mutation_partition_v2.hh"
 #include "mutation/atomic_cell_or_collection.hh"

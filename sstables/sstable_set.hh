@@ -12,7 +12,6 @@ import scylla;
 #include "sstables/progress_monitor.hh"
 #include "sstables/types_fwd.hh"
 #include "utils/file_size_stats.hh"
-#include "dht/ring_position.hh"
 import std.compat;
 
 struct combined_reader_statistics;

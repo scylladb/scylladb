@@ -6,10 +6,28 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-#include "keys/compound_compat.hh"
+export module scylla:keys.keys;
+
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.lexicographical_compare;
+import :seastarx;
+import :keys.compound;
+import :types.types;
+import :keys.compound_compat;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.hashing;
+import :utils.simple_hashers;
+import :utils.utf8;
+import :replica.database_fwd;
+import :schema.schema_fwd;
 import std.compat;
+
+export {
 
 //
 // This header defines type system for primary key holders.
@@ -854,3 +872,5 @@ struct appending_hash<clustering_key_prefix> {
         appending_hash<clustering_key_prefix_view>()(h, ck.view(), s);
     }
 };
+
+} // export
