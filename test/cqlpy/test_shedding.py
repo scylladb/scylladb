@@ -8,6 +8,7 @@
 
 import pytest
 from cassandra.cluster import NoHostAvailable
+from cassandra.connection import ConnectionShutdown
 from cassandra.protocol import InvalidRequest
 from .util import unique_name, new_cql, ScyllaMetrics
 from contextlib import contextmanager
@@ -75,10 +76,12 @@ def test_shed_too_large_request(cql, table1, scylla_only):
             # before it has time to process the error message written by Scylla to the socket.
             # The driver ignores unread bytes from the socket (this looks like a bug),
             # tries to establish a connection with another node, and throws a NoHostAvailable exception if it fails.
+            # Driver versions since scylladb/python-driver#1304 don't retry a non-idempotent statement after
+            # a connection error, and raise the ConnectionShutdown itself.
             # In the debug builds, the driver can have time to grab the error from the socket,
             # and we get InvalidRequest exception.
-            with pytest.raises((NoHostAvailable, InvalidRequest),
-                               match="request size too large|Unable to complete the operation against any hosts"):
+            with pytest.raises((NoHostAvailable, ConnectionShutdown, InvalidRequest),
+                               match="request size too large|Unable to complete the operation against any hosts|Broken pipe|was closed"):
                 ncql.execute(prepared, ['x'*request_size])
     current_metrics = ScyllaMetrics.query(cql)
     # protocol_errors metric is always non-zero, since the
