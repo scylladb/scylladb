@@ -13,10 +13,9 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/exceptions.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 
 import xxhash;
-import scylla;
 import std.compat;
 
 namespace replica::logstor {

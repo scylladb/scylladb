@@ -5,8 +5,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "utils/managed_bytes.hh"
 import scylla;
 #include "utils/UUID_gen.hh"
 #include "db/row_cache.hh"

@@ -11,7 +11,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/managed_bytes.hh"
 import std.compat;
 
 namespace utils {

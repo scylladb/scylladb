@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 import scylla;
-#include "utils/managed_bytes.hh"
+import xxhash;
 #include "test/lib/random_utils.hh"
 
 #include <seastar/testing/perf_tests.hh>

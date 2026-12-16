@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 
 #include "serializer.hh"

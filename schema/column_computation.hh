@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "utils/managed_bytes.hh"
 import std.compat;
 
 class schema;

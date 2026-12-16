@@ -48,7 +48,6 @@ import scylla;
 #include "tracing/traced_file.hh"
 #include "kl/reader.hh"
 #include "mx/reader.hh"
-#include "utils/bit_cast.hh"
 #include "utils/cached_file.hh"
 #include "tombstone_gc.hh"
 #include "reader_concurrency_semaphore.hh"

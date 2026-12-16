@@ -11,7 +11,7 @@
 #include "cql3/selection/selection.hh"
 #include "cql3/statements/external_search/external_function.hh"
 #include "cql3/values.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 #include "vector_search/hybrid_search.hh"
 
 import std.compat;

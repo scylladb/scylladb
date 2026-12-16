@@ -19,7 +19,7 @@
 #include "db/config.hh"
 #include "dht/i_partitioner.hh"
 #include "sstables/key.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 #include "utils/chunked_string.hh"
 import fmt;
 import std.compat;

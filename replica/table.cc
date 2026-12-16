@@ -30,7 +30,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "utils/checked-file-impl.hh"
-#include "utils/managed_bytes.hh"
 #include "utils/div_ceil.hh"
 #include "view_info.hh"
 #include "db/data_listeners.hh"

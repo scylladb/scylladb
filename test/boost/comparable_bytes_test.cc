@@ -22,10 +22,8 @@ import std.compat;
 #include "types/types.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
-#include "utils/fragment_range.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/multiprecision_int.hh"
 import scylla;
+#include "utils/multiprecision_int.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 #include "utils/chunked_string.hh"

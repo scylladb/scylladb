@@ -9,8 +9,8 @@
  */
 
 #include "ascii.hh"
-#include "utils/managed_bytes.hh"
-#include "utils/fragment_range.hh"
+import seastar;
+import scylla;
 
 namespace utils {
 

@@ -13,9 +13,7 @@ import scylla;
 #include "duration.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"
-#include "utils/managed_bytes.hh"
 #include "utils/assert.hh"
-#include "utils/bit_cast.hh"
 #include "utils/lexicographical_compare.hh"
 #include "tasks/types.hh"
 import boost;

@@ -7,7 +7,6 @@
  */
 
 import std.compat;
-#include "utils/managed_bytes.hh"
 import scylla;
 
 import boost;

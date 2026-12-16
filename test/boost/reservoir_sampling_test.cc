@@ -12,7 +12,7 @@ import boost;
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-#include "utils/bit_cast.hh"
+import scylla;
 #include "utils/reservoir_sampling.hh"
 
 BOOST_AUTO_TEST_CASE(test_reservoir_sampling_probability) {

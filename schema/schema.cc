@@ -13,7 +13,6 @@
 import scylla;
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
-#include "utils/fragment_range.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
 #include "schema.hh"

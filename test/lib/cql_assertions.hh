@@ -10,10 +10,9 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message_base.hh"
-import scylla;
 import std.compat;
 
 class columns_assertions {

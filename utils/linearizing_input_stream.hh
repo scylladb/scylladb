@@ -9,9 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "utils/fragment_range.hh"
-#include "utils/bit_cast.hh"
+import scylla;
 import fmt;
 
 namespace utils {

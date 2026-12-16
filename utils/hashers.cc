@@ -9,7 +9,6 @@
 #include "utils/hashers.hh"
 #include "utils/xx_hasher.hh"
 import scylla;
-#include "utils/managed_bytes.hh"
 
 #include "utils/assert.hh"
 import cryptopp;

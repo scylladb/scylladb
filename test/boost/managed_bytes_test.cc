@@ -7,10 +7,8 @@
  */
 
 #define BOOST_TEST_MODULE core
-
-#include "utils/managed_bytes.hh"
-#include "utils/chunked_string.hh"
 import scylla;
+#include "utils/chunked_string.hh"
 #include "test/lib/random_utils.hh"
 #include <boost/test/unit_test.hpp>
 import std.compat;

@@ -7,8 +7,20 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
 
-#include "managed_bytes.hh"
+import std.compat;
+
+module scylla:utils.managed_bytes_impl;
+
+import :utils.managed_bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :seastarx;
 
 bytes_opt
 to_bytes_opt(const managed_bytes_opt& mbo) {

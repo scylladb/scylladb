@@ -8,11 +8,10 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 #include "utils/chunked_string.hh"
 #include "bytes_ostream.hh"
 #include "bytes_ostream.hh"
-#include "utils/fragment_range.hh"
 
 import boost;
 import std.compat;

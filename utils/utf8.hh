@@ -11,7 +11,6 @@
 
 #pragma once
 import scylla;
-#include "fragment_range.hh"
 import std.compat;
 
 namespace utils {

@@ -13,7 +13,7 @@ import std.compat;
 #include "schema/schema_builder.hh"
 #include "tools/utils.hh"
 #include "dht/i_partitioner.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 #include "ent/encryption/symmetric_key.hh"
 #include "ent/encryption/local_file_provider.hh"
 

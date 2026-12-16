@@ -9,10 +9,10 @@
 #pragma once
 
 #include "range_tombstone.hh"
+import scylla;
 #include "query/query-request.hh"
 #include "utils/assert.hh"
 #include "utils/preempt.hh"
-import scylla;
 import std.compat;
 import boost;
 

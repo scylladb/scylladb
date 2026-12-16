@@ -11,7 +11,7 @@
 import std.compat;
 
 #include "keys/keys.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 
 namespace replica::logstor {
 

@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "utils/managed_bytes.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
 

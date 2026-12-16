@@ -10,7 +10,7 @@
 
 #include "column_translation.hh"
 #include "types/concrete_types.hh"
-#include "utils/fragment_range.hh"
+import scylla;
 #include "utils/to_string.hh"
 import boost;
 

@@ -8,16 +8,15 @@
 
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 import std.compat;
 
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
-import scylla;
 #endif
 #include "replica/dirty_memory_manager.hh"
-#include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"
 
 [[gnu::unused]]

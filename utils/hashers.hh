@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "managed_bytes_fwd.hh"
 
 template<typename H>
 concept HasherReturningBytes = HasherReturning<H, bytes>;

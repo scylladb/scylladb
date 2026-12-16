@@ -11,7 +11,7 @@
 #pragma once
 
 #include "function.hh"
-#include "utils/managed_bytes.hh"
+import scylla;
 import std.compat;
 
 namespace db::functions {

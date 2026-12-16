@@ -14,7 +14,6 @@ import scylla;
 #include "idl/paging_state.dist.impl.hh"
 #include "exceptions/exceptions.hh"
 #include "message/messaging_service.hh"
-#include "utils/bit_cast.hh"
 
 static bool is_valid(partition_region region) {
     switch (region) {

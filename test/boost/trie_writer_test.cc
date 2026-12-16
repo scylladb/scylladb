@@ -12,7 +12,7 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/random_utils.hh"
-#include "utils/bit_cast.hh"
+import scylla;
 #include "sstables/trie/trie_writer.hh"
 #include "utils/assert.hh"
 import fmt;

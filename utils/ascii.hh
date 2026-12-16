@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "utils/managed_bytes_fwd.hh"
 import std.compat;
 
 namespace utils {

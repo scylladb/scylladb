@@ -7,8 +7,9 @@
  */
 
 #pragma once
-
-#include "utils/managed_bytes.hh"
+#include <cstddef>
+import std;
+import scylla;
 
 namespace utils {
 

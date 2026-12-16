@@ -8,8 +8,8 @@
 
 #pragma once
 import scylla;
+import seastar;
 #include "utils/assert.hh"
-#include "utils/managed_bytes.hh"
 import std.compat;
 
 
