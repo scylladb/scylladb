@@ -27,7 +27,7 @@ logging::logger arc_logger("advanced_rpc_compressor");
 
 static const shared_dict null_dict;
 
-control_protocol::control_protocol(condition_variable& cv)
+control_protocol::control_protocol(utils::notifier& cv)
     : _needs_progress(cv)
 {
 }
@@ -149,13 +149,7 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
 }
 
 void control_protocol::request_progress() noexcept {
-    _progress_requested = true;
-    _needs_progress.signal();
-}
-
-future<> control_protocol::wait_for_progress_request() {
-    co_await _needs_progress.when([this] { return _progress_requested; });
-    _progress_requested = false;
+    _needs_progress.notify();
 }
 
 std::optional<control_protocol_frame> control_protocol::produce_control_header() {
@@ -220,7 +214,7 @@ advanced_rpc_compressor::advanced_rpc_compressor(
 
 future<> advanced_rpc_compressor::start_progress_fiber() {
     while (true) {
-        co_await _control.wait_for_progress_request();
+        co_await _needs_progress.when();
         co_await _send_empty_frame();
     }
 }

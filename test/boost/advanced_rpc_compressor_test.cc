@@ -23,7 +23,7 @@ static netw::dict_ptr make_dict(uint64_t timestamp, std::vector<std::byte> conte
 }
 
 SEASTAR_THREAD_TEST_CASE(test_control_protocol_sanity) {
-    condition_variable cv;
+    utils::notifier cv;
     auto dict_1 = make_dict(1);
     auto dict_2 = make_dict(2);
     netw::control_protocol alice(cv);
