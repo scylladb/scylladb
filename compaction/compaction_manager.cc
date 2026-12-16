@@ -1314,6 +1314,13 @@ compaction_task_executor::state compaction_task_executor::switch_state(state new
         if (_type == compaction_type::Compaction && --_cm._stats.running_regular_compactions == 0) {
             _cm._stats.regular_compaction_busy_time += lowres_clock::now() - _cm._stats.regular_compaction_busy_since;
         }
+        // A compaction which stops running may lower the fan-in threshold which
+        // postponed other compactions (see can_register_compaction()), so they
+        // need to be reevaluated - whatever the type of this compaction, and
+        // whether it succeeded or failed.
+        if (new_state != state::active) {
+            _cm.reevaluate_postponed_compactions();
+        }
         break;
     }
     switch (new_state) {
