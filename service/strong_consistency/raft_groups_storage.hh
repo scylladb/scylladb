@@ -273,6 +273,9 @@ public:
     // Tell the storage that the command at `idx` has been handed to a memtable.
     // May release records, so call it after the apply.
     void note_applied(raft::index_t idx);
+    raft::index_t applied_index() const noexcept {
+        return _apply_index;
+    }
 
     // Give up every segment reference this group holds, for a group being destroyed
     // deliberately; see raft_commitlog::release_all().

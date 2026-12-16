@@ -477,6 +477,7 @@ public:
             .ops_id = streaming::file_stream_id::create_random_id(),
             .target_host = _db.get_token_metadata().get_my_id(),
             .target_shard = this_shard_id(),
+            .applied_idx = _persistence.applied_index(),
         };
         std::optional<snapshot_state> state;
         auto sstables = co_await streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
@@ -500,7 +501,8 @@ public:
             for (const auto& sst : sstables) {
                 co_await sst->seal_sstable(sst->manager().configure_writer(sst->get_origin()).backup);
             }
-            logger.info("group {}: received the snapshot at {} from {}, {} sstables", _group_id, idx, from, sstables.size());
+            logger.info("group {}: received the snapshot at {} from {}, {} sstables{}", _group_id, idx, from, sstables.size(),
+                    state->optimized ? ", to add to the tablet's data" : "");
             co_return received_snapshot{.sstables = std::move(sstables), .state = std::move(*state), .tablet_count = tablet_count};
         } catch (...) {
             ex = std::current_exception();
@@ -536,11 +538,14 @@ public:
     // Makes a fetched snapshot the group's state. First on disk, with one write of the
     // group's row: a restart from then on starts from the snapshot. Then in memory, by
     // swapping the tablet's sstables: reads from then on see the snapshot's data.
+    // An optimized snapshot holds only the data above its promoted seal: the tablet has
+    // the rest, so it keeps its sstables and the received ones are added to them.
     // False if it failed before the row was written.
     future<bool> replace_with_received_snapshot(fetched_snapshot& snp) {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
-        logger.info("group {}: replacing the tablet's data with the snapshot at {}, {} sstables", _group_id, snp.descriptor.idx, snp.data.sstables.size());
         auto& state = snp.data.state;
+        logger.info("group {}: {} the tablet's data with the snapshot at {}, {} sstables", _group_id,
+                state.optimized ? "extending" : "replacing", snp.descriptor.idx, snp.data.sstables.size());
         std::vector<sstables::generation_type> replaced;
         bool row_written = false;
         gate::holder holder;
@@ -582,7 +587,7 @@ public:
             // tablet: the data must not go to one of the new ones.
             check_not_resizing(snp.data.tablet_count);
             co_await _db.find_column_family(_table).replace_tablet_data_locally(_db, _group_id, snp.data.sstables,
-                    std::move(update_snapshot_on_disk), std::move(update_snapshot_in_memory));
+                    std::move(update_snapshot_on_disk), std::move(update_snapshot_in_memory), replica::table::keep_sstables(state.optimized));
         } catch (...) {
             ex = std::current_exception();
         }
@@ -608,7 +613,8 @@ public:
             logger.warn("group {}: failed to clean up the sstables replaced by the snapshot at {}: {}",
                     _group_id, snp.descriptor.idx, std::current_exception());
         }
-        logger.info("group {}: replaced the tablet's data with the snapshot at {}", _group_id, snp.descriptor.idx);
+        logger.info("group {}: {} the tablet's data with the snapshot at {}", _group_id,
+                state.optimized ? "extended" : "replaced", snp.descriptor.idx);
         co_return true;
     }
 
