@@ -15,7 +15,6 @@
 #include "types/types.hh"
 #include "utils/chunked_string.hh"
 #include "utils/log.hh"
-#include "utils/logalloc.hh"
 import scylla;
 import fmt;
 import std.compat;

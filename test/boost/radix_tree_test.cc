@@ -8,12 +8,12 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 
 #include "radix_tree_printer.hh"
 #include "collection_stress.hh"
-import scylla;
 
 import std.compat;
 

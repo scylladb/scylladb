@@ -12,9 +12,8 @@
 #include "mutation_partition_v2.hh"
 #include "utils/assert.hh"
 #include "utils/anchorless_list.hh"
-#include "utils/logalloc.hh"
-#include "utils/coroutine.hh"
 import scylla;
+#include "utils/coroutine.hh"
 import boost;
 
 

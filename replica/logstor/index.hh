@@ -10,11 +10,9 @@
 #include "dht/i_partitioner.hh"
 #include "dht/token.hh"
 #include "types.hh"
-#include "utils/abstract_formatter.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "utils/double-decker.hh"
-#include "utils/logalloc.hh"
 #include "replica/logstor/cache.hh"
 import std.compat;
 

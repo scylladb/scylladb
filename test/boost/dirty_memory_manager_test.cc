@@ -16,7 +16,6 @@ import boost;
 #ifndef SEASTAR_DEFAULT_ALLOCATOR
 import scylla;
 #endif
-#include "utils/logalloc.hh"
 #include "replica/dirty_memory_manager.hh"
 #include "utils/managed_bytes.hh"
 #include "test/lib/log.hh"

@@ -294,7 +294,7 @@
 #include "test/lib/tmpdir.hh"
 #include "test/perf/perf.hh"
 #include "types/types.hh"
-#include "utils/logalloc.hh"
+import scylla;
 
 // The record size report measures the column mapping a record value carries through the serializer
 // the value is written with.

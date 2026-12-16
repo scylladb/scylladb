@@ -8,10 +8,10 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 
 #include <seastar/testing/thread_test_case.hh>
 #include "utils/assert.hh"
-import scylla;
 #include "collection_stress.hh"
 #include "bptree_validation.hh"
 #include "tree_test_key.hh"

@@ -10,8 +10,7 @@
 
 #include "partition_version.hh"
 #include "partition_version_list.hh"
-
-#include "utils/logalloc.hh"
+import scylla;
 
 class mutation_cleaner;
 

@@ -23,11 +23,10 @@
 #include "gms/gossiper.hh"
 #include "utils/chain_abort_source.hh"
 #include "utils/histogram_metrics_helper.hh"
-#include "utils/abstract_formatter.hh"
+import scylla;
 #include "tracing/trace_state.hh"
 
 
-import scylla;
 import fmt;
 import std.compat;
 

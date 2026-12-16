@@ -13,7 +13,6 @@ import std.compat;
 import scylla;
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
 import boost;
 
 class test_region_group;

@@ -9,8 +9,8 @@
 #pragma once
 
 import std.compat;
+import scylla;
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
 
 struct stress_config {
     int count;

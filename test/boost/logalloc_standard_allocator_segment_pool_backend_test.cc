@@ -1,6 +1,5 @@
 #ifdef SEASTAR_DEFAULT_ALLOCATOR
-
-#include "utils/logalloc.hh"
+import scylla;
 #include "test/lib/scylla_test_case.hh"
 
 using namespace logalloc;

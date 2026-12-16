@@ -6,12 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:utils.dynamic_bitset;
 
-import scylla;
+import :seastarx;
 import std.compat;
 
-namespace utils {
+export namespace utils {
 
 class dynamic_bitset {
     using int_type = uint64_t;

@@ -10,7 +10,7 @@
 #include "test/lib/scylla_test_case.hh"
 
 #include "utils/managed_vector.hh"
-#include "utils/logalloc.hh"
+import scylla;
 
 static constexpr unsigned count = 125;
 

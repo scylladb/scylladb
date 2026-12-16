@@ -11,7 +11,7 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 
-#include "utils/dynamic_bitset.hh"
+import scylla;
 
 BOOST_AUTO_TEST_CASE(test_set_clear_test) {
     utils::dynamic_bitset bits(178);

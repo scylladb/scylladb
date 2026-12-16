@@ -7,7 +7,7 @@
  */
 
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import scylla;
 #include "db/row_cache.hh"
 #include "utils/log.hh"
 #include "schema/schema_builder.hh"

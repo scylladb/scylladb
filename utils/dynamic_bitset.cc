@@ -6,10 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-import std.compat;
+module scylla:utils.dynamic_bitset_impl;
 
-#include "utils/dynamic_bitset.hh"
-import scylla;
+import :utils.dynamic_bitset;
+import :seastarx;
+import std.compat;
 
 namespace utils {
 

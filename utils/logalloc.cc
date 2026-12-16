@@ -6,20 +6,36 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 #include <sys/mman.h>
 #include <stdlib.h> // posix_memalign()
 
 
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
 #include "utils/log.hh"
-#include "utils/dynamic_bitset.hh"
 #include "utils/log_heap.hh"
 #include "utils/preempt.hh"
 #include "utils/vle.hh"
 #include "utils/coarse_steady_clock.hh"
 #include "utils/labels.hh"
 
+module scylla:utils.logalloc_impl;
+
+import :utils.logalloc;
+import :utils.dynamic_bitset;
+import :utils.allocation_strategy;
+import :utils.managed_ref;
+import :utils.collection_concepts;
+import :utils.neat_object_id;
+import :utils.array_search;
+import :utils.intrusive_btree;
+import :utils.compact_radix_tree;
+import :utils.bptree;
+import :utils.intrusive_array;
+import :utils.entangled;
+import :utils.abstract_formatter;
+import :utils.memory_limit_reached;
 
 using namespace std::chrono_literals;
 
@@ -186,7 +202,12 @@ static_migrators() noexcept {
 
 namespace debug {
 
+// For scylla-gdb.py. The partition is never imported, so exposing the
+// TU-local `migrators` type through this variable harms nothing.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-WTU-local-entity-exposure"
 thread_local migrators* static_migrators = &::static_migrators();
+#pragma clang diagnostic pop
 
 }
 
@@ -1653,6 +1674,7 @@ region_listener::~region_listener() = default;
 // Per-segment metadata is kept in a separate array, managed by segment_pool
 // object.
 //
+extern "C++" class region_evictable_occupancy_ascending_less_comparator;
 class region_impl final : public basic_region_impl {
     // Serialized object descriptor format:
     //  byte0 byte1 ... byte[n-1]

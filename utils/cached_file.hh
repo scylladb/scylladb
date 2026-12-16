@@ -13,7 +13,6 @@
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
 import scylla;
-#include "utils/logalloc.hh"
 #include "utils/lru.hh"
 #include "utils/error_injection.hh"
 #include "tracing/trace_state.hh"

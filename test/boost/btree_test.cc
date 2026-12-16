@@ -7,6 +7,7 @@
  */
 
 #include <boost/test/data/test_case.hpp>
+import scylla;
 #include <boost/test/unit_test.hpp>
 
 #include "test/lib/scylla_test_case.hh"
@@ -14,7 +15,6 @@
 #include "collection_stress.hh"
 #include "btree_validation.hh"
 #include "tree_test_key.hh"
-import scylla;
 import fmt;
 import std.compat;
 

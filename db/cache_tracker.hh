@@ -9,7 +9,6 @@
 #pragma once
 
 #include "utils/lru.hh"
-#include "utils/logalloc.hh"
 import scylla;
 #include "mutation/partition_version.hh"
 #include "mutation/mutation_cleaner.hh"

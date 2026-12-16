@@ -10,9 +10,8 @@
 #include "db/cache_tracker.hh"
 #include "mutation/mutation.hh"
 #include "replica/logstor/single_row_partition.hh"
-#include "utils/entangled.hh"
+import scylla;
 #include "utils/lru.hh"
-#include "utils/logalloc.hh"
 import std.compat;
 
 namespace replica::logstor {

@@ -23,7 +23,6 @@
 #include "replica/database.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
-#include "utils/logalloc.hh"
 import scylla;
 import std.compat;
 

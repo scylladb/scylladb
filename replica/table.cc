@@ -28,7 +28,7 @@
 #include "db/snapshot/manifest.hh"
 #include "cell_locking.hh"
 #include "utils/assert.hh"
-#include "utils/logalloc.hh"
+import scylla;
 #include "utils/checked-file-impl.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/div_ceil.hh"

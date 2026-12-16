@@ -8,7 +8,6 @@
 
 import std.compat;
 import scylla;
-#include "utils/logalloc.hh"
 #include "utils/log.hh"
 #include "test/perf/perf.hh"
 
