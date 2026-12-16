@@ -271,6 +271,11 @@ async def start_writes(cql: Session, keyspace: str, table: str, concurrency: int
     stmt.consistency_level = ConsistencyLevel.QUORUM
     rd_stmt = cql.prepare(f"SELECT * FROM {keyspace}.{table} WHERE pk = ?")
     rd_stmt.consistency_level = ConsistencyLevel.QUORUM
+    # Both are safe to repeat. Since scylladb/python-driver#1304 the driver retries a
+    # statement on the next host after a connection error only if it is marked idempotent,
+    # and nodes close connections while they restart or leave the cluster.
+    stmt.is_idempotent = True
+    rd_stmt.is_idempotent = True
 
     key_gen = KeyGenerator()
 
