@@ -8,7 +8,7 @@
 
 #include "compaction/cluster_config_listener.hh"
 #include "compaction/compaction_manager.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 
 namespace compaction {
 

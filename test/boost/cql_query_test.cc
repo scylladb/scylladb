@@ -56,7 +56,6 @@ import scylla;
 #include "compaction/compaction_manager.hh"
 #include "service/query_state.hh"
 #include "service_permit.hh"
-#include "db/cluster_config_registry.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"

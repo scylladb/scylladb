@@ -12,9 +12,8 @@
 
 
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
-#include "db/config.hh"
 import scylla;
+#include "db/config.hh"
 import fmt;
 import std.compat;
 

@@ -6,16 +6,26 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:db.cluster_config_registry;
+
+import :enum_set;
+import :db.consistency_level_type;
+import :db.write_type;
+import :db.operation_type;
+import :db.per_partition_rate_limit_info;
+import :db.per_partition_rate_limit_options;
+import :utils.interval;
+import :seastarx;
 import std.compat;
 
+export {
+
 namespace seastar {
-template <typename T> class sharded;
+extern "C++" template <typename T> class sharded;
 }
 
 namespace gms {
-class feature_service;
+extern "C++" class feature_service;
 }
 
 namespace db::cluster_config_registry {
@@ -202,3 +212,5 @@ seastar::future<> add_test_only_option_on_all_shards(seastar::sharded<gms::featu
 seastar::future<> clear_test_only_options_on_all_shards();
 
 }
+
+} // export

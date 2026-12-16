@@ -16,10 +16,9 @@ import std.compat;
 #include "cql3/query_processor.hh"
 #include "cql3/statements/alter_cluster_config_statement.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
-import scylla;
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 

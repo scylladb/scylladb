@@ -13,12 +13,11 @@
 
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
-import scylla;
 import fmt;
 import std.compat;
 

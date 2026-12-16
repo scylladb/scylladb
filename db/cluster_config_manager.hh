@@ -25,10 +25,6 @@ namespace db {
 
 class config;
 
-namespace cluster_config_registry {
-struct option;
-}
-
 class cluster_config_manager : public peering_sharded_service<cluster_config_manager> {
 public:
     struct lookup_context {

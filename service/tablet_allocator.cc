@@ -26,7 +26,6 @@ import scylla;
 #include "utils/div_ceil.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/tablet_options.hh"
 #include "locator/load_sketch.hh"

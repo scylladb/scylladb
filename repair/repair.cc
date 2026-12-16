@@ -25,7 +25,6 @@ import scylla;
 #include "sstables/sstables.hh"
 #include "partition_range_compat.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
 #include "utils/assert.hh"
 #include "utils/chain_abort_source.hh"
 

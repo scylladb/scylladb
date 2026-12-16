@@ -40,7 +40,6 @@ import scylla;
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/initial_cluster_config.hh"
-#include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/system_distributed_keyspace.hh"

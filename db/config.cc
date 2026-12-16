@@ -13,7 +13,7 @@
 
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 #include "db/per_partition_rate_limit_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "db/tags/extension.hh"
@@ -22,7 +22,6 @@
 #include "audit/audit.hh"
 #include "config.hh"
 #include "locator/abstract_replication_strategy.hh"
-import scylla;
 #include "sstables/compressor.hh"
 #include "service/tablet_allocator_fwd.hh"
 #include "replica/logstor/logstor_fwd.hh"

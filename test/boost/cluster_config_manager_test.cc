@@ -14,10 +14,9 @@
 #include <seastar/testing/thread_test_case.hh>
 
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 #include "db/config.hh"
 #include "cql3/query_processor.hh"
-import scylla;
 #include "backlog_controller.hh"
 #include "compaction/compaction_manager.hh"
 #include "replica/database.hh"

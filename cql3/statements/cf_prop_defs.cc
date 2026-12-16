@@ -26,7 +26,6 @@ import scylla;
 #include "db/tablet_options.hh"
 #include "utils/bloom_calculations.hh"
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
 #include "cql3/statements/cluster_config_props.hh"
 import boost;
 

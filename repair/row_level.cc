@@ -37,7 +37,6 @@ import scylla;
 #include "service/storage_proxy.hh"
 #include "db/batchlog_manager.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
 #include "utils/exceptions.hh"
 #include "idl/repair.dist.hh"
 #include "readers/empty.hh"

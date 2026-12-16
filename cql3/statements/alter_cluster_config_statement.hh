@@ -13,10 +13,6 @@ import std.compat;
 #include "cql3/statements/schema_altering_statement.hh"
 import scylla;
 
-namespace db::cluster_config_registry {
-struct option;
-}
-
 namespace cql3 {
 
 class query_processor;

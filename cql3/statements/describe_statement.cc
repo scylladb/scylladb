@@ -39,7 +39,6 @@ import scylla;
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
 #include "db/config.hh"
-#include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
 #include "utils/sorting.hh"

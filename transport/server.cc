@@ -10,7 +10,7 @@
 #include "gms/gossiper.hh"
 
 #include "cql3/cql3_type.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
@@ -27,7 +27,6 @@
 #include "gms/feature_service.hh"
 #include "service/qos/service_level_controller.hh"
 #include "db/config.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "utils/result_try.hh"
 #include "utils/result_combinators.hh"

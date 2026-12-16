@@ -15,11 +15,10 @@ import std.compat;
 
 #include "cql3/query_processor.hh"
 #include "db/cluster_config_manager.hh"
-#include "db/cluster_config_registry.hh"
+import scylla;
 #include "db/initial_cluster_config.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/cql_test_env.hh"
-import scylla;
 
 BOOST_AUTO_TEST_SUITE(initial_cluster_config_test)
 

@@ -6,16 +6,27 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "db/cluster_config_registry.hh"
-
-
-
+module;
 
 #include "gms/feature_service.hh"
 #include "types/types.hh"
-import scylla;
 import fmt;
 import std.compat;
+
+module scylla:db.cluster_config_registry_impl;
+
+import :db.cluster_config_registry;
+import :utils.chunked_string;
+import :utils.log;
+import :utils.logalloc;
+import :utils.abstract_formatter;
+import :utils.memory_limit_reached;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
+import :seastarx;
 
 namespace db::cluster_config_registry {
 
