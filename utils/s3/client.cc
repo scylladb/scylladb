@@ -291,49 +291,7 @@ future<> client::authorize(http::request& req) {
         }
     }
 
-    auto time_point_str = utils::aws::format_time_point(lowres_system_clock::now());
-    auto time_point_st = time_point_str.substr(0, 8);
-    req._headers["x-amz-date"] = time_point_str;
-    req._headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
-    if (!_credentials.session_token.empty()) {
-        req._headers["x-amz-security-token"] = _credentials.session_token;
-    }
-    std::map<std::string_view, std::string_view> signed_headers;
-    sstring signed_headers_list = "";
-    // AWS requires all x-... and Host: headers to be signed, and Content-MD5 too if
-    // the request has it (DeleteObjects does): S3 rejects the request otherwise
-    signed_headers["host"] = req._headers["Host"];
-    if (auto it = req._headers.find("Content-MD5"); it != req._headers.end()) {
-        signed_headers["content-md5"] = it->second;
-    }
-    for (const auto& [name, value] : req._headers) {
-        if (name.starts_with("x-")) {
-            signed_headers[name] = value;
-        }
-    }
-    unsigned header_nr = signed_headers.size();
-    for (const auto& h : signed_headers) {
-        signed_headers_list += seastar::format("{}{}", h.first, header_nr == 1 ? "" : ";");
-        header_nr--;
-    }
-    sstring query_string = "";
-    std::map<std::string_view, std::string_view> query_parameters;
-    for (const auto& q : req.get_query_params()) {
-        query_parameters[q.first] = q.second.back();
-    }
-    unsigned query_nr = query_parameters.size();
-    for (const auto& q : query_parameters) {
-        query_string += seastar::format("{}={}{}", http::internal::url_encode(q.first), http::internal::url_encode(q.second), query_nr == 1 ? "" : "&");
-        query_nr--;
-    }
-    auto sig = utils::aws::get_signature(
-        _credentials.access_key_id, _credentials.secret_access_key,
-        _host, req._url, req._method,
-        utils::aws::omit_datestamp_expiration_check,
-        signed_headers_list, signed_headers,
-        utils::aws::unsigned_content,
-        _cfg->region, "s3", query_string);
-    req._headers["Authorization"] = seastar::format("AWS4-HMAC-SHA256 Credential={}/{}/{}/s3/aws4_request,SignedHeaders={},Signature={}", _credentials.access_key_id, time_point_st, _cfg->region, signed_headers_list, sig);
+    utils::aws::sign_request(req, _credentials, _cfg->region, "s3", utils::aws::unsigned_content);
 }
 
 static future<semaphore_units<>> claim_unit(semaphore& sem, seastar::abort_source* as) {
