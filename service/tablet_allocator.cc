@@ -1314,7 +1314,10 @@ public:
             pm.generator = make_plan(pm.plan, dc, rack, std::move(rf_change_actions));
         };
         for (auto&& dc : topo.get_datacenters()) {
-            if (_db.get_config().rf_rack_valid_keyspaces() || _db.get_config().enforce_rack_list() || rack_list_colocation || !rf_change_prep.actions.empty()) {
+            // Until an RF change is completed, its keyspace has the old replication options, so a DC
+            // which the change adds is not rack-based yet, and a plan for the whole DC could move the
+            // new replicas out of the rack list. This includes the plan which completes the change.
+            if (_db.get_config().rf_rack_valid_keyspaces() || _db.get_config().enforce_rack_list() || rack_list_colocation || ongoing_rf_change()) {
                 for (auto rack : topo.get_datacenter_racks().at(dc) | std::views::keys) {
                     add_plan_maker(fmt::format("{}/{}", dc, rack), dc, rack, rf_change_prep.actions[{dc, rack}]);
                 }
