@@ -358,6 +358,41 @@ def test_batch_get_item_zero(test_table_s):
     with pytest.raises(ClientError, match='ValidationException'):
         test_table_s.meta.client.batch_get_item(RequestItems={})
 
+# In the previous test we saw that BatchGetItem must have at least one table.
+# Here we check that it must also have at least one key for each table, even
+# if a different table in the same request does have keys.
+def test_batch_get_item_empty_keys(test_table_s, test_table_s_2):
+    client = test_table_s.meta.client
+    with pytest.raises(ClientError, match='ValidationException.*Keys'):
+        client.batch_get_item(RequestItems={test_table_s.name: {'Keys': []}})
+    with pytest.raises(ClientError, match='ValidationException.*Keys'):
+        client.batch_get_item(RequestItems={
+            test_table_s.name: {'Keys': []},
+            test_table_s_2.name: {'Keys': [{'p': random_string()}]}})
+
+# BatchGetItem can't use both the old AttributesToGet and the newer
+# ProjectionExpression, even if each is used for a different table.
+def test_batch_get_item_attributes_to_get_and_projection_expression(test_table_s, test_table_s_2):
+    client = test_table_s.meta.client
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1, 'b': 2})
+    test_table_s_2.put_item(Item={'p': p, 'a': 3, 'b': 4})
+    def get(params1, params2):
+        return client.batch_get_item(RequestItems={
+            test_table_s.name: {'Keys': [{'p': p}], 'ConsistentRead': True, **params1},
+            test_table_s_2.name: {'Keys': [{'p': p}], 'ConsistentRead': True, **params2}})['Responses']
+    attributes_to_get = {'AttributesToGet': ['a']}
+    projection_expression = {'ProjectionExpression': 'a'}
+    with pytest.raises(ClientError, match='ValidationException.*AttributesToGet'):
+        get(attributes_to_get, projection_expression)
+    with pytest.raises(ClientError, match='ValidationException.*AttributesToGet'):
+        get(projection_expression, attributes_to_get)
+    # Check that using just one of them, for just one of the tables, is allowed
+    for params in [attributes_to_get, projection_expression]:
+        assert get(params, {}) == {
+            test_table_s.name: [{'a': 1}],
+            test_table_s_2.name: [{'p': p, 'a': 3, 'b': 4}]}
+
 
 # Test what do we get if we try to read two *missing* values in addition to
 # an existing one. It turns out the missing items are simply not returned,
