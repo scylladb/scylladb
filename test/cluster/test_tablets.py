@@ -961,6 +961,51 @@ async def test_multi_rf_change_0_N(request: pytest.FixtureRequest, manager: Scyl
         for r in replicas:
             assert len(r.replicas) == 2
 
+async def test_multi_rf_change_0_N_keeps_rack_list(manager: ScyllaClusterManager) -> None:
+    """
+    An RF change adds a DC, with one of the two racks of that DC in the rack list. Neither
+    rf_rack_valid_keyspaces nor enforce_rack_list is on, so the load balancer plans per DC.
+
+    The plan which completes the RF change used to be made per DC too, while the keyspace still had
+    its old replication options, without the added DC. The load balancer then moved some of the new
+    replicas to the other rack, and later RF changes of the keyspace failed with
+    "replacing racks unsupported".
+
+    Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-7297.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false",
+              "tablet_load_stats_refresh_interval_in_seconds": 1}
+    cmdline = ['--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+
+    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack2a'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack2b'})]
+    rack2a_host_id = await manager.get_host_id(servers[2].server_id)
+    rack2b_host_id = await manager.get_host_id(servers[3].server_id)
+
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']} AND tablets = {'initial': 8}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        # The load balancer ignores a node until it has the node's load statistics.
+        await manager.api.quiesce_topology(servers[0].ip_addr)
+
+        await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a'], 'dc2': ['rack2b']}}")
+        await manager.api.quiesce_topology(servers[0].ip_addr)
+
+        replicas = await get_all_tablet_replicas(manager, servers[0], ks, "t")
+        assert len(replicas) == 8
+        for r in replicas:
+            hosts = [host for host, _ in r.replicas]
+            assert rack2b_host_id in hosts and rack2a_host_id not in hosts, f"The replicas of tablet {r.last_token} are not in the rack list: {r.replicas}"
+
+        # A later RF change needs the replicas to match the rack list.
+        await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b'], 'dc2': ['rack2b']}}")
+        replicas = await get_all_tablet_replicas(manager, servers[0], ks, "t")
+        for r in replicas:
+            assert len(r.replicas) == 3
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting a 0->N RF increase (adding a new DC)."""
