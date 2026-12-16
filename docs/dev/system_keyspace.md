@@ -134,8 +134,6 @@ CREATE TABLE system.alternator_export_client_tokens (
 
 The Alternator exports to S3, one row for each export. DescribeExport and ListExports read the table. Only group0 commands write it. A row expires 90 days after its export ends.
 
-The export of the table does not run yet. Each request records an export with the status `FAILED` and the failure code `NotImplemented`. The columns `phase`, `coordinator`, `backup_bucket`, `backup_prefix`, `backup_endpoint`, `tablet_count`, `export_manifest`, `item_count` and `billed_size_bytes` are empty.
-
 Schema:
 ```cql
 CREATE TABLE system.alternator_exports (
@@ -172,7 +170,8 @@ CREATE TABLE system.alternator_exports (
 - `dc`: The datacenter of the node that accepted the request. Only the nodes of this datacenter take part in the export
 - `export_status`: `IN_PROGRESS`, `ABORTING`, `COMPLETED` or `FAILED`. DescribeExport shows `ABORTING` as `IN_PROGRESS`
 - `phase`: `BACKUP`, `CONVERSION` or `FINALIZATION`, while the export is in progress. `CLEANUP` for an ended export
-  whose cleanup in S3 did not complete: the deletion of the backup, and of the manifests of a `FAILED` export
+  whose cleanup in S3 did not complete: the deletion of the backup, and of the manifests of a `FAILED` export. The
+  coordinator runs the cleanup again until it completes or the row expires
 - `coordinator`: Host ID of the node that coordinates the export
 - `backup_bucket`, `backup_prefix`, `backup_endpoint`: The location of the backup: the values of `alternator_export_backup_bucket` and `alternator_export_backup_prefix` when the export was accepted, and an empty `backup_endpoint`. For a table in object storage, the backup stays in place: the endpoint, the bucket and the prefix of the table
 - `tablet_count`: The number of tablets of the snapshot. Set when the backup ends
