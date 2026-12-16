@@ -130,10 +130,13 @@ client::client(std::string host, endpoint_config_ptr cfg, global_factory gf, pri
     own_creds
         .add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
         .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>());
-    _creds_provider_chain
-        .add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::sts_assume_role_credentials_provider>(_cfg->region, _cfg->role_arn, std::move(own_creds)));
+    if (_cfg->role_arn.empty()) {
+        _creds_provider_chain = std::move(own_creds);
+    } else {
+        // The node's own credentials only sign AssumeRole; S3 requests use the role's.
+        _creds_provider_chain.add_credentials_provider(
+                std::make_unique<aws::sts_assume_role_credentials_provider>(_cfg->region, _cfg->role_arn, std::move(own_creds)));
+    }
 
     _group_connections = resolve_group_connections({}, *_cfg);
     _creds_update_timer.arm(lowres_clock::now());

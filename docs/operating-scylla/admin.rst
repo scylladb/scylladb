@@ -286,8 +286,13 @@ the following environment variables:
   - ``AWS_SESSION_TOKEN``
 
 The ScyllaDB S3 client resolves credentials in this order: environment
-variables, the EC2 Instance Metadata Service, and finally the AWS Security
-Token Service (STS). STS additionally requires ``iam_role_arn`` to be set.
+variables, then the EC2 Instance Metadata Service. When ``iam_role_arn`` is
+set, the client uses those credentials only to call the AWS Security Token
+Service (STS) ``AssumeRole`` for that role, and accesses S3 with the
+temporary credentials of the role. The trust policy of the role must allow
+the identity behind those credentials to assume it: if ``AssumeRole`` fails,
+the client does not fall back to the node's own credentials, and S3 requests
+fail.
 
 ``iam_role_arn`` must be the ARN of the IAM **role** to assume
 (``arn:aws:iam::<account>:role/<name>``) - not the ARN of the instance profile
