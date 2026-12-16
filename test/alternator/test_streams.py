@@ -5,6 +5,8 @@
 # Tests for stream operations: ListStreams, DescribeStream, GetShardIterator,
 # GetRecords.
 
+import datetime
+import re
 import time
 import urllib.request
 import uuid
@@ -409,7 +411,7 @@ def test_describe_stream(dynamodb, dynamodbstreams):
         # characters and some libraries rely on this. Reproduces issue #7158:
         assert desc['StreamDescription']['Shards'][0]['SequenceNumberRange']['StartingSequenceNumber'].isdecimal()
 
-@pytest.mark.xfail(reason="alternator does not have creation time on streams")
+# Reproduces SCYLLADB-7478.
 def test_describe_stream_create_time(dynamodb, dynamodbstreams):
     with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY') as table:
         streams = dynamodbstreams.list_streams(TableName=table.name)
@@ -419,6 +421,9 @@ def test_describe_stream_create_time(dynamodb, dynamodbstreams):
         assert desc.get('StreamDescription')
         # note these are non-required attributes
         assert 'CreationRequestDateTime' in desc['StreamDescription']
+        # The stream was created together with the table
+        table_created = table.meta.client.describe_table(TableName=table.name)['Table']['CreationDateTime']
+        assert abs(desc['StreamDescription']['CreationRequestDateTime'] - table_created) < datetime.timedelta(minutes=5)
 
 def test_describe_nonexistent_stream(dynamodb, dynamodbstreams):
     with pytest.raises(ClientError, match='ResourceNotFoundException' if is_local_java(dynamodbstreams) else 'ValidationException'):
@@ -2178,6 +2183,21 @@ def test_latest_stream_label(test_table_stream_with_result, dynamodbstreams):
             BillingMode='PAY_PER_REQUEST')['TableDescription']
     assert desc['LatestStreamLabel'] == label_in_create_table
     wait_for_status_active(table)
+
+# Test that the stream's label is the time when it was created, in ISO 8601
+# format, in UTC and with no time zone: e.g., 2026-12-16T17:16:44.123.
+# Check the label returned by ListStreams, DescribeStream and DescribeTable.
+# Reproduces SCYLLADB-7478.
+def test_stream_label_format(test_table_stream_with_result, dynamodbstreams):
+    (result, table) = test_table_stream_with_result
+    (arn, label) = wait_for_active_stream(dynamodbstreams, table)
+    desc = table.meta.client.describe_table(TableName=table.name)['Table']
+    stream_desc = dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']
+    for l in [label, stream_desc['StreamLabel'], desc['LatestStreamLabel']]:
+        assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}', l)
+        # The stream was created together with the table
+        created = datetime.datetime.fromisoformat(l).replace(tzinfo=datetime.timezone.utc)
+        assert abs(created - desc['CreationDateTime']) < datetime.timedelta(minutes=5)
 
 # Test that in a table with Streams enabled, StreamSpecification is returned
 # by CreateTable, DescribeTable and UpdateTable. Reproduces issue #7163.

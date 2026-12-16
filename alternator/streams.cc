@@ -13,8 +13,6 @@
 #include <boost/io/ios_state.hpp>
 #include <boost/multiprecision/cpp_int.hpp>
 
-#include <seastar/json/formatter.hh>
-
 #include "db/config.hh"
 
 #include "cdc/log.hh"
@@ -91,11 +89,10 @@ static db_clock::time_point as_timepoint(const table_id& tid) {
  * a timeuuid, so we can use this to fake creation timestamp
  */
 static sstring stream_label(const schema& log_schema) {
-    auto ts = as_timepoint(log_schema.id());
-    auto tt = db_clock::to_time_t(ts);
-    struct tm tm;
-    ::localtime_r(&tt, &tm);
-    return seastar::json::formatter::to_json(tm);
+    // The label is a UTC time with millisecond resolution, for example
+    // 2026-12-16T17:16:44.123
+    std::chrono::sys_time<std::chrono::milliseconds> ts(as_timepoint(log_schema.id()).time_since_epoch());
+    return fmt::format("{:%FT%T}", ts);
 }
 
 // Debug printer for cdc::stream_id - used only for logging/debugging, not for
@@ -909,8 +906,11 @@ future<executor::request_return_type> executor::describe_stream(client_state& cl
     // below. All shards will have EndingSequenceNumber set, indicating
     // they are closed. See issue #7239.
 
-    // TODO: label
-    // TODO: creation time
+    rjson::add(stream_desc, "StreamLabel", rjson::from_string(stream_label(*schema)));
+    // The creation time is the number of seconds since the epoch, with a
+    // fraction.
+    rjson::add(stream_desc, "CreationRequestDateTime",
+            std::chrono::duration<double>(as_timepoint(schema->id()).time_since_epoch()).count());
 
     std::map<db_clock::time_point, cdc::streams_version> topologies;
 
