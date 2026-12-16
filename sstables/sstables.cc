@@ -2773,7 +2773,7 @@ sstable::write_scylla_metadata(shard_id shard, struct run_identifier identifier,
     // Note: data.set() wants an rvalue, so we have to make a copy. It's a uint64 anyway.
     _components->scylla_metadata->data.set<scylla_metadata_type::Features>(sstable_enabled_features(_features));
     if (supports_incompatible_features(_version)) {
-        _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features{});
+        _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features::all());
     }
     _components->scylla_metadata->data.set<scylla_metadata_type::RunIdentifier>(std::move(identifier));
     if (ld_stats) {

@@ -571,6 +571,17 @@ struct sstable_incompatible_features {
         return result;
     }
 
+    // All the features known to this version of Scylla.
+    static sstable_incompatible_features all() {
+        constexpr auto end = uint64_t(sstable_incompatible_feature::End);
+        sstable_incompatible_features ret;
+        ret.words.elements.resize((end + 63) / 64);
+        for (uint64_t f = 0; f < end; ++f) {
+            ret.words.elements[f / 64] |= uint64_t(1) << (f % 64);
+        }
+        return ret;
+    }
+
     template <typename Describer>
     auto describe_type(sstable_version_types v, Describer f) { return f(words); }
 };
