@@ -64,8 +64,9 @@ static compaction::sstable_upgrade_filter parse_sstable_upgrade_filter(const htt
     const auto exclude_current_version = try_get_query_param<bool>(req, "exclude_current_version");
     const auto outdated_sstable_version = try_get_query_param<bool>(req, "include_outdated_sstable_version");
     const auto outdated_schema_version = try_get_query_param<bool>(req, "include_outdated_schema_version");
+    const auto outdated_features = try_get_query_param<bool>(req, "include_outdated_features");
 
-    if (!outdated_sstable_version && !outdated_schema_version) {
+    if (!outdated_sstable_version && !outdated_schema_version && !outdated_features) {
         const bool legacy_outdated_sstable_version = exclude_current_version.value_or(false);
         return {.all = !legacy_outdated_sstable_version, .outdated_sstable_version = legacy_outdated_sstable_version};
     }
@@ -75,14 +76,15 @@ static compaction::sstable_upgrade_filter parse_sstable_upgrade_filter(const htt
     return {
         .outdated_sstable_version = outdated_sstable_version.value_or(false),
         .outdated_schema_version = outdated_schema_version.value_or(false),
+        .outdated_features = outdated_features.value_or(false),
     };
 }
 
 static future<tasks::task_manager::task_ptr> upgrade_sstables(sharded<replica::database>& db, std::unique_ptr<http::request> req, sstring keyspace, std::vector<table_info> table_infos) {
     const auto filter = parse_sstable_upgrade_filter(*req);
 
-    apilog.info("upgrade_sstables: keyspace={} tables={} all={} outdated_sstable_version={} outdated_schema_version={}",
-            keyspace, table_infos, filter.all, filter.outdated_sstable_version, filter.outdated_schema_version);
+    apilog.info("upgrade_sstables: keyspace={} tables={} all={} outdated_sstable_version={} outdated_schema_version={} outdated_features={}",
+            keyspace, table_infos, filter.all, filter.outdated_sstable_version, filter.outdated_schema_version, filter.outdated_features);
 
     auto& compaction_module = db.local().get_compaction_manager().get_task_manager_module();
     return compaction_module.start_upgrade_sstables_keyspace_compaction(db, std::move(keyspace), std::move(table_infos), filter);

@@ -1345,6 +1345,14 @@
                      "paramType":"query"
                   },
                   {
+                     "name":"include_outdated_features",
+                     "description":"When set to true, rewrite sstables lacking some of the sstable features (compatible and incompatible ones) the node sets on the sstables it writes. Sstables which are outdated in any of the respects selected by the include_outdated_* parameters are rewritten. Without any of these parameters, all sstables are rewritten, unless exclude_current_version is set. Cannot be combined with exclude_current_version.",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"boolean",
+                     "paramType":"query"
+                  },
+                  {
                      "name":"cf",
                      "description":"Comma-separated column family names",
                      "required":false,

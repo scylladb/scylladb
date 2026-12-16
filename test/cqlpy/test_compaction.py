@@ -629,8 +629,10 @@ def test_upgrade_sstables_outdated_schema_version(scylla_only, cql, test_keyspac
         nodetool.flush(cql, table)
         new = sstables() - old
         assert len(new) == 1
-        # All sstables are on the current sstable version.
+        # All sstables are on the current sstable version, and have all the current features.
         upgrade(include_outdated_sstable_version='true').raise_for_status()
+        assert sstables() == old | new
+        upgrade(include_outdated_features='true').raise_for_status()
         assert sstables() == old | new
         upgrade(exclude_current_version='true').raise_for_status()
         assert sstables() == old | new

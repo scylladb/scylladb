@@ -98,6 +98,9 @@ struct sstable_upgrade_filter {
     // Schema versions can only be compared for equality, so any change
     // of the schema makes the existing sstables outdated.
     bool outdated_schema_version = false;
+    // Rewrite sstables lacking some of the features (compatible and
+    // incompatible ones) which the node sets on the sstables it writes.
+    bool outdated_features = false;
 };
 
 class compaction_type_options {
