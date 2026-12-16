@@ -83,6 +83,16 @@ options {
             err = "syntax error";
             break;
         }
+        // When the expression ends too early, the "end of input" token doesn't
+        // have a useful position, so say what happened instead. If a token is
+        // missing, get_token() is the missing token which ANTLR made up, so we
+        // need to check which token was really found in its place.
+        auto* token = ex->getType() == antlr3::ExceptionType::MISSING_TOKEN_EXCEPTION ?
+                this->get_input()->_LT(1) : ex->get_token();
+        if (ex->getType() != antlr3::ExceptionType::FAILED_PREDICATE_EXCEPTION &&
+                token && token->get_type() == CommonTokenType::TOKEN_EOF) {
+            throw expressions_syntax_error("syntax error: unexpected end of expression");
+        }
         // Alternator expressions are always single line so ex->get_line()
         // is always 1, no sense to print it.
         // TODO: return the position as part of the exception, so the
@@ -106,7 +116,11 @@ options {
 }
 @lexer::context {
     void displayRecognitionError(ANTLR_UINT8** token_names, ExceptionBaseType* ex) {
-        throw expressions_syntax_error("syntax error");
+        if (ex->get_c() == ANTLR_CHARSTREAM_EOF) {
+            throw expressions_syntax_error("syntax error: unexpected end of expression");
+        }
+        throw expressions_syntax_error(format("syntax error at char {}",
+            ex->get_charPositionInLine()));
     }
 }
 
