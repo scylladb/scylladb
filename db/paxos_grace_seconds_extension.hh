@@ -6,10 +6,8 @@
  */
 
 #pragma once
-
-#include "serializer.hh"
-#include "schema/schema.hh"
 import scylla;
+#include "schema/schema.hh"
 import std.compat;
 
 extern logging::logger dblog;

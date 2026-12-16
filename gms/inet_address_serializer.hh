@@ -8,7 +8,7 @@
 
 #pragma once
 import scylla;
-#include "serializer.hh"
+import seastar;
 
 namespace ser {
 

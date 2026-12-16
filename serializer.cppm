@@ -5,14 +5,27 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#pragma once
+module;
 
 #include "utils/assert.hh"
-import scylla;
-import seastar;
 
+export module scylla:serializer;
+
+import :seastarx;
+import seastar;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.chunked_string;
+import :bytes_ostream;
 import boost;
 import std.compat;
+
+export {
 
 namespace ser {
 
@@ -196,7 +209,7 @@ inline void serialize_integral(Output& output, T data) {
     output.write(reinterpret_cast<const char*>(&data), sizeof(T));
 }
 
-template<typename T>
+extern "C++" template<typename T>
 struct serializer;
 
 template<typename T>
@@ -348,7 +361,7 @@ template <typename T, typename U>
 struct is_equivalent<std::optional<T>, std::optional<U>> : is_equivalent<T, U> {
 };
 
-template <typename T, typename U, bool>
+extern "C++" template <typename T, typename U, bool>
 struct is_equivalent_arity;
 
 template <typename ...T, typename ...U>
@@ -404,3 +417,5 @@ deserialize_gc_clock_duration_value(Input& in) {
 /*
  * Import the auto generated forward declaration code
  */
+
+} // export

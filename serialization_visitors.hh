@@ -7,7 +7,6 @@
  */
 #pragma once
 import scylla;
-#include "serializer.hh"
 
 namespace ser {
 

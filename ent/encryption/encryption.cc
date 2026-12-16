@@ -34,7 +34,6 @@ import scylla;
 #include "utils/unqualified_name.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
-#include "serializer.hh"
 #include "serializer_impl.hh"
 #include "schema/schema.hh"
 #include "sstables/sstables.hh"

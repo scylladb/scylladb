@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "schema/schema.hh"
-#include "serializer.hh"
 
 namespace db {
 

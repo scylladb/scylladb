@@ -1867,7 +1867,7 @@ def load_file(name):
   * The object definition
   */
     """)
-    fprintln(hout, "#include \"serializer.hh\"\n")
+    fprintln(hout, "import scylla;\n")
 
     print_cw(cout)
     fprintln(cout, f"#include \"{os.path.basename(hname)}\"")

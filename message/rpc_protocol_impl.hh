@@ -4,9 +4,8 @@
 #pragma once
 
 #include "messaging_service.hh"
-#include "serializer.hh"
-#include "serializer_impl.hh"
 import scylla;
+#include "serializer_impl.hh"
 #include "utils/exceptions.hh"
 
 namespace netw {

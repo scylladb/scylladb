@@ -20,7 +20,7 @@
 #include "schema/schema_mutations.hh"
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
-#include "serializer.hh"
+import scylla;
 #include "serializer_impl.hh"
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"
@@ -35,7 +35,6 @@
 #include "gms/gossiper.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "utils/to_string.hh"
 #include "db/config.hh"

@@ -7,11 +7,9 @@
  */
 
 #pragma once
-#include <sys/types.h>
-
-
-#include "serializer.hh"
+import boost;
 import scylla;
+#include <sys/types.h>
 #include "utils/input_stream.hh"
 import abseil;
 import std.compat;

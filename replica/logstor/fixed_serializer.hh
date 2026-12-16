@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "serializer.hh"
+import scylla;
 import std.compat;
 
 namespace replica::logstor::ondisk {

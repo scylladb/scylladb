@@ -14,7 +14,7 @@ import seastar;
 #include "service/direct_failure_detector/failure_detector.hh"
 #include "raft/server.hh"
 #include "raft/logical_clock.hh"
-#include "serializer.hh"
+import scylla;
 #include "serializer_impl.hh"
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"

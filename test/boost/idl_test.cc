@@ -16,7 +16,6 @@
 
 #include "test/lib/test_utils.hh"
 import scylla;
-#include "serializer.hh"
 
 // The deleted uint32_t overload must reject already-narrowed sizes.
 // Templated so the deleted call is a substitution failure, not a hard error.

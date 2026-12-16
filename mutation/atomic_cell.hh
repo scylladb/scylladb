@@ -10,8 +10,6 @@
 import scylla;
 #include "utils/assert.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-
-#include "serializer.hh"
 import std.compat;
 
 class abstract_type;

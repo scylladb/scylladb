@@ -13,10 +13,9 @@
 #include <seastar/testing/test_case.hh>
 #include "raft/raft.hh"
 #include "raft/server.hh"
-#include "serializer.hh"
+import scylla;
 #include "serializer_impl.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/to_string.hh"
 #include "test/raft/helpers.hh"
 #include "test/lib/eventually.hh"

@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "serializer.hh"
+import scylla;
 #include "schema/schema.hh"
 
 namespace db {

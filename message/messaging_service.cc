@@ -40,7 +40,6 @@ import scylla;
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
 #include "replica/exceptions.hh"
-#include "serializer.hh"
 #include "service/tablet_operation.hh"
 #include "service/topology_state_machine.hh"
 #include "service/topology_guard.hh"

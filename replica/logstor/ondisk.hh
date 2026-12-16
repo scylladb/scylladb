@@ -15,7 +15,6 @@
 #include "keys/keys.hh"
 #include "replica/logstor/fixed_serializer.hh"
 #include "replica/logstor/types.hh"
-#include "serializer.hh"
 import scylla;
 import std.compat;
 

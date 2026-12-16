@@ -13,8 +13,6 @@
 #include "db/system_keyspace.hh"
 #include "raft/raft.hh"
 import scylla;
-
-#include "serializer.hh"
 #include "idl/raft_storage.dist.hh"
 #include "serializer_impl.hh"
 #include "idl/raft_storage.dist.impl.hh"
