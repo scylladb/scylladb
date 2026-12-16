@@ -13,7 +13,6 @@ import std.compat;
 import :utils.on_internal_error;
 import :utils.variant_element;
 import :utils.exception_container;
-import :utils.result;
 import :marshal_exception;
 import :utils.overloaded_functor;
 import boost;

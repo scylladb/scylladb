@@ -8,8 +8,15 @@
 
 export module scylla:utils.result;
 
+// Users of result<> need exception_container too.
+import :utils.on_internal_error;
+import :utils.variant_element;
 import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
 import boost;
+import std;
+import seastar;
 
 export {
 
