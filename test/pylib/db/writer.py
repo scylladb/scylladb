@@ -24,6 +24,7 @@ HOST_INFO_TABLE = 'host_info'
 RESOURCE_UTILIZATION_TABLE = 'resource_utilization'
 DEFAULT_DB_NAME = f'sqlite_{HOST_ID}.db'
 DATE_TIME_TEMPLATE = '%Y-%m-%d %H:%M:%S.%f'
+SQLITE_BUSY_TIMEOUT = 30
 
 create_table = [
     # host_info must be created first — the tables that carry a host_id reference it by FK
@@ -167,7 +168,7 @@ class SQLiteWriter:
             self._connection = sqlite3.connect(
                 self.database_path,
                 detect_types=sqlite3.PARSE_DECLTYPES,
-                timeout=30
+                timeout=SQLITE_BUSY_TIMEOUT
             )
             self.pid = current_pid
 
