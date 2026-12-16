@@ -7,9 +7,6 @@
  */
 
 #include "auth/common.hh"
-
-
-#include "mutation/canonical_mutation.hh"
 import scylla;
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"

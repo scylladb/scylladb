@@ -12,13 +12,12 @@
 #include "cql3/statements/property_definitions.hh"
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "service/topology_mutation.hh"
 #include "db/system_keyspace.hh"
-import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"

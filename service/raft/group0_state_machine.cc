@@ -14,13 +14,12 @@
 #include "dht/i_partitioner.hh"
 #include "dht/token.hh"
 #include "message/messaging_service.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "mutation/mutation.hh"
 #include "mutation/async_utils.hh"
 #include "schema/schema_mutations.hh"
 #include "schema/frozen_schema.hh"
 #include "serialization_visitors.hh"
-import scylla;
 #include "serializer_impl.hh"
 #include "idl/uuid.dist.hh"
 #include "idl/uuid.dist.impl.hh"

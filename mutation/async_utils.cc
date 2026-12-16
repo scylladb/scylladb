@@ -10,7 +10,7 @@
 #include "mutation/mutation_partition_view.hh"
 #include "mutation/partition_version.hh"
 #include "partition_builder.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_serializer.hh"
 #include "idl/mutation.dist.impl.hh"

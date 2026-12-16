@@ -36,7 +36,6 @@ import scylla;
 #include "mutation_writer/multishard_writer.hh"
 #include "locator/tablet_metadata_guard.hh"
 #include "replica/tablet_mutation_builder.hh"
-#include "mutation/canonical_mutation.hh"
 #include "mutation/async_utils.hh"
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/raft/group0_state_machine.hh"

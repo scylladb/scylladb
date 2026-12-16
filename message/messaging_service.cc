@@ -21,7 +21,6 @@ import scylla;
 #include "gms/gossip_digest_ack.hh"
 #include "gms/gossip_digest_ack2.hh"
 #include "query/query-result.hh"
-#include "mutation/canonical_mutation.hh"
 #include "db/config.hh"
 #include "db/view/view_update_backlog.hh"
 #include "dht/i_partitioner.hh"

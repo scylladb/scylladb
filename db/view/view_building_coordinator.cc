@@ -10,7 +10,7 @@
 #include "db/view/view_building_coordinator.hh"
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "mutation/mutation.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_state_machine.hh"
@@ -24,7 +24,6 @@
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "utils/assert.hh"
 #include "idl/view.dist.hh"
-import scylla;
 import std.compat;
 
 static logging::logger vbc_logger("view_building_coordinator");

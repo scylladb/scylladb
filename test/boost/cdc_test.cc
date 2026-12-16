@@ -37,7 +37,6 @@ import scylla;
 #include "utils/to_string.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "mutation/canonical_mutation.hh"
 #include "service/raft/group0_state_machine.hh"
 import fmt;
 import std.compat;

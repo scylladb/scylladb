@@ -10,7 +10,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "db/schema_tables.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "mutation/async_utils.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/mutation_assertions.hh"

@@ -6,7 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "canonical_mutation.hh"
+module;
+
 #include "mutation.hh"
 #include "mutation_partition_view.hh"
 #include "mutation_partition_visitor.hh"
@@ -15,6 +16,10 @@
 #include "converting_mutation_partition_applier.hh"
 #include "partition_builder.hh"
 #include "idl/mutation.dist.impl.hh"
+
+module scylla:mutation.canonical_mutation_impl;
+
+import :mutation.canonical_mutation;
 
 canonical_mutation::canonical_mutation(bytes_ostream data)
         : _data(std::move(data))

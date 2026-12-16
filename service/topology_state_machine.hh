@@ -10,11 +10,10 @@
 #pragma once
 
 #include "cdc/generation_id.hh"
+import scylla;
 #include "dht/token.hh"
 #include "raft/raft.hh"
-import scylla;
 #include "service/session.hh"
-#include "mutation/canonical_mutation.hh"
 #include "gms/feature_service.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "service/fencing_token.hh"

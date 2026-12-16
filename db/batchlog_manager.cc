@@ -12,7 +12,6 @@
 #include "batchlog_manager.hh"
 #include "batchlog.hh"
 import scylla;
-#include "mutation/canonical_mutation.hh"
 #include "service/storage_proxy.hh"
 #include "system_keyspace.hh"
 #include "utils/rate_limiter.hh"

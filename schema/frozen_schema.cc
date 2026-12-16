@@ -10,7 +10,7 @@
 #include "db/schema_tables.hh"
 #include "db/view/view.hh"
 #include "view_info.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "schema_mutations.hh"
 #include "idl/frozen_schema.dist.hh"
 #include "idl/frozen_schema.dist.impl.hh"

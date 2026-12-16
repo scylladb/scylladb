@@ -7,7 +7,7 @@
  */
 
 #include "schema_mutations.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "db/schema_tables.hh"
 
 schema_mutations::schema_mutations(canonical_mutation columnfamilies,

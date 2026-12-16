@@ -16,7 +16,7 @@
 #include "db/view/base_info.hh"
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
 #include "utils/exceptions.hh"
@@ -41,7 +41,6 @@
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"
 #include "dht/sharder.hh"
-import scylla;
 #include "gms/feature_service.hh"
 #include "keys/keys.hh"
 #include "locator/abstract_replication_strategy.hh"

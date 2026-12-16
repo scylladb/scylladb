@@ -11,7 +11,6 @@
 import std.compat;
 #include "mutation/mutation.hh"
 import scylla;
-#include "mutation/canonical_mutation.hh"
 
 // Commutative representation of table schema
 // Equality ignores tombstones.

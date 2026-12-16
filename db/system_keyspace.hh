@@ -23,8 +23,6 @@ import scylla;
 #include "service/topology_state_machine_fwd.hh"
 import std.compat;
 
-class canonical_mutation;
-
 namespace netw {
     class shared_dict;
 };

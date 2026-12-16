@@ -12,7 +12,6 @@
 import scylla;
 #include "locator/tablets.hh"
 #include "mutation/mutation.hh"
-#include "mutation/canonical_mutation.hh"
 import std.compat;
 
 

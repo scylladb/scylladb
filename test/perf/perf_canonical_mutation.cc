@@ -5,11 +5,9 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "mutation/canonical_mutation.hh"
+import scylla;
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 import std.compat;
 #include "test/perf/perf.hh"
 

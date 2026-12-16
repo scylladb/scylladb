@@ -6,10 +6,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:mutation.canonical_mutation;
+
+import :schema.schema_fwd;
 import fmt;
+import :replica.database_fwd;
+import :bytes_ostream;
 import std.compat;
+
+export {
 
 // Immutable mutation form which can be read using any schema version of the same table.
 // Safe to access from other shards via const&.
@@ -51,3 +56,5 @@ inline std::ostream& operator<<(std::ostream& os, const canonical_mutation& cm) 
     fmt::print(os, "{}", cm);
     return os;
 }
+
+} // export

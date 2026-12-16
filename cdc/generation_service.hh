@@ -10,8 +10,7 @@
 
 #include "cdc/metadata.hh"
 #include "cdc/generation_id.hh"
-
-class canonical_mutation;
+import scylla;
 
 namespace db {
 class system_keyspace;

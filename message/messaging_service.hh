@@ -46,7 +46,6 @@ class shared_token_metadata;
 
 class frozen_mutation;
 class frozen_schema;
-class canonical_mutation;
 
 namespace dht {
     class token;

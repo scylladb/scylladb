@@ -7,7 +7,6 @@
  */
 #include <boost/test/unit_test.hpp>
 import scylla;
-#include "mutation/canonical_mutation.hh"
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"

@@ -20,8 +20,6 @@ import scylla;
 #include "inet_address_vectors.hh"
 import std.compat;
 
-
-class canonical_mutation;
 namespace cql3 {
 namespace functions { class user_function; class user_aggregate; }
 }
