@@ -2037,6 +2037,18 @@ regular_link_rule = 'link' if args.debuginfo else 'link_stripped'
 
 has_sanitize_address_use_after_scope = try_compile(compiler=args.cxx, flags=['-fsanitize-address-use-after-scope'], source='int f() {}')
 
+# Tell the code whether it is built against libstdc++, rather than have it
+# test __GLIBCXX__: that macro comes from the library's headers, which a C++20
+# module that imports the standard library does not see. Keep in sync with
+# CMakeLists.txt.
+if try_compile(compiler=args.cxx, source=textwrap.dedent('''\
+        #include <version>
+        #ifndef __GLIBCXX__
+        #error not libstdc++
+        #endif
+        ''')):
+    defines.append('SCYLLA_LIBSTDCXX')
+
 defines = ' '.join(['-D' + d for d in defines])
 
 globals().update(vars(args))
