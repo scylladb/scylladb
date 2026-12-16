@@ -356,6 +356,11 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // and the count of the cache's bytes find it. So the hand doesn't evict a
     // page which is being written - it was just cached anyway - and
     // put_page() doesn't write a page which is being evicted.
+    //
+    // A compaction or a flush which copies pages writes many pages of a
+    // component, so it has one entry for all of them, whose offset is
+    // whole_component.
+    static constexpr int64_t whole_component = -1;
     std::unordered_map<hand_position, size_t, hand_position_hash> _pages_being_put;
     std::optional<hand_position> _page_being_evicted;
     // The sstables whose pages copy_sstable_from_shard() is copying to this
@@ -373,6 +378,17 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // before theirs here, until their rows are visible, and the hand's
     // deletions are before the earliest.
     std::multiset<api::timestamp_type> _hits_writes_in_flight;
+    // The pages which are being written now, whose rows in pagecache_hits may
+    // not have pages yet: those in _pages_being_put, and all those of the
+    // sstables in _sstables_being_copied.
+    struct writes_in_progress {
+        std::unordered_map<utils::UUID, std::unordered_map<sstring, std::unordered_set<int64_t>>> pages;
+        std::unordered_set<utils::UUID> sstables;
+        // Whether any page of the component is being written.
+        bool contains(utils::UUID sstable, const sstring& component) const;
+        bool contains(utils::UUID sstable, const sstring& component, int64_t offset) const;
+    };
+    writes_in_progress get_writes_in_progress() const;
     class hits_write_hold {
         object_storage_page_cache_table* _cache = nullptr;
         std::multiset<api::timestamp_type>::iterator _it;
@@ -426,12 +442,21 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         bool evicts;
         // Evicts the pages which were never hit and were cached before
         // never_hit_cutoff, and those last hit before hit_cutoff - until
-        // the cache is at its eviction_target().
-        db_clock::time_point never_hit_cutoff;
-        db_clock::time_point hit_cutoff;
+        // the cache is at its eviction_target(). They are chosen again as the
+        // pass advances (see choose_cutoffs()).
+        db_clock::time_point never_hit_cutoff = db_clock::time_point::min();
+        db_clock::time_point hit_cutoff = db_clock::time_point::min();
+        // Whether the pass started with the count of recount_cache(), so it
+        // corrects this count as it reads the pages (see evicting_reader).
+        bool corrects_count = false;
+        // Whether the pass kept pages without writing their missing rows.
+        bool rows_missing = false;
         // Before all of the cache's writes since the pass started, and after
         // all those whose pages the pass reads.
         api::timestamp_type started_ts;
+        // The writes which were in progress at started_ts: the pass may not
+        // read their pages, although their rows are older.
+        writes_in_progress being_written;
         // _never_hit_bytes_added when the pass started.
         uint64_t never_hit_bytes_added;
         // The pages which the pass kept, and the histogram of their ages,
@@ -443,6 +468,24 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         uint64_t written_bytes = 0;
         age_histogram ages;
         page_count evicted;
+        // The pages which the pass didn't read yet: their bytes, and the
+        // histogram of their ages. The pages are counted when the pass starts,
+        // and some may be hit since.
+        uint64_t left_bytes = 0;
+        age_histogram left;
+        // The fraction of the bytes which the pass planned to keep when it
+        // started.
+        double planned_to_keep = 1;
+        // How many more bytes of pages the pass reads before it chooses the
+        // cutoffs again.
+        uint64_t until_choice = 0;
+        // Whether pages which were never hit were cached faster than they
+        // were evicted before the pass, so that some weren't cached.
+        bool overflowed = false;
+        // Whether the pass may stop before it read all the pages (see
+        // advance_pass()), and whether it did.
+        bool may_stop;
+        bool stopped = false;
         // The sstables which were evicted during the pass, which drops their
         // pages.
         std::unordered_set<utils::UUID> evicted_sstables;
@@ -450,6 +493,20 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         bool finished = false;
     };
     std::optional<eviction_pass> _eviction_pass;
+    // Whether the last eviction pass evicted pages but didn't read all of them
+    // - because it stopped (see advance_pass()), failed, or was stopped by a
+    // user - so another one needs to start. The pages which the pass dropped
+    // from the sstables which it didn't replace are still cached, without rows
+    // in pagecache_hits, so only another pass finds them (see
+    // evicting_reader). Also set when recount_cache() missed such pages (see
+    // _rows_missing).
+    bool _pass_incomplete = false;
+    // Whether pagecache_hits has no rows for some of the pages which the last
+    // eviction pass counted, because it couldn't write them (see
+    // evicting_reader::apply_changes()). Then the pass's count is right, and
+    // recount_cache() would miss these pages, so the next pass doesn't call it.
+    // If it is called for another reason, it sets _pass_incomplete.
+    bool _rows_missing = false;
     // How many of the last eviction passes, in a row, left the cache over its
     // limit.
     unsigned _insufficient_passes = 0;
@@ -472,7 +529,8 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     bool _stopping = false;
     // Whether the background fiber should recount the cache (see
     // recount_cache()), because evict_other_sstables() deleted pages without
-    // counting them.
+    // counting them, or because evict_sstable() failed to delete pages after
+    // it subtracted them from the count.
     bool _recount_needed = false;
     // The writes of pages and hits, and the operations on whole sstables,
     // which drain() waits for - and after which they do nothing.
@@ -580,6 +638,12 @@ public:
     // the background fiber, after a startup which found no record of a
     // clean shutdown, and by tests.
     future<> reconcile();
+    // Returns whether this shard's previous shutdown was recorded as clean,
+    // and deletes the record. drain() records a clean shutdown - and whether
+    // an eviction pass is needed to find pages without rows, which then
+    // starts even if the cache isn't over its limit. Called by the background
+    // fiber, and by tests.
+    future<bool> check_clean_shutdown();
     // Plugs in the disk space monitor of the node's local disk, on shard 0,
     // which tells the caches of all the shards of the disk's usage, until
     // drain() (see apply_disk_space()).
@@ -670,15 +734,17 @@ public:
     }
     // Recounts the bytes in this shard's cache, and rebuilds the histogram of
     // how long ago they were last hit, by scanning all of the shard's rows of
-    // pagecache_hits - which may take minutes in a large cache. The
+    // pagecache_hits - which may take minutes in a large cache. If pages are
+    // evicted by compaction, it also deletes the rows of components which have
+    // no pages. The
     // background fiber does it when the node starts, and when requested (see
     // _recount_needed).
     future<> recount_cache();
     // The cutoff for evicting at least "to_free" bytes from this shard's
     // cache - first the pages which were never hit, and then those which
-    // were last hit longest ago - according to the histogram of the pages
-    // as of the start of the hand's current pass.
-    db_clock::time_point eviction_cutoff(uint64_t to_free) const;
+    // were last hit longest ago - according to the given histogram of the
+    // pages.
+    static db_clock::time_point eviction_cutoff(const age_histogram& ages, uint64_t to_free);
     // Sets _keeps_hits_since, when the hand starts a pass with a new _cutoff.
     void set_keeps_hits_since();
     // Tells _miss_ratio_estimator of a page which a read which may populate
@@ -728,10 +794,23 @@ public:
     // whether the cache is then compacting them. Called by the background
     // fiber, and by tests.
     bool maybe_compact_pages();
-private:
+    // Compacts all of this shard's pagecache sstables. Called by
+    // maybe_compact_pages(), in the background, and by tests.
     future<> compact_pages();
-    // Chooses the cutoffs of an eviction pass which starts.
+private:
+    // Starts counting the pages left for an eviction pass to read, which are
+    // all of the cache's pages.
+    void count_pages_left(eviction_pass& pass) const;
+    // Chooses the cutoffs of an eviction pass, for the pages left for it to
+    // read.
     void choose_cutoffs(eviction_pass& pass);
+    // The bytes of the pages which the pass didn't read yet, and which it
+    // will evict with the cutoffs which it has.
+    static uint64_t evictable_bytes_left(const eviction_pass& pass);
+    // Called for each page which an eviction pass reads, before it decides
+    // whether to evict the page. Once in a while it chooses the pass's
+    // cutoffs again, or throws a compaction_stopped_exception to stop it.
+    void advance_pass(eviction_pass& pass, uint64_t size, std::optional<db_clock::time_point> last_hit, db_clock::time_point cached_at);
     // Whether an eviction pass evicts a page, given when it was last hit, and
     // when it was cached.
     bool should_evict(const eviction_pass& pass, std::optional<db_clock::time_point> last_hit, db_clock::time_point cached_at) const;
@@ -742,7 +821,7 @@ private:
     void replace_counts(page_counts counts);
     // Stops counting an sstable's pages, and returns how many there were.
     page_count forget_sstable(utils::UUID sstable);
-    static void add_never_hit_to_histogram(age_histogram& h, db_clock::time_point cached_at, uint64_t size);
+    static void add_never_hit_to_histogram(age_histogram& h, db_clock::time_point cached_at, int64_t size);
     // Set the settings of every shard's cache, from shard 0 (see
     // plug_cluster_config()).
     future<> set_size_in_mb(uint64_t size_in_mb);
@@ -751,9 +830,6 @@ private:
     // This shard's share of the configured size, in bytes, or 0 if the
     // cache is unlimited.
     uint64_t configured_limit() const noexcept;
-    // Returns whether this shard's previous shutdown was recorded as clean,
-    // and deletes the record. drain() records a clean shutdown.
-    future<bool> check_clean_shutdown();
     future<> record_clean_shutdown() noexcept;
     // Waits until the commitlog of the system tables was replayed (see
     // system_tables_replayed()) - which may hold the last flushed-before
