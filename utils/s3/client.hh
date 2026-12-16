@@ -310,6 +310,10 @@ public:
     // exist count as deleted. The batch is not atomic: if some keys fail to delete, the rest are
     // still deleted, and the exception names the failed ones.
     future<> delete_objects(sstring bucket, std::span<const sstring> keys, seastar::abort_source* = nullptr);
+    // Deletes the objects under `prefix` in `bucket` that `filter` accepts, or all of them without a
+    // filter. `filter` gets the key without `prefix`, as the bucket lister lists it. Returns how many
+    // objects it deleted.
+    future<size_t> delete_objects_with_prefix(sstring bucket, sstring prefix, lister::filter_type filter = {}, seastar::abort_source* = nullptr);
     future<> create_bucket(sstring bucket_name, seastar::abort_source* = nullptr);
     future<> delete_bucket(sstring bucket_name, seastar::abort_source* = nullptr);
     future<> delete_bucket_with_objects(sstring bucket_name, seastar::abort_source* = nullptr);
