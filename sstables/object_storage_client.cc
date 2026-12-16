@@ -23,7 +23,7 @@
 #include "utils/http.hh"
 #include "utils/object_storage_metrics.hh"
 
-#include "seastarx.hh"
+import scylla;
 import fmt;
 import std.compat;
 

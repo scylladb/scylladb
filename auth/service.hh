@@ -18,7 +18,7 @@
 #include "auth/role_manager.hh"
 #include "auth/common.hh"
 #include "cql3/description.hh"
-#include "seastarx.hh"
+import scylla;
 #include "service/raft/group0_fwd.hh"
 #include "utils/observable.hh"
 #include "utils/serialized_action.hh"

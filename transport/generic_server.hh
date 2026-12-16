@@ -10,7 +10,7 @@
 
 #include "utils/log.hh"
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/updateable_value.hh"
 #include "utils/scoped_item_list.hh"
 

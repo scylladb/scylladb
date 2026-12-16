@@ -10,7 +10,7 @@
 
 #include "dht/decorated_key.hh"
 #include "keys/keys.hh"
-#include "seastarx.hh"
+import scylla;
 #include "error.hh"
 #include "utils/rjson.hh"
 import std.compat;

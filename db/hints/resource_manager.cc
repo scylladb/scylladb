@@ -10,7 +10,7 @@
 #include "manager.hh"
 #include "utils/log.hh"
 #include "utils/disk-error-handler.hh"
-#include "seastarx.hh"
+import scylla;
 #include "utils/div_ceil.hh"
 #include "utils/lister.hh"
 import boost;

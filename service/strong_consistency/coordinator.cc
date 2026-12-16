@@ -27,7 +27,7 @@
 #include "tracing/trace_state.hh"
 
 
-#include "seastarx.hh"
+import scylla;
 import fmt;
 import std.compat;
 

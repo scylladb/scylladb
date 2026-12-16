@@ -11,7 +11,7 @@
 #include "utils/assert.hh"
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 
 namespace utils {
 

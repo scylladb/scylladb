@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/on_internal_error.hh"
-#include "seastarx.hh"
+import scylla;
 
 import std.compat;
 

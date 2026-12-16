@@ -13,7 +13,7 @@
 #include "bytes_fwd.hh"
 #include "replica/logstor/segment_ref.hh"
 #include "replica/logstor/segment_types.hh"
-#include "seastarx.hh"
+import scylla;
 import fmt;
 import std.compat;
 

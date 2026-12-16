@@ -9,9 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 
-#include "seastarx.hh"
 #include "utils/log.hh"
 
 namespace utils::http {

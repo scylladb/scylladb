@@ -44,7 +44,7 @@
 #include "utils/base64.hh"
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 import boost;
 

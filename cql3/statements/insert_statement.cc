@@ -30,7 +30,7 @@ import std.compat;
 #include "types/concrete_types.hh"
 #include "validation.hh"
 #include "dht/i_partitioner.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace cql3 {
 

@@ -51,7 +51,7 @@
 #include "utils/azure/identity/service_principal_credentials.hh"
 #include "replica/database.hh"
 #include "service/client_state.hh"
-#include "seastarx.hh"
+import scylla;
 #include "cql3/query_processor.hh"
 #include "debug.hh"
 

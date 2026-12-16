@@ -11,7 +11,7 @@
 #include "types/concrete_types.hh"
 #include "db/config.hh"
 #include "exceptions/exceptions.hh"
-#include "seastarx.hh"
+import scylla;
 #include "rust/cxx.h"
 #include "rust/wasmtime_bindings.hh"
 #include "lang/wasm_alien_thread_runner.hh"

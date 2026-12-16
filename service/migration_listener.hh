@@ -35,7 +35,7 @@ class tablet_map;
 
 #include "mutation/timestamp.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 class mutation;
 class schema;

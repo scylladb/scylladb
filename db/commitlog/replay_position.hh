@@ -12,7 +12,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/hash.hh"
 #include "sstables/version.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 namespace db {

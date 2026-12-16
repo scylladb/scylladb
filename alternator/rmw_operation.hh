@@ -10,7 +10,7 @@
 
 #include "cdc/cdc_options.hh"
 #include "cdc/log.hh"
-#include "seastarx.hh"
+import scylla;
 #include "service/paxos/cas_request.hh"
 #include "service/cas_shard.hh"
 #include "utils/rjson.hh"

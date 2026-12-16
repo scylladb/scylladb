@@ -19,7 +19,7 @@ import jwt_cpp;
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
-#include "seastarx.hh"
+import scylla;
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 

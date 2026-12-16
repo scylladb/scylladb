@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "service_permit.hh"
 #include "utils/rjson.hh"

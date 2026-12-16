@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "seastarx.hh"
+import scylla;
 #include "auth/service.hh"
 #include "cql3/statements/attach_service_level_statement.hh"
 #include "service/qos/service_level_controller.hh"

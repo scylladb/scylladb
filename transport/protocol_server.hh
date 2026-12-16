@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 #include "client_data.hh"
 #include "utils/chunked_vector.hh"

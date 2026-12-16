@@ -11,7 +11,7 @@
 #include "raft/logical_clock.hh"
 #include "raft/raft.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 constexpr raft::logical_clock::duration operator ""_t(unsigned long long ticks) {
     return raft::logical_clock::duration{ticks};

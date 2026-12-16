@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 namespace db {
 
 using allow_per_partition_rate_limit = seastar::bool_class<class allow_per_partition_rate_limit_tag>;

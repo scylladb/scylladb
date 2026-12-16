@@ -9,7 +9,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 import boost;
 
 namespace bs2 = boost::signals2;

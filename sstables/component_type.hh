@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 import fmt;
 
 namespace sstables {

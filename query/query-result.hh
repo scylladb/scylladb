@@ -12,7 +12,7 @@
 #include "utils/digest_algorithm.hh"
 #include "query-request.hh"
 #include "keys/full_position.hh"
-#include "seastarx.hh"
+import scylla;
 import fmt;
 import std.compat;
 

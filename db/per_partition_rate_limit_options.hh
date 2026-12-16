@@ -12,7 +12,7 @@ import std.compat;
 
 #include "operation_type.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 namespace db {
 

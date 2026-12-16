@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "seastarx.hh"
+import scylla;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/thread_test_case.hh>

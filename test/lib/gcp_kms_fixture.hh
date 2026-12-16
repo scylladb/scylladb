@@ -10,7 +10,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 
 class tmpdir;
 

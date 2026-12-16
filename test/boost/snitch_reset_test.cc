@@ -12,7 +12,7 @@ import std.compat;
 #include "locator/snitch_base.hh"
 #include "gms/inet_address.hh"
 #include "test/lib/scylla_test_case.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace fs = std::filesystem;
 

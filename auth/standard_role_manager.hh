@@ -15,7 +15,7 @@
 import std.compat;
 
 #include "cql3/description.hh"
-#include "seastarx.hh"
+import scylla;
 #include "service/raft/raft_group0_client.hh"
 
 namespace cql3 {

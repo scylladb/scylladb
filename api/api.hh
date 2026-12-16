@@ -14,7 +14,7 @@ import std.compat;
 #include "api/api-doc/utils.json.hh"
 #include "utils/histogram.hh"
 #include "utils/estimated_histogram.hh"
-#include "seastarx.hh"
+import scylla;
 import boost;
 
 namespace api {

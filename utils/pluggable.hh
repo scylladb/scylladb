@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/phased_barrier.hh"
 #include "utils/on_internal_error.hh"
 

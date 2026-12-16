@@ -9,7 +9,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 namespace utils {
 
 // A map with the track of least recent visited entries.

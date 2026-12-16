@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "db/schema_features.hh"
 #include "gms/feature.hh"
 import std.compat;

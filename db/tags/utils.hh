@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 
 #include "schema/schema.hh"
 #include "service/migration_manager.hh"

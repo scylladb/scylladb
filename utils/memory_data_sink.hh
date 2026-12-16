@@ -8,7 +8,7 @@
 
 #include "utils/small_vector.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 #pragma once
 

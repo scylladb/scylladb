@@ -11,7 +11,7 @@
 #include "raft/server.hh"
 #include "service/raft/raft_rpc.hh"
 #include "service/strong_consistency/state_machine.hh"
-#include "seastarx.hh"
+import scylla;
 #include "utils/estimated_histogram.hh"
 import std.compat;
 

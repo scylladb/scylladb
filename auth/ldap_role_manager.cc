@@ -13,7 +13,7 @@
 #include "common.hh"
 #include "auth/config.hh"
 #include "exceptions/exceptions.hh"
-#include "seastarx.hh"
+import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "db/config.hh"
 #include "utils/exponential_backoff_retry.hh"

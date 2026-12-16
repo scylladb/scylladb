@@ -9,7 +9,7 @@
 #include <time.h> // strptime
 #include <sys/stat.h>
 #include <sys/uio.h>
-#include "seastarx.hh"
+import scylla;
 #if __has_include(<rapidxml.h>)
 #include <rapidxml.h>
 #else

@@ -11,7 +11,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/enum_option.hh"
 
 namespace db {

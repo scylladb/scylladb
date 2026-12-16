@@ -6,7 +6,7 @@
 #include "messaging_service.hh"
 #include "serializer.hh"
 #include "serializer_impl.hh"
-#include "seastarx.hh"
+import scylla;
 #include "utils/exceptions.hh"
 
 namespace netw {

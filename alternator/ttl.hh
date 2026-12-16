@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "data_dictionary/data_dictionary.hh"
 
 namespace gms {

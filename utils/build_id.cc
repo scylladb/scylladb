@@ -5,7 +5,7 @@
 #include "utils/assert.hh"
 #include "build_id.hh"
 #include <cstring>
-#include "seastarx.hh"
+import scylla;
 #include <link.h>
 import std.compat;
 #include <cassert>

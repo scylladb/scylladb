@@ -9,7 +9,7 @@
 #pragma once
 
 #include "dht/token.hh"
-#include "seastarx.hh"
+import scylla;
 import boost;
 
 namespace dht {

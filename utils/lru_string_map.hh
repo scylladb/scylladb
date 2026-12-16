@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 #include "utils/log.hh"
 import abseil;
 import boost;

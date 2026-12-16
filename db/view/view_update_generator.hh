@@ -14,7 +14,7 @@
 #include "schema/schema_fwd.hh"
 #include "gc_clock.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 struct frozen_mutation_and_schema;
 class mutation;

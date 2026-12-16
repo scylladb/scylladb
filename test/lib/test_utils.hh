@@ -13,7 +13,7 @@ import std.compat;
 #include <boost/test/unit_test.hpp>
 import fmt;
 
-#include "seastarx.hh"
+import scylla;
 
 // Thread safe alternatives to BOOST_REQUIRE_*, BOOST_CHECK_* and BOOST_FAIL().
 // Use these if instead of the BOOST provided macros if you want to use them on

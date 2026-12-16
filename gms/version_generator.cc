@@ -9,7 +9,7 @@
  */
 
 #include "utils/log.hh"
-#include "seastarx.hh"
+import scylla;
 #include "version_generator.hh"
 
 namespace gms {

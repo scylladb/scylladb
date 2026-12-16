@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 
 enum class mutable_view { no, yes, };
 

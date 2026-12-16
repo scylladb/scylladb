@@ -9,7 +9,7 @@
 #pragma once
 
 #include "latency.hh"
-#include "seastarx.hh"
+import scylla;
 #include "estimated_histogram.hh"
 import boost;
 import std.compat;

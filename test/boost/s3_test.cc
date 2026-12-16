@@ -29,7 +29,7 @@
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
 #include "sstables/checksum_utils.hh"
 #include "gc_clock.hh"
-#include "seastarx.hh"
+import scylla;
 import boost;
 import std.compat;
 

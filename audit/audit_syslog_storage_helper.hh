@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 
 #include "audit/audit.hh"
 #include "storage_helper.hh"

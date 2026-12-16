@@ -10,7 +10,7 @@
 
 #include "multiprecision_int.hh"
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 import fmt;
 
 using seastar::sstring;

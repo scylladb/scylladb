@@ -10,7 +10,7 @@ import std.compat;
 
 #include "utils/object_storage_metrics.hh"
 #include "utils/log.hh"
-#include "seastarx.hh"
+import scylla;
 
 static logging::logger oslog("object_storage_metrics");
 

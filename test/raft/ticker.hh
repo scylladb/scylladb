@@ -10,7 +10,7 @@
 
 #include "utils/assert.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 // Calls the given function as fast as the Seastar reactor allows and waits on each call.
 // The function is passed an incrementing integer (incremented by one for each call, starting at 0).

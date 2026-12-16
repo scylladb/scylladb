@@ -49,7 +49,7 @@ public:
 // on assertion failures instead of calling assert().
 #include "utils/UUID.hh"
 
-#include "seastarx.hh"
+import scylla;
 import rapidjson;
 
 namespace rjson {

@@ -11,7 +11,7 @@
 
 
 #include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import scylla;
 #include "utils/chunked_vector.hh"
 import std.compat;
 

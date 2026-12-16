@@ -13,7 +13,7 @@ import boost;
 
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace utils {
 

@@ -10,7 +10,7 @@
 
 #include "service/load_broadcaster.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 namespace replica {
 class database;

@@ -10,7 +10,7 @@
 #include "schema/schema_fwd.hh"
 #include "mutation/mutation_fragment_fwd.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 class mutation_reader;
 class reader_permit;

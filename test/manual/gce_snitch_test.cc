@@ -22,7 +22,7 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "locator/gce_snitch.hh"
-#include "seastarx.hh"
+import scylla;
 #include <seastar/testing/test_case.hh>
 
 namespace fs = std::filesystem;

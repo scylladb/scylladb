@@ -9,7 +9,7 @@
 #include "io-wrappers.hh"
 #include "seekable_source.hh"
 #include <sys/uio.h>
-#include "seastarx.hh"
+import scylla;
 #include <seastar/util/internal/iovec_utils.hh>
 #include <sys/stat.h>
 #include "utils/assert.hh"

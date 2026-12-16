@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "bytes.hh"
 
 import std.compat;

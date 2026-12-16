@@ -12,7 +12,7 @@
 
 #include "enum_set.hh"
 #include "utils/interval.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 namespace seastar {

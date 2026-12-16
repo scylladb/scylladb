@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 
 namespace db {
 namespace index {

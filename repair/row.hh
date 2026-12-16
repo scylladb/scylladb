@@ -11,7 +11,7 @@
 #include "repair/decorated_key_with_hash.hh"
 #include "repair/hash.hh"
 #include "repair/sync_boundary.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 

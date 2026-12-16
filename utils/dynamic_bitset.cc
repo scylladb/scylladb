@@ -9,7 +9,7 @@
 import std.compat;
 
 #include "utils/dynamic_bitset.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace utils {
 

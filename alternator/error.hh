@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/rjson.hh"
 
 namespace alternator {

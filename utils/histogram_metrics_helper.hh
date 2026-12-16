@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "estimated_histogram.hh"
 #include "histogram.hh"
 import std.compat;

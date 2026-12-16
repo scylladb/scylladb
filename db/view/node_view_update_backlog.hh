@@ -12,7 +12,7 @@
 #include "utils/error_injection.hh"
 #include "utils/updateable_value.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 import std.compat;
 

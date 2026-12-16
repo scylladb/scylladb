@@ -11,7 +11,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 
 /*
     Simple Azure KMS mock/real provider.

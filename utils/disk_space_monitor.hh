@@ -10,7 +10,7 @@
 
 import std.compat;
 
-#include "seastarx.hh"
+import scylla;
 import boost;
 
 namespace bi = boost::intrusive;

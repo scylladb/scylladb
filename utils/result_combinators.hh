@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "utils/result.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace utils {
 

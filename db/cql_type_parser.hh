@@ -13,7 +13,7 @@ import std.compat;
 
 #include "types/types.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 class types_metadata;
 

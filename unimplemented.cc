@@ -9,7 +9,7 @@
 import std.compat;
 #include "unimplemented.hh"
 #include "utils/log.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace unimplemented {
 

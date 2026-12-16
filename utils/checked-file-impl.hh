@@ -12,7 +12,7 @@
 import std.compat;
 #include "utils/disk-error-handler.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 class checked_file_impl : public file_impl {
 public:

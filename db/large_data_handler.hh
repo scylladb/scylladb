@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "bytes.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/fragment_range.hh"

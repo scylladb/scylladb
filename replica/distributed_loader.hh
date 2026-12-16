@@ -9,7 +9,7 @@
 #pragma once
 
 
-#include "seastarx.hh"
+import scylla;
 #include "compaction/compaction_descriptor.hh"
 #include "db/system_keyspace.hh"
 #include "sstables/sstable_directory.hh"

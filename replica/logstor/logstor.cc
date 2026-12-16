@@ -16,7 +16,7 @@
 #include "utils/managed_bytes.hh"
 
 import xxhash;
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 namespace replica::logstor {

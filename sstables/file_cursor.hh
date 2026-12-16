@@ -10,7 +10,7 @@
 
 
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "reader_permit.hh"
 #include "sstables/exceptions.hh"

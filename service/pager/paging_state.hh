@@ -18,7 +18,7 @@
 #include "mutation/position_in_partition.hh"
 #include "locator/host_id.hh"
 #include "service/pager/query_plan.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 namespace service {

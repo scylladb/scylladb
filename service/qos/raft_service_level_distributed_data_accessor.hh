@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "service_level_controller.hh"
 

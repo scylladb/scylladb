@@ -60,7 +60,7 @@
 #include "db/cluster_config_registry.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
-#include "seastarx.hh"
+import scylla;
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"

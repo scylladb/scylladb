@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "locator/tablets.hh"
 #include "mutation/canonical_mutation.hh"

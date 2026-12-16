@@ -8,7 +8,7 @@
 
 #include <time.h>
 
-#include "seastarx.hh"
+import scylla;
 
 #include "db/config.hh"
 

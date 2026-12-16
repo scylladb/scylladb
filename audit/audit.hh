@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/log.hh"
 #include "utils/observable.hh"
 #include "service/client_state.hh"

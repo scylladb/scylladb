@@ -11,7 +11,7 @@
 #include "enum_set.hh"
 import fmt;
 
-#include "seastarx.hh"
+import scylla;
 
 namespace utils {
 

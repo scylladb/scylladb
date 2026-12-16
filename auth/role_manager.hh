@@ -13,7 +13,7 @@
 #include "auth/common.hh"
 #include "auth/resource.hh"
 #include "cql3/description.hh"
-#include "seastarx.hh"
+import scylla;
 #include "exceptions/exceptions.hh"
 #include "service/raft/group0_fwd.hh"
 import std.compat;

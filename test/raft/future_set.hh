@@ -11,7 +11,7 @@
 #include "utils/assert.hh"
 #include "test/raft/logical_timer.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 // A set of futures that can be polled to obtain the result of some ready future in the set.
 //

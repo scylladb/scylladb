@@ -18,7 +18,7 @@ import std.compat;
 #include "locator/host_id.hh"
 #include "locator/tablets.hh"
 #include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import scylla;
 #include "sstables/open_info.hh"
 #include "sstables/sstables_registry.hh"
 

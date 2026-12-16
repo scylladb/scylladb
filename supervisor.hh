@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include <systemd/sd-daemon.h>
 
 extern logger startlog;

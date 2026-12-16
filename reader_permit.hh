@@ -9,7 +9,7 @@
 #pragma once
 
 #include <sys/types.h> // ssize_t
-#include "seastarx.hh"
+import scylla;
 
 #include "db/timeout_clock.hh"
 #include "schema/schema_fwd.hh"

@@ -10,7 +10,7 @@
 
 
 
-#include "seastarx.hh"
+import scylla;
 #include "sstables/consumer.hh"
 #include "sstables/sstable_position.hh"
 import std.compat;

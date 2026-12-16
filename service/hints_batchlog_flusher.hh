@@ -13,7 +13,7 @@
 #include "gc_clock.hh"
 #include "locator/host_id.hh"
 #include "utils/updateable_value.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 namespace gms { class gossiper; }

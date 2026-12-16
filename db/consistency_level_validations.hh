@@ -12,7 +12,7 @@
 
 #include "consistency_level_type.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 class schema;
 

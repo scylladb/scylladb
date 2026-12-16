@@ -11,7 +11,7 @@
 
 
 #include "types/types.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 namespace cql3 {

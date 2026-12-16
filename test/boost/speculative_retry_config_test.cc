@@ -8,7 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 
 #include "db/config.hh"
 #include "exceptions/exceptions.hh"

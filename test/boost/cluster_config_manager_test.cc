@@ -24,7 +24,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "utils/logalloc.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 BOOST_AUTO_TEST_SUITE(cluster_config_manager_test)

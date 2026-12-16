@@ -12,7 +12,7 @@ import std.compat;
 
 #include "cql3/statements/schema_altering_statement.hh"
 #include "utils/UUID.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace db::cluster_config_registry {
 struct option;

@@ -65,7 +65,7 @@
 #include "utils/disk_space_monitor.hh"
 #include "utils/file_size_stats.hh"
 #include "db/large_data_handler.hh"
-#include "seastarx.hh"
+import scylla;
 #include "service/topology_state_machine_fwd.hh"
 import boost;
 import std.compat;

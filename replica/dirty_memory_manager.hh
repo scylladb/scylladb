@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 #include "db/timeout_clock.hh"
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"

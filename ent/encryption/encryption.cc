@@ -47,7 +47,7 @@
 #include "utils/UUID_gen.hh"
 #include "init.hh"
 #include "key_cache.hh"
-#include "seastarx.hh"
+import scylla;
 #include "utils/assert.hh"
 import fmt;
 import std.compat;

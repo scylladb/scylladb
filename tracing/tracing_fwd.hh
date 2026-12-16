@@ -16,7 +16,7 @@
 
 #include "utils/UUID.hh"
 #include "enum_set.hh"
-#include "seastarx.hh"
+import scylla;
 import fmt;
 import std.compat;
 

@@ -10,7 +10,7 @@
 
 #include "streaming/stream_reason.hh"
 #include "locator/token_metadata_fwd.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace replica {
 class table;

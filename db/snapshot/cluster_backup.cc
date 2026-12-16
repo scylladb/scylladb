@@ -8,7 +8,7 @@
  */
 
 
-#include "seastarx.hh"
+import scylla;
 
 #include "cluster_backup.hh"
 #include "manifest.hh"

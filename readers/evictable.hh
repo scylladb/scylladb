@@ -12,7 +12,7 @@
 #include "readers/mutation_reader_fwd.hh"
 #include "readers/mutation_reader.hh"
 #include "schema/schema_fwd.hh"
-#include "seastarx.hh"
+import scylla;
 
 class reader_permit;
 class mutation_source;

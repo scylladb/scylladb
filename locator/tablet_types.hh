@@ -20,7 +20,7 @@
 #include "utils/hash.hh"
 #include "utils/small_vector.hh"
 #include "utils/tagged_integer.hh"
-#include "seastarx.hh"
+import scylla;
 #include "dht/token.hh"
 import fmt;
 import std.compat;

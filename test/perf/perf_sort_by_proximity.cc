@@ -7,7 +7,7 @@
  */
 
 #include "inet_address_vectors.hh"
-#include "seastarx.hh"
+import scylla;
 
 #include <seastar/testing/perf_tests.hh>
 #include <seastar/testing/test_runner.hh>

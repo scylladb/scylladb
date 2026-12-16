@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 #include "reader_permit.hh"
 #include "utils/updateable_value.hh"
 #include "dht/i_partitioner_fwd.hh"

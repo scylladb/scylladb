@@ -10,7 +10,7 @@
 #pragma once
 
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 
 // Implements retry policy that exponentially increases sleep time between retries.
 class exponential_backoff_retry {

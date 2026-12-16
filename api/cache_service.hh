@@ -7,7 +7,7 @@
  */
 
 #pragma once
-#include "seastarx.hh"
+import scylla;
 
 namespace seastar::httpd {
 class routes;

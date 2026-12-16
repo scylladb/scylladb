@@ -23,7 +23,7 @@ import std.compat;
 #include "utils/error_injection.hh"
 #include "idl/tasks.dist.hh"
 #include <time.h>
-#include "seastarx.hh"
+import scylla;
 
 using namespace std::chrono_literals;
 

@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "dht/token.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace dht {
 

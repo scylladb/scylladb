@@ -11,7 +11,7 @@
 #include "schema/schema_builder.hh"
 #include "utils/UUID_gen.hh"
 import std.compat;
-#include "seastarx.hh"
+import scylla;
 #include "test/perf/perf.hh"
 
 // Builds a partition with rows [first_row, first_row + rows), all columns set.

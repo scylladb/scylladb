@@ -13,7 +13,7 @@
 import std.compat;
 
 #include "task_manager.hh"
-#include "seastarx.hh"
+import scylla;
 
 namespace tasks {
 

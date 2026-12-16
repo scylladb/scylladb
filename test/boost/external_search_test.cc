@@ -47,7 +47,7 @@ import std.compat;
 #include "types/types.hh"
 #include "types/vector.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 using namespace cql3;
 using namespace cql3::expr;

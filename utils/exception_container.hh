@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "utils/variant_element.hh"
-#include "seastarx.hh"
+import scylla;
 import fmt;
 
 namespace utils {

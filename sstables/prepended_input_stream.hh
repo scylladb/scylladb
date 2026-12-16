@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 
 /// \brief Creates an input_stream to read from a supplied buffer first
 /// and then use a supplied data source

@@ -12,7 +12,7 @@ import std.compat;
 #include "utils/file_lock.hh"
 #include "utils/lister.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 namespace db {
 class config;

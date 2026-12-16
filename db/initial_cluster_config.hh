@@ -14,7 +14,7 @@ import fmt;
 
 
 #include "mutation/mutation.hh"
-#include "seastarx.hh"
+import scylla;
 #include "mutation/timestamp.hh"
 #include "utils/chunked_vector.hh"
 

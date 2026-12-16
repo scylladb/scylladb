@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 #include <ldap.h>
 

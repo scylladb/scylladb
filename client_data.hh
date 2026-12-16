@@ -7,7 +7,7 @@
  */
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 #include "utils/loading_shared_values.hh"
 
 import std.compat;

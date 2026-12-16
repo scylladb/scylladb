@@ -14,7 +14,7 @@
 #include "db/timeout_clock.hh"
 #include "dht/i_partitioner_fwd.hh"
 
-#include "seastarx.hh"
+import scylla;
 
 class reconcilable_result;
 

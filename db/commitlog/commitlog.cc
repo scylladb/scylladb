@@ -12,7 +12,7 @@
 
 
 
-#include "seastarx.hh"
+import scylla;
 
 #include "commitlog.hh"
 #include "rp_set.hh"

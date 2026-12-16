@@ -34,7 +34,7 @@
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 #include "idl/commitlog.dist.impl.hh"
-#include "seastarx.hh"
+import scylla;
 #include "locator/abstract_replication_strategy.hh"
 import fmt;
 import std.compat;

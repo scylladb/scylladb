@@ -10,7 +10,7 @@
 
 
 #include "auth/authenticated_user.hh"
-#include "seastarx.hh"
+import scylla;
 #include "auth/service.hh"
 #include "cql3/description.hh"
 #include "qos_common.hh"

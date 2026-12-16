@@ -14,7 +14,7 @@
 #include "gms/gossip_address_map.hh"
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 using request = http::request;

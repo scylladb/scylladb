@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "seastarx.hh"
+import scylla;
 import std.compat;
 
 // The declared below get_signature() method makes the Signature string for AWS

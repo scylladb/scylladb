@@ -10,7 +10,7 @@
 #include <boost/test/unit_test.hpp>
 #include <cstdlib>
 
-#include "seastarx.hh"
+import scylla;
 
 #include "service/qos/qos_common.hh"
 #include "test/lib/scylla_test_case.hh"

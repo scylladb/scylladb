@@ -32,7 +32,7 @@
 #include "test/lib/test_services.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
-#include "seastarx.hh"
+import scylla;
 import fmt;
 import boost;
 import std.compat;
