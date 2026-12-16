@@ -12,7 +12,6 @@
 #include "cql3/statements/prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
-#include "schema/schema_builder.hh"
 import scylla;
 #include "mutation/mutation.hh"
 #include "cql3/query_processor.hh"

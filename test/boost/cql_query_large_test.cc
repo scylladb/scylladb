@@ -21,7 +21,6 @@
 import scylla;
 #include "db/config.hh"
 #include "compaction/compaction_manager.hh"
-#include "schema/schema_builder.hh"
 #include "replica/database.hh"
 import fmt;
 import boost;

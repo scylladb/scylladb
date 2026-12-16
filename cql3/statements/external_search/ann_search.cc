@@ -11,7 +11,6 @@
 #include "cql3/functions/functions.hh"
 #include "db/config.hh"
 import scylla;
-#include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
 #include "utils/assert.hh"
 #include "cql3/expr/expr-utils.hh"

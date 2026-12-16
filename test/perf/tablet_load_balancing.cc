@@ -17,7 +17,7 @@
 #include "replica/tablets.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "db/system_keyspace.hh"
 #include "tools/utils.hh"

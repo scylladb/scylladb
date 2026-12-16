@@ -10,11 +10,10 @@
 
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "locator/token_metadata.hh"
-#include "index/secondary_index_manager.hh"
+import scylla;
 #include "replica/global_table_ptr.hh"
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "cell_locking.hh"
 #include "db/commitlog/commitlog_types.hh"

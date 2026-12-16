@@ -7,13 +7,12 @@
  */
 
 import fmt;
+import scylla;
 import boost;
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
 import std.compat;
-
-#include "schema/schema_builder.hh"
 
 #include "locator/token_metadata.hh"
 

@@ -126,7 +126,7 @@ private:
 };
 
 extern "C++" class schema_registry_entry;
-extern "C++" class schema_builder;
+class schema_builder;
 
 // Useful functions to manipulate the schema's comparator field
 namespace cell_comparator {
@@ -333,7 +333,7 @@ public:
     friend bool operator==(const column_definition&, const column_definition&);
 };
 
-extern "C++" class schema_builder;
+class schema_builder;
 
 bool operator==(const column_definition&, const column_definition&);
 

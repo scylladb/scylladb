@@ -12,7 +12,6 @@
 
 
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
 import scylla;
 #include "db/view/view_build_status.hh"
 #include "db/view/view_consumer.hh"
@@ -63,7 +62,6 @@ import scylla;
 #include "cartesian_product.hh"
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"
-#include "schema/schema_builder.hh"
 #include "cql3/selection/selection.hh"
 #include "db/commitlog/commitlog.hh"
 import fmt;

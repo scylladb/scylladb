@@ -1,9 +1,7 @@
 // Copyright (C) 2023-present ScyllaDB
 // SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
-
-#include "cql3/column_identifier.hh"
-#include "cql3/util.hh"
 import scylla;
+#include "cql3/util.hh"
 #include <boost/test/tools/old/interface.hpp>
 #define BOOST_TEST_MODULE core
 
@@ -21,7 +19,6 @@ import std.compat;
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/native_scalar_function.hh"
-#include "schema/schema_builder.hh"
 
 import fmt;
 using namespace cql3;

@@ -7,7 +7,6 @@
  */
 import scylla;
 #include "db/row_cache.hh"
-#include "schema/schema_builder.hh"
 #include "readers/combined.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "replica/memtable.hh"

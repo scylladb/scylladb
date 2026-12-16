@@ -12,7 +12,6 @@ import scylla;
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "test/boost/range_assert.hh"
-#include "schema/schema_builder.hh"
 #include "dht/murmur3_partitioner.hh"
 
 import fmt;

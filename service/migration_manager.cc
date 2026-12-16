@@ -24,7 +24,6 @@ import scylla;
 #include "utils/chain_abort_source.hh"
 #include "gms/gossiper.hh"
 #include "view_info.hh"
-#include "schema/schema_builder.hh"
 #include "partition_slice_builder.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"

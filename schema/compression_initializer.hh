@@ -12,7 +12,6 @@ import std.compat;
 
 #include "db/config.hh"
 import scylla;
-#include "schema/schema_builder.hh"
 
 bool is_internal_keyspace(std::string_view name);
 

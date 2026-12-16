@@ -8,7 +8,6 @@
 import scylla;
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
-#include "schema/schema_builder.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/stats.hh"

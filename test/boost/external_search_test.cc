@@ -27,8 +27,6 @@ import std.compat;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/thread_test_case.hh>
-
-#include "cql3/column_identifier.hh"
 import scylla;
 #include "cql3/expr/expression.hh"
 #include "cql3/functions/native_scalar_function.hh"
@@ -41,7 +39,6 @@ import scylla;
 #include "readers/from_mutations.hh"
 #include "readers/mutation_source.hh"
 #include "replica/querier.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 

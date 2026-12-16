@@ -11,7 +11,6 @@ import scylla;
 #include "auth/authentication_options.hh"
 #include "auth/service.hh"
 #include "auth/role_manager.hh"
-#include "cql3/column_identifier.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/alter_role_statement.hh"
 #include "cql3/statements/create_role_statement.hh"

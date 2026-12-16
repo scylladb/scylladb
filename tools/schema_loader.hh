@@ -9,8 +9,8 @@
 #pragma once
 
 import std.compat;
-
 import scylla;
+
 
 namespace db {
 class config;

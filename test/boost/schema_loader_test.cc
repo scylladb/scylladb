@@ -15,11 +15,10 @@
 #include "test/lib/mutation_reader_assertions.hh"
 
 #include "db/config.hh"
-#include "index/secondary_index_manager.hh"
+import scylla;
 #include "sstables/sstable_writer.hh"
 #include "readers/from_mutations.hh"
 #include "tools/schema_loader.hh"
-import scylla;
 #include "view_info.hh"
 
 SEASTAR_THREAD_TEST_CASE(test_empty) {

@@ -18,10 +18,9 @@
 
 #include "dht/i_partitioner.hh"
 #include "mutation/mutation_fragment.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "readers/forwardable.hh"
 #include "readers/mutation_reader.hh"
-import scylla;
 #include "replica/database.hh"
 
 class enormous_table_reader final : public mutation_reader::impl {

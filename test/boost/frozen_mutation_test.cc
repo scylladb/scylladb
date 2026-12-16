@@ -16,7 +16,6 @@
 #include "mutation/frozen_mutation_consumer.hh"
 #include "mutation/async_utils.hh"
 import scylla;
-#include "schema/schema_builder.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/random_utils.hh"

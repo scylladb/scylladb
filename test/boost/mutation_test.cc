@@ -14,7 +14,6 @@ import scylla;
 
 #include "replica/database.hh"
 #include "keys/clustering_interval_set.hh"
-#include "schema/schema_builder.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-reader.hh"
 #include "partition_slice_builder.hh"

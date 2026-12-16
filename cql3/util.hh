@@ -11,8 +11,6 @@
 #pragma once
 
 import std.compat;
-
-#include "cql3/column_identifier.hh"
 import scylla;
 #include "cql3/dialect.hh"
 

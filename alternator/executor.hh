@@ -9,7 +9,6 @@
 #pragma once
 import scylla;
 #include "audit/audit_info.hh"
-#include "schema/schema_builder.hh"
 
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"
@@ -23,7 +22,6 @@ import scylla;
 
 #include "tracing/trace_state.hh"
 #include "cdc/cdc_options.hh"
-
 
 namespace db {
     class system_distributed_keyspace;
@@ -66,9 +64,6 @@ namespace gms {
 class gossiper;
 
 }
-
-class schema_builder;
-
 
 namespace alternator {
 

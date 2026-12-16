@@ -21,7 +21,6 @@ import scylla;
 #include "system_keyspace.hh"
 #include "query/query-result-set.hh"
 #include "query/query-result-writer.hh"
-#include "schema/schema_builder.hh"
 #include "utils/map_difference.hh"
 #include "utils/assert.hh"
 #include "schema/frozen_schema.hh"
@@ -63,7 +62,6 @@ import scylla;
 #include "cql3/functions/user_aggregate.hh"
 
 #include "cql3/expr/expression.hh"
-#include "cql3/column_identifier.hh"
 #include "mutation/async_utils.hh"
 import fmt;
 import boost;

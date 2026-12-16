@@ -13,7 +13,6 @@
 import scylla;
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/test_services.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"

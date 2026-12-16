@@ -10,7 +10,7 @@
 import std.compat;
 #include "untyped_result_set.hh"
 #include "result_set.hh"
-#include "cql3/column_identifier.hh"
+import scylla;
 #include "transport/messages/result_message.hh"
 
 struct missing_column : public std::bad_variant_access {

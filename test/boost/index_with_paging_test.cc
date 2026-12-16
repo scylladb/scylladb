@@ -13,10 +13,9 @@
 #include "test/lib/eventually.hh"
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "service/pager/paging_state.hh"
 #include "transport/messages/result_message.hh"
-import scylla;
 #include "replica/database.hh"
 
 BOOST_AUTO_TEST_SUITE(index_with_paging_test)

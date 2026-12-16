@@ -6,11 +6,39 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
+export module scylla:schema.schema_builder;
+
+import :schema.schema;
+import std.compat;
+import :types.types;
+import :sstables.compressor;
+import :seastarx;
+import :schema.schema_fwd;
+import :schema.column_computation;
+import :schema.caching_options;
+import :cql3.column_specification;
+import :compaction.compaction_strategy_type;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :replica.database_fwd;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :tombstone_gc_options;
+import :db.view.base_info;
+
+export {
+
+namespace db {
+class per_partition_rate_limit_options;
+}
 
 namespace cdc {
-class options;
+extern "C++" class options;
 }
 
 struct schema_builder {
@@ -351,3 +379,5 @@ private:
 
     schema_builder& with_column(bytes name, data_type type, column_kind kind, column_id component_index, column_view_virtual view_virtual = column_view_virtual::no, column_computation_ptr computation = nullptr);
 };
+
+} // export

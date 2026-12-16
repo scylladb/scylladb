@@ -7,11 +7,9 @@
  */
 
 #pragma once
-
-#include "index/secondary_index_manager.hh"
+import scylla;
 #include "replica/database.hh"
 
-import scylla;
 
 namespace cql3::statements {
 

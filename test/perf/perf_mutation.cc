@@ -8,7 +8,7 @@
  */
 
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "test/perf/perf.hh"
 import std.compat;
 

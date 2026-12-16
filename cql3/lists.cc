@@ -8,10 +8,9 @@
 
 #include "lists.hh"
 #include "update_parameters.hh"
-#include "column_identifier.hh"
+import scylla;
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-import scylla;
 #include "utils/assert.hh"
 #include "mutation/mutation.hh"
 

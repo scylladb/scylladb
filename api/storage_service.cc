@@ -17,7 +17,7 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "sstables/sstables_manager.hh"
 #include <time.h>
 #include "service/raft/raft_group0_client.hh"
@@ -32,7 +32,6 @@
 #include "locator/snitch_base.hh"
 #include "locator/tablets.hh"
 #include "column_family.hh"
-import scylla;
 #include "release.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"

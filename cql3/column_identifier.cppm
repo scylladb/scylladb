@@ -8,10 +8,18 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
-import scylla;
+export module scylla:cql3.column_identifier;
 
+import :schema.schema;
+import :utils.big_decimal;
+import :types.types;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
 import std.compat;
+
+export {
 
 namespace cql3 {
 
@@ -127,3 +135,5 @@ template <> struct fmt::formatter<cql3::column_identifier_raw> : fmt::formatter<
         return fmt::format_to(ctx.out(), "{}", id.text());
     }
 };
+
+} // export

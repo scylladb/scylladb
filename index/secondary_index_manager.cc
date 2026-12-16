@@ -8,9 +8,8 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
+module;
 
-#include "index/secondary_index_manager.hh"
-import scylla;
 #include "index/secondary_index.hh"
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
@@ -21,6 +20,13 @@ import scylla;
 #include "index/target_parser.hh"
 #include "utils/histogram_metrics_helper.hh"
 import std.compat;
+
+module scylla:index.secondary_index_manager_impl;
+
+import :index.secondary_index_manager;
+import :utils.managed_string;
+import :cql3.description;
+import :schema.schema;
 
 seastar::metrics::label idx{"idx"};
 seastar::metrics::label ks{"ks"};

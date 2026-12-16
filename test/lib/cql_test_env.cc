@@ -43,7 +43,6 @@ import scylla;
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
-#include "schema/schema_builder.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 #include "db/view/view_building_state.hh"

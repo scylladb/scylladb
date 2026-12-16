@@ -10,7 +10,6 @@
 
 #include <boost/test/unit_test.hpp>
 import scylla;
-#include "schema/schema_builder.hh"
 
 #include "idl/keys.dist.hh"
 #include "idl/keys.dist.impl.hh"

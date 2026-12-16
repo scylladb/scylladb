@@ -28,7 +28,6 @@ import scylla;
 #include "cql3/functions/functions.hh"
 #include "view_info.hh"
 #include "validation.hh"
-#include "index/secondary_index_manager.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"
 #include "db/config.hh"

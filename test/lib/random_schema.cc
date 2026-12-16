@@ -7,7 +7,6 @@
  */
 import scylla;
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/random_schema.hh"

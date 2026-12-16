@@ -9,10 +9,10 @@
  */
 
 #include "create_index_statement.hh"
+import scylla;
 #include "cql3/statements/external_search/external_index_select_statement.hh"
 #include "db/config.hh"
 #include "db/view/view.hh"
-import scylla;
 #include "index/external_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
@@ -21,17 +21,14 @@ import scylla;
 #include "validation.hh"
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"
-#include "schema/schema_builder.hh"
 #include "request_validations.hh"
 #include "index/target_parser.hh"
 #include "gms/feature_service.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/index_name.hh"
 #include "cql3/statements/index_prop_defs.hh"
-#include "index/secondary_index_manager.hh"
 #include "mutation/mutation.hh"
 #include "db/schema_tables.hh"
-#include "index/secondary_index_manager.hh"
 #include "db/tags/extension.hh"
 #include "tombstone_gc_extension.hh"
 #include "index/secondary_index.hh"

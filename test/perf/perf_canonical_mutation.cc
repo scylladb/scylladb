@@ -7,7 +7,6 @@
  */
 import scylla;
 #include "mutation/mutation.hh"
-#include "schema/schema_builder.hh"
 import std.compat;
 #include "test/perf/perf.hh"
 

@@ -15,7 +15,6 @@ import scylla;
 #include "db/config.hh"
 
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
 #include "service/storage_proxy.hh"
 #include "db/config.hh"
 #include "db/tags/extension.hh"

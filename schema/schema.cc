@@ -10,9 +10,7 @@ module;
 
 #include "db/view/view.hh"
 #include "utils/assert.hh"
-#include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
-#include "schema_builder.hh"
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"
 #include "db/marshal/type_parser.hh"
@@ -34,12 +32,11 @@ module;
 import boost;
 import std.compat;
 
-#include "cql3/statements/index_target.hh"
-
 module scylla:schema.schema_impl;
 
 import :schema.schema;
 import :bytes_ostream;
+import :cql3.column_specification;
 import :keys.compound;
 import :cql3.description;
 import :db.tablet_options;
@@ -54,6 +51,8 @@ import :utils.managed_bytes_fwd;
 import :utils.bit_cast;
 import :utils.fragment_range;
 import :utils.managed_bytes;
+import :cql3.column_identifier;
+import :schema.schema_builder;
 import :db.extensions;
 import :utils.rjson;
 import :tombstone_gc_options;
@@ -63,6 +62,7 @@ import :utils.hash;
 import :utils.hashers;
 import :utils.xx_hasher;
 import :utils.managed_string;
+import :cql3.statements.index_target;
 
 extern "C++" {
 extern logging::logger dblog;

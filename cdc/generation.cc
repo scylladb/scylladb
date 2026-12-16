@@ -14,7 +14,6 @@ import scylla;
 #include "dht/token-sharding.hh"
 #include "locator/token_metadata.hh"
 #include "locator/tablets.hh"
-#include "schema/schema_builder.hh"
 #include "utils/assert.hh"
 
 #include "cdc/generation.hh"

@@ -9,6 +9,7 @@
  */
 
 #include "cql3/statements/alter_view_statement.hh"
+import scylla;
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
@@ -16,7 +17,6 @@
 #include "service/storage_proxy.hh"
 #include "validation.hh"
 #include "view_info.hh"
-import scylla;
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
 

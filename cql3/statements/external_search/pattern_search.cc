@@ -7,13 +7,10 @@
  */
 
 #include "pattern_search.hh"
-
-#include "cql3/column_identifier.hh"
+import scylla;
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
-import scylla;
 #include "index/pattern_index.hh"
-#include "index/secondary_index_manager.hh"
 #include "utils/assert.hh"
 
 import std.compat;

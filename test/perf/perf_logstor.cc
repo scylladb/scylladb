@@ -288,7 +288,6 @@ import scylla;
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "replica/logstor/write_buffer.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/tmpdir.hh"

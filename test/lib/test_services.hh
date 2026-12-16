@@ -22,7 +22,6 @@
 
 #pragma once
 import scylla;
-#include "schema/schema_builder.hh"
 #include "db/row_cache.hh"
 #include "replica/database.hh"
 #include "replica/cell_locking.hh"

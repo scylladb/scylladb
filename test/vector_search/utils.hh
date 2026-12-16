@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "schema/schema_builder.hh"
 import scylla;
 #include "test/lib/cql_test_env.hh"
 #include "db/config.hh"

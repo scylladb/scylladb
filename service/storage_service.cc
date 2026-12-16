@@ -43,7 +43,6 @@ import scylla;
 #include "service/topology_state_machine.hh"
 #include "utils/assert.hh"
 #include "service/migration_manager.hh"
-#include "schema/schema_builder.hh"
 #include "service/raft/raft_group0.hh"
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"

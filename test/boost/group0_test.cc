@@ -16,7 +16,6 @@ import scylla;
 
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
 #include "tasks/task_manager.hh"
 #include "transport/messages/result_message.hh"
 #include "service/migration_manager.hh"

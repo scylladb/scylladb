@@ -11,11 +11,14 @@
 module;
 
 #include "utils/assert.hh"
-#include "cql3/column_identifier.hh"
+import std;
 
 module scylla:cql3.column_specification_impl;
 
 import :cql3.column_specification;
+import :types.types;
+import :seastarx;
+import :cql3.column_identifier;
 
 namespace cql3 {
 

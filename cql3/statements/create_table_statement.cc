@@ -22,7 +22,6 @@
 
 #include "auth/resource.hh"
 #include "auth/service.hh"
-#include "schema/schema_builder.hh"
 import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "gms/feature_service.hh"

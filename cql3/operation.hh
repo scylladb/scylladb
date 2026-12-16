@@ -11,7 +11,6 @@
 #pragma once
 import scylla;
 #include "update_parameters.hh"
-#include "cql3/column_identifier.hh"
 #include "cql3/expr/expression.hh"
 #include "cql3/expr/unset.hh"
 

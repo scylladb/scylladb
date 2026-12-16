@@ -24,6 +24,7 @@ import std.compat;
 export class schema;
 export class view_ptr;
 export namespace db { class extensions; }
+export namespace secondary_index { class secondary_index_manager; }
 
 export extern "C++" {
 
@@ -38,7 +39,6 @@ class config;
 }
 
 namespace secondary_index {
-class secondary_index_manager;
 }
 
 namespace gms {

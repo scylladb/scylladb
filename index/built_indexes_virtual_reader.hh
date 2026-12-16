@@ -14,7 +14,6 @@
 #include "mutation/mutation_fragment_v2.hh"
 #include "query/query-request.hh"
 import scylla;
-#include "secondary_index_manager.hh"
 #include "view_info.hh"
 
 import std.compat;

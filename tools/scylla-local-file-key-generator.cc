@@ -9,7 +9,6 @@
 import std.compat;
 import scylla;
 #include "db/marshal/type_parser.hh"
-#include "schema/schema_builder.hh"
 #include "tools/utils.hh"
 #include "dht/i_partitioner.hh"
 #include "ent/encryption/symmetric_key.hh"

@@ -15,10 +15,9 @@
 #include "test/lib/random_utils.hh"
 
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "release.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/commitlog/commitlog.hh"
 #include "utils/assert.hh"
 import fmt;

@@ -7,6 +7,8 @@
  */
 #pragma once
 import scylla;
+import seastar;
+import fmt;
 
 namespace ser {
 

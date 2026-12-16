@@ -15,7 +15,7 @@
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/segment_manager.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "test/lib/exception_utils.hh"
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/mutation_assertions.hh"

@@ -8,7 +8,6 @@
 
 #pragma once
 import scylla;
-#include "cql3/statements/index_target.hh"
 #include "index/external_index.hh"
 
 import std.compat;

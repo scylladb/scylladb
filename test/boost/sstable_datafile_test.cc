@@ -16,7 +16,6 @@ import scylla;
 #include "sstables/sstable_compressor_factory.hh"
 #include "sstables/metadata_collector.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include "schema/schema_builder.hh"
 #include "replica/database.hh"
 #include "sstables/sstable_writer.hh"
 #include "test/boost/sstable_test.hh"

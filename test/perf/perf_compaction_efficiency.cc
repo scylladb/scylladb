@@ -17,9 +17,8 @@
 #include "replica/database.hh"
 #include "replica/memtable.hh"
 #include "sstables/sstables.hh"
-#include "schema/schema_builder.hh"
-#include "schema/schema_registry.hh"
 import scylla;
+#include "schema/schema_registry.hh"
 #include "backlog_controller.hh"
 #include "transport/messages/result_message.hh"
 import jsoncpp;

@@ -9,13 +9,11 @@
 
 #include "cdc/cdc_options.hh"
 #include "cdc/log.hh"
-#include "cql3/statements/index_target.hh"
-#include "cql3/util.hh"
 import scylla;
+#include "cql3/util.hh"
 #include "index/vector_index.hh"
 #include "index/index_option_utils.hh"
 #include "index/secondary_index.hh"
-#include "index/secondary_index_manager.hh"
 #include "index/target_parser.hh"
 #include "cql3/statements/index_prop_defs.hh"
 import boost;

@@ -8,13 +8,13 @@
 
 
 #include "cdc/log.hh"
+import scylla;
 #include "cdc/generation.hh"
 #include "cdc/split.hh"
 #include "cdc/cdc_options.hh"
 #include "cdc/change_visitor.hh"
 #include "cdc/metadata.hh"
 #include "cdc/cdc_partitioner.hh"
-import scylla;
 #include "index/external_index.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/topology.hh"
@@ -22,7 +22,6 @@ import scylla;
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
-#include "schema/schema_builder.hh"
 #include "service/migration_listener.hh"
 #include "service/storage_proxy.hh"
 #include "tombstone_gc_extension.hh"

@@ -13,7 +13,7 @@ import fmt;
 #include "test/lib/scylla_test_case.hh"
 
 #include "mutation/position_range_utils.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 
 
 static schema_ptr make_schema() {

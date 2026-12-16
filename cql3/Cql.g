@@ -66,7 +66,7 @@ options {
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/drop_role_statement.hh"
 #include "cql3/statements/create_role_statement.hh"
-#include "cql3/statements/index_target.hh"
+import scylla;
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/selection/raw_selector.hh"
 #include "cql3/selection/selectable-expr.hh"
@@ -77,7 +77,6 @@ options {
 #include "cql3/operation_impl.hh"
 #include "cql3/error_listener.hh"
 #include "cql3/index_name.hh"
-import scylla;
 #include "cql3/cf_name.hh"
 #include "cql3/maps.hh"
 #include "cql3/sets.hh"

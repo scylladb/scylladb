@@ -11,7 +11,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "index/secondary_index_manager.hh"
+import scylla;
 #include "cql3/expr/expression.hh"
 #include "cql3/statements/bound.hh"
 

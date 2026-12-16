@@ -29,7 +29,6 @@ import scylla;
 
 #include <boost/test/unit_test.hpp>
 #include "dht/sharder.hh"
-#include "schema/schema_builder.hh"
 #include "replica/cell_locking.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set_impl.hh"

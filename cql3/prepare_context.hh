@@ -18,7 +18,6 @@ import std.compat;
 
 namespace cql3 {
 
-class column_identifier;
 namespace functions { class function_call; }
 
 /**

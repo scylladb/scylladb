@@ -16,7 +16,7 @@
 #include "db/snapshot/cluster_backup.hh"
 #include "db/schema_tables.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "index/secondary_index_manager.hh"
+import scylla;
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
 #include "replica/schema_describe_helper.hh"
@@ -24,7 +24,6 @@
 #include "sstables/object_storage_client.hh"
 #include "service/storage_proxy.hh"
 #include "idl/snapshot_backup.dist.hh"
-import scylla;
 import std.compat;
 
 using namespace std::chrono_literals;

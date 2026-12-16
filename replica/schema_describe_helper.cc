@@ -8,7 +8,6 @@
 
 #include "replica/schema_describe_helper.hh"
 import scylla;
-#include "index/secondary_index_manager.hh"
 #include "view_info.hh"
 #include "replica/database.hh"
 

@@ -9,8 +9,8 @@
  */
 
 #include "cdc/log.hh"
-#include "index/external_index.hh"
 import scylla;
+#include "index/external_index.hh"
 #include "utils/assert.hh"
 #include "cql3/query_options.hh"
 #include "cql3/cql_config.hh"
@@ -19,7 +19,6 @@ import scylla;
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "index/secondary_index_manager.hh"
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"

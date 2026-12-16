@@ -7,6 +7,7 @@
  */
 
 #include "test/lib/cql_test_env.hh"
+import scylla;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
@@ -14,12 +15,10 @@
 #include <seastar/testing/test_case.hh>
 #include "transport/messages/result_message.hh"
 #include "service/pager/paging_state.hh"
-import scylla;
 #include "cql3/statements/select_statement.hh"
 #include "utils/assert.hh"
 #include "db/config.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "index/secondary_index.hh"

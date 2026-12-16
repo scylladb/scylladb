@@ -11,7 +11,6 @@
 #include "cql3/cql_config.hh"
 #include "query_options.hh"
 import scylla;
-#include "cql3/column_identifier.hh"
 #include "service/query_state.hh"
 
 namespace cql3 {

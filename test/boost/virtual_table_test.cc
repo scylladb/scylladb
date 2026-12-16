@@ -15,7 +15,7 @@
 #include "db/virtual_table.hh"
 #include "db/system_keyspace.hh"
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "test/lib/cql_assertions.hh"
 #include "replica/database.hh"
 

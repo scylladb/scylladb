@@ -7,9 +7,9 @@
  */
 
 import std.compat;
+import scylla;
 #include <boost/test/unit_test.hpp>
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "readers/mutation_source.hh"
 #include "mutation/counters.hh"
@@ -20,7 +20,6 @@ import std.compat;
 #include "mutation_query.hh"
 #include "mutation/mutation_rebuilder.hh"
 #include "test/lib/random_utils.hh"
-import scylla;
 #include "test/lib/make_random_string.hh"
 #include "test/lib/data_model.hh"
 #include "test/lib/key_utils.hh"

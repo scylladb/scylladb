@@ -9,18 +9,14 @@
  */
 
 #include "cql3/statements/cf_prop_defs.hh"
-#include "cql3/statements/view_prop_defs.hh"
 import scylla;
+#include "cql3/statements/view_prop_defs.hh"
 #include "utils/assert.hh"
-
-
-#include "cql3/column_identifier.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/statements/create_view_statement.hh"
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/util.hh"
-#include "schema/schema_builder.hh"
 #include "service/storage_proxy.hh"
 #include "validation.hh"
 #include "gms/feature_service.hh"

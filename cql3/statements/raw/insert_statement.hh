@@ -11,9 +11,8 @@
 #pragma once
 
 #include "cql3/statements/raw/modification_statement.hh"
-#include "cql3/column_identifier.hh"
-#include "cql3/expr/expression.hh"
 import scylla;
+#include "cql3/expr/expression.hh"
 
 import std.compat;
 

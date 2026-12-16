@@ -9,7 +9,7 @@
 #include "sstable_dict_autotrainer.hh"
 #include "db/system_keyspace.hh"
 #include "gms/feature_service.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "sstables/sstables_manager.hh"
 
 static seastar::logger alogger("sstable_dict_autotrainer");

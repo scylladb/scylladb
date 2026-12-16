@@ -17,7 +17,6 @@
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "replica/database.hh"
-#include "schema/schema_builder.hh"
 import scylla;
 
 #include "db/schema_tables.hh"

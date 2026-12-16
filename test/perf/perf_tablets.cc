@@ -14,7 +14,7 @@
 #include "replica/tablets.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "db/config.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "service/raft/group0_state_machine.hh"
 #include "service/raft/raft_group0_client.hh"

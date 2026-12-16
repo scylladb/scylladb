@@ -12,7 +12,7 @@
 
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation_rebuilder.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "readers/from_mutations.hh"

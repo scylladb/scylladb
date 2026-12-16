@@ -15,10 +15,9 @@
 #include "init.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "schema/schema_registry.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "test/lib/mutation_source_test.hh"
 #include "db/config.hh"
-import scylla;
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
 #include "utils/throttle.hh"

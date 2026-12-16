@@ -15,7 +15,6 @@ namespace cql3 {
 
 struct prepare_context;
 
-class column_identifier_raw;
 class query_options;
 
 namespace selection {
@@ -38,7 +37,6 @@ managed_bytes_opt extract_column_value(const column_definition* cdef, const eval
 /// True iff restr evaluates to true, given these inputs
 extern bool is_satisfied_by(
         const expression& restr, const evaluation_inputs& inputs);
-
 
 extern bool recurse_until(const expression& e, const noncopyable_function<bool (const expression&)>& predicate_fun);
 
@@ -222,7 +220,6 @@ extern binary_operator prepare_binary_operator(binary_operator binop, data_dicti
 // Pre-compile any constant LIKE patterns and return equivalent expression
 expression optimize_like(const expression& e);
 
-
 /**
  * @return whether this object can be assigned to the provided receiver. We distinguish
  * between 3 values: 
@@ -287,7 +284,6 @@ sstring get_columns_in_commons(const expression& a, const expression& b);
 /// Finds the data type of writetime(x) or ttl(x)
 data_type column_mutation_attribute_type(const column_mutation_attribute& e);
 
-
 // How deep aggregations are nested. e.g. sum(avg(count(col))) == 3
 unsigned aggregation_depth(const cql3::expr::expression& e);
 
@@ -301,7 +297,6 @@ unsigned aggregation_depth(const cql3::expr::expression& e);
 //    my_agg(sum(first(x)), first(first(y)))
 //
 cql3::expr::expression levellize_aggregation_depth(const cql3::expr::expression& e, unsigned depth);
-
 
 // One step of the aggregation inner loop. Everything about it travels together:
 // evaluate `expr` for every row of a group, keep the running state in temporary

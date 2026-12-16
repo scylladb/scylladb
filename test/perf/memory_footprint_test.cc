@@ -9,13 +9,12 @@
 #include "utils/assert.hh"
 
 #include "partition_slice_builder.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "replica/memtable.hh"
 #include "db/row_cache.hh"
 #include "mutation/frozen_mutation.hh"
 #include "test/lib/tmpdir.hh"
 #include "sstables/sstables.hh"
-import scylla;
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/test_services.hh"
 #include "test/lib/sstable_test_env.hh"

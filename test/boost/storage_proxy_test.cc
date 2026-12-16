@@ -18,7 +18,6 @@
 import scylla;
 #include "service/storage_proxy.hh"
 #include "query_ranges_to_vnodes.hh"
-#include "schema/schema_builder.hh"
 import fmt;
 
 BOOST_AUTO_TEST_SUITE(storage_proxy_test)

@@ -7,8 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include "cql3/column_identifier.hh"
-#include "cql3/statements/index_target.hh"
 import scylla;
 #include "index/external_index.hh"
 

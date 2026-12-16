@@ -29,7 +29,6 @@ import scylla;
 #include "readers/filtering.hh"
 #include "readers/generating.hh"
 #include "readers/multi_range.hh"
-#include "schema/schema_builder.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 #include "sstables/index_reader.hh"

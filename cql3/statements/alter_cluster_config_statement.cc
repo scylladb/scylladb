@@ -17,7 +17,6 @@ import scylla;
 #include "db/schema_tables.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "locator/topology.hh"
-#include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"

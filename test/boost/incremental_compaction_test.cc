@@ -5,12 +5,12 @@
  */
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include "sstables/sstables.hh"
 #include "compaction/incremental_compaction_strategy.hh"
-import scylla;
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
 #include "sstable_test.hh"

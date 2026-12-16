@@ -34,7 +34,6 @@ import scylla;
 #include "cql3/cql_config.hh"
 #include "test/lib/exception_utils.hh"
 #include "service/qos/qos_common.hh"
-#include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/qos_common.hh"
 #include "tombstone_gc_extension.hh"

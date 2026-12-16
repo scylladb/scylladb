@@ -10,7 +10,6 @@
 
 #include "cql3/attributes.hh"
 import scylla;
-#include "cql3/column_identifier.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "service/qos/service_level_controller.hh"

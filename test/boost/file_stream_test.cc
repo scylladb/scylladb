@@ -17,7 +17,6 @@
 import scylla;
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/test_utils.hh"

@@ -17,7 +17,6 @@ import std.compat;
 
 namespace cql3 {
 
-class column_identifier;
 class cql_stats;
 class cql_config;
 

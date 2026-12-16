@@ -8,7 +8,6 @@
 import scylla;
 #include "types/json_utils.hh"
 #include "db/marshal/type_parser.hh"
-#include "schema/schema_builder.hh"
 #include "tools/utils.hh"
 #include "tools/schema_loader.hh"
 #include "db/config.hh"

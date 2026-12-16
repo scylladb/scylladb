@@ -20,7 +20,6 @@ import scylla;
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include "gms/gossiper.hh"
-#include "schema/schema_builder.hh"
 #include "db/view/view.hh"
 #include "test/lib/log.hh"
 #include "test/lib/cql_test_env.hh"

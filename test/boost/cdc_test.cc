@@ -16,15 +16,12 @@
 import scylla;
 #include "cdc/metadata.hh"
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
 #include "transport/messages/result_message.hh"
-
-#include "cql3/column_identifier.hh"
 
 #include "utils/assert.hh"
 #include "replica/database.hh"

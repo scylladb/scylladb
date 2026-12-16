@@ -20,7 +20,6 @@
 #include "cql3/statements/external_search/external_function.hh"
 import scylla;
 #include "cql3/restrictions/statement_restrictions.hh"
-#include "index/secondary_index_manager.hh"
 #include "utils/assert.hh"
 
 import std.compat;

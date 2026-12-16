@@ -13,7 +13,6 @@
 #include "replica/database.hh"
 import scylla;
 #include "db/system_keyspace.hh"
-#include "schema/schema_builder.hh"
 #include "timeout_config.hh"
 #include "cdc/generation.hh"
 #include "cql3/query_processor.hh"

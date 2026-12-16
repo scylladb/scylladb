@@ -36,7 +36,6 @@ import scylla;
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
 #include "index/secondary_index.hh"
-#include "cql3/statements/index_target.hh"
 #include "utils/assert.hh"
 #include "vector_search/vector_store_client.hh"
 #include "audit/audit.hh"

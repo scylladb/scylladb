@@ -7,9 +7,9 @@
  */
 
 #include "alternator/executor.hh"
+import scylla;
 #include "alternator/executor_util.hh"
 #include "alternator/consumed_capacity.hh"
-import scylla;
 #include "auth/resource.hh"
 #include "cdc/log.hh"
 #include "cdc/cdc_options.hh"
@@ -20,7 +20,6 @@ import scylla;
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include "schema/schema_builder.hh"
 #include "service/client_state.hh"
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
@@ -43,7 +42,6 @@ import scylla;
 #include "alternator/extract_from_attrs.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/ks_prop_defs.hh"
-#include "cql3/statements/index_target.hh"
 #include "index/secondary_index.hh"
 #include "alternator/ttl_tag.hh"
 #include "vector_search/vector_store_client.hh"

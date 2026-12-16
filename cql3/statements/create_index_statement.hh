@@ -13,7 +13,6 @@
 #include "cql3/statements/index_prop_defs.hh"
 #include "cql3/statements/view_prop_defs.hh"
 #include "schema_altering_statement.hh"
-#include "index_target.hh"
 import scylla;
 import std.compat;
 

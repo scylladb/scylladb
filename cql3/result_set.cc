@@ -12,7 +12,6 @@
 #include "utils/assert.hh"
 import scylla;
 #include "cql3/result_set.hh"
-#include "cql3/column_identifier.hh"
 import std.compat;
 
 namespace cql3 {

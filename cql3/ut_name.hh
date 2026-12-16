@@ -17,8 +17,6 @@ import fmt;
 
 namespace cql3 {
 
-class column_identifier;
-
 class ut_name final {
     std::optional<sstring> _ks_name;
     ::shared_ptr<column_identifier> _ut_name;

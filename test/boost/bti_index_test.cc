@@ -24,7 +24,6 @@ import scylla;
 #include "sstables/trie/bti_index_internal.hh"
 #include "sstables/trie/bti_node_sink.hh"
 #include "sstables/trie/bti_page_footer.hh"
-#include "schema/schema_builder.hh"
 #include "test/lib/log.hh"
 #include "test/lib/nondeterministic_choice_stack.hh"
 #include "test/lib/random_utils.hh"

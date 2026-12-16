@@ -7,9 +7,6 @@
  */
 
 #pragma once
-
-
-#include "cql3/column_identifier.hh"
 import scylla;
 #include "cql3/functions/function_name.hh"
 #include "cql3/values.hh"
@@ -24,11 +21,6 @@ namespace functions {
 }
 }
 
-namespace secondary_index {
-class index;
-class secondary_index_manager;
-} // namespace secondary_index
-
 namespace query {
     class result_row_view;
 } // namespace query
@@ -36,7 +28,6 @@ namespace query {
 namespace cql3 {
 struct prepare_context;
 
-class column_identifier_raw;
 class query_options;
 
 namespace selection {
@@ -541,7 +532,6 @@ extern sstring to_string(const expression&);
 extern std::ostream& operator<<(std::ostream&, const column_value&);
 
 data_type type_of(const expression& e);
-
 
 } // namespace expr
 

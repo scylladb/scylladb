@@ -15,7 +15,7 @@
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/util.hh"
-#include "index/secondary_index_manager.hh"
+import scylla;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/test_utils.hh"

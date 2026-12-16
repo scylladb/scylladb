@@ -9,15 +9,13 @@
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/create_type_statement.hh"
 #include "cql3/query_processor.hh"
-#include "cql3/column_identifier.hh"
+import scylla;
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
 #include "prepared_statement.hh"
-#include "schema/schema_builder.hh"
 #include "mutation/mutation.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
-import scylla;
 #include "data_dictionary/keyspace_metadata.hh"
 #include "data_dictionary/user_types_metadata.hh"
 

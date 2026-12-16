@@ -24,8 +24,6 @@ import scylla;
 #include "tracing/trace_state.hh"
 #include "tracing/tracing.hh"
 #include "service/storage_proxy.hh"
-
-#include "cql3/column_identifier.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/query_options.hh"
 #include "cql3/result_set.hh"

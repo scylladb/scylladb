@@ -8,25 +8,38 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
-import scylla;
-#include "cql3/statements/index_target.hh"
+export module scylla:index.secondary_index_manager;
+
+import :schema.schema;
+import :utils.big_decimal;
+import :seastarx;
+import :cql3.description;
+import :utils.serialization;
+import :utils.UUID;
+import :data_dictionary.data_dictionary;
+import :cql3.statements.index_target;
+import :utils.estimated_histogram;
+import :utils.latency;
+import :utils.histogram;
+import :utils.streaming_histogram;
+import :utils.rate;
 import std.compat;
 
+export {
 
 namespace cql3::statements {
-class index_specific_prop_defs;
+extern "C++" class index_specific_prop_defs;
 }
 
 namespace cql3::expr {
 
-enum class oper_t;
+extern "C++" enum class oper_t;
 
 }
 
 namespace gms {
 
-class feature_service;
+extern "C++" class feature_service;
 
 }
 
@@ -169,3 +182,5 @@ private:
 };
 
 }
+
+} // export

@@ -20,7 +20,6 @@ import scylla;
 #include "replica/logstor/segment_io.hh"
 #include "replica/database.hh"
 #include "replica/exceptions.hh"
-#include "schema/schema_builder.hh"
 #include "schema/schema_registry.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "db/config.hh"

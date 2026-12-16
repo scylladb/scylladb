@@ -13,7 +13,6 @@ import scylla;
 #include "dht/i_partitioner.hh"
 #include "dht/sharder.hh"
 #include "dht/murmur3_partitioner.hh"
-#include "schema/schema_builder.hh"
 #include "utils/assert.hh"
 
 #include "test/lib/simple_schema.hh"

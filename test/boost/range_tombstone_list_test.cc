@@ -11,7 +11,6 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 import scylla;
-#include "schema/schema_builder.hh"
 #include "mutation/range_tombstone_list.hh"
 #include "test/boost/range_tombstone_list_assertions.hh"
 #include "test/lib/log.hh"

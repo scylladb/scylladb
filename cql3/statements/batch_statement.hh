@@ -9,8 +9,8 @@
 #pragma once
 
 #include "cql3/cql_statement.hh"
-#include "raw/batch_statement.hh"
 import scylla;
+#include "raw/batch_statement.hh"
 #include "service_permit.hh"
 #include "exceptions/coordinator_result.hh"
 #include "tracing/trace_state.hh"

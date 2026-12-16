@@ -15,7 +15,6 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/eventually.hh"
 import scylla;
-#include "schema/schema_builder.hh"
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"

@@ -9,10 +9,9 @@
 #include "db/tags/utils.hh"
 
 #include "db/tags/extension.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "schema/schema_registry.hh"
 #include "service/storage_proxy.hh"
-import scylla;
 #include "service/raft/raft_group0_client.hh"
 #include "utils/assert.hh"
 

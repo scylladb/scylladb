@@ -10,7 +10,6 @@
 
 #pragma once
 import scylla;
-#include "cql3/column_identifier.hh"
 
 namespace exceptions {
 

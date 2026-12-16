@@ -8,7 +8,7 @@
 
 #include <seastar/testing/random.hh>
 #include "readers/from_mutations.hh"
-#include "schema/schema_builder.hh"
+import scylla;
 #include "sstables/sstable_writer.hh"
 #include "sstables/trie/bti_index.hh"
 #include "test/lib/random_schema.hh"
