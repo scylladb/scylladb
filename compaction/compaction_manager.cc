@@ -1380,7 +1380,7 @@ void compaction_task_executor::finish_compaction(state finish_state) noexcept {
     if (finish_state != state::failed) {
         _compaction_retry.reset();
     }
-    _compaction_state.notify_compaction_done();
+    _compaction_state.compaction_done.notify();
 }
 
 void compaction_task_executor::stop_compaction(sstring reason) noexcept {
@@ -1607,8 +1607,7 @@ future<> compaction_manager::do_one_automatic_scrub_reevaluation() {
 
 future<> compaction_manager::automatic_scrub_reevaluation() {
     while (true) {
-        co_await _automatic_scrub_reevaluation.when([this] { return _automatic_scrub_reevaluation_requested; });
-        _automatic_scrub_reevaluation_requested = false;
+        co_await _automatic_scrub_reevaluation.when();
 
         if (is_disabled()) {
             _awaiting_automatic_scrub.clear();
@@ -1621,8 +1620,7 @@ future<> compaction_manager::automatic_scrub_reevaluation() {
 
 future<> compaction_manager::postponed_compactions_reevaluation() {
      while (true) {
-        co_await _postponed_reevaluation.when([this] { return _postponed_reevaluation_requested; });
-        _postponed_reevaluation_requested = false;
+        co_await _postponed_reevaluation.when();
         if (is_disabled()) {
             _postponed.clear();
             co_return;
@@ -1649,13 +1647,11 @@ future<> compaction_manager::postponed_compactions_reevaluation() {
 }
 
 void compaction_manager::reevaluate_postponed_compactions() noexcept {
-    _postponed_reevaluation_requested = true;
-    _postponed_reevaluation.signal();
+    _postponed_reevaluation.notify();
 }
 
 void compaction_manager::reevaluate_automatic_scrub() noexcept {
-    _automatic_scrub_reevaluation_requested = true;
-    _automatic_scrub_reevaluation.signal();
+    _automatic_scrub_reevaluation.notify();
 }
 
 future<> compaction_manager::stop_postponed_compactions() noexcept {
@@ -1782,7 +1778,7 @@ compaction_manager::do_stop_ongoing_compactions(sstring reason, std::function<bo
     // wait for compaction even if no compaction completes.
     for (auto& [view, cstate] : _compaction_state) {
         if (filter(view)) {
-            cstate.notify_compaction_done();
+            cstate.compaction_done.notify();
         }
     }
     return tasks;
@@ -2244,11 +2240,11 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
         while (true) {
             // Counting the runs may yield, and a compaction that completes meanwhile
             // must end the wait below.
-            auto done = cstate.compactions_done;
+            auto done = cstate.compaction_done.generation();
             if (!can_perform_regular_compaction(t) || co_await num_runs_for_compaction() <= threshold) {
                 break;
             }
-            co_await cstate.compaction_done.when([&] { return cstate.compactions_done != done; });
+            co_await cstate.compaction_done.when_since(done);
         }
     } catch (const broken_condition_variable&) {
         co_return;

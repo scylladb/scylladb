@@ -15,12 +15,12 @@
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/metrics_registration.hh>
 #include <seastar/core/abort_source.hh>
-#include <seastar/core/condition-variable.hh>
 #include <seastar/core/rwlock.hh>
 #include "sstables/shared_sstable.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/updateable_value.hh"
 #include "utils/serialized_action.hh"
+#include "utils/notifier.hh"
 #include <vector>
 #include <functional>
 #include "compaction.hh"
@@ -137,10 +137,7 @@ private:
     std::unordered_set<sstables::shared_sstable> _compacting_sstables;
 
     std::optional<future<>> _waiting_reevaluation;
-    condition_variable _postponed_reevaluation;
-    // Set with each signal of _postponed_reevaluation, so that the fiber doesn't miss one
-    // that comes while it isn't waiting.
-    bool _postponed_reevaluation_requested = false;
+    utils::notifier _postponed_reevaluation;
     // tables that wait for compaction but had its submission postponed due to ongoing compaction.
     std::unordered_set<compaction::compaction_group_view*> _postponed;
     // tracks taken weights of ongoing compactions, only one compaction per weight is allowed.
@@ -151,10 +148,7 @@ private:
     std::optional<future<>> _waiting_automatic_scrub_reevaluation;
 
     // Used to signal that automatic scrub reevaluation is needed.
-    condition_variable _automatic_scrub_reevaluation;
-    // Set with each signal of _automatic_scrub_reevaluation, so that the fiber doesn't miss
-    // one that comes while it isn't waiting.
-    bool _automatic_scrub_reevaluation_requested = false;
+    utils::notifier _automatic_scrub_reevaluation;
 
     // Compaction groups views which should be considered for automatic scrub.
     std::unordered_set<compaction::compaction_group_view*> _awaiting_automatic_scrub;
