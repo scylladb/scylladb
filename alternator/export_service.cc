@@ -1323,11 +1323,16 @@ class export_coordinator {
             }
             get_existing_table(db, exp);
             co_await wait_for_nodes(co_await replica_nodes(exp), "the snapshot", as);
-            // Only the replica nodes of the request DC take the snapshot.
-            const db::snapshot_options opts{.dc = exp.dc};
+            // Only the replica nodes of the request DC take the snapshot, and each of them checks
+            // its free disk space first.
+            const db::snapshot_options opts{.dc = exp.dc, .check_disk_space = true};
             auto taken = co_await coroutine::as_future(proxy.snapshot_keyspace({{ks, cf}}, tag, opts));
             if (taken.failed()) {
                 auto ep = taken.get_exception();
+                auto message = fmt::format("{}", ep);
+                if (message.contains(db::snapshot_disk_space_error)) {
+                    throw export_failure("InsufficientDiskSpace", message);
+                }
                 // A snapshot request of an earlier run of the coordinator may have taken the snapshot.
                 if (co_await sth.get_snapshot(tag)) {
                     co_return;
