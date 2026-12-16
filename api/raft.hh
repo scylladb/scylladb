@@ -12,8 +12,7 @@
 
 namespace api {
 
-void set_raft(http_context& ctx, httpd::routes& r, sharded<service::raft_group_registry>& raft_gr,
-        sharded<service::strong_consistency::groups_manager>& groups_manager);
+void set_raft(http_context& ctx, httpd::routes& r, sharded<service::raft_group_registry>& raft_gr);
 void unset_raft(http_context& ctx, httpd::routes& r);
 
 }
