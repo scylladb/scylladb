@@ -21,7 +21,6 @@ import scylla;
 #include "service/pager/query_pagers.hh"
 #include "gms/feature_service.hh"
 #include "mutation/mutation.hh"
-#include "types/types.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
 #include "utils/rjson.hh"

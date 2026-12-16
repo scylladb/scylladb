@@ -12,7 +12,7 @@
 #include "keys/keys.hh"
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
-#include "types/types.hh"
+import scylla;
 
 #include "idl/keys.dist.hh"
 #include "serializer_impl.hh"

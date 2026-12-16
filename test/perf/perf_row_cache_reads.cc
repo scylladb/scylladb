@@ -16,7 +16,6 @@ import scylla;
 #include "test/lib/random_utils.hh"
 #include "test/lib/simple_schema.hh"
 #include "replica/querier.hh"
-#include "types/types.hh"
 #include "reader_concurrency_semaphore.hh"
 
 /// Tests read scenarios from cache.

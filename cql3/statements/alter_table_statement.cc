@@ -10,7 +10,7 @@
 
 #include "cdc/log.hh"
 #include "index/external_index.hh"
-#include "types/types.hh"
+import scylla;
 #include "types/user.hh"
 #include "utils/assert.hh"
 #include "cql3/query_options.hh"
@@ -20,7 +20,6 @@
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-import scylla;
 #include "index/secondary_index_manager.hh"
 #include "prepared_statement.hh"
 #include "service/migration_manager.hh"

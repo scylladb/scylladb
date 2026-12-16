@@ -13,7 +13,6 @@
 import scylla;
 
 #include "cql3/column_specification.hh"
-#include "types/types.hh"
 #include "keys/compound.hh"
 #include "sstables/compressor.hh"
 #include "compaction/compaction_strategy_type.hh"

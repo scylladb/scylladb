@@ -15,7 +15,6 @@ import scylla;
 #include "db/system_keyspace.hh"
 #include "schema/schema_builder.hh"
 #include "timeout_config.hh"
-#include "types/types.hh"
 #include "types/tuple.hh"
 #include "types/set.hh"
 #include "cdc/generation.hh"

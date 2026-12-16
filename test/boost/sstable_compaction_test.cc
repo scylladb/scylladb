@@ -8,6 +8,7 @@
 
 
 #include "sstables/generation_type.hh"
+import scylla;
 #include "sstables/sstables.hh"
 #include "compaction/compaction.hh"
 #undef SEASTAR_TESTING_MAIN
@@ -24,7 +25,6 @@
 #include "compaction/compaction_manager.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/s3_fixture.hh"
-import scylla;
 #include "partition_slice_builder.hh"
 #include "compaction/time_window_compaction_strategy.hh"
 #include "compaction/leveled_compaction_strategy.hh"

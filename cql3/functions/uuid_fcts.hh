@@ -9,10 +9,8 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-#include "native_scalar_function.hh"
 import scylla;
+#include "native_scalar_function.hh"
 
 namespace cql3 {
 

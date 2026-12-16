@@ -10,10 +10,8 @@
 #pragma once
 
 import std.compat;
-
-#include "types/types.hh"
-
 import scylla;
+
 
 class types_metadata;
 

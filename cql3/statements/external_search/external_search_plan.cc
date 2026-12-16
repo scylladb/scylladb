@@ -21,7 +21,6 @@
 import scylla;
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "index/secondary_index_manager.hh"
-#include "types/types.hh"
 #include "utils/assert.hh"
 
 import std.compat;

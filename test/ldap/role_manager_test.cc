@@ -24,7 +24,6 @@ import scylla;
 #include "service/migration_manager.hh"
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message.hh"
-#include "types/types.hh"
 #include "auth/service.hh"
 import fmt;
 

@@ -7,12 +7,12 @@
  */
 
 #include "locator/abstract_replication_strategy.hh"
+import scylla;
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/local_strategy.hh"
 #include "locator/simple_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/everywhere_replication_strategy.hh"
-import scylla;
 #include "replica/database.hh"
 
 import std.compat;

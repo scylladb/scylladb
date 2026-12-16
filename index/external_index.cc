@@ -14,7 +14,6 @@ import scylla;
 #include "index/fulltext_index.hh"
 #include "index/pattern_index.hh"
 #include "index/vector_index.hh"
-#include "types/types.hh"
 #include "utils/rjson.hh"
 
 import std.compat;

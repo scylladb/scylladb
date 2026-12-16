@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import scylla;
 
 namespace cql3 {
 

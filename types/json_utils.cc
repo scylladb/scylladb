@@ -7,6 +7,7 @@
  */
 
 #include "types/json_utils.hh"
+import scylla;
 #include "types/concrete_types.hh"
 #include "mutation/counters.hh"
 #include "types/vector.hh"
@@ -17,7 +18,6 @@
 #include "types/tuple.hh"
 #include "types/user.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
-import scylla;
 import boost;
 import std.compat;
 

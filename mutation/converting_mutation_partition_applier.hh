@@ -11,6 +11,7 @@
 #include "mutation/mutation_partition_visitor.hh"
 #include "mutation/atomic_cell.hh"
 #include "schema/schema.hh" // temporary: bring in definition of `column_kind`
+import scylla;
 
 class schema;
 class row;
@@ -18,7 +19,6 @@ class mutation_partition;
 class column_mapping;
 class deletable_row;
 class column_definition;
-class abstract_type;
 class atomic_cell_or_collection;
 namespace db { class large_data_cache_tracker; }
 

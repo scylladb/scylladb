@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-#include "types/collection.hh"
 import scylla;
+#include "types/collection.hh"
 
 import std.compat;
 import fmt;

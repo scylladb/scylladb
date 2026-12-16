@@ -12,7 +12,7 @@
 #include "query/query-request.hh"
 #include "query/query-result-reader.hh"
 #include "schema/schema.hh"
-#include "types/types.hh"
+import scylla;
 #include "utils/assert.hh"
 import std.compat;
 

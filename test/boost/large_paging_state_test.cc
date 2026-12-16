@@ -14,7 +14,7 @@
 
 #include "test/lib/cql_test_env.hh"
 #include "transport/messages/result_message.hh"
-#include "types/types.hh"
+import scylla;
 
 BOOST_AUTO_TEST_SUITE(large_paging_state_test)
 

@@ -9,6 +9,7 @@
 
 
 #include "dht/decorated_key.hh"
+import scylla;
 #include <cerrno>
 #include "readers/mutation_reader.hh"
 #include "replica/database.hh"
@@ -20,7 +21,6 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/query_state.hh"
-import scylla;
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"

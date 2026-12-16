@@ -13,7 +13,6 @@ import scylla;
 #include "compaction/compaction_garbage_collector.hh"
 import std.compat;
 
-class abstract_type;
 class compaction_garbage_collector;
 class row_tombstone;
 

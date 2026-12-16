@@ -7,9 +7,9 @@
  */
 
 #include <fcntl.h>
+import scylla;
 
 #include <gnutls/pkcs11.h>
-import scylla;
 #include "db/view/view_building_worker.hh"
 #include "auth/allow_all_authenticator.hh"
 #include "auth/allow_all_authorizer.hh"
@@ -18,7 +18,6 @@ import scylla;
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
 #include "db/view/view_building_state.hh"
 #include "tasks/task_manager.hh"
-#include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/build_id.hh"
 #include "utils/only_on_shard0.hh"

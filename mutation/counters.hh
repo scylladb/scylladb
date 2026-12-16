@@ -9,10 +9,9 @@
 #pragma once
 
 #include "utils/assert.hh"
+import scylla;
 
 #include "atomic_cell.hh"
-#include "types/types.hh"
-import scylla;
 
 class mutation;
 class atomic_cell_or_collection;

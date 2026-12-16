@@ -7,11 +7,10 @@
  */
 
 #include "raft_service_level_distributed_data_accessor.hh"
-#include "cql3/query_processor.hh"
 import scylla;
+#include "cql3/query_processor.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "db/system_keyspace.hh"
-#include "types/types.hh"
 
 namespace qos {
 

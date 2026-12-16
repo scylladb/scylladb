@@ -7,10 +7,10 @@
  */
 
 #include "server.hh"
+import scylla;
 #include "gms/gossiper.hh"
 
 #include "cql3/cql3_type.hh"
-import scylla;
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"

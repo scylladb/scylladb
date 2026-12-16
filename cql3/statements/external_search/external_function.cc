@@ -14,7 +14,6 @@
 #include "cql3/selection/selection.hh"
 import scylla;
 #include "schema/schema.hh"
-#include "types/types.hh"
 #include "utils/assert.hh"
 
 import std.compat;

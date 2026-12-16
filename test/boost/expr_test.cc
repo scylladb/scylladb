@@ -3,7 +3,7 @@
 
 #include "cql3/column_identifier.hh"
 #include "cql3/util.hh"
-#include "types/types.hh"
+import scylla;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/vector.hh"
@@ -13,7 +13,6 @@
 #include <boost/test/unit_test.hpp>
 import std.compat;
 #include "cql3/expr/expression.hh"
-import scylla;
 #include "utils/to_string.hh"
 #include <cassert>
 #include "cql3/query_options.hh"

@@ -24,7 +24,6 @@ import scylla;
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 
 #include "db/config.hh"
-#include "types/types.hh"
 #include "utils/base64.hh"
 #include "utils/rest/client.hh"
 #include "exceptions.hh"

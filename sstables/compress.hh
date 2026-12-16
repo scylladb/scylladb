@@ -35,9 +35,7 @@
 
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
-
-
-#include "types/types.hh"
+import scylla;
 #include "sstables/types.hh"
 #include "sstables/version.hh"
 #include "sstables/sstable_position.hh"

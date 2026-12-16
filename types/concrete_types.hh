@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import scylla;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/set.hh"

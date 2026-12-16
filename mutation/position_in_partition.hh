@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include "types/types.hh"
+import scylla;
 #include "keys/keys.hh"
 #include "keys/clustering_bounds_comparator.hh"
 #include "query/query-request.hh"

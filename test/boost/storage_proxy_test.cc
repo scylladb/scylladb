@@ -15,11 +15,10 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
 #include "transport/messages/result_message.hh"
-#include "types/types.hh"
+import scylla;
 #include "service/storage_proxy.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "schema/schema_builder.hh"
-import scylla;
 import fmt;
 
 BOOST_AUTO_TEST_SUITE(storage_proxy_test)

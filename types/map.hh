@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "types/types.hh"
 #include "types/collection.hh"
 
 class user_type_impl;

@@ -9,12 +9,11 @@
  */
 
 #include "cql3/attributes.hh"
+import scylla;
 #include "cql3/column_identifier.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
-import scylla;
 #include "service/qos/service_level_controller.hh"
-#include "types/types.hh"
 import std.compat;
 
 namespace cql3 {

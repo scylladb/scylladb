@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-
-
-#include "types/types.hh"
+import scylla;
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 #include "timeout_config.hh"

@@ -7,10 +7,8 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
-#include "mutation/collection_mutation.hh"
 import scylla;
+#include "mutation/collection_mutation.hh"
 
 namespace cql3 {
 

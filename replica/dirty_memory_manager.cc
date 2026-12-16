@@ -3,9 +3,9 @@
 
 
 #include "utils/assert.hh"
+import scylla;
 #include "dirty_memory_manager.hh"
 #include "database.hh" // for memtable_list
-import scylla;
 
 extern logging::logger dblog;
 

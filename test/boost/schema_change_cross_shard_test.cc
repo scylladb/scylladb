@@ -19,7 +19,6 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/log.hh"
-#include "types/types.hh"
 import scylla;
 #include "db/commitlog/commitlog.hh"
 

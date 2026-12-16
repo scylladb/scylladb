@@ -20,7 +20,6 @@ import scylla;
 #include "transport/messages/result_message_base.hh"
 #include "transport/event.hh"
 #include "exceptions/coordinator_result.hh"
-#include "types/types.hh"
 import std.compat;
 
 

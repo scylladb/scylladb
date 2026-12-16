@@ -8,9 +8,9 @@
 
 
 #include "db/view/view.hh"
+import scylla;
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
-import scylla;
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/recovery_catalog.hh"

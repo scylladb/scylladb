@@ -9,7 +9,6 @@
 #pragma once
 
 import std.compat;
-#include "types/types.hh"
 import scylla;
 #include "keys/keys.hh"
 #include "utils/rjson.hh"

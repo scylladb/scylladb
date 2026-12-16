@@ -7,7 +7,7 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#include "types/types.hh"
+import scylla;
 #include "tracing/trace_keyspace_helper.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
@@ -16,7 +16,6 @@
 #include "types/set.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
 

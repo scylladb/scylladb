@@ -8,6 +8,7 @@
 
 
 #include <boost/test/unit_test.hpp>
+import scylla;
 
 
 #undef SEASTAR_TESTING_MAIN

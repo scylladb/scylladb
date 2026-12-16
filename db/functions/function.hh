@@ -9,8 +9,7 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import scylla;
 import std.compat;
 import fmt;
 

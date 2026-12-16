@@ -6,27 +6,63 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+module;
+
+#include "utils/assert.hh"
+
+export module scylla:types.types;
 
 import std.compat;
-import scylla;
-#include "utils/assert.hh"
+import :seastarx;
+import :utils.serialization;
+import :utils.UUID;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :types.duration;
+import :utils.on_internal_error;
+import :utils.variant_element;
+import :utils.exception_container;
+import :marshal_exception;
+import :utils.overloaded_functor;
+import :utils.hashing;
+import :utils.simple_hashers;
+import :utils.contiguous_shared_buffer;
+import :utils.fragmented_temporary_buffer;
+import :utils.exceptions;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.small_vector;
+import :utils.chunked_vector;
+import :utils.lexicographical_compare;
+import :tasks.types;
 import boost;
 
-class tuple_type_impl;
-class vector_type_impl;
-class big_decimal;
+export {
+
+extern "C++" class tuple_type_impl;
+extern "C++" class vector_type_impl;
+extern "C++" class big_decimal;
 
 namespace utils {
 
-class multiprecision_int;
+extern "C++" class multiprecision_int;
+template <mutable_view> class chunked_string_basic_view;
 using chunked_string_view = chunked_string_basic_view<mutable_view::no>;
 
 }
 
 namespace cql3 {
 
-class cql3_type;
+extern "C++" class cql3_type;
 
 }
 
@@ -164,6 +200,7 @@ T&& value_cast(data_value&& value);
 struct empty_type_representation {
 };
 
+extern "C++" class empty_type_impl;
 class data_value {
 public:
     // Native values that are trivially copyable and trivially destructible and
@@ -338,7 +375,7 @@ public:
     friend data_value make_map_value(data_type, maybe_empty<std::vector<std::pair<data_value, data_value>>>);
     friend data_value make_user_value(data_type, std::vector<data_value>);
     template <typename Func>
-    friend inline auto visit(const data_value& v, Func&& f);
+    friend auto visit(const data_value& v, Func&& f);
     // Prints a value of this type in a way which is parsable back from CQL.
     // Differs from operator<< for collections. The field names of a user-defined
     // type are quoted when needed (see cql3::util::maybe_quote()), e.g., a field
@@ -353,7 +390,7 @@ inline bytes serialized(T v) {
 
 class serialized_compare;
 class serialized_tri_compare;
-class user_type_impl;
+extern "C++" class user_type_impl;
 
 // Unsafe to access across shards unless otherwise noted.
 class abstract_type : public enable_shared_from_this<abstract_type> {
@@ -568,6 +605,8 @@ inline bool operator==(const abstract_type& x, const abstract_type& y)
      return &x == &y;
 }
 
+} // export
+
 template <typename T>
 inline
 data_value
@@ -590,6 +629,8 @@ data_value::make_from_native(data_type type, NativeType value) {
         return make(std::move(type), std::make_unique<NativeType>(std::move(value)));
     }
 }
+
+export {
 
 // value_cast (and concrete_type::from_value) return a reference to the native
 // value stored inside the data_value. For inline (small-value-optimized) storage
@@ -680,12 +721,12 @@ bool equal(data_type t, managed_bytes_view e1, managed_bytes_view e2) {
     return t->equal(e1, e2);
 }
 
-class row_tombstone;
+extern "C++" class row_tombstone;
 
-class collection_type_impl;
+extern "C++" class collection_type_impl;
 using collection_type = shared_ptr<const collection_type_impl>;
 
-template <typename... T>
+extern "C++" template <typename... T>
 struct simple_tuple_hash;
 
 template <>
@@ -739,9 +780,13 @@ public:
     }
 };
 
+} // export
+
 template <typename InternedType, typename... BaseTypes>
 thread_local typename type_interning_helper<InternedType, BaseTypes...>::map_type
     type_interning_helper<InternedType, BaseTypes...>::_instances;
+
+export {
 
 class reversed_type_impl : public abstract_type {
     using intern = type_interning_helper<reversed_type_impl, data_type>;
@@ -769,13 +814,13 @@ using reversed_type = shared_ptr<const reversed_type_impl>;
 // as needed.
 data_type reversed(data_type);
 
-class map_type_impl;
+extern "C++" class map_type_impl;
 using map_type = shared_ptr<const map_type_impl>;
 
-class set_type_impl;
+extern "C++" class set_type_impl;
 using set_type = shared_ptr<const set_type_impl>;
 
-class list_type_impl;
+extern "C++" class list_type_impl;
 using list_type = shared_ptr<const list_type_impl>;
 
 inline
@@ -806,11 +851,15 @@ public:
     }
 };
 
+} // export
+
 inline
 serialized_compare
 abstract_type::as_less_comparator() const {
     return serialized_compare(shared_from_this());
 }
+
+export {
 
 class serialized_tri_compare {
     data_type _type;
@@ -824,11 +873,15 @@ public:
     }
 };
 
+} // export
+
 inline
 serialized_tri_compare
 abstract_type::as_tri_comparator() const {
     return serialized_tri_compare(shared_from_this());
 }
+
+export {
 
 using key_compare = serialized_compare;
 
@@ -1067,6 +1120,8 @@ using user_type = shared_ptr<const user_type_impl>;
 using tuple_type = shared_ptr<const tuple_type_impl>;
 using vector_type = shared_ptr<const vector_type_impl>;
 
+} // export
+
 inline
 data_value::data_value(std::optional<bytes> v)
         : data_value(v ? data_value(*v) : data_value::make_null(data_type_for<bytes>())) {
@@ -1077,11 +1132,17 @@ data_value::data_value(std::optional<NativeType> v)
         : data_value(v ? data_value(*v) : data_value::make_null(data_type_for<NativeType>())) {
 }
 
+export {
+
 // In this case we want to turn it automatically to bool.
+} // export
+
 template <typename Tag> 
 data_value::data_value(bool_class<Tag> v) : data_value(bool(v)) {
 
 }
+
+export {
 
 template<>
 struct appending_hash<data_type> {
@@ -1139,4 +1200,6 @@ public:
         : query_data_values(params)
     {}
 };
+
+} // export
 

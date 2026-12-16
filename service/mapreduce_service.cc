@@ -24,7 +24,6 @@ import scylla;
 #include "service/pager/query_pagers.hh"
 #include "tracing/trace_state.hh"
 #include "tracing/tracing.hh"
-#include "types/types.hh"
 #include "service/storage_proxy.hh"
 
 #include "cql3/column_identifier.hh"

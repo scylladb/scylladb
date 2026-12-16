@@ -18,7 +18,6 @@ import scylla;
 #include "index/vector_index.hh"
 #include "prepared_statement.hh"
 #include "replica/database.hh"
-#include "types/types.hh"
 #include "validation.hh"
 #include "service/storage_proxy.hh"
 #include "service/migration_manager.hh"

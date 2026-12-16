@@ -9,9 +9,8 @@
 #pragma once
 
 import std.compat;
-#include "types/types.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 import fmt;
 
 namespace sstables {

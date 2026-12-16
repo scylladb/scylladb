@@ -7,8 +7,6 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
 import scylla;
 #include "locator/tablets.hh"
 #include "mutation/mutation.hh"

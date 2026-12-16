@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+module;
+
 #include "cql3/cql3_type.hh"
 #include "cql3/description.hh"
 #include "cql3/lists.hh"
@@ -13,9 +15,7 @@
 #include "cql3/sets.hh"
 #include "cql3/util.hh"
 #include "concrete_types.hh"
-#include "types/types.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "vint-serialization.hh"
 #include <ctime>
 #include <cstdlib>
@@ -37,6 +37,17 @@ import scylla;
 import fmt;
 import boost;
 import std.compat;
+
+module scylla:types.types_impl;
+
+import :types.types;
+import :utils.serialization;
+import :utils.UUID;
+import :utils.managed_bytes_fwd;
+import :utils.bit_cast;
+import :utils.fragment_range;
+import :utils.managed_bytes;
+import :utils.chunked_string;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);
@@ -426,7 +437,7 @@ inet_addr_type_impl::inet_addr_type_impl()
 
 // Integer of same length of a given type. This is useful because our
 // ntoh functions only know how to operate on integers.
-template <typename T> struct int_of_size;
+extern "C++" template <typename T> struct int_of_size;
 template <typename D, typename I> struct int_of_size_impl {
     using dtype = D;
     using itype = I;

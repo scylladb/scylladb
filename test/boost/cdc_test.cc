@@ -23,8 +23,6 @@ import scylla;
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
 #include "transport/messages/result_message.hh"
-
-#include "types/types.hh"
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"

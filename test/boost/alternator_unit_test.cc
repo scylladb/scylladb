@@ -20,7 +20,7 @@
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
 #include "schema/schema_builder.hh"
-#include "types/types.hh"
+import scylla;
 
 namespace alternator {
     const cdc::stream_id& find_parent_shard_in_previous_generation(db_clock::time_point prev_timestamp, const utils::chunked_vector<cdc::stream_id>& prev_streams, const cdc::stream_id& child);

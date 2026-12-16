@@ -15,7 +15,7 @@
 #include "dht/sharder.hh"
 #include "dht/murmur3_partitioner.hh"
 #include "schema/schema.hh"
-#include "types/types.hh"
+import scylla;
 #include "schema/schema_builder.hh"
 #include "utils/assert.hh"
 #include "utils/to_string.hh"

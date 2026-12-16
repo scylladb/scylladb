@@ -7,9 +7,6 @@
  */
 
 #pragma once
-
-
-#include "types/types.hh"
 import scylla;
 #include "vint-serialization.hh"
 

@@ -11,7 +11,6 @@ import scylla;
 #include "utils/assert.hh"
 import std.compat;
 
-class abstract_type;
 class collection_type_impl;
 class atomic_cell_or_collection;
 

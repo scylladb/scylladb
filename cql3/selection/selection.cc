@@ -17,7 +17,7 @@
 #include "cql3/expr/expr-utils.hh"
 #include "cql3/functions/first_function.hh"
 #include "cql3/functions/aggregate_fcts.hh"
-#include "types/types.hh"
+import scylla;
 import std.compat;
 
 #include "cql3/selection/selector.hh"

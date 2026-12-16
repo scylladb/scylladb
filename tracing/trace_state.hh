@@ -12,7 +12,6 @@
 import std.compat;
 #include "tracing/tracing.hh"
 import scylla;
-#include "types/types.hh"
 #include "inet_address_vectors.hh"
 
 namespace cql3{

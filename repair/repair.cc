@@ -7,6 +7,7 @@
  */
 
 #include "repair.hh"
+import scylla;
 #include "gms/gossip_address_map.hh"
 #include "node_ops/node_ops_ctl.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -14,7 +15,6 @@
 
 #include "locator/network_topology_strategy.hh"
 #include "streaming/stream_reason.hh"
-import scylla;
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
 #include "message/messaging_service.hh"

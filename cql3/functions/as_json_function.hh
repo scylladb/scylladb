@@ -14,7 +14,6 @@
 #include "cql3/functions/function_name.hh"
 #include "cql3/cql3_type.hh"
 import scylla;
-#include "types/types.hh"
 #include "types/json_utils.hh"
 
 namespace cql3 {

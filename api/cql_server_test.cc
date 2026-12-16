@@ -7,6 +7,7 @@
  */
 
 #include "build_mode.hh"
+import scylla;
 
 #ifndef SCYLLA_BUILD_MODE_RELEASE
 

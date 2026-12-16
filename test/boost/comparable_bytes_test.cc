@@ -6,9 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "test/lib/scylla_test_case.hh"
+import scylla;
 
 import std.compat;
-import scylla;
 #include "db/marshal/type_parser.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -18,7 +18,6 @@ import scylla;
 #include "types/list.hh"
 #include "types/map.hh"
 #include "types/set.hh"
-#include "types/types.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"
 #include "utils/multiprecision_int.hh"

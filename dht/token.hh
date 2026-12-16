@@ -8,7 +8,7 @@
 
 #pragma once
 import scylla;
-#include "types/types.hh"
+import seastar;
 
 #include <byteswap.h>
 #include "utils/assert.hh"

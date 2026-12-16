@@ -7,7 +7,7 @@
  */
 
 #include "cql3/expr/expression.hh"
-#include "types/types.hh"
+import scylla;
 #include "utils/rjson.hh"
 #include "vector_search/vector_store_client.hh"
 #include "utils.hh"
@@ -16,7 +16,6 @@
 #include "certificates.hh"
 #include "configure.hh"
 #include "db/config.hh"
-import scylla;
 #include "cql3/statements/select_statement.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"

@@ -10,6 +10,7 @@
 
 
 #include "cql3/cql3_type.hh"
+import scylla;
 #include "cql3/description.hh"
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
@@ -25,7 +26,6 @@
 #include "types/vector.hh"
 #include "utils/assert.hh"
 #include "utils/big_decimal.hh"
-import scylla;
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
 import boost;

@@ -7,9 +7,7 @@
  */
 
 #pragma once
-
-
-#include "types/types.hh"
+import scylla;
 #include "schema/schema.hh"
 
 import std.compat;

@@ -7,6 +7,7 @@
  */
 
 import std.compat;
+import scylla;
 #include "utils/assert.hh"
 
 #include "dht/sharder.hh"
@@ -18,7 +19,6 @@ import std.compat;
 #include "readers/mutation_source.hh"
 #include "schema/schema_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
-import scylla;
 
 extern logger mrlog;
 

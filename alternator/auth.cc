@@ -16,7 +16,6 @@ import std.compat;
 #include "alternator/executor.hh"
 #include "cql3/selection/selection.hh"
 #include "cql3/result_set.hh"
-#include "types/types.hh"
 
 import fmt;
 namespace alternator {

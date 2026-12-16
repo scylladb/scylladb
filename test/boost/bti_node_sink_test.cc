@@ -7,6 +7,7 @@
  */
 
 #include <seastar/testing/thread_test_case.hh>
+import scylla;
 
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"

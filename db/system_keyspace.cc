@@ -37,7 +37,6 @@ import scylla;
 #include "cdc/generation.hh"
 #include "replica/tablets.hh"
 #include "replica/query.hh"
-#include "types/types.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "message/shared_dict.hh"
 #include "replica/database.hh"

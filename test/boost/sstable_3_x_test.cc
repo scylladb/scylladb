@@ -27,7 +27,7 @@ import fmt;
 #include "test/lib/test_utils.hh"
 #include "sstables/types.hh"
 #include "keys/keys.hh"
-#include "types/types.hh"
+import scylla;
 #include "types/user.hh"
 #include "partition_slice_builder.hh"
 #include "schema/schema.hh"
@@ -38,7 +38,6 @@ import fmt;
 #include "db/config.hh"
 #include "readers/combined.hh"
 #include "sstables/exceptions.hh"
-import scylla;
 import boost;
 import std.compat;
 

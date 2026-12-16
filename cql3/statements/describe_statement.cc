@@ -16,7 +16,6 @@ import scylla;
 #include "schema/schema.hh"
 #include "service/client_state.hh"
 #include "service/paxos/paxos_state.hh"
-#include "types/types.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/cql_statement.hh"
 #include "cql3/statements/raw/describe_statement.hh"

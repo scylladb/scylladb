@@ -15,7 +15,6 @@
 #include "schema/schema.hh"
 #include "utils/assert.hh"
 import scylla;
-#include "types/types.hh"
 
 namespace cql3::statements::bm25_search {
 

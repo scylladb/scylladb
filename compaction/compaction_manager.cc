@@ -7,6 +7,7 @@
  */
 
 #include "compaction_manager.hh"
+import scylla;
 #include "compaction_descriptor.hh"
 #include "compaction_strategy.hh"
 #include "compaction_backlog_manager.hh"
@@ -16,7 +17,6 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_directory.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "db/compaction_history_entry.hh"
 #include "db/system_keyspace.hh"
 #include "db/config.hh"

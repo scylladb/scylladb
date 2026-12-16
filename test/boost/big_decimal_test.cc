@@ -9,9 +9,8 @@
 #define BOOST_TEST_MODULE big_decimal
 
 #include <boost/test/unit_test.hpp>
-#include "utils/big_decimal.hh"
-#include "types/types.hh"
 import scylla;
+#include "utils/big_decimal.hh"
 
 namespace {
 

@@ -12,7 +12,6 @@
 import scylla;
 #include "schema/schema.hh"
 #include "types/tuple.hh"
-#include "types/types.hh"
 
 import std.compat;
 #include <cctype>

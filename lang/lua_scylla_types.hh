@@ -9,7 +9,7 @@
 #pragma once
 
 #include <lua.hpp>
-#include "types/types.hh"
+import scylla;
 
 namespace lua {
 

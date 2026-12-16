@@ -10,7 +10,6 @@
 
 #include "cql3/util.hh"
 import scylla;
-#include "types/types.hh"
 
 static logging::logger dlogger{"description"};
 

@@ -11,10 +11,9 @@
 #pragma once
 
 #include "audit/audit_info.hh"
+import scylla;
 
 import std.compat;
-import scylla;
-#include "types/types.hh"
 
 namespace cql3 {
 

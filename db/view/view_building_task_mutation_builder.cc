@@ -7,6 +7,7 @@
  */
 
 #include "db/view/view_building_task_mutation_builder.hh"
+import scylla;
 #include "keys/keys.hh"
 
 namespace db {

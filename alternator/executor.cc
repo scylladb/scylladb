@@ -47,7 +47,6 @@ import scylla;
 #include "db/schema_tables.hh"
 #include "utils/rjson.hh"
 #include "alternator/extract_from_attrs.hh"
-#include "types/types.hh"
 #include "db/system_keyspace.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "cql3/statements/index_target.hh"

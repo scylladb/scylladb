@@ -7,14 +7,12 @@
  */
 
 #pragma once
-
-#include "types/types.hh"
+import scylla;
 #include "query-request.hh"
 #include "query-result.hh"
 #include "utils/digest_algorithm.hh"
 #include "utils/digester.hh"
 #include "keys/full_position.hh"
-import scylla;
 #include "idl/query.dist.hh"
 #include "idl/query.dist.impl.hh"
 

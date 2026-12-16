@@ -29,7 +29,6 @@ import scylla;
 #include "gms/gossiper.hh"
 #include "compaction/compaction_manager.hh"
 #include "cql3/expr/expression.hh"
-#include "types/types.hh"
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "dht/i_partitioner.hh"

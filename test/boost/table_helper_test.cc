@@ -21,7 +21,6 @@
 #include "service/client_state.hh"
 #include "service/migration_manager.hh"
 #include "service/query_state.hh"
-#include "types/types.hh"
 import scylla;
 #include "test/lib/error_injection.hh"
 import std.compat;

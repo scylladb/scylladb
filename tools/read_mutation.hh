@@ -20,7 +20,6 @@ import std.compat;
 import scylla;
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
-#include "types/types.hh"
 #include "reader_permit.hh"
 
 future<std::filesystem::path> get_table_directory(std::filesystem::path scylla_data_path,

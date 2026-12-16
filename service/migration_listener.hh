@@ -23,7 +23,6 @@ class user_type_impl;
 using user_type = seastar::shared_ptr<const user_type_impl>;
 class schema;
 using schema_ptr = seastar::lw_shared_ptr<const schema>;
-class abstract_type;
 using data_type = seastar::shared_ptr<const abstract_type>;
 namespace db::functions {
 class function_name;
@@ -32,7 +31,6 @@ namespace locator {
 class tablet_metadata_change_hint;
 class tablet_map;
 }
-
 
 class mutation;
 class schema;

@@ -7,9 +7,8 @@
  */
 
 #include "vector_similarity_fcts.hh"
-#include "types/types.hh"
-#include "types/vector.hh"
 import scylla;
+#include "types/vector.hh"
 import std.compat;
 
 namespace cql3 {

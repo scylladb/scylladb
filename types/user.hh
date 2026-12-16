@@ -9,7 +9,7 @@
 #pragma once
 
 #include "cql3/description.hh"
-#include "types/types.hh"
+import scylla;
 #include "types/tuple.hh"
 
 import std.compat;

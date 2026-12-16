@@ -9,13 +9,13 @@
 module;
 
 #include "gms/feature_service.hh"
-#include "types/types.hh"
 import fmt;
 import std.compat;
 
 module scylla:db.cluster_config_registry_impl;
 
 import :db.cluster_config_registry;
+import :types.types;
 import :utils.chunked_string;
 import :utils.log;
 import :utils.logalloc;

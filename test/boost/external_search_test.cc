@@ -44,10 +44,9 @@ import std.compat;
 #include "schema/schema_builder.hh"
 #include "test/lib/expr_test_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
-#include "types/types.hh"
+import scylla;
 #include "types/vector.hh"
 
-import scylla;
 
 using namespace cql3;
 using namespace cql3::expr;

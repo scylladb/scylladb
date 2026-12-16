@@ -7,10 +7,10 @@
  */
 
 #include <seastar/testing/on_internal_error.hh>
+import scylla;
 #include "test/lib/cql_test_env.hh"
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-import scylla;
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
 #include "types/list.hh"

@@ -13,6 +13,7 @@
 
 
 #include "compaction/compaction_garbage_collector.hh"
+import scylla;
 #include "compaction/exceptions.hh"
 #include "dht/i_partitioner.hh"
 #include "sstables/exceptions.hh"
@@ -23,7 +24,6 @@
 #include "compaction.hh"
 #include "schema/schema.hh"
 #include "db/system_keyspace.hh"
-import scylla;
 #include "mutation/mutation_compactor.hh"
 #include "leveled_manifest.hh"
 #include "dht/partition_filter.hh"

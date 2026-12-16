@@ -14,7 +14,6 @@
 import scylla;
 #include "index/pattern_index.hh"
 #include "index/secondary_index_manager.hh"
-#include "types/types.hh"
 #include "utils/assert.hh"
 
 import std.compat;

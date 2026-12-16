@@ -8,6 +8,8 @@
 
 
 #include "dht/token.hh"
+import scylla;
+import seastar;
 #include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 import boost;

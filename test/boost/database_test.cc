@@ -8,6 +8,7 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
+import scylla;
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -26,7 +27,6 @@
 
 #include "replica/database.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/rjson.hh"
 #include "partition_slice_builder.hh"
 #include "mutation/frozen_mutation.hh"
