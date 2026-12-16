@@ -11,7 +11,6 @@
 #include "messaging_service_fwd.hh"
 #include "msg_addr.hh"
 import scylla;
-#include "service/session.hh"
 #include "service/maintenance_mode.hh"
 #include "gms/gossip_address_map.hh"
 #include "message/advanced_rpc_compressor.hh"

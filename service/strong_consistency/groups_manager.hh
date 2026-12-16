@@ -15,9 +15,8 @@
 #include "service/raft/raft_group_registry.hh"
 #include "raft/bounded_clock.hh"
 #include "service/strong_consistency/table_metrics.hh"
-#include "service/topology_guard.hh"
-#include "db/commitlog/raft_commitlog_replay_buffer.hh"
 import scylla;
+#include "db/commitlog/raft_commitlog_replay_buffer.hh"
 
 
 import std.compat;

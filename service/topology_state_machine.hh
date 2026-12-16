@@ -12,7 +12,6 @@
 #include "cdc/generation_id.hh"
 import scylla;
 #include "raft/raft.hh"
-#include "service/session.hh"
 #include "gms/feature_service.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "service/fencing_token.hh"

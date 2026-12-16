@@ -14,7 +14,6 @@
 #include "streaming/stream_plan.hh"
 #include "streaming/stream_state.hh"
 import scylla;
-#include "service/topology_guard.hh"
 import std.compat;
 
 namespace gms { class gossiper; }

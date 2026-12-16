@@ -13,7 +13,6 @@ import scylla;
 #include "streaming/stream_session.hh"
 #include "streaming/stream_manager.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
-#include "service/topology_guard.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
 #include "mutation/frozen_mutation.hh"

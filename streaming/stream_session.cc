@@ -28,7 +28,6 @@ import scylla;
 #include "streaming/stream_mutation_fragments_cmd.hh"
 #include "consumer.hh"
 #include "readers/generating.hh"
-#include "service/topology_guard.hh"
 #include "utils/assert.hh"
 #include "db/config.hh"
 #include "idl/streaming.dist.hh"

@@ -11,7 +11,6 @@ import scylla;
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
 #include "locator/tablets.hh"
-#include "service/topology_guard.hh"
 #include "utils/assert.hh"
 import std.compat;
 

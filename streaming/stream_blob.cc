@@ -24,7 +24,6 @@ import scylla;
 #include "sstables/sstable_version.hh"
 #include "sstables/types.hh"
 #include "idl/streaming.dist.hh"
-#include "service/topology_guard.hh"
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
 import fmt;

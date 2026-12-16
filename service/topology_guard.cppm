@@ -6,9 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:service.topology_guard;
 
-#include "service/session.hh"
+import :service.session;
+import std.compat;
+import seastar;
+
+export {
 
 namespace service {
 
@@ -23,7 +27,7 @@ using frozen_topology_guard = session_id;
 /// Represents a guard which is always valid and never aborted.
 constexpr frozen_topology_guard null_topology_guard = default_session_id;
 
-session_manager& get_topology_session_manager();
+extern "C++" session_manager& get_topology_session_manager();
 
 /// A guard used by operations started by the topology change coordinator whose scope
 /// of operation is supposed to be limited to a single transition stage.
@@ -77,3 +81,5 @@ static_assert(TopologyGuard<session_topology_guard>);
 using topology_guard = session_topology_guard;
 
 } // namespace service
+
+} // export

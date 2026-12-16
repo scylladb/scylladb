@@ -6,12 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
-import scylla;
-import seastar;
+export module scylla:service.session;
 
+import :utils.serialization;
+import :utils.UUID;
+import :seastarx;
+import seastar;
 import std.compat;
 import boost;
+
+export {
 
 namespace service {
 
@@ -140,3 +144,5 @@ public:
 };
 
 } // namespace service
+
+} // export

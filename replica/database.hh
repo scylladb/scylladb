@@ -45,7 +45,6 @@ import scylla;
 #include "replica/database_config.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "replica/tables_metadata_lock.hh"
-#include "service/topology_guard.hh"
 #include "utils/disk_space_monitor.hh"
 #include "utils/file_size_stats.hh"
 #include "db/large_data_handler.hh"

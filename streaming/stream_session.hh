@@ -19,7 +19,6 @@
 #include "streaming/stream_manager.hh"
 import scylla;
 #include "streaming/session_info.hh"
-#include "service/topology_guard.hh"
 import std.compat;
 
 namespace db {

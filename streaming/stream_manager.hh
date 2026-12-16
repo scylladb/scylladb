@@ -13,7 +13,6 @@ import scylla;
 #include "streaming/progress_info.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
 #include "gms/endpoint_state.hh"
-#include "service/topology_guard.hh"
 #include "readers/mutation_reader.hh"
 
 namespace db {

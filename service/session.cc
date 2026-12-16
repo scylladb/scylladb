@@ -6,9 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "service/session.hh"
+module;
+
+import fmt;
 import std.compat;
-import scylla;
+
+module scylla:service.session_impl;
+
+import :service.session;
+import :seastarx;
+import :utils.log;
 
 namespace service {
 

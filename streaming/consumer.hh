@@ -10,7 +10,6 @@
 
 #include "sstables/sstable_set.hh"
 import scylla;
-#include "service/topology_guard.hh"
 import std.compat;
 
 namespace replica {

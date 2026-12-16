@@ -11,7 +11,6 @@
 #include "message/messaging_service_fwd.hh"
 import scylla;
 #include "dht/i_partitioner.hh"
-#include "service/topology_guard.hh"
 #include "sstables/open_info.hh"
 import fmt;
 import std.compat;
