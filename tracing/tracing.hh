@@ -8,8 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 #pragma once
-
-#include "gc_clock.hh"
+import scylla;
 #include "gms/inet_address.hh"
 #include "utils/log.hh"
 #include "tracing/tracing_fwd.hh"

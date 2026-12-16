@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "timestamp.hh"
+import scylla;
 
 struct mutation_source_metadata {
     std::optional<api::timestamp_type> min_timestamp;

@@ -10,7 +10,7 @@
 #include "cql3/description.hh"
 #include "db/tablet_options.hh"
 #include "db/view/view.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/fragment_range.hh"
@@ -36,7 +36,6 @@
 #include "db/tags/utils.hh"
 #include "db/tags/extension.hh"
 #include "index/target_parser.hh"
-import scylla;
 #include "utils/hashers.hh"
 #include "alternator/extract_from_attrs.hh"
 #include "utils/managed_string.hh"

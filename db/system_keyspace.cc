@@ -20,7 +20,7 @@
 #include "gms/feature_service.hh"
 #include "system_keyspace_view_types.hh"
 #include "schema/schema_builder.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
 #include "utils/hashers.hh"
@@ -28,7 +28,6 @@
 #include "gms/inet_address.hh"
 #include "message/messaging_service.hh"
 #include "mutation_query.hh"
-#include "db/timeout_clock.hh"
 #include "sstables/sstables.hh"
 #include "db/schema_tables.hh"
 #include "gms/generation-number.hh"

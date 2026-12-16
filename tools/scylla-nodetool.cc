@@ -16,7 +16,7 @@
 #include "gms/application_state.hh"
 #include "db/config.hh"
 #include "db/compaction_history_entry.hh"
-#include "db_clock.hh"
+import scylla;
 #include "utils/log.hh"
 #include "release.hh"
 #include "tools/format_printers.hh"
@@ -26,7 +26,6 @@
 #include "utils/http.hh"
 #include "utils/pretty_printers.hh"
 #include "utils/rjson.hh"
-import scylla;
 #include "locator/token_metadata.hh"
 #include <string.h> // strerror_r()
 import fmt;

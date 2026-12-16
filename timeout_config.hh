@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "db/timeout_clock.hh"
+import scylla;
 #include "utils/updateable_value.hh"
 import std.compat;
 

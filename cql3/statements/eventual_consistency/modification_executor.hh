@@ -12,9 +12,8 @@
 
 #include "cql3/statements/modification_spec.hh"
 #include "cql3/statements/modification_executor.hh"
-#include "db/timeout_clock.hh"
-#include "mutation/mutation.hh"
 import scylla;
+#include "mutation/mutation.hh"
 
 namespace cql3::statements::eventual_consistency {
 

@@ -15,7 +15,6 @@
 #include "mutation/mutation.hh"
 #include "schema/schema.hh"
 #include "service/topology_state_machine.hh"
-#include "mutation/timestamp.hh"
 import scylla;
 import std.compat;
 

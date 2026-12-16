@@ -10,7 +10,7 @@
 
 import std.compat;
 #include "sstables/shared_sstable.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "schema/schema_fwd.hh"
 #include "utils/log.hh"
 #include "utils/rate.hh"

@@ -16,7 +16,7 @@
 #include "db/hints/internal/hint_sender.hh"
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/resource_manager.hh"
-#include "db/timeout_clock.hh"
+import scylla;
 #include "enum_set.hh"
 import std.compat;
 

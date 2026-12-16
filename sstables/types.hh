@@ -7,13 +7,9 @@
  */
 
 #pragma once
-
-#include "db_clock.hh"
-#include "disk_types.hh"
 import scylla;
-#include "gc_clock.hh"
+#include "disk_types.hh"
 #include "locator/host_id.hh"
-#include "mutation/tombstone.hh"
 #include "utils/streaming_histogram.hh"
 #include "utils/estimated_histogram.hh"
 #include "sstables/key.hh"

@@ -23,7 +23,7 @@
 #include "compaction.hh"
 #include "schema/schema.hh"
 #include "db/system_keyspace.hh"
-#include "db_clock.hh"
+import scylla;
 #include "mutation/mutation_compactor.hh"
 #include "leveled_manifest.hh"
 #include "dht/partition_filter.hh"
@@ -34,13 +34,11 @@
 #include "mutation/mutation_fragment_stream_validator.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
-import scylla;
 #include "utils/pretty_printers.hh"
 #include "readers/multi_range.hh"
 #include "readers/compacting.hh"
 #include "tombstone_gc.hh"
 #include "replica/database.hh"
-#include "mutation/timestamp.hh"
 import std.compat;
 #include <cassert>
 

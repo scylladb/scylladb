@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "db/timeout_clock.hh"
 #include "replica/database_fwd.hh"
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"

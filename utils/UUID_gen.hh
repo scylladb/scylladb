@@ -13,7 +13,6 @@
 import scylla;
 
 import std.compat;
-#include "db_clock.hh"
 
 namespace utils {
 

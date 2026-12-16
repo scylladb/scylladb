@@ -10,7 +10,6 @@
 
 import std.compat;
 import scylla;
-#include "db_clock.hh"
 #include "duration.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/exceptions.hh"

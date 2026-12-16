@@ -14,7 +14,7 @@
 #include "utils/digest_algorithm.hh"
 #include "utils/digester.hh"
 #include "keys/full_position.hh"
-#include "mutation/tombstone.hh"
+import scylla;
 #include "idl/query.dist.hh"
 #include "idl/query.dist.impl.hh"
 

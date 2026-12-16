@@ -10,8 +10,6 @@
 
 #include <sys/types.h> // ssize_t
 import scylla;
-
-#include "db/timeout_clock.hh"
 #include "schema/schema_fwd.hh"
 #include "tracing/tracing_fwd.hh"
 

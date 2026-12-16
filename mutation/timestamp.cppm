@@ -6,10 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:mutation.timestamp;
 
+import :clocks_impl;
 import std.compat;
-#include "clocks-impl.hh"
+
+export {
 
 namespace api {
 
@@ -45,3 +47,5 @@ timestamp_type new_timestamp() {
 
 /* For debugging and log messages. */
 std::string format_timestamp(api::timestamp_type);
+
+} // export

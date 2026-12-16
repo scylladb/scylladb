@@ -6,14 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:mutation.tombstone;
 
+import :mutation.timestamp;
+import :gc_clock;
 import std.compat;
-
-#include "timestamp.hh"
-#include "gc_clock.hh"
-import scylla;
+import :utils.hashing;
+import :utils.simple_hashers;
 import fmt;
+
+export {
 
 /**
  * Represents deletion operation. Can be commuted with other tombstones via apply() method.
@@ -91,3 +93,5 @@ struct appending_hash<tombstone> {
         feed_hash(h, t.deletion_time);
     }
 };
+
+} // export

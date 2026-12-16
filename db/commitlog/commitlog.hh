@@ -12,13 +12,11 @@
 
 #include "replay_position.hh"
 #include "commitlog_entry.hh"
-#include "db/timeout_clock.hh"
-#include "gc_clock.hh"
+import scylla;
 #include "utils/fragmented_temporary_buffer.hh"
 
 namespace seastar { class file; }
 
-import scylla;
 import std.compat;
 
 class commitlog_mutation_entry_writer;

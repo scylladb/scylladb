@@ -11,7 +11,7 @@
 #include "utils/log.hh"
 #include "utils/digest_algorithm.hh"
 #include "utils/hash.hh"
-#include "db/timeout_clock.hh"
+import scylla;
 import std.compat;
 #include "utils/UUID_gen.hh"
 #include "service/paxos/prepare_response.hh"

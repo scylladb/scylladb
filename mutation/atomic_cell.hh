@@ -7,10 +7,7 @@
  */
 
 #pragma once
-
-#include "timestamp.hh"
-#include "mutation/tombstone.hh"
-#include "gc_clock.hh"
+import scylla;
 #include "utils/assert.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/fragmented_temporary_buffer.hh"

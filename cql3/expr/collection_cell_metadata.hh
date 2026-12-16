@@ -5,7 +5,6 @@
 
 import std.compat;
 import scylla;
-#include "mutation/timestamp.hh"
 
 namespace cql3::expr {
 

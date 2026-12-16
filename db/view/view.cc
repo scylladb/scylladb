@@ -53,9 +53,8 @@
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_proxy.hh"
 #include "compaction/compaction_manager.hh"
-#include "mutation/timestamp.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "view_builder.hh"
 #include "view_info.hh"
 #include "view_update_checks.hh"

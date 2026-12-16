@@ -8,7 +8,6 @@
 #pragma once
 
 #include "raft/raft.hh"
-#include "mutation/timestamp.hh"
 import scylla;
 
 

@@ -9,7 +9,7 @@
 #pragma once
 
 #include "types/types.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "locator/tablets.hh"
 #include "schema/schema_fwd.hh"
 #include "mutation/mutation.hh"

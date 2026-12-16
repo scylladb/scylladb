@@ -14,7 +14,7 @@
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/strong_consistency/modification_executor.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
-#include "db/timeout_clock.hh"
+import scylla;
 #include "exceptions/exceptions.hh"
 #include "service/strong_consistency/coordinator.hh"
 #include "transport/messages/result_message.hh"

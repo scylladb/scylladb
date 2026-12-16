@@ -6,13 +6,16 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:gc_clock;
 
-#include "clocks-impl.hh"
-import scylla;
-
+import :clocks_impl;
+import :utils.hashing;
+import :utils.simple_hashers;
+import :seastarx;
 import std.compat;
 import fmt;
+
+export {
 
 class gc_clock final {
 public:
@@ -54,7 +57,7 @@ using expiry_opt = std::optional<gc_clock::time_point>;
 using ttl_opt = std::optional<gc_clock::duration>;
 
 // 20 years in seconds
-static constexpr gc_clock::duration max_ttl = gc_clock::duration{20 * 365 * 24 * 60 * 60};
+inline constexpr gc_clock::duration max_ttl = gc_clock::duration{20 * 365 * 24 * 60 * 60};
 
 template<>
 struct appending_hash<gc_clock::time_point> {
@@ -70,7 +73,6 @@ struct appending_hash<gc_clock::time_point> {
     }
 };
 
-
 namespace ser {
 
 // Forward-declaration - defined in serializer.hh, to avoid including it here.
@@ -81,7 +83,7 @@ void serialize_gc_clock_duration_value(Output& out, int64_t value);
 template <typename Input>
 int64_t deserialize_gc_clock_duration_value(Input& in);
 
-template <typename T>
+extern "C++" template <typename T>
 struct serializer;
 
 template <>
@@ -104,8 +106,10 @@ struct serializer<gc_clock::duration> {
 
 }
 
-template<>
+extern "C++" template<>
 struct fmt::formatter<gc_clock::time_point> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
     auto format(gc_clock::time_point, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
+
+} // export

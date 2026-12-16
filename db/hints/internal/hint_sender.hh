@@ -18,7 +18,7 @@
 #include "schema/schema.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 #include "enum_set.hh"
-#include "gc_clock.hh"
+import scylla;
 import std.compat;
 
 // STD.

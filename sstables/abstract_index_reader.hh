@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "mutation/tombstone.hh"
+import scylla;
 #include "mutation/position_in_partition.hh"
 #include "sstables/sstable_position.hh"
 #include "sstables/types.hh"

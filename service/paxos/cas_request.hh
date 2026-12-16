@@ -10,7 +10,7 @@
 import std.compat;
 
 #include "cdc/log.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 
 class mutation;
 

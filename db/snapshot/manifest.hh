@@ -10,8 +10,6 @@
 #pragma once
 
 import scylla;
-
-#include "gc_clock.hh"
 import std.compat;
 
 namespace sstables {

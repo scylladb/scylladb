@@ -28,7 +28,6 @@
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
 #include "sstables/checksum_utils.hh"
-#include "gc_clock.hh"
 import scylla;
 import boost;
 import std.compat;

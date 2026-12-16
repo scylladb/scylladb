@@ -10,8 +10,6 @@
 
 
 import std.compat;
-
-#include "mutation/timestamp.hh"
 import scylla;
 #include "service/raft/group0_fwd.hh"
 

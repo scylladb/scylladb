@@ -9,10 +9,8 @@
 #pragma once
 
 #include "sstables/shared_sstable.hh"
-#include "db/timeout_clock.hh"
 import scylla;
 #include "schema/schema_fwd.hh"
-#include "gc_clock.hh"
 
 #include <sys/types.h> // ssize_t
 

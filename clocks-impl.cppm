@@ -6,9 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#pragma once
+export module scylla:clocks_impl;
 
 import std.compat;
+
+export {
 
 extern std::atomic<int64_t> clocks_offset;
 
@@ -39,3 +41,5 @@ inline
 auto saturating_subtract(std::chrono::time_point<Clock, Duration> t, std::chrono::duration<Rep, Period> d) -> decltype(t) {
     return std::max(t, decltype(t)::min() + d) - d;
 }
+
+} // export

@@ -9,9 +9,7 @@
  */
 
 #pragma once
-
-#include "db_clock.hh"
-#include "db/timeout_clock.hh"
+import scylla;
 
 import std.compat;
 

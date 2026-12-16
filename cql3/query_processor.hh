@@ -22,7 +22,7 @@
 #include "cql3/stats.hh"
 #include "exceptions/exceptions.hh"
 #include "service/migration_listener.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "transport/messages/result_message_base.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"

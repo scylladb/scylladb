@@ -21,7 +21,7 @@
 #include "utils/chain_abort_source.hh"
 #include "utils/to_string.hh"
 #include "db/system_keyspace.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "replica/tablets.hh"
 #include "gms/gossiper.hh"
 import std.compat;

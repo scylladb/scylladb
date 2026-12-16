@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "db/timeout_clock.hh"
+import scylla;
 #include "schema_fwd.hh"
 #include "frozen_schema.hh"
 #include "replica/database_fwd.hh"

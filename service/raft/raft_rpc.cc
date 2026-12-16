@@ -10,7 +10,7 @@
 #include "serializer_impl.hh"
 #include "message/msg_addr.hh"
 #include "message/messaging_service.hh"
-#include "db/timeout_clock.hh"
+import scylla;
 #include "service/raft/raft_state_machine.hh"
 #include "service/raft/group0_fwd.hh"
 #include "utils/error_injection.hh"

@@ -18,7 +18,7 @@
 #include "utils/rate_limiter.hh"
 #include "utils/log.hh"
 #include "utils/murmur_hash.hh"
-#include "db_clock.hh"
+import scylla;
 #include "unimplemented.hh"
 #include "idl/frozen_schema.dist.hh"
 #include "idl/frozen_schema.dist.impl.hh"

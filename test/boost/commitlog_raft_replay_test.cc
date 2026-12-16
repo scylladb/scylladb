@@ -11,8 +11,7 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-
-#include "clocks-impl.hh"
+import scylla;
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"

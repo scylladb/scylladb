@@ -11,7 +11,7 @@
 #include "db/view/view_building_state.hh"
 #include "mutation/mutation.hh"
 #include "db/system_keyspace.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 
 namespace db {
 

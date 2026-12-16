@@ -16,7 +16,6 @@
 #include "schema/schema_fwd.hh"
 import scylla;
 #include "query/query-result-set.hh"
-#include "db_clock.hh"
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
 #include "cdc/generation_id.hh"

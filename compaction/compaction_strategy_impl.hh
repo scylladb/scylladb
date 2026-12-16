@@ -10,7 +10,7 @@
 
 #include "compaction_backlog_manager.hh"
 #include "compaction_strategy.hh"
-#include "db_clock.hh"
+import scylla;
 #include "compaction_descriptor.hh"
 
 namespace sstables {

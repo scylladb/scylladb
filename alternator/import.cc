@@ -12,12 +12,11 @@
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
 #include "audit/audit.hh"
-#include "db_clock.hh"
+import scylla;
 #include "service/client_state.hh"
 #include "service/storage_proxy.hh"
 #include "service_permit.hh"
 #include "tracing/trace_state.hh"
-import scylla;
 #include "utils/rjson.hh"
 import std.compat;
 

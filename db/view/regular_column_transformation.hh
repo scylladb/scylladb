@@ -10,7 +10,7 @@
 
 #include "schema/column_computation.hh"
 #include "mutation/atomic_cell.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 import std.compat;
 
 class row_marker;

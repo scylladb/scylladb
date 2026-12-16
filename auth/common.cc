@@ -10,7 +10,7 @@
 
 
 #include "mutation/canonical_mutation.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"
 #include "service/raft/group0_state_machine.hh"

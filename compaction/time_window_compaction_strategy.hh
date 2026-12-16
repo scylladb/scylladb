@@ -12,7 +12,7 @@
 
 #include "compaction_strategy_impl.hh"
 #include "incremental_compaction_strategy.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "sstables/shared_sstable.hh"
 
 namespace compaction {

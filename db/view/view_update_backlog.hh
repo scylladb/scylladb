@@ -9,7 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "db/timeout_clock.hh"
+import scylla;
 
 namespace db::view {
 

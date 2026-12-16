@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-
-#include "db_clock.hh"
+import fmt;
 import scylla;
 
 namespace cdc {

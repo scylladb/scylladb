@@ -8,7 +8,6 @@
 #pragma once
 import scylla;
 #include "cdc/cdc_options.hh"
-#include "gc_clock.hh"
 #include "schema/schema.hh"
 #include "serializer_impl.hh"
 import std.compat;

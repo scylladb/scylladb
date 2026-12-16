@@ -9,10 +9,9 @@
 #pragma once
 
 import std.compat;
-#include "gc_clock.hh"
+import scylla;
 #include "repair/repair.hh"
 #include "tasks/task_manager.hh"
-import scylla;
 
 namespace repair {
 

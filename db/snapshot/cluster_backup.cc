@@ -20,7 +20,6 @@ import scylla;
 #include "db/snapshot-ctl.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "locator/token_metadata.hh"
-#include "mutation/timestamp.hh"
 #include "repair/incremental.hh"
 #include "service/storage_proxy.hh"
 #include "sstables/exceptions.hh"

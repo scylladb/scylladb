@@ -7,14 +7,12 @@
  */
 
 #pragma once
-
-#include "db_clock.hh"
+import scylla;
 #include "utils/log.hh"
 #include "locator/host_id.hh"
 #include "locator/token_metadata_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "tasks/types.hh"
-import scylla;
 #include "utils/serialized_action.hh"
 #include "utils/updateable_value.hh"
 import std.compat;

@@ -13,11 +13,9 @@
 import scylla;
 #include "cql3/result_set.hh"
 #include "cql3/selection/selection.hh"
-#include "db_clock.hh"
 #include "db/config.hh"
 #include "db/consistency_level.hh"
 #include "db/system_distributed_keyspace.hh"
-#include "db/timeout_clock.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "partition_slice_builder.hh"

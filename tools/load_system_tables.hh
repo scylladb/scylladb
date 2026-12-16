@@ -11,14 +11,12 @@
 import std.compat;
 
 #include "data_dictionary/storage_options.hh"
-#include "db_clock.hh"
-#include "gc_clock.hh"
+import scylla;
 #include "reader_permit.hh"
 #include "dht/token.hh"
 #include "locator/host_id.hh"
 #include "locator/tablets.hh"
 #include "schema/schema_fwd.hh"
-import scylla;
 #include "sstables/open_info.hh"
 #include "sstables/sstables_registry.hh"
 

@@ -11,13 +11,12 @@ import std.compat;
 #include "util.hh"
 #include "cql_config.hh"
 #include "cql3/expr/expr-utils.hh"
-#include "db_clock.hh"
+import scylla;
 #include "utils/chunked_string.hh"
 #include "utils/reusable_buffer.hh"
 
 #ifdef DEBUG
 
-import scylla;
 
 #include <sys/mman.h>
 #include <ucontext.h>

@@ -5,10 +5,13 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "mutation/timestamp.hh"
-
-#include "clocks-impl.hh"
+module scylla:clocks_impl_impl;
+import :clocks_impl;
+import :gc_clock;
+import :db_clock;
+import :db.timeout_clock;
+import :mutation.timestamp;
+import :mutation.tombstone;
 
 import fmt;
 std::atomic<int64_t> clocks_offset;

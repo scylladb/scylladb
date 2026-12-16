@@ -7,13 +7,9 @@
  */
 
 #pragma once
-
-
-
-#include "gc_clock.hh"
+import scylla;
 #include "locator/host_id.hh"
 #include "utils/updateable_value.hh"
-import scylla;
 import std.compat;
 
 namespace gms { class gossiper; }

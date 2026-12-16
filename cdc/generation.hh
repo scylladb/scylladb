@@ -22,10 +22,9 @@
 import std.compat;
 
 #include "replica/database_fwd.hh"
-#include "db_clock.hh"
+import scylla;
 #include "dht/token.hh"
 #include "locator/token_metadata.hh"
-import scylla;
 #include "cdc/generation_id.hh"
 
 namespace seastar {

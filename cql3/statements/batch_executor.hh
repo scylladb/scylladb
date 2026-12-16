@@ -7,8 +7,7 @@
  */
 
 #pragma once
-
-#include "mutation/timestamp.hh"
+import scylla;
 #include "transport/messages/result_message_base.hh"
 
 namespace service {

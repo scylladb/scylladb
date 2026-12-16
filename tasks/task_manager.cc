@@ -10,10 +10,9 @@
 
 
 import std.compat;
-#include "db/timeout_clock.hh"
+import scylla;
 #include "message/messaging_service.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "service/storage_service.hh"
 #include "gms/gossiper.hh"
 #include "tasks/task_handler.hh"

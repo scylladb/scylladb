@@ -12,7 +12,7 @@
 
 #include "sstables/types.hh"
 #include "sstables/component_type.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "utils/extremum_tracking.hh"
 #include "utils/murmur_hash.hh"
 #include "hyperloglog.hh"

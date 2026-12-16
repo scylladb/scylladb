@@ -16,7 +16,6 @@ import scylla;
 #include "db/view/view_building_coordinator.hh"
 #include "utils/disk_space_monitor.hh"
 #include "compaction/task_manager_module.hh"
-#include "gc_clock.hh"
 #include "raft/raft.hh"
 #include "auth/cache.hh"
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"

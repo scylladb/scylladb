@@ -35,9 +35,8 @@
 #include "gms/gossiper.hh"
 #include "service/storage_proxy.hh"
 #include "service/raft/raft_group0_client.hh"
-#include "mutation/timestamp.hh"
-#include "utils/assert.hh"
 import scylla;
+#include "utils/assert.hh"
 #include "utils/to_string.hh"
 #include "utils/error_injection.hh"
 #include "db/config.hh"

@@ -9,8 +9,7 @@
 #pragma once
 
 import std.compat;
-#include "gc_clock.hh"
-#include "mutation/timestamp.hh"
+import scylla;
 #include "sstables/types.hh"
 #include "sstables/exceptions.hh"
 

@@ -11,7 +11,7 @@
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "db/config.hh"
-#include "db/timeout_clock.hh"
+import scylla;
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_registry.hh"

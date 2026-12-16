@@ -9,11 +9,8 @@
  */
 
 #pragma once
-
-#include "mutation/timestamp.hh"
 import scylla;
 #include "db/consistency_level_type.hh"
-#include "db/timeout_clock.hh"
 #include "service/pager/paging_state.hh"
 #include "cql3/values.hh"
 #include "service/storage_proxy_fwd.hh"

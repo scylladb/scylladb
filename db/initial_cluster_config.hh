@@ -15,7 +15,6 @@ import fmt;
 
 #include "mutation/mutation.hh"
 import scylla;
-#include "mutation/timestamp.hh"
 
 namespace cql3 {
 class query_processor;
