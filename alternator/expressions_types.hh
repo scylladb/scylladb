@@ -232,6 +232,7 @@ class condition_expression {
 public:
     bool _negated = false; // If true, the entire condition is negated
     bool _has_not = false; // If true, the entire condition had a NOT, even if a second NOT canceled it
+    bool _parenthesized = false; // If true, the entire condition was enclosed in parentheses
     struct condition_list {
         char op = '|'; // '&' or '|'
         std::vector<condition_expression> conditions;
@@ -245,7 +246,11 @@ public:
     void apply_not() {
         _negated = !_negated;
         _has_not = true;
+        _parenthesized = false;
     }
+    // Throws expressions_syntax_error if the entire condition was already
+    // enclosed in parentheses, so another pair is redundant.
+    void apply_parentheses();
     // The following two functions are needed because a single value, such as
     // "a", isn't a condition, but may be parsed as one inside parentheses
     // because it may turn out to be the first operand in "(a) = :v".

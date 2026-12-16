@@ -326,7 +326,7 @@ boolean_expression_1[int depth] returns [parsed::condition_expression e]:
 boolean_expression_2[int depth] returns [parsed::condition_expression e]:
 	  p=primitive_condition        { $e.set_primitive(std::move($p.c)); }
 	| {depth<MAX_DEPTH}? NOT b=boolean_expression_2[depth+1]   { $e = std::move($b.e); $e.apply_not(); }
-	| {depth<MAX_DEPTH}? '(' b=boolean_expression[depth+1] ')' { $e = std::move($b.e); }
+	| {depth<MAX_DEPTH}? '(' b=boolean_expression[depth+1] ')' { $e = std::move($b.e); $e.apply_parentheses(); }
 	  // If a comparison follows, the parentheses enclosed its first operand.
 	  ( { $e.keep_single_value(); } comparison[std::get<parsed::primitive_condition>(e._expression)] )?
     ;

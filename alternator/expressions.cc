@@ -124,6 +124,20 @@ void condition_expression::append(condition_expression&& a, char op) {
     }, _expression);
 }
 
+void condition_expression::apply_parentheses() {
+    // A condition which isn't really a list may still be wrapped in
+    // condition_lists with just one condition.
+    const condition_expression* e = this;
+    while (!e->_parenthesized && !e->_negated && std::holds_alternative<condition_list>(e->_expression) &&
+            std::get<condition_list>(e->_expression).conditions.size() == 1) {
+        e = &std::get<condition_list>(e->_expression).conditions.front();
+    }
+    if (e->_parenthesized) {
+        throw expressions_syntax_error("The expression has redundant parentheses");
+    }
+    _parenthesized = true;
+}
+
 void condition_expression::keep_single_value() {
     condition_expression* e = this;
     while (!e->_has_not && std::holds_alternative<condition_list>(e->_expression) &&
@@ -135,6 +149,7 @@ void condition_expression::keep_single_value() {
         throw expressions_syntax_error("An operand of a comparison must be a value, not a condition");
     }
     _expression = primitive_condition(std::move(*p));
+    _parenthesized = false;
 }
 
 void condition_expression::check_single_values() const {

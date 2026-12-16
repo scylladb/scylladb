@@ -1868,7 +1868,7 @@ def test_condition_expression_bad_parentheses(test_table_s):
     for condition in ['(a)', 'NOT (a)', '(a) AND a = :one', 'a = :one OR (a)', '(a) OR (a)', '(:one)',
                       '(a = :one) = :one', '(NOT a) = :one', '(NOT NOT a) = :one', '(a AND a) = :one', '(a OR a) = :one',
                       'a = (a = :one)', '(a) = :one = :one', '(a = :one', 'a = :one)', '() = :one',
-                      'a = ((:one))', 'size(((a))) = :one']:
+                      '((a)) = :one', 'a = ((:one))', 'size(((a))) = :one']:
         with pytest.raises(ClientError, match='ValidationException.*ConditionExpression'):
             test_table_s.update_item(Key={'p': p}, ConditionExpression=condition,
                 ExpressionAttributeValues={':one': 1})
@@ -1877,7 +1877,7 @@ def test_condition_expression_bad_parentheses(test_table_s):
 # "redundant parentheses", to be illegal. Outlawing them is also useful to
 # avoid very deep recursion in the parser (see test_limits.py).
 # Let's test here what is considered redendant parentheses, and what isn't.
-@pytest.mark.xfail(reason="Alternator doesn't forbid redundant parentheses")
+# Reproduces SCYLLADB-7476.
 def test_redundant_parentheses(test_table_s):
     # Putting one set of unnecessary parentheses is fine - e.g., "(p<>p)"
     # works just as well as "p<>p" - it isn't considered "redundant
@@ -1908,3 +1908,22 @@ def test_redundant_parentheses(test_table_s):
         ConditionExpression='((p <> :p) and p <> :p)',
         ExpressionAttributeValues={':p': p})
     assert 'Item' in test_table_s.get_item(Key={'p': p}, ConsistentRead=True)
+
+# The previous test (test_redundant_parentheses) explained which parentheses
+# are considered redundant. Check this in more complicated expressions.
+# Reproduces SCYLLADB-7476.
+def test_redundant_parentheses_nested(test_table_s):
+    p = random_string()
+    test_table_s.put_item(Item={'p': p, 'a': 1})
+    # Check parentheses which are not redundant. A NOT between two pairs of
+    # parentheses is enough to make both of them necessary.
+    for condition in ['(a = :v)', '(a = :v) AND (a = :v)', '((a = :v) AND (a = :v))', '((a = :v) OR (a = :v)) AND (a = :v)',
+                      '(NOT (a <> :v))', '(NOT NOT (a = :v))', 'NOT (NOT (a = :v))']:
+        test_table_s.update_item(Key={'p': p}, ConditionExpression=condition,
+            ExpressionAttributeValues={':v': 1})
+    # Check redundant parentheses in different places in the expression
+    for condition in ['(((a = :v)))', '((a = :v)) AND a = :v', 'a = :v AND ((a = :v))', '(a = :v OR ((a = :v)))',
+                      '(((a = :v) AND (a = :v)))', 'NOT ((a <> :v))', '((NOT a <> :v))', '((attribute_exists(a)))']:
+        values = {'ExpressionAttributeValues': {':v': 1}} if ':v' in condition else {}
+        with pytest.raises(ClientError, match='ValidationException.*redundant parentheses'):
+            test_table_s.update_item(Key={'p': p}, ConditionExpression=condition, **values)
