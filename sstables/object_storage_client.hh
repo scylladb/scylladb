@@ -39,6 +39,10 @@ namespace utils {
 class upload_progress;
 }
 
+namespace s3 {
+class client;
+}
+
 using namespace seastar;
 
 class memory_data_sink_buffers;
@@ -100,7 +104,8 @@ public:
     virtual future<bool> object_exists(object_name name, abort_source* as = nullptr) = 0;
     virtual future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as = nullptr) = 0;
 
-    virtual abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type) = 0;
+    // An abort of `as` stops the listing.
+    virtual abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type, abort_source* = nullptr) = 0;
 
     virtual future<> upload_file(std::filesystem::path path, object_name, utils::upload_progress& up, seastar::abort_source* = nullptr) = 0;
 
@@ -113,6 +118,12 @@ public:
 using shard_client_factory = std::function<shared_ptr<object_storage_client>()>;
 
 shared_ptr<object_storage_client> make_object_storage_client(const db::object_storage_endpoint_param&, semaphore&, shard_client_factory, s3::group_connections connections = {});
+
+// Returns the s3::client of an S3 endpoint client, for S3-specific API (e.g.
+// object etags). Returns null if the client is not an S3 client. The
+// s3::client calls back into the endpoint client, so keep the endpoint client
+// alive while using the s3::client.
+shared_ptr<s3::client> get_s3_client(const shared_ptr<object_storage_client>&);
 
 }
 

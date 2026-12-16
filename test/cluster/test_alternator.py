@@ -386,6 +386,24 @@ async def test_localnodes_down_normal_node(manager: ScyllaClusterManager):
 
 
 @pytest.mark.tier2
+# Test that an export request gets a ValidationException while a node of the cluster does not support
+# the export, as during a rolling upgrade, and that it records no export. The export writes to new
+# group0 tables, which such a node does not know.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_export_needs_all_nodes_upgraded(manager: ScyllaClusterManager):
+    old_config = alternator_config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'ALTERNATOR_EXPORT'}]}
+    # The old node goes first: a cluster that has already enabled the feature refuses to admit it.
+    servers = await manager.servers_add(1, config=old_config, auto_rack_dc='dc1')
+    servers += await manager.servers_add(1, config=alternator_config, auto_rack_dc='dc1')
+    alternator = get_alternator(servers[1].ip_addr)
+    table = alternator.create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}], AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    table_arn = table.meta.client.describe_table(TableName=table.name)['Table']['TableArn']
+    with pytest.raises(ClientError, match='ValidationException.*Upgrade all nodes'):
+        table.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='export-bucket')
+    cql, _ = await manager.get_ready_cql(servers)
+    assert list(await cql.run_async('SELECT export_id FROM system.alternator_exports')) == []
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_localnodes_joining_nodes(manager: ScyllaClusterManager):
     """Test that if a cluster is being enlarged and a node is coming up but
@@ -2157,7 +2175,7 @@ async def test_alternator_mtls_and_plain_http(manager: ScyllaClusterManager, tmp
         alternator_bad.meta.client.list_tables()
 
 
-# The Alternator S3 export and import features store their metadata in tables
+# The Alternator S3 import feature stores its metadata in tables
 # under the replicated system_distributed keyspace. Like the rest of that
 # keyspace, these tables are created by system_distributed_keyspace::start() on
 # every cluster, whether or not Alternator is enabled. Verify that they are
@@ -2171,8 +2189,6 @@ async def test_s3_system_tables_readable_on_all_nodes(manager: ScyllaClusterMana
     # used to build a key value unique to each node ("%s" is replaced by the
     # node's index), and the default TTL of the table.
     table_name_primary_key_primary_value_pattern_list = [
-        ('alternator_export_to_s3_exports', 'export_arn', 'export-%s', 0),
-        ('alternator_export_to_s3_client_tokens', 'client_token', 'token-%s', 8 * 3600),
         ('alternator_import_from_s3_imports', 'import_arn', 'import-%s', 0),
         ('alternator_import_from_s3_client_tokens', 'client_token', 'token-%s', 8 * 3600),
     ]

@@ -1110,9 +1110,9 @@ public:
     }
 
     future<std::vector<locked_cell>> lock_counter_cells(const mutation& m, db::timeout_clock::time_point timeout);
-
-    logalloc::occupancy_stats occupancy() const;
 public:
+    // The memory that the memtables of this table use on this shard.
+    logalloc::occupancy_stats occupancy() const;
     table(schema_ptr schema, config cfg, sstables::table_storage_handle_ptr storage_handle, compaction::compaction_manager& cm,
             logstor::logstor* logstor, sstables::sstables_manager& sm, cell_locker_stats& cl_stats, cache_tracker& row_cache_tracker,
             locator::effective_replication_map_ptr erm, const keyspace* ks = nullptr);

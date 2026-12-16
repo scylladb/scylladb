@@ -126,6 +126,9 @@ struct stats {
 };
 
 future<> ignore_reply(const http::reply& rep, input_stream<char>&& in_);
+// Throws a storage_io_error. For an error of S3, its cause() is the aws::aws_exception, which keeps
+// the type of the S3 error: the errno does not tell some types apart, for example NO_SUCH_BUCKET and
+// NO_SUCH_KEY.
 [[noreturn]] void map_s3_client_exception(std::exception_ptr ex);
 
 // The reply statuses a request accepts; the rest go to the error-and-retry path. A
@@ -310,6 +313,10 @@ public:
     // exist count as deleted. The batch is not atomic: if some keys fail to delete, the rest are
     // still deleted, and the exception names the failed ones.
     future<> delete_objects(sstring bucket, std::span<const sstring> keys, seastar::abort_source* = nullptr);
+    // Deletes the objects under `prefix` in `bucket` that `filter` accepts, or all of them without a
+    // filter. `filter` gets the key without `prefix`, as the bucket lister lists it. Returns how many
+    // objects it deleted.
+    future<size_t> delete_objects_with_prefix(sstring bucket, sstring prefix, lister::filter_type filter = {}, seastar::abort_source* = nullptr);
     future<> create_bucket(sstring bucket_name, seastar::abort_source* = nullptr);
     future<> delete_bucket(sstring bucket_name, seastar::abort_source* = nullptr);
     future<> delete_bucket_with_objects(sstring bucket_name, seastar::abort_source* = nullptr);
@@ -385,6 +392,7 @@ public:
         sstring _max_keys;
         std::optional<future<>> _opt_done_fut;
         lister::filter_type _filter;
+        seastar::abort_source* _as;
         seastar::queue<std::optional<directory_entry>> _queue;
 
         future<> start_listing();
@@ -393,7 +401,10 @@ public:
 
         // start_listing() buffers a page whole: 100 unescaped ~1KiB keys stay just under the 128KiB large-alloc threshold.
         bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix = "", size_t objects_per_page = 100, size_t entries_batch = 512 / sizeof(std::optional<directory_entry>));
-        bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page = 100, size_t entries_batch = 512 / sizeof(std::optional<directory_entry>));
+        // An empty `filter` accepts each object. An abort of `as` stops the request of the listing that is in progress, or
+        // the next one. get() then fails with the exception of the abort.
+        bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, seastar::abort_source* as = nullptr,
+                size_t objects_per_page = 100, size_t entries_batch = 512 / sizeof(std::optional<directory_entry>));
 
         future<std::optional<directory_entry>> get() override;
         future<> close() noexcept override;
