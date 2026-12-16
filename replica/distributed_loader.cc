@@ -14,7 +14,6 @@ import scylla;
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/schema_tables.hh"

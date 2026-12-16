@@ -36,7 +36,6 @@ import scylla;
 #include "release.hh"
 #include "sstables/sstables.hh"
 #include "replica/database.hh"
-#include "db/extensions.hh"
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "transport/controller.hh"

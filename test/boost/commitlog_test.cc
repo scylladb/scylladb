@@ -21,7 +21,6 @@ import scylla;
 #include "db/commitlog/commitlog_replayer.hh"
 #include "db/commitlog/commitlog_extensions.hh"
 #include "db/commitlog/rp_set.hh"
-#include "db/extensions.hh"
 #include "readers/combined.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/cql_test_env.hh"

@@ -21,6 +21,8 @@ import std.compat;
 // Attached to the global module: data_dictionary/data_dictionary.cc
 // defines the members, and headers that need only the names
 // forward-declare them textually.
+export namespace db { class extensions; }
+
 export extern "C++" {
 
 namespace replica {
@@ -33,7 +35,6 @@ class view_ptr;
 
 namespace db {
 class config;
-class extensions;
 }
 
 namespace secondary_index {

@@ -19,8 +19,6 @@ import scylla;
 #include "db/view/base_info.hh"
 import std.compat;
 
-
-
 namespace cql3 {
 class query_processor;
 }
@@ -63,7 +61,6 @@ class user_aggregate;
 namespace db {
 
 class system_keyspace;
-class extensions;
 class config;
 
 class schema_ctxt {

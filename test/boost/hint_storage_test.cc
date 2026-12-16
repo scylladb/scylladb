@@ -13,12 +13,11 @@
 
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "db/hints/internal/hint_storage.hh"
 #include "db/hints/manager.hh"
 #include "init.hh"
 #include "test/lib/tmpdir.hh"
-import scylla;
 import fmt;
 import boost;
 import std.compat;

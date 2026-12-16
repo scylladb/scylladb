@@ -11,16 +11,11 @@
 
 import std.compat;
 
-
 import scylla;
 
 namespace utils {
 class directories;
 } // namespace utils
-
-namespace db {
-class extensions;
-} // namespace db
 
 namespace db::hints {
 

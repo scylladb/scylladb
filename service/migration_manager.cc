@@ -31,7 +31,6 @@ import scylla;
 #include "locator/tablets.hh"
 #include "replica/query.hh"
 #include "sstables/sstables.hh"
-#include "db/extensions.hh"
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
 #include "types/user.hh"

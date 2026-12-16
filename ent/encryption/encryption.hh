@@ -21,7 +21,6 @@ class database;
 
 namespace db {
 class config;
-class extensions;
 }
 
 namespace cql3 {

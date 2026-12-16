@@ -24,7 +24,6 @@ class keyspace;
 class tombstone_gc_options;
 
 namespace db {
-class extensions;
 class tablet_options;
 }
 namespace gms {

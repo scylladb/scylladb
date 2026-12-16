@@ -33,7 +33,6 @@ import scylla;
 #include "replica/distributed_loader.hh"
 #include "schema/schema_builder.hh"
 #include "db/system_keyspace.hh"
-#include "db/extensions.hh"
 #include "locator/everywhere_replication_strategy.hh"
 #include "release.hh"
 

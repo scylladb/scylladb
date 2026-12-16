@@ -9,10 +9,9 @@
 import fmt;
 
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "tools/utils.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "init.hh"
 import boost;
 

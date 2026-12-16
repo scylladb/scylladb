@@ -27,7 +27,6 @@ import scylla;
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
 #include "audit/audit.hh"
-#include "db/extensions.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/user_function.hh"
 #include "cql3/functions/user_aggregate.hh"

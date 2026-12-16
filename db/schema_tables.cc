@@ -44,7 +44,6 @@ import scylla;
 #include "replica/tablets.hh"
 
 #include "db/marshal/type_parser.hh"
-#include "db/extensions.hh"
 
 
 

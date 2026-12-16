@@ -127,7 +127,6 @@ class autocompaction_toggle_guard;
 namespace db {
 class commitlog;
 class config;
-class extensions;
 class rp_handle;
 class data_listeners;
 class schema_ctxt;
@@ -1837,7 +1836,6 @@ private:
     flush_controller _memtable_controller;
     drain_progress _drain_progress {};
 
-
     reader_concurrency_semaphore _streaming_concurrency_sem;
     reader_concurrency_semaphore _compaction_concurrency_sem;
     reader_concurrency_semaphore _system_read_concurrency_sem;
@@ -2089,7 +2087,6 @@ public:
     // see open_table_storage().
     void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, sstables::table_storage_handle_ptr storage_handle, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr, std::optional<service::storage_mode> storage_mode = std::nullopt);
     future<> add_column_family_and_make_directory(schema_ptr schema, is_new_cf is_new, std::optional<service::storage_mode> storage_mode = std::nullopt);
-
 
     /* throws no_such_column_family if missing */
     table_id find_uuid(std::string_view ks, std::string_view cf) const;

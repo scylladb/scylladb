@@ -42,7 +42,6 @@ import scylla;
 #include "db/cluster_config_registry.hh"
 #include "db/schema_tables.hh"
 #include "db/system_keyspace.hh"
-#include "db/extensions.hh"
 #include "utils/sorting.hh"
 #include "replica/database.hh"
 #include "cql3/description.hh"

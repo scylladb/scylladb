@@ -18,10 +18,9 @@
 #include "schema/schema_builder.hh"
 #include "release.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "db/commitlog/commitlog.hh"
 #include "utils/assert.hh"
-import scylla;
 import fmt;
 import boost;
 import jsoncpp;

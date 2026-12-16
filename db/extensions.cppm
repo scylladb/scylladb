@@ -7,17 +7,23 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#pragma once
+export module scylla:db.extensions;
 
 import std.compat;
-import scylla;
+import :seastarx;
+import :utils.mutable_view;
+import :bytes_fwd;
+import :bytes;
+import :schema.schema_fwd;
+
+export {
 
 namespace sstables {
-class file_io_extension;
+extern "C++" class file_io_extension;
 }
 
 namespace db {
-class commitlog_file_extension;
+extern "C++" class commitlog_file_extension;
 
 class extensions {
 public:
@@ -143,3 +149,5 @@ public:
 };
 
 }
+
+} // export

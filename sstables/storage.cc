@@ -13,7 +13,7 @@
 
 
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "sstables/exceptions.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
@@ -22,7 +22,6 @@
 #include "sstables/integrity_checked_file_impl.hh"
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
-import scylla;
 #include "utils/lister.hh"
 #include "utils/memory_data_sink.hh"
 #include "utils/s3/client.hh"

@@ -8,8 +8,7 @@
  */
 
 #pragma once
-
-#include "db/extensions.hh"
+import scylla;
 
 namespace encryption {
 

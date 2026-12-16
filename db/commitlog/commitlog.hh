@@ -9,7 +9,6 @@
 
 #pragma once
 
-
 #include "replay_position.hh"
 #include "commitlog_entry.hh"
 import scylla;
@@ -28,7 +27,6 @@ class config;
 class rp_set;
 class rp_handle;
 class commitlog_file_extension;
-class extensions;
 
 /*
  * Commit Log tracks every write operation into the system. The aim of
@@ -230,7 +228,6 @@ public:
      */
     future<rp_handle> add_entry(const cf_id_type& id, const commitlog_mutation_entry_writer& entry_writer, db::timeout_clock::time_point timeout);
 
-
     /**
      * Add N entries to the commit log as a single operation (in a single segment).
      * Resolves with timed_out_error when timeout is reached.
@@ -340,7 +337,6 @@ public:
     uint64_t get_num_segments_destroyed() const;
     uint64_t get_num_blocked_on_new_segment() const;
     uint64_t get_num_active_allocations() const;
-
 
     /**
      * Get number of inactive (finished), segments lingering

@@ -35,7 +35,7 @@
 #include "types/set.hh"
 #include "types/vector.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "auth/authenticated_user.hh"
 #include "service/client_state.hh"
 #include "cql3/cql_config.hh"
@@ -45,7 +45,6 @@
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/qos_common.hh"
-import scylla;
 #include "tombstone_gc_extension.hh"
 #include "db/tags/extension.hh"
 #include "cdc/cdc_extension.hh"

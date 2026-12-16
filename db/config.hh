@@ -9,8 +9,6 @@
 
 #pragma once
 
-
-
 #include "locator/replication_strategy_type.hh"
 #include "db/consistency_level_restriction.hh"
 import scylla;
@@ -43,8 +41,6 @@ class options;
 namespace db {
 
 namespace fs = std::filesystem;
-
-class extensions;
 
 /*
  * This type is not use, and probably never will be.

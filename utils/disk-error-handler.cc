@@ -4,8 +4,7 @@
 
 /* SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-
-#include "db/extensions.hh"
+import scylla;
 #include "utils/disk-error-handler.hh"
 #include "utils/exceptions.hh"
 

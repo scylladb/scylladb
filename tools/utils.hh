@@ -12,7 +12,6 @@ import scylla;
 import boost;
 
 namespace db {
-    class extensions;
     class config;
 }
 

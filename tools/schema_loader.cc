@@ -26,7 +26,7 @@
 #include "cql3/statements/raw/delete_statement.hh"
 #include "db/cql_type_parser.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -41,7 +41,6 @@
 #include "sstables/exceptions.hh"
 #include "types/list.hh"
 #include "data_dictionary/impl.hh"
-import scylla;
 #include "gms/feature_service.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/local_strategy.hh"

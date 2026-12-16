@@ -14,7 +14,6 @@ import yaml_cpp;
 import boost;
 
 namespace db {
-class extensions;
 class config;
 }
 

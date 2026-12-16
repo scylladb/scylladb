@@ -20,7 +20,7 @@
 #include "cql3/query_result_printer.hh"
 #include "cdc/cdc_partitioner.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "db/large_data_handler.hh"
 #include "db/corrupt_data_handler.hh"
 #include "db/object_storage_endpoint_param.hh"
@@ -56,7 +56,6 @@
 #include "tools/scylla-sstable/scylla-sstable.hh"
 #include "tools/scylla-sstable/scylla-sstable-layout.hh"
 #include "tools/utils.hh"
-import scylla;
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "dht/token-sharding.hh"
 #include "utils/pretty_printers.hh"

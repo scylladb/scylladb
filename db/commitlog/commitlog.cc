@@ -17,7 +17,6 @@ import scylla;
 #include "commitlog.hh"
 #include "rp_set.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
 #include "utils/assert.hh"
 #include "utils/crc.hh"
 #include "utils/runtime.hh"

@@ -7,10 +7,15 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include "extensions.hh"
+module;
+
 #include "sstables/sstables.hh"
 #include "commitlog/commitlog_extensions.hh"
 #include "schema/schema.hh"
+
+module scylla:db.extensions_impl;
+
+import :db.extensions;
 
 db::extensions::extensions()
 {}

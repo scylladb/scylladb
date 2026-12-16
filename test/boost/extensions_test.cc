@@ -12,8 +12,7 @@
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
-
-#include "db/extensions.hh"
+import scylla;
 #include "db/config.hh"
 #include "serializer.hh"
 #include "serializer_impl.hh"
@@ -21,7 +20,6 @@
 #include "cdc/cdc_extension.hh"
 #include "db/paxos_grace_seconds_extension.hh"
 #include "transport/messages/result_message.hh"
-import scylla;
 #include "replica/database.hh"
 import std.compat;
 

@@ -29,7 +29,6 @@ import scylla;
 #include "transport/server.hh"
 #include "api/api_init.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
 #include "service/storage_service.hh"
 #include "service/migration_manager.hh"
 #include "service/tablet_allocator.hh"

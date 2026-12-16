@@ -111,9 +111,6 @@ bool check_compound(sstring comparator);
 void read_collections(schema_builder& builder, sstring comparator);
 }
 
-namespace db {
-class extensions;
-}
 // make sure these match the order we like columns back from schema
 enum class column_kind { partition_key, clustering_key, static_column, regular_column };
 
@@ -1059,7 +1056,6 @@ public:
 std::ostream& operator<<(std::ostream& os, const view_ptr& view);
 
 table_id generate_legacy_id(const sstring& ks_name, const sstring& cf_name, unsigned version = 0);
-
 
 // Thrown when attempted to access a schema-dependent object using
 // an incompatible version of the schema object.

@@ -16,7 +16,6 @@ import scylla;
 #include "schema_builder.hh"
 #include "speculative_retry_initializer.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
 #include "db/marshal/type_parser.hh"
 #include "schema_registry.hh"
 #include "view_info.hh"

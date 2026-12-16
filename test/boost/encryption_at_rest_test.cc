@@ -32,7 +32,7 @@
 #include "test/lib/azure_kms_fixture.hh"
 #include "test/lib/gcp_kms_fixture.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
+import scylla;
 #include "db/system_keyspace.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_replayer.hh"
@@ -42,7 +42,6 @@
 #include "compaction/compaction_manager.hh"
 #include "tasks/types.hh"
 #include "cql3/untyped_result_set.hh"
-import scylla;
 #include "utils/rjson.hh"
 #include "utils/http.hh"
 #include "utils/azure/identity/exceptions.hh"

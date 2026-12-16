@@ -10,10 +10,7 @@
 #pragma once
 
 #include "encryption.hh"
-
-namespace db {
-class extensions;
-}
+import scylla;
 
 namespace replica {
 class database;

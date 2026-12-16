@@ -40,7 +40,6 @@ import scylla;
 #include "sstables/sstable_directory.hh"
 #include "db/system_keyspace.hh"
 #include "db/snapshot_types.hh"
-#include "db/extensions.hh"
 #include "query/query-result-writer.hh"
 #include "db/view/view.hh"
 #include "db/view/view_update_generator.hh"

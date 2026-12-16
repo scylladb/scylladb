@@ -19,7 +19,6 @@ import scylla;
 #include "types/map.hh"
 #include "service/storage_proxy.hh"
 #include "db/config.hh"
-#include "db/extensions.hh"
 #include "db/tags/extension.hh"
 #include "gms/gossiper.hh"
 #include "audit/audit.hh"
