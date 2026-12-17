@@ -46,13 +46,21 @@ static const std::type_info& eptr_typeid(std::exception_ptr eptr) {
     }
 }
 
+// try_catch() calls fallback_try_catch() only with a standard library
+// which doesn't have std::exception_ptr_cast, so the tests also call it
+// directly.
+template<typename Capture>
+static Capture* do_try_catch(std::exception_ptr& eptr, bool fallback) {
+    return fallback ? utils::internal::fallback_try_catch<Capture>(eptr) : try_catch<Capture>(eptr);
+}
+
 template<typename Capture, typename Throw>
-static void check_catch(Throw&& ex) {
+static void check_catch(Throw&& ex, bool fallback) {
     auto eptr = maybe_wrap_eptr(std::move(ex));
     BOOST_TEST_MESSAGE("Checking if " << seastar::pretty_type_name(eptr_typeid(eptr))
             << " is caught as " << seastar::pretty_type_name(typeid(Capture)));
 
-    auto typed_eptr = try_catch<Capture>(eptr);
+    auto typed_eptr = do_try_catch<Capture>(eptr, fallback);
     BOOST_CHECK_NE(typed_eptr, nullptr);
 
     // Verify that it's the same as what the usual throwing gives
@@ -69,12 +77,12 @@ static void check_catch(Throw&& ex) {
 }
 
 template<typename Capture, typename Throw>
-static void check_no_catch(Throw&& ex) {
+static void check_no_catch(Throw&& ex, bool fallback) {
     auto eptr = maybe_wrap_eptr(std::move(ex));
     BOOST_TEST_MESSAGE("Checking if " << seastar::pretty_type_name(eptr_typeid(eptr))
             << " is NOT caught as " << seastar::pretty_type_name(typeid(Capture)));
 
-    auto typed_eptr = try_catch<Capture>(eptr);
+    auto typed_eptr = do_try_catch<Capture>(eptr, fallback);
     BOOST_CHECK(typed_eptr == nullptr);
 }
 
@@ -91,44 +99,52 @@ static std::exception_ptr make_nested_eptr(A&& a, B&& b) {
     }
 }
 
-SEASTAR_TEST_CASE(test_try_catch) {
+static void do_test_try_catch(bool fallback) {
     // Some standard examples, throwing exceptions derived from std::exception
     // and catching them through their base types
 
-    check_catch<derived_exception>(derived_exception());
-    check_catch<base_exception>(derived_exception());
-    check_catch<std::exception>(derived_exception());
-    check_no_catch<std::runtime_error>(derived_exception());
+    check_catch<derived_exception>(derived_exception(), fallback);
+    check_catch<base_exception>(derived_exception(), fallback);
+    check_catch<std::exception>(derived_exception(), fallback);
+    check_no_catch<std::runtime_error>(derived_exception(), fallback);
 
-    check_no_catch<derived_exception>(base_exception());
-    check_catch<base_exception>(base_exception());
-    check_catch<std::exception>(base_exception());
-    check_no_catch<std::runtime_error>(base_exception());
+    check_no_catch<derived_exception>(base_exception(), fallback);
+    check_catch<base_exception>(base_exception(), fallback);
+    check_catch<std::exception>(base_exception(), fallback);
+    check_no_catch<std::runtime_error>(base_exception(), fallback);
 
     // Catching nested exceptions
-    check_catch<base_exception>(make_nested_eptr(base_exception(), derived_exception()));
-    check_catch<std::nested_exception>(make_nested_eptr(base_exception(), derived_exception()));
-    check_no_catch<derived_exception>(make_nested_eptr(base_exception(), derived_exception()));
+    check_catch<base_exception>(make_nested_eptr(base_exception(), derived_exception()), fallback);
+    check_catch<std::nested_exception>(make_nested_eptr(base_exception(), derived_exception()), fallback);
+    check_no_catch<derived_exception>(make_nested_eptr(base_exception(), derived_exception()), fallback);
 
     // Check that everything works if we throw some crazy stuff
-    check_catch<int>(int(1));
-    check_no_catch<std::exception>(int(1));
+    check_catch<int>(int(1), fallback);
+    check_no_catch<std::exception>(int(1), fallback);
 
-    check_no_catch<int>(nullptr);
-    check_no_catch<std::exception>(nullptr);
+    check_no_catch<int>(nullptr, fallback);
+    check_no_catch<std::exception>(nullptr, fallback);
 
     // Catching pointers is not supported, but nothing should break if they are
     // being thrown
     derived_exception exc;
-    check_no_catch<int>(&exc);
-    check_no_catch<std::exception>(&exc);
+    check_no_catch<int>(&exc, fallback);
+    check_no_catch<std::exception>(&exc, fallback);
 
-    check_no_catch<int>(&dummy_fn);
-    check_no_catch<std::exception>(&dummy_fn);
+    check_no_catch<int>(&dummy_fn, fallback);
+    check_no_catch<std::exception>(&dummy_fn, fallback);
 
-    check_no_catch<int>(&std::exception::what);
-    check_no_catch<std::exception>(&std::exception::what);
+    check_no_catch<int>(&std::exception::what, fallback);
+    check_no_catch<std::exception>(&std::exception::what, fallback);
+}
 
+SEASTAR_TEST_CASE(test_try_catch) {
+    do_test_try_catch(false);
+    return make_ready_future<>();
+}
+
+SEASTAR_TEST_CASE(test_fallback_try_catch) {
+    do_test_try_catch(true);
     return make_ready_future<>();
 }
 
