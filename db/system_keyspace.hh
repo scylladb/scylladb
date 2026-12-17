@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "db/commitlog/replay_position.hh"
 #include "db/view/view_build_status.hh"
 #include "gms/inet_address.hh"
 #include "gms/generation-number.hh"
@@ -476,6 +477,16 @@ public:
     // positions older than its minimum position, i.e. to segments which are already deleted.
     // The record and the dropping are written as a single mutation.
     future<> save_commitlog_cleanup_record(table_id, dht::token_range, db::replay_position);
+    struct commitlog_cleanup_record {
+        table_id table;
+        dht::token_range range;
+        db::replay_position position;
+    };
+    // Saves many records, as save_commitlog_cleanup_record() does for one, in one
+    // mutation per max_commitlog_cleanup_records_per_mutation consecutive records
+    // of the same shard.
+    future<> save_commitlog_cleanup_records(utils::chunked_vector<commitlog_cleanup_record>);
+    static constexpr size_t max_commitlog_cleanup_records_per_mutation = 1000;
     struct commitlog_cleanup_map_hash {
         size_t operator()(const std::pair<table_id, int32_t>& p) const;
     };
