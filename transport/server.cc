@@ -776,6 +776,10 @@ cql_processor::forward_cql(
             _stats.requests_forwarded_failed++;
             clogger.trace("Forwarded CQL request failed on replica: {}", target_host);
             tracing::trace(trace_state, "Forwarded CQL request failed on replica: {}", target_host);
+            if (on_forwarding_finished) {
+                // The host may no longer be the leader or know one, so don't send it the next request directly.
+                on_forwarding_finished(std::make_exception_ptr(std::runtime_error("the forwarded request failed")));
+            }
             auto result = std::make_unique<cql_transport::response>(stream, cql_binary_opcode::ERROR,
                                                         response.response_flags, std::move(response.response_body));
             if (response.timeout) {
