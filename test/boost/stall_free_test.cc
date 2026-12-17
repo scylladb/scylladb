@@ -745,6 +745,68 @@ SEASTAR_THREAD_TEST_CASE(test_clear_gently_chunked_vector) {
     }
 }
 
+SEASTAR_THREAD_TEST_CASE(test_clear_gently_chunked_vector_trivially_destructible) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    // The chunks are freed one at a time
+    static_assert(utils::TriviallyClearableSequence<vector_type>);
+    static_assert(utils::ChunkedSequence<vector_type>);
+    const size_t c = vector_type::max_chunk_capacity();
+
+    for (size_t size : {size_t(0), size_t(1), c - 1, c, c + 1, 3 * c + c / 2}) {
+        vector_type v;
+        for (size_t i = 0; i < size; ++i) {
+            v.push_back(i);
+        }
+        // Reserve more chunks than are in use
+        v.reserve(size + 2 * c);
+
+        utils::clear_gently(v).get();
+        BOOST_REQUIRE(v.empty());
+        BOOST_REQUIRE_EQUAL(v.size(), 0);
+        BOOST_REQUIRE_EQUAL(v.capacity(), 0);
+        BOOST_REQUIRE_EQUAL(v.external_memory_usage(), 0);
+
+        // The vector can be reused after clear_gently
+        for (size_t i = 0; i < size; ++i) {
+            v.push_back(2 * i);
+        }
+        BOOST_REQUIRE_EQUAL(v.size(), size);
+        for (size_t i = 0; i < size; ++i) {
+            BOOST_REQUIRE_EQUAL(v[i], 2 * i);
+        }
+
+        utils::dispose_gently(std::move(v)).get();
+    }
+}
+
+namespace {
+
+// Trivially destructible, yet it has a clear_gently method.
+struct trivially_destructible_clear_gently_tracker {
+    static inline size_t cleared = 0;
+    future<> clear_gently() noexcept {
+        ++cleared;
+        return make_ready_future<>();
+    }
+};
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_clear_gently_chunked_vector_trivially_destructible_with_clear_gently_method) {
+    using vector_type = utils::chunked_vector<trivially_destructible_clear_gently_tracker, 512>;
+    static_assert(std::is_trivially_destructible_v<vector_type::value_type>);
+    // clear_gently must still be called on each element,
+    // so the vector must not be cleared a chunk at a time.
+    static_assert(!utils::TriviallyClearableSequence<vector_type>);
+    constexpr size_t count = 100;
+
+    vector_type v(count);
+    trivially_destructible_clear_gently_tracker::cleared = 0;
+    utils::clear_gently(v).get();
+    BOOST_REQUIRE(v.empty());
+    BOOST_REQUIRE_EQUAL(trivially_destructible_clear_gently_tracker::cleared, count);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_dispose_gently_chunked_vector) {
     std::vector<int> res;
     utils::chunked_vector<clear_gently_tracker<int>> v;
@@ -1340,4 +1402,113 @@ SEASTAR_THREAD_TEST_CASE(test_reserve_gently_with_chunked_vector) {
         utils::reserve_gently(v, size).get();
         BOOST_REQUIRE_EQUAL(v.capacity(), size);
     }
+}
+
+namespace {
+
+// A non-trivially copyable element that counts its live instances
+// and can be told to throw on the n-th copy from now.
+struct clone_tracker {
+    static inline size_t live = 0;
+    static inline std::optional<size_t> copies_until_throw;
+
+    size_t value;
+
+    explicit clone_tracker(size_t v) noexcept : value(v) {
+        ++live;
+    }
+    clone_tracker(const clone_tracker& x) : value(x.value) {
+        if (copies_until_throw) {
+            if (*copies_until_throw == 0) {
+                copies_until_throw.reset();
+                throw std::runtime_error("clone_tracker: injected copy failure");
+            }
+            --*copies_until_throw;
+        }
+        ++live;
+    }
+    clone_tracker(clone_tracker&& x) noexcept : value(x.value) {
+        ++live;
+    }
+    ~clone_tracker() {
+        --live;
+    }
+    bool operator==(const clone_tracker& x) const noexcept {
+        return value == x.value;
+    }
+};
+
+template <typename Vector>
+std::vector<size_t> clone_gently_test_sizes() {
+    const size_t c = Vector::max_chunk_capacity();
+    return {0, 1, c - 1, c, c + 1, 2 * c, 3 * c + c / 2};
+}
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_vector_clone_gently_trivially_copyable) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    static_assert(std::is_trivially_copyable_v<vector_type::value_type>);
+
+    for (auto size : clone_gently_test_sizes<vector_type>()) {
+        vector_type src;
+        for (size_t i = 0; i < size; ++i) {
+            src.push_back(i);
+        }
+        auto copy = utils::clone_gently(src).get();
+        BOOST_REQUIRE_EQUAL(copy.size(), size);
+        BOOST_REQUIRE_EQUAL(copy.capacity(), size);
+        BOOST_REQUIRE(copy == src);
+        // The copy must not share storage with the source
+        if (size) {
+            BOOST_REQUIRE_NE(&copy.front(), &src.front());
+            BOOST_REQUIRE_NE(&copy.back(), &src.back());
+        }
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_vector_clone_gently_non_trivially_copyable) {
+    using vector_type = utils::chunked_vector<clone_tracker, 512>;
+    static_assert(!std::is_trivially_copyable_v<vector_type::value_type>);
+
+    for (auto size : clone_gently_test_sizes<vector_type>()) {
+        {
+            vector_type src;
+            for (size_t i = 0; i < size; ++i) {
+                src.emplace_back(i);
+            }
+            auto copy = utils::clone_gently(src).get();
+            BOOST_REQUIRE_EQUAL(copy.size(), size);
+            BOOST_REQUIRE_EQUAL(copy.capacity(), size);
+            BOOST_REQUIRE(copy == src);
+            BOOST_REQUIRE_EQUAL(clone_tracker::live, 2 * size);
+        }
+        BOOST_REQUIRE_EQUAL(clone_tracker::live, 0);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_vector_clone_gently_exception_safety) {
+    using vector_type = utils::chunked_vector<clone_tracker, 512>;
+    const size_t c = vector_type::max_chunk_capacity();
+    const size_t size = 3 * c + c / 2;
+
+    {
+        vector_type src;
+        for (size_t i = 0; i < size; ++i) {
+            src.emplace_back(i);
+        }
+        // Fail on the first element, in the middle of a chunk, on chunk
+        // boundaries, and on the last element.
+        for (size_t fail_at : {size_t(0), c / 2, c - 1, c, c + 1, 2 * c, size - 1}) {
+            clone_tracker::copies_until_throw = fail_at;
+            BOOST_REQUIRE_THROW(utils::clone_gently(src).get(), std::runtime_error);
+            BOOST_REQUIRE(!clone_tracker::copies_until_throw);
+            // All the elements copied before the failure must be destroyed
+            BOOST_REQUIRE_EQUAL(clone_tracker::live, size);
+        }
+        // The source is intact and can still be cloned
+        auto copy = utils::clone_gently(src).get();
+        BOOST_REQUIRE(copy == src);
+    }
+    BOOST_REQUIRE_EQUAL(clone_tracker::live, 0);
 }

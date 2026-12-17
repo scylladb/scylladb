@@ -14,6 +14,8 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/do_with.hh>
+#include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/collection-concepts.hh"
 
 using namespace seastar;
@@ -99,6 +101,16 @@ concept TriviallyClearableSequence =
     Sequence<T> && std::is_trivially_destructible_v<typename T::value_type> && !HasClearGentlyMethod<typename T::value_type> && requires (T s) {
         { s.clear() } -> std::same_as<void>;
     };
+
+// A sequence that keeps its elements in chunks of up to max_chunk_capacity() elements each,
+// and frees the chunks that are no longer needed when elements are erased from its end
+// (e.g. utils::chunked_vector).
+template <typename T>
+concept ChunkedSequence = Sequence<T> && requires (T s) {
+    { T::max_chunk_capacity() } -> std::same_as<size_t>;
+    { s.size() } -> std::same_as<size_t>;
+    s.erase(s.begin(), s.end());
+};
 
 template <typename T>
 concept Container = Iterable<T> && requires (T x, typename T::iterator it) {
@@ -225,6 +237,21 @@ future<> clear_gently(T& s) noexcept {
     // Note: clear() is pointless in this case since it keeps the allocation
     // and since the values are trivially destructible it achieves nothing.
     // `s = {}` will free the vector/string allocation.
+    if constexpr (ChunkedSequence<T>) {
+        // Freeing all the chunks of a large chunked sequence at once may stall,
+        // so free them one at a time, from last to first, by erasing
+        // the elements of the last chunk, and yield in between as needed.
+        // Erasing these elements costs nothing as they are trivially destructible.
+        // do_until allocates only if it needs to yield.
+        return do_until([&s] { return s.empty(); }, [&s] {
+            const size_t chunk_capacity = T::max_chunk_capacity();
+            const size_t last_chunk_start = (s.size() - 1) / chunk_capacity * chunk_capacity;
+            s.erase(s.begin() + last_chunk_start, s.end());
+            return make_ready_future<>();
+        }).then([&s] {
+            s = {};
+        });
+    }
     s = {};
     return make_ready_future<>();
 }
@@ -330,6 +357,14 @@ concept gently_reservable = requires(T x) {
 
 };
 
+template <typename T>
+concept gently_clonable = gently_reservable<T> && std::default_initializable<T> && requires(T x, const T& src) {
+    { src.size() } -> std::same_as<size_t>;
+    { src[0] } -> std::same_as<const typename T::value_type&>;
+    { x.clone_partial(src) } -> std::same_as<void>;
+    { x.emplace_back(src[0]) };
+};
+
 } // namespace internal
 
 // reserve_gently gently reserves memory in containers which support partial reserve.
@@ -338,6 +373,41 @@ future<> reserve_gently(internal::gently_reservable auto& container, size_t size
         container.reserve_partial(size);
         return seastar::make_ready_future();
     });
+}
+
+// clone_gently returns a copy of a container which supports partial clone
+// (e.g. utils::chunked_vector), like its copy constructor does, but without stalling.
+//
+// The memory is allocated a chunk at a time, right before filling it,
+// and the function yields when necessary:
+// between chunks if the elements are trivially copyable, so that each chunk is copied in bulk,
+// or between elements otherwise, since copying each of them may be expensive.
+//
+// The source container must be kept alive and must not be modified
+// until the returned future resolves.
+//
+// If copying an element throws, the elements copied so far are destroyed
+// and the exception is returned in the future.
+template <internal::gently_clonable T>
+future<T> clone_gently(const T& src) {
+    T ret;
+    const size_t size = src.size();
+    if constexpr (std::is_trivially_copyable_v<typename T::value_type>) {
+        while (ret.size() < size) {
+            ret.clone_partial(src);
+            co_await seastar::coroutine::maybe_yield();
+        }
+    } else {
+        for (size_t i = 0; i < size; ++i) {
+            if (ret.capacity() == ret.size()) {
+                // Allocate the next chunk
+                ret.reserve_partial(size);
+            }
+            ret.emplace_back(src[i]);
+            co_await seastar::coroutine::maybe_yield();
+        }
+    }
+    co_return ret;
 }
 
 }
