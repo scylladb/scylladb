@@ -17,7 +17,7 @@
 // File layout:
 //
 //     PAR1
-//     row group 0: in-place chunks in schema order, then their OffsetIndexes in the same order
+//     row group 0: in-place chunks in file order, then their OffsetIndexes in the same order
 //     row group 1: the same
 //     ...
 //     late chunks (all null, no OffsetIndex)
@@ -27,6 +27,31 @@
 // of the row group (only up to 32767, the largest value of the field),
 // RowGroup.file_offset is the start of its first in-place chunk, and
 // RowGroup.total_compressed_size counts all its chunks, late ones included.
+//
+// Units and file order. A unit is a top-level field of the schema: a child
+// of the root, with all the leaves under it. The file's schema holds some
+// of the units, and some of their leaves (see below). The file order is the
+// order of the leaves in the file's schema, and the position of a leaf in
+// it is the index of its chunk in every row group (the column ordinal of
+// modular encryption). The file order is:
+//
+// - First, the units that have an always-present leaf, in declaration
+//   order. They are in the file from the start.
+// - Then the other units, in the order in which they enter the file. A
+//   unit enters the file at the end of the row group in which one of its
+//   leaves first has content. Units that enter in the same row group are
+//   in declaration order.
+// - Inside a unit, the leaves are in declaration order, which is the
+//   depth-first order of the tree.
+//
+// With whole units (writer_config::whole_units), all the leaves of a unit
+// are in the file from the moment the unit enters it. Units are only
+// appended, so the position of a leaf never changes once its unit is in the
+// file. Without whole units, a leaf is in the file only once it has content
+// (or if it is always present). A leaf that first has content after its
+// unit entered the file goes among the leaves of its unit, and moves the
+// leaves after it. No part of a file without encryption depends on the
+// positions of leaves.
 //
 // Invariants that a reader may rely on:
 //
@@ -40,7 +65,7 @@
 // - Every page starts at a row boundary, and pages of all columns are cut
 //   at the same rows (page set boundaries), though a column may skip a cut.
 // - A chunk is "in place" if it lies in its row group's region. The
-//   in-place chunks of a row group are adjacent and in schema order. The
+//   in-place chunks of a row group are adjacent and in file order. The
 //   first starts where the previous row group's OffsetIndex block ends
 //   (after the 4 magic bytes for the first row group). Each next one starts
 //   at the end of the previous one's last data page.
@@ -52,12 +77,13 @@
 //   are those of the row groups from the first one in which the column has
 //   content to the last. Earlier chunks of the column are late: they are
 //   entirely null (every entry at level 0), lie after the last row group,
-//   and have no OffsetIndex. The late chunks are adjacent, in schema order
+//   and have no OffsetIndex. The late chunks are adjacent, in file order
 //   and then in row group order, from the end of the last row group's
 //   OffsetIndex block to the footer.
 // - A column without content in the whole file is not in the file's schema,
-//   unless it is declared always present. An always-present column without
-//   content has only late chunks.
+//   unless it is declared always present, or the writer keeps whole units
+//   and the column's unit is in the file. Such a column has only late
+//   chunks.
 // - Every chunk records its null count (entries with a definition level
 //   below the maximum) in the footer.
 // - The footer has no minimum, maximum, or sort order, and there is no
@@ -79,6 +105,7 @@
 //   and values fails the write with data_page_too_large.
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -162,6 +189,12 @@ struct writer_config {
     /// The footer's created_by. The sstable writer sets it to
     /// `scylla version <version>`.
     sstring created_by = "scylla";
+    /// Keep whole units in the file (see the top of this file): once a unit
+    /// is in the file, so are all its leaves, even those without content.
+    /// Then the position of every leaf is final when its first chunk is
+    /// written, which modular encryption needs. The leaves without content
+    /// cost one all-null late chunk per row group each.
+    bool whole_units = false;
 };
 
 /// The writer's link to the per-shard writer memory budget. The writer holds
@@ -246,11 +279,30 @@ class writer {
     writer_config _cfg;
     std::unique_ptr<writer_memory_handle> _memory;
     std::unique_ptr<page_compressor> _compressor;
-    // Position of each column in schema order.
+    // Position of each column in schema order (the depth-first order of the
+    // tree). The leaves of a unit have adjacent positions.
     utils::chunked_vector<uint32_t> _schema_position;
+    // The unit of each column, as the index of the unit among the children
+    // of the root.
+    utils::chunked_vector<uint32_t> _unit_of;
+    static constexpr uint32_t no_rank = std::numeric_limits<uint32_t>::max();
+    struct unit_info {
+        // The schema position of the first leaf, and the number of leaves.
+        uint32_t first_position = 0;
+        uint32_t leaves = 0;
+        // The index of the unit in the file's order of units, once the
+        // unit is in the file.
+        uint32_t rank = no_rank;
+        // With whole units: the position in the file of the first leaf.
+        uint32_t first_ordinal = 0;
+    };
+    utils::chunked_vector<unit_info> _units;
+    uint32_t _units_in_file = 0;
+    // The leaves of the units in the file.
+    uint32_t _leaves_in_file = 0;
     // The state of each column, null until the column has content.
     utils::chunked_vector<std::unique_ptr<column_writer>> _columns;
-    // Columns with state from earlier row groups, in schema order.
+    // Columns with state from earlier row groups, in file order.
     utils::chunked_vector<column_id> _active;
     // Columns that got state in the current row group.
     utils::chunked_vector<column_id> _new;
@@ -296,6 +348,8 @@ class writer {
     template <typename Column, typename V>
     void append_value(column_id c, levels l, physical_type t, V v, uint64_t raw);
     void write_magic();
+    void enter_file(uint32_t unit) noexcept;
+    bool before_in_file(column_id a, column_id b) const noexcept;
     void cut_page_set();
     void end_row_group();
     void write_late_chunk(column_writer& cw, uint64_t rows);
@@ -306,6 +360,13 @@ public:
     ~writer();
 
     const schema& get_schema() const noexcept { return _schema; }
+
+    /// With whole units, the position of column `c` in the file's schema,
+    /// which is the index of its chunk in every row group. It is set at the
+    /// end of the row group in which the column's unit enters the file (at
+    /// construction for a unit with an always-present leaf), and it never
+    /// changes after. Unset before that, and without whole units.
+    std::optional<uint32_t> ordinal(column_id c) const noexcept;
 
     // Appending entries.
     //

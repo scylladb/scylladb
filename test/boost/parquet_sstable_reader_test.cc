@@ -1000,7 +1000,8 @@ namespace {
 
 // A copy of `s` whose top-level fields are `top_level`, in this order.
 // Returns the copy, and the column id in the copy of each column of `s`.
-std::pair<pq::schema, std::vector<pq::column_id>> reorder(const pq::schema& s, const std::vector<pq::node_id>& top_level) {
+// With `always_present` false, no column of the copy is always present.
+std::pair<pq::schema, std::vector<pq::column_id>> reorder(const pq::schema& s, const std::vector<pq::node_id>& top_level, bool always_present = true) {
     pq::schema r;
     std::vector<pq::column_id> ids(s.columns());
     std::function<void (pq::node_id, pq::node_id)> copy = [&] (pq::node_id from, pq::node_id parent) {
@@ -1008,7 +1009,7 @@ std::pair<pq::schema, std::vector<pq::column_id>> reorder(const pq::schema& s, c
         if (n.column) {
             const auto& c = s.get_column(*n.column);
             ids[*n.column] = r.add_column(parent, n.name, *n.repetition, c.type, pq::column_options{.type_length = c.type_length,
-                    .converted = n.converted, .logical = n.logical, .always_present = c.always_present});
+                    .converted = n.converted, .logical = n.logical, .always_present = always_present && c.always_present});
             return;
         }
         const auto g = r.add_group(parent, n.name, *n.repetition, n.converted, n.logical);
@@ -1095,9 +1096,10 @@ SEASTAR_THREAD_TEST_CASE(test_open_mapping_matches_leaves_by_path) {
         });
     };
     require_malformed("a key column after another field", [&] {
+        // The writer puts always-present columns first.
         std::vector<pq::node_id> keys_later(units.begin(), units.end());
         std::swap(keys_later[1], keys_later[2]);
-        const auto [fs, ids] = reorder(ms, keys_later);
+        const auto [fs, ids] = reorder(ms, keys_later, false);
         open(fs, ids);
     });
     require_malformed("a field that the header does not have", [&] {

@@ -47,7 +47,10 @@
 // names come from the table schema at write time, and the reader does not
 // compare them with the current schema.
 //
-// The other units follow in declaration order:
+// The other units follow in activation order: each unit is appended to the
+// file's schema at the end of the row group in which one of its leaves
+// first has content (see writer.hh). Units that are appended in the same
+// row group keep the declaration order:
 //
 // 1. The value fields of the static columns, then those of the regular
 //    columns, in the order of the serialization header.
@@ -74,8 +77,12 @@
 // metadata_leaf_names and row_leaf_names list the leaf names.
 //
 // Absent leaves. Any leaf that is null in the whole file, except a key
-// column, is absent from the file's schema. The reader treats an absent
-// leaf as entirely null. A group without leaves is absent as well.
+// column, may be absent from the file's schema. The writer leaves it out
+// unless it keeps whole units (writer_config::whole_units) and the leaf's
+// unit is in the file. Without whole units, a leaf that first has content
+// after its unit is in the file goes among its unit's leaves. The reader
+// treats an absent leaf as entirely null. A group without leaves is absent
+// as well.
 //
 // All leaves are optional unless stated otherwise. In this comment, "null"
 // means that the row has no value in the leaf (or, for a list, that the

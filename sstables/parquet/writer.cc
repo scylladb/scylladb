@@ -674,6 +674,35 @@ writer::writer(sstables::file_writer& out, schema s, writer_config cfg, std::uni
     for (uint32_t i = 0; i < order.size(); ++i) {
         _schema_position[order[i]] = i;
     }
+    // The unit of each column. Columns in schema order have their units in
+    // declaration order, and the leaves of a unit are adjacent.
+    const auto& top_level = _schema.get_node(schema::root).children;
+    utils::chunked_vector<uint32_t> unit_of_node(_schema.nodes().size(), no_rank);
+    for (uint32_t u = 0; u < top_level.size(); ++u) {
+        unit_of_node[top_level[u]] = u;
+    }
+    _units.resize(top_level.size());
+    _unit_of.resize(_schema.columns());
+    for (uint32_t i = 0; i < order.size(); ++i) {
+        node_id n = _schema.get_column(order[i]).node;
+        while (_schema.get_node(n).parent != schema::root) {
+            n = _schema.get_node(n).parent;
+        }
+        const uint32_t u = unit_of_node[n];
+        _unit_of[order[i]] = u;
+        if (_units[u].leaves++ == 0) {
+            _units[u].first_position = i;
+        }
+    }
+    // The units with an always-present leaf are in the file from the start.
+    for (uint32_t u = 0; u < _units.size(); ++u) {
+        for (uint32_t i = 0; i < _units[u].leaves; ++i) {
+            if (_schema.get_column(order[_units[u].first_position + i]).always_present) {
+                enter_file(u);
+                break;
+            }
+        }
+    }
     for (column_id c = 0; c < _schema.columns(); ++c) {
         const auto t = _schema.get_column(c).type;
         if (t == physical_type::int96 || t > physical_type::fixed_len_byte_array) {
@@ -874,12 +903,50 @@ bool writer::end_row() {
     return true;
 }
 
+void writer::enter_file(uint32_t unit) noexcept {
+    auto& u = _units[unit];
+    u.rank = _units_in_file++;
+    u.first_ordinal = _leaves_in_file;
+    _leaves_in_file += u.leaves;
+}
+
+bool writer::before_in_file(column_id a, column_id b) const noexcept {
+    const uint32_t ra = _units[_unit_of[a]].rank;
+    const uint32_t rb = _units[_unit_of[b]].rank;
+    return ra != rb ? ra < rb : _schema_position[a] < _schema_position[b];
+}
+
+std::optional<uint32_t> writer::ordinal(column_id c) const noexcept {
+    const auto& u = _units[_unit_of[c]];
+    if (!_cfg.whole_units || u.rank == no_rank) {
+        return std::nullopt;
+    }
+    return u.first_ordinal + (_schema_position[c] - u.first_position);
+}
+
 void writer::end_row_group() {
     if (_rg_rows == 0) {
         return;
     }
-    // Every column with state gets a chunk, in schema order.
-    auto by_position = [this] (column_id a, column_id b) { return _schema_position[a] < _schema_position[b]; };
+    // The units that first got content in this row group enter the file,
+    // in declaration order. No chunk has reached the file yet, so this is
+    // where the positions of their leaves are decided.
+    static constexpr uint32_t entering = no_rank - 1;
+    utils::chunked_vector<uint32_t> new_units;
+    for (column_id c : _new) {
+        auto& u = _units[_unit_of[c]];
+        if (u.rank == no_rank) {
+            u.rank = entering;
+            new_units.push_back(_unit_of[c]);
+        }
+    }
+    std::ranges::sort(new_units);
+    for (uint32_t u : new_units) {
+        enter_file(u);
+    }
+
+    // Every column with state gets a chunk, in file order.
+    auto by_position = [this] (column_id a, column_id b) { return before_in_file(a, b); };
     std::ranges::sort(_new, by_position);
     utils::chunked_vector<column_id> merged;
     merged.reserve(_active.size() + _new.size());
@@ -982,16 +1049,31 @@ writer_result writer::finish(std::vector<key_value> key_value_metadata) {
     _finished = true;
     write_magic();
 
-    // The columns in the file, in schema order.
-    std::vector<bool> included(_schema.columns());
-    utils::chunked_vector<column_id> order;
-    for (column_id c : _schema.columns_in_schema_order()) {
-        if (_columns[c] || _schema.get_column(c).always_present) {
-            included[c] = true;
-            order.push_back(c);
+    // The units in the file, in the order in which they entered it.
+    utils::chunked_vector<uint32_t> units_in_file(_units_in_file);
+    for (uint32_t u = 0; u < _units.size(); ++u) {
+        if (_units[u].rank != no_rank) {
+            units_in_file[_units[u].rank] = u;
         }
     }
-    // Late chunks, in schema order and then in row group order.
+    // Their nodes, and the columns in the file, in file order.
+    std::vector<node_id> top_level;
+    top_level.reserve(_units_in_file);
+    const auto schema_order = _schema.columns_in_schema_order();
+    std::vector<bool> included(_schema.columns());
+    utils::chunked_vector<column_id> order;
+    for (const uint32_t u : units_in_file) {
+        top_level.push_back(_schema.get_node(schema::root).children[u]);
+        const auto& info = _units[u];
+        for (uint32_t i = info.first_position; i < info.first_position + info.leaves; ++i) {
+            const column_id c = schema_order[i];
+            if (_columns[c] || _schema.get_column(c).always_present || _cfg.whole_units) {
+                included[c] = true;
+                order.push_back(c);
+            }
+        }
+    }
+    // Late chunks, in file order and then in row group order.
     for (column_id c : order) {
         auto& cw = state(c);
         for (uint32_t rg = 0; rg < cw.first_row_group; ++rg) {
@@ -1002,7 +1084,7 @@ writer_result writer::finish(std::vector<key_value> key_value_metadata) {
     report_memory_usage();
 
     file_metadata md{
-        .schema = _schema.to_elements(included, _schema.get_node(schema::root).children),
+        .schema = _schema.to_elements(included, top_level),
         .num_rows = int64_t(rows()),
         .key_value_metadata = std::move(key_value_metadata),
         .created_by = _cfg.created_by,

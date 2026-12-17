@@ -36,6 +36,9 @@
 #include <arrow/buffer.h>
 #include <arrow/io/memory.h>
 #include <arrow/util/key_value_metadata.h>
+#include <arrow/scalar.h>
+#include <arrow/table.h>
+#include <parquet/arrow/reader.h>
 #include <parquet/arrow/schema.h>
 #include <parquet/column_reader.h>
 #include <parquet/file_reader.h>
@@ -1388,4 +1391,109 @@ SEASTAR_THREAD_TEST_CASE(test_default_policy) {
     const utils::chunked_vector<std::optional<pq::expiration>> e = {std::nullopt, pq::expiration{10, 20}, pq::expiration{10, 20}};
     BOOST_REQUIRE(p->pick_expiration(e) == pq::expiration(10, 20));
     BOOST_REQUIRE(!p->pick_expiration({}));
+}
+
+// Top-level fields enter the file in the row group in which they first get
+// content, and in declaration order within a row group. A collection, a
+// UDT value, and the metadata group of a UDT enter as units. Arrow's
+// high-level reader shows the fields in that order, with their values.
+SEASTAR_THREAD_TEST_CASE(test_activation_order) {
+    auto ut = user_type_impl::get_instance("ks", to_bytes("ut"), {to_bytes("a"), to_bytes("b")}, {int32_type, utf8_type}, true);
+    auto s = table_schema({{"v", int32_type}, {"w", utf8_type}, {"m", map_type_impl::get_instance(int32_type, int32_type, true)},
+            {"l", list_type_impl::get_instance(int32_type, true)}, {"u", ut}});
+    const auto yes = atomic_cell::collection_member::yes;
+    const bytes key = timeuuid_type->decompose(utils::UUID("d2177dd0-eaa2-11de-a572-001b779c76e3"));
+    // Row groups of two rows. Every row has a marker at 10, which sets the
+    // row's default timestamp.
+    pq::writer_config cfg{.row_group_size = 0, .max_page_set_rows = 2};
+    auto write = [&] (bool whole_units) {
+        cfg.whole_units = whole_units;
+        test_writer w(s, nullptr, cfg);
+        w.partition(pk_of(*s, {int_value(1)}));
+        auto row = [&] (int32_t ck, std::function<void (clustering_row&)> cells) {
+            clustering_row cr(ck_of(*s, {int_value(ck)}));
+            cr.apply(row_marker(10));
+            cells(cr);
+            w.row(cr);
+        };
+        auto udt = [&] (clustering_row& cr, int32_t field, atomic_cell c) {
+            collection_mutation_writer u(tombstone{});
+            u.push_back(managed_bytes(serialize_field_index(field)), std::move(c));
+            set_cell(*s, cr, "u", std::move(u).finish());
+        };
+        // Row group 0: v, and the row-level fields.
+        row(0, [&] (clustering_row& cr) { set_cell(*s, cr, "v", live(*int32_type, 10, int_value(1))); });
+        row(1, [&] (clustering_row& cr) { set_cell(*s, cr, "v", live(*int32_type, 10, int_value(2))); });
+        // Row group 1: m and u.
+        row(2, [&] (clustering_row& cr) {
+            collection_mutation_writer m(tombstone{});
+            m.push_back(managed_bytes(int_value(1)), live(*int32_type, 10, int_value(10), yes));
+            set_cell(*s, cr, "m", std::move(m).finish());
+            udt(cr, 0, live(*int32_type, 10, int_value(5), yes));
+        });
+        row(3, [&] (clustering_row& cr) { set_cell(*s, cr, "v", live(*int32_type, 10, int_value(3))); });
+        // Row group 2: l with its keys, w, and the timestamps of the fields
+        // of u, with u.b, which is in a unit already in the file.
+        row(4, [&] (clustering_row& cr) {
+            collection_mutation_writer l(tombstone{});
+            l.push_back(managed_bytes(key), live(*int32_type, 10, int_value(7), yes));
+            set_cell(*s, cr, "l", std::move(l).finish());
+            set_cell(*s, cr, "w", live(*utf8_type, 10, to_bytes("x")));
+        });
+        row(5, [&] (clustering_row& cr) { udt(cr, 1, live(*utf8_type, 11, to_bytes("y"), yes)); });
+        w.end_partition();
+        return w.finish();
+    };
+
+    for (bool whole_units : {false, true}) {
+        BOOST_TEST_MESSAGE(fmt::format("whole units: {}", whole_units));
+        const auto data = write(whole_units);
+        arrow_file f(data);
+        BOOST_REQUIRE_EQUAL(f.metadata().num_row_groups(), 3);
+        const std::vector<std::string> leaves = whole_units
+            ? std::vector<std::string>{"pk", "ck", "v", "_scylla_kind", "_scylla_ts", "m.key_value.key", "m.key_value.value", "u.a", "u.b",
+                    "l.list.element", "w", "_scylla_key_l.list.element", "_scylla_ts_u.a", "_scylla_ts_u.b"}
+            : std::vector<std::string>{"pk", "ck", "v", "_scylla_kind", "_scylla_ts", "m.key_value.key", "m.key_value.value", "u.a", "u.b",
+                    "l.list.element", "w", "_scylla_key_l.list.element", "_scylla_ts_u.b"};
+        require_same(f.paths(), leaves);
+        require_column(f, "v", {"1", "2", "null", "3", "null", "null"});
+        require_column(f, "m.key_value.value", {"null", "null", "[10]", "null", "null", "null"});
+        require_column(f, "l.list.element", {"null", "null", "null", "null", "[7]", "null"});
+        require_column(f, "_scylla_ts_u.b", {"null", "null", "null", "null", "null", "1"});
+        if (whole_units) {
+            require_column(f, "_scylla_ts_u.a", {"null", "null", "null", "null", "null", "null"});
+        }
+
+        // Arrow's high-level reader.
+        ::parquet::arrow::FileReaderBuilder builder;
+        BOOST_REQUIRE(builder.Open(std::make_shared<::arrow::io::BufferReader>(::arrow::Buffer::FromString(data))).ok());
+        std::unique_ptr<::parquet::arrow::FileReader> reader;
+        BOOST_REQUIRE(builder.Build(&reader).ok());
+        std::shared_ptr<::arrow::Table> table;
+        BOOST_REQUIRE(reader->ReadTable(&table).ok());
+        require_same(table->schema()->field_names(), std::vector<std::string>{"pk", "ck", "v", "_scylla_kind", "_scylla_ts", "m", "u", "l", "w",
+                "_scylla_key_l", "_scylla_ts_u"});
+        // A scalar value as text, or "null". A field of a struct is named
+        // after a dot.
+        auto cell = [&] (const std::string& column, int64_t row) {
+            const auto dot = column.find('.');
+            auto scalar = table->GetColumnByName(column.substr(0, dot))->GetScalar(row).ValueOrDie();
+            if (dot != std::string::npos && scalar->is_valid) {
+                scalar = static_cast<const ::arrow::StructScalar&>(*scalar).field(column.substr(dot + 1)).ValueOrDie();
+            }
+            return scalar->is_valid ? scalar->ToString() : std::string("null");
+        };
+        BOOST_REQUIRE_EQUAL(cell("v", 1), "2");
+        BOOST_REQUIRE_EQUAL(cell("v", 4), "null");
+        BOOST_REQUIRE_EQUAL(cell("_scylla_kind", 5), "3");
+        BOOST_REQUIRE_EQUAL(cell("w", 4), "x");
+        BOOST_REQUIRE_EQUAL(cell("u.a", 2), "5");
+        BOOST_REQUIRE_EQUAL(cell("u.b", 2), "null");
+        BOOST_REQUIRE_EQUAL(cell("u.b", 5), "y");
+        BOOST_REQUIRE_EQUAL(cell("_scylla_ts_u.b", 5), "1");
+        BOOST_REQUIRE_NE(cell("m", 2), "null");
+        BOOST_REQUIRE_EQUAL(cell("m", 3), "null");
+        BOOST_REQUIRE_NE(cell("l", 4), "null");
+        BOOST_REQUIRE_EQUAL(table->GetColumnByName("_scylla_ts_u")->type()->num_fields(), whole_units ? 2 : 1);
+    }
 }

@@ -127,8 +127,23 @@ struct model {
         const auto& es = columns[c][r];
         return es.empty() ? std::vector<entry>{entry{}} : es;
     }
-    // Whether the column is in the file's schema.
-    bool included(column_id c) const {
+    // Whether the column is in the file's schema. With whole units
+    // (writer_config::whole_units), it is if a leaf of its unit (top-level
+    // field) is.
+    bool included(column_id c, bool whole_units = false) const {
+        if (!whole_units) {
+            return has_content(c);
+        }
+        const auto unit = unit_of(c);
+        for (column_id other = 0; other < columns.size(); ++other) {
+            if (unit_of(other) == unit && has_content(other)) {
+                return true;
+            }
+        }
+        return false;
+    }
+private:
+    bool has_content(column_id c) const {
         if (schema.get_column(c).always_present) {
             return true;
         }
@@ -140,6 +155,13 @@ struct model {
             }
         }
         return false;
+    }
+    pq::node_id unit_of(column_id c) const {
+        auto n = schema.get_column(c).node;
+        while (schema.get_node(n).parent != pq::schema::root) {
+            n = schema.get_node(n).parent;
+        }
+        return n;
     }
 };
 
@@ -167,12 +189,14 @@ void append_entry(pq::writer& w, column_id c, const entry& e) {
 struct written_file {
     std::string data;
     pq::writer_result result;
+    bool whole_units = false;
 };
 
 written_file write_model(const model& m, pq::writer_config cfg) {
     memory_data_sink_buffers bufs;
     sstables::file_writer fw(data_sink(std::make_unique<memory_data_sink>(bufs)));
     written_file f;
+    f.whole_units = cfg.whole_units;
     {
         pq::writer w(fw, m.schema, cfg);
         for (size_t row = 0; row < m.rows; ++row) {
@@ -234,16 +258,17 @@ struct read_column {
     uint16_t null_threshold;
 };
 
-// The projection of `cols` of the model, and the columns' properties.
+// The projection of `cols` of the model, and the columns' properties, in a
+// file written with `whole_units`.
 std::pair<std::vector<std::optional<pq::leaf_index>>, std::vector<read_column>>
-projection_of(const model& m, const pq::file_summary& s, const std::vector<column_id>& cols) {
+projection_of(const model& m, const pq::file_summary& s, const std::vector<column_id>& cols, bool whole_units = false) {
     std::vector<std::optional<pq::leaf_index>> projection;
     std::vector<read_column> info;
     for (column_id c : cols) {
         const auto path = m.schema.path(c);
         std::vector<std::string_view> p(path.begin(), path.end());
         auto leaf = s.find_column(std::span<const std::string_view>(p));
-        BOOST_REQUIRE_EQUAL(leaf.has_value(), m.included(c));
+        BOOST_REQUIRE_EQUAL(leaf.has_value(), m.included(c, whole_units));
         const auto& col = m.schema.get_column(c);
         read_column rc{.id = c, .type = col.type, .max_def = col.max_def, .max_rep = col.max_rep, .null_threshold = col.max_def};
         if (leaf) {
@@ -398,7 +423,7 @@ void read_and_check(const written_file& f, const model& m) {
     BOOST_REQUIRE_EQUAL(o->summary.rows(), m.rows);
     BOOST_REQUIRE_EQUAL(o->summary.row_groups(), f.result.row_groups);
     BOOST_REQUIRE_EQUAL(o->summary.key_value_metadata().size(), 1);
-    auto [projection, info] = projection_of(m, o->summary, all_columns(m));
+    auto [projection, info] = projection_of(m, o->summary, all_columns(m), f.whole_units);
     for (bool forward : {true, false}) {
         for (bool eager : {false, true}) {
             local_metadata_cache cache;
@@ -657,6 +682,25 @@ SEASTAR_THREAD_TEST_CASE(test_read_random_files) {
         const auto f = write_model(m, cfg);
         read_and_check(f, m);
     }
+}
+
+// With whole units, the leaves of a unit that never get content are in the
+// file, with late chunks only.
+SEASTAR_THREAD_TEST_CASE(test_read_random_files_whole_units) {
+    std::mt19937_64 rng(42);
+    size_t without_content = 0;
+    for (int i = 0; i < 15; ++i) {
+        const auto m = random_model(rng, 1 + rng() % 1500, 1 + rng() % 12);
+        auto cfg = random_config(rng);
+        cfg.whole_units = true;
+        BOOST_TEST_MESSAGE(fmt::format("file {}: {} rows, codec {}, row groups of {} bytes, page sets of {} bytes and {} rows",
+                i, m.rows, int(cfg.codec), cfg.row_group_size, cfg.page_set_size, cfg.max_page_set_rows));
+        read_and_check(write_model(m, cfg), m);
+        for (column_id c = 0; c < m.columns.size(); ++c) {
+            without_content += m.included(c, true) && !m.included(c);
+        }
+    }
+    BOOST_REQUIRE_GT(without_content, 0);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_read_every_codec) {
