@@ -2736,6 +2736,46 @@ BOOST_AUTO_TEST_CASE(test_ping_leader) {
     BOOST_CHECK(C.current_leader());
 }
 
+// A server that sees fewer than a quorum of the voters alive can still find the leader, if it
+// is one of those voters.
+BOOST_AUTO_TEST_CASE(test_ping_leader_without_quorum) {
+    discrete_failure_detector fd, fd_of_B;
+    server_id A_id = id(), B_id = id(), C_id = id(), D_id = id(), E_id = id();
+    raft::log log(raft::snapshot_descriptor{.config = raft::configuration{config_set({A_id, B_id, C_id, D_id, E_id})}});
+    auto A = create_follower(A_id, log, fd);
+    auto B = fsm_debug(B_id, term_t{}, server_id{}, log, fd_of_B, fsm_cfg_pre);
+    auto C = create_follower(C_id, log, fd);
+    auto D = create_follower(D_id, log, fd);
+    auto E = create_follower(E_id, log, fd);
+    election_timeout(A);
+    communicate(A, B, C, D, E);
+    BOOST_CHECK(A.is_leader());
+    // Tell the followers what is committed. The group is idle after that.
+    A.tick();
+    communicate(A, B, C, D, E);
+    BOOST_CHECK_EQUAL(B.current_leader(), A_id);
+
+    // B loses all its links and starts prevoting. Nobody gets its requests.
+    fd_of_B.mark_all_dead();
+    election_timeout(B);
+    BOOST_CHECK(B.is_prevote_candidate());
+    (void)B.get_output();
+
+    // Only the link to A comes back. A has nothing to send, so B doesn't learn that A leads.
+    fd_of_B.mark_all_alive();
+    for (auto dead : {C_id, D_id, E_id}) {
+        fd_of_B.mark_dead(dead);
+    }
+    BOOST_CHECK(!B.has_quorum());
+    A.tick();
+    communicate(A, B);
+    BOOST_CHECK(!B.current_leader());
+
+    B.ping_leader();
+    communicate(A, B);
+    BOOST_CHECK_EQUAL(B.current_leader(), A_id);
+}
+
 BOOST_AUTO_TEST_CASE(test_state_change_notifications) {
     discrete_failure_detector fd;
 

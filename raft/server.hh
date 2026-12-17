@@ -370,6 +370,10 @@ public:
     //     Thrown if abort is requested before the operation finishes.
     virtual future<> wait_for_leader(seastar::abort_source* as, bool reset = false) = 0;
 
+    // Asks the voters seen alive which of them leads the group, without waiting for an
+    // answer. Does nothing while a leader is known.
+    virtual void ping_leader() = 0;
+
     // Manually trigger snapshot creation and log truncation.
     //
     // Does nothing if the current apply index is less or equal to the last persisted snapshot descriptor index

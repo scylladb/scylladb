@@ -474,6 +474,7 @@ private:
     void remove_from_rpc_config(const server_address& srv);
 
     future<> wait_for_leader(seastar::abort_source* as, bool reset) override;
+    void ping_leader() override;
 
     future<> wait_for_state_change(seastar::abort_source* as) override;
 
@@ -686,6 +687,12 @@ future<> server_impl::wait_for_leader(seastar::abort_source* as, bool reset) {
         co_await (as ? _leader_promise->get_shared_future(*as) : _leader_promise->get_shared_future());
     } catch (abort_requested_exception&) {
         throw request_aborted(format("Aborted while waiting for leader on server: {}, latest applied entry: {}", _id, _applied_idx));
+    }
+}
+
+void server_impl::ping_leader() {
+    if (!_fsm->current_leader()) {
+        _fsm->ping_leader();
     }
 }
 
