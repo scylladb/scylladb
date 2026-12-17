@@ -1224,11 +1224,87 @@ SEASTAR_TEST_CASE(test_groups_truncation_takes_effect_with_the_replacement_batch
     });
 }
 
+// The configuration a release persists when a truncation removed the entry that set it.
+// A record keeps one configuration, the one in force at its last index. A cut moves
+// that index back, below a configuration entry here, and the record cannot tell what
+// was in force there: raft passes it with the replacement, and the record takes it.
+SEASTAR_TEST_CASE(test_groups_cut_record_persists_the_configuration_before_the_cut) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        co_await storage.bootstrap(make_single_voter_config(), false);
+
+        const auto config_a = make_single_voter_config();
+        const auto config_b = make_single_voter_config();
+        std::vector<raft::log_entry_ptr> old_leader = {
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_config_entry(raft::term_t(1), raft::index_t(2), config_a),
+            make_command_entry(raft::term_t(1), raft::index_t(3)),
+            make_config_entry(raft::term_t(1), raft::index_t(4), config_b),
+            make_command_entry(raft::term_t(1), raft::index_t(5)),
+        };
+        co_await storage.store_log_entries(old_leader);
+        co_await storage.store_commit_idx(raft::index_t(3));
+        storage.on_applied(raft::index_t(3));
+
+        // A new leader replaces 4..5, in a newer segment. The old record is cut to
+        // 1..3, where config_a is in force. It is applied, and the record after it
+        // shows that its segment is closed, so it is released. The configuration is
+        // the one raft passed, not config_b of the entry the truncation removed.
+        co_await cl.force_new_active_segment();
+        std::vector<raft::log_entry_ptr> new_leader = {
+            make_command_entry(raft::term_t(2), raft::index_t(4)),
+            make_command_entry(raft::term_t(2), raft::index_t(5)),
+        };
+        const raft::log_truncation end_at_3{.prev_term = raft::term_t(1), .prev_conf = config_a};
+        co_await storage.store_log_entries(new_leader, &end_at_3);
+        co_await storage.store_commit_idx(raft::index_t(3));
+        auto row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(3));
+        BOOST_CHECK_EQUAL(row->term, raft::term_t(1));
+        BOOST_CHECK(row->config == config_a);
+
+        // The new leader's record holds no configuration entry, so its release keeps
+        // the persisted one.
+        co_await release_everything(storage, new_leader);
+        row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(5));
+        BOOST_CHECK_EQUAL(row->term, raft::term_t(2));
+        BOOST_CHECK(row->config == config_a);
+
+        // The same with the replacement in the record's own segment: the record goes
+        // on, and config_c went with the replaced entry.
+        const auto config_c = make_single_voter_config();
+        std::vector<raft::log_entry_ptr> next = {
+            make_command_entry(raft::term_t(2), raft::index_t(6)),
+            make_config_entry(raft::term_t(2), raft::index_t(7), config_c),
+            make_command_entry(raft::term_t(2), raft::index_t(8)),
+        };
+        co_await storage.store_log_entries(next);
+        std::vector<raft::log_entry_ptr> replacement = {
+            make_command_entry(raft::term_t(3), raft::index_t(7)),
+        };
+        const raft::log_truncation end_at_6{.prev_term = raft::term_t(2), .prev_conf = config_a};
+        co_await storage.store_log_entries(replacement, &end_at_6);
+
+        co_await release_everything(storage, replacement);
+        row = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(row->idx, raft::index_t(7));
+        BOOST_CHECK_EQUAL(row->term, raft::term_t(3));
+        BOOST_CHECK(row->config == config_a);
+    });
+}
+
 // account_batch() is where a truncation happens. A batch starting at or below the
 // newest index held replaces everything from its first index on: the records made up
 // only of replaced entries go, with their references, and the record the batch's first
-// index falls inside is cut down, together with the configurations it remembered at or
-// above the cut, and takes the term raft passed for its new last entry.
+// index falls inside is cut down, and takes the term and the configuration raft passed
+// for its new last entry.
 SEASTAR_TEST_CASE(test_account_batch_replaces_the_truncated_records) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         auto& cl = *env.local_db().commitlog();
@@ -1237,14 +1313,14 @@ SEASTAR_TEST_CASE(test_account_batch_replaces_the_truncated_records) {
 
         std::deque<segment_record> queue;
         // Each batch goes to a segment of its own, so each starts a record.
-        // `term_before` is what raft passes with a truncation, for a batch that
-        // replaces entries: the term of the entry before the batch.
+        // `end_before_cut` is what raft passes with a truncation, for a batch that
+        // replaces entries: the term of the entry before the batch and the configuration
+        // in force there.
         const auto write_in_new_segment = [&] (std::vector<raft::log_entry_ptr> entries,
-                std::optional<raft::term_t> term_before = std::nullopt) -> future<> {
+                const raft::log_truncation* end_before_cut = nullptr) -> future<> {
             co_await cl.force_new_active_segment();
             auto handle = co_await write_raft_batch(cl, raft_groups_table, gid, raft::index_t(0), entries);
-            const raft::log_truncation end_before_cut{.prev_term = term_before.value_or(raft::term_t(0)), .prev_conf = make_single_voter_config()};
-            account_batch(queue, std::move(handle), entries, term_before ? &end_before_cut : nullptr);
+            account_batch(queue, std::move(handle), entries, end_before_cut);
         };
 
         const auto kept_config = make_single_voter_config();
@@ -1267,30 +1343,34 @@ SEASTAR_TEST_CASE(test_account_batch_replaces_the_truncated_records) {
         BOOST_REQUIRE_EQUAL(queue.size(), 3u);
         BOOST_REQUIRE_EQUAL(queue[1].max_index, raft::index_t(8));
         BOOST_REQUIRE_EQUAL(queue[1].last_term, raft::term_t(2));
-        BOOST_REQUIRE(queue[1].last_conf() != nullptr);
+        BOOST_REQUIRE(queue[1].config.has_value());
+        BOOST_REQUIRE(!(*queue[1].config == kept_config));
         const auto straddled_segment = queue[1].segment();
 
-        // A leader of term 3 overwrites the log from 7. The entry at 6 is of term 1.
+        // A leader of term 3 overwrites the log from 7. The entry at 6 is of term 1, and
+        // the configuration of the entry at 3 is in force there.
+        const raft::log_truncation end_at_6{.prev_term = raft::term_t(1), .prev_conf = kept_config};
         co_await write_in_new_segment({
             make_command_entry(raft::term_t(3), raft::index_t(7)),
             make_command_entry(raft::term_t(3), raft::index_t(8)),
-        }, raft::term_t(1));
+        }, &end_at_6);
         BOOST_REQUIRE_EQUAL(queue.size(), 3u);
 
         // 1..4 is below the replacement and untouched.
         BOOST_CHECK_EQUAL(queue[0].first_index, raft::index_t(1));
         BOOST_CHECK_EQUAL(queue[0].max_index, raft::index_t(4));
-        BOOST_REQUIRE(queue[0].last_conf() != nullptr);
-        BOOST_CHECK(*queue[0].last_conf() == kept_config);
+        BOOST_REQUIRE(queue[0].config.has_value());
+        BOOST_CHECK(*queue[0].config == kept_config);
 
-        // 5..8 is cut down to 5..6: it keeps its segment, forgets the configuration at 7,
-        // and its term is no longer the term of 8 but the one raft passed for 6.
+        // 5..8 is cut down to 5..6: it keeps its segment, and its term and configuration
+        // are no longer those of 8 and 7 but the ones raft passed for 6.
         BOOST_CHECK(bool(queue[1].ref));
         BOOST_CHECK_EQUAL(queue[1].segment(), straddled_segment);
         BOOST_CHECK_EQUAL(queue[1].first_index, raft::index_t(5));
         BOOST_CHECK_EQUAL(queue[1].max_index, raft::index_t(6));
         BOOST_CHECK_EQUAL(queue[1].last_term, raft::term_t(1));
-        BOOST_CHECK(queue[1].last_conf() == nullptr);
+        BOOST_REQUIRE(queue[1].config.has_value());
+        BOOST_CHECK(*queue[1].config == kept_config);
 
         // 9..10 is gone, and the replacement has a record in a newer segment.
         BOOST_CHECK_EQUAL(queue[2].first_index, raft::index_t(7));
@@ -1299,11 +1379,14 @@ SEASTAR_TEST_CASE(test_account_batch_replaces_the_truncated_records) {
         BOOST_CHECK_GT(queue[2].segment(), straddled_segment);
 
         // A batch starting exactly at a record's first index replaces that record whole.
-        // No record is cut, so none takes the term raft passed.
+        // No record is cut, so none takes what raft passed.
+        const raft::log_truncation unused{.prev_term = raft::term_t(7), .prev_conf = make_single_voter_config()};
         co_await write_in_new_segment({
             make_command_entry(raft::term_t(4), raft::index_t(5)),
-        }, raft::term_t(7));
+        }, &unused);
         BOOST_CHECK_EQUAL(queue[0].last_term, raft::term_t(1));
+        BOOST_CHECK(*queue[0].config == kept_config);
+        BOOST_CHECK(!queue[1].config.has_value());
         BOOST_REQUIRE_EQUAL(queue.size(), 2u);
         BOOST_CHECK_EQUAL(queue[0].max_index, raft::index_t(4));
         BOOST_CHECK_EQUAL(queue[1].first_index, raft::index_t(5));
@@ -1363,7 +1446,7 @@ SEASTAR_TEST_CASE(test_groups_release_persists_the_descriptor) {
         BOOST_CHECK_EQUAL(snap.term, entries.back()->term);
         BOOST_CHECK(bool(snap.id));
         // The newest configuration the record carried, or the one bootstrap wrote
-        // when it carried none. Dropping either the last_conf() lookup or the
+        // when it carried none. Dropping either the lookup of the record's config or the
         // snapshot_config cell restarts the replica on a stale membership
         // (SCYLLADB-3842, SCYLLADB-2365).
         raft::configuration expected_config({srv});

@@ -13,7 +13,6 @@
 #include "dht/token.hh"
 #include "locator/tablet_types.hh"
 #include "service/strong_consistency/state_machine.hh"
-#include "utils/chunked_vector.hh"
 #include <deque>
 #include <optional>
 #include <span>
@@ -45,20 +44,15 @@ struct segment_record {
     raft::index_t max_index{0};
     // The term of the entry at max_index.
     raft::term_t last_term{0};
-    // Configurations this record's entries carried, in index order.
-    utils::chunked_vector<std::pair<raft::index_t, raft::configuration>> configs;
+    // The configuration in force at max_index, if an entry of the record or a cut
+    // set it: the last configuration entry the record took, or the configuration
+    // raft passed with the truncation that cut the record. Disengaged for a record
+    // that took no configuration entry and was not cut.
+    std::optional<raft::configuration> config;
 
     db::segment_id_type segment() const {
         return ref.rp().id;
     }
-
-    // The newest configuration the record's entries carried, nullptr if none did.
-    const raft::configuration* last_conf() const {
-        return configs.empty() ? nullptr : &configs.back().second;
-    }
-
-    // Drop everything at or above `idx` after a truncation, and clamp `max_index`.
-    void trim_from(raft::index_t idx);
 
     // Give up the reference without decrementing, so the segment outlives this
     // record and the next replay reads it. Shutdown paths only.
@@ -141,9 +135,10 @@ future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_t
 // a segment new to the group.
 //
 // `end_before_cut` describes the entry right before the batch's first index. A
-// clamped record ends there, and takes its term from it: the record keeps the term
-// of its last entry only. It is required when the batch replaces entries, and not
-// used otherwise.
+// clamped record ends there, and takes its term and its configuration from it: the
+// record keeps only the term of its last entry and the configuration in force
+// there, and the entry that set the configuration may be among the replaced ones.
+// It is required when the batch replaces entries, and not used otherwise.
 void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& handle,
         std::span<const raft::log_entry_ptr> entries, const raft::log_truncation* end_before_cut = nullptr);
 

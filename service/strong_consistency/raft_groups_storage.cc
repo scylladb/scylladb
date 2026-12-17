@@ -250,17 +250,17 @@ void raft_groups_storage::mark_segment_closed(db::replay_position pos) noexcept 
 
 void raft_groups_storage::maybe_release() noexcept {
     while (auto* record = _raft_commitlog.front_releasable(_apply_index)) {
-        write_snapshot_descriptor(*record);
+        write_snapshot_descriptor(std::move(*record));
         _raft_commitlog.pop_released();
     }
 }
 
-void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noexcept {
+void raft_groups_storage::write_snapshot_descriptor(segment_record&& record) noexcept {
     // A record carrying no configuration of its own re-persists the current one:
     // the descriptor is written whole, and a group's membership stays known even
     // when the last segment held no configuration entry.
-    if (const auto* last_configuration = record.last_conf()) {
-        _snapshot_config = *last_configuration;
+    if (record.config) {
+        _snapshot_config = std::move(*record.config);
     }
 
     auto schema = db::system_keyspace::raft_groups();

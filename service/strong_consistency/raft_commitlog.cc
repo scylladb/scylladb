@@ -41,13 +41,6 @@ namespace {
 seastar::logger logger("raft_commitlog");
 } // namespace
 
-void segment_record::trim_from(const raft::index_t idx) {
-    max_index = idx - raft::index_t{1};
-    while (!configs.empty() && configs.back().first >= idx) {
-        configs.pop_back();
-    }
-}
-
 future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_table,
         raft::group_id group_id, raft::index_t commit_idx, const raft::log_entry_ptr_list& entries) {
     SCYLLA_ASSERT(!entries.empty());
@@ -76,8 +69,9 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
                         "raft batch starting at {} cuts the record [{}, {}], and raft passed no end of the log before it",
                         first, newest.first_index, newest.max_index));
             }
-            newest.trim_from(first);
+            newest.max_index = first - raft::index_t{1};
             newest.last_term = end_before_cut->prev_term;
+            newest.config = end_before_cut->prev_conf;
         }
     }
     // Segment ids strictly increase, so a batch either extends the newest record
@@ -101,7 +95,7 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
     record.last_term = entries.back()->term;
     for (const auto& entry : entries) {
         if (const auto* config = std::get_if<raft::configuration>(&entry->data)) {
-            record.configs.emplace_back(entry->idx, *config);
+            record.config = *config;
         }
     }
 }

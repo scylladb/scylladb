@@ -232,7 +232,7 @@ private:
     // the commitlog, with the record's ref moved in. One memtable flush
     // then makes the descriptor durable and lets the segment go, so the two cannot
     // come apart in a crash.
-    void write_snapshot_descriptor(segment_record& record) noexcept;
+    void write_snapshot_descriptor(segment_record&& record) noexcept;
 };
 
 } // namespace service::strong_consistency
