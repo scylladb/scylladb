@@ -17,6 +17,8 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/core/future-util.hh>
 #include <yaml-cpp/yaml.h>
+#include <gnutls/gnutls.h>
+#include <set>
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "utils/updateable_value.hh"
@@ -1031,4 +1033,27 @@ SEASTAR_THREAD_TEST_CASE(test_parse_object_storage_endpoints_one_entry_broken) {
     BOOST_REQUIRE_EQUAL(endpoints.size(), 1);
     BOOST_CHECK(endpoints.front().is_gs_storage());
     BOOST_CHECK_EQUAL(endpoints.front().key(), "https://storage.googleapis.com");
+}
+
+// GnuTLS's SECURE128 does not enable the hybrid post-quantum ML-KEM groups, so a
+// default priority string that does not list them silently loses post-quantum key
+// exchange. Check that the outbound default parses, offers X25519-MLKEM768 first,
+// and allows only AES-GCM.
+SEASTAR_THREAD_TEST_CASE(test_default_outbound_tls_priority_prefers_ml_kem) {
+    const auto& prio = db::config::default_outbound_tls_priority;
+    gnutls_priority_t p;
+    const char* err_pos = nullptr;
+    BOOST_REQUIRE_MESSAGE(gnutls_priority_init(&p, prio.c_str(), &err_pos) == GNUTLS_E_SUCCESS,
+            fmt::format("{} fails to parse at {}", prio, err_pos ? err_pos : ""));
+    const unsigned* groups;
+    int n = gnutls_priority_group_list(p, &groups);
+    BOOST_REQUIRE_GT(n, 1);
+    BOOST_REQUIRE_EQUAL(gnutls_group_get_name(gnutls_group_t(groups[0])), std::string_view("X25519-MLKEM768"));
+    const unsigned* ciphers;
+    n = gnutls_priority_cipher_list(p, &ciphers);
+    BOOST_REQUIRE(std::set<unsigned>(ciphers, ciphers + n) == std::set<unsigned>({GNUTLS_CIPHER_AES_256_GCM, GNUTLS_CIPHER_AES_128_GCM}));
+    gnutls_priority_deinit(p);
+    // The help text shows the actual default, so it must be kept in sync.
+    db::config cfg;
+    BOOST_REQUIRE(cfg.vector_store_encryption_options.desc().find(fmt::format("(Default: {},", prio)) != std::string_view::npos);
 }

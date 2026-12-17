@@ -683,7 +683,7 @@ future<encryption::kms_host::impl::result_type> encryption::kms_host::impl::post
         if (!_options.priority_string.empty()) {
             creds->set_priority_string(_options.priority_string);
         } else {
-            creds->set_priority_string(db::config::default_tls_priority);
+            creds->set_priority_string(db::config::default_outbound_tls_priority);
         }
 
         if (!_options.certfile.empty()) {
