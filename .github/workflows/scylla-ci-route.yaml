@@ -919,24 +919,47 @@ jobs:
           PR_USER: ${{ steps.resolve-pr.outputs.pr_user }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SENDER: ${{ github.event.sender.login }}
         run: |
           TRUSTED=false
+          # The backport automation's GitHub App. An App's bot account can't be
+          # an org or team member.
+          APP_BOT="scylladb-releng-agent[bot]"
 
+          # Whose trust decides: the PR author. A backport PR opened by the app
+          # has its branch in scylladb-backports, where others can push, so there
+          # it is whoever triggered the event (the app, or the person who pushed,
+          # reopened or marked it ready). A manual dispatch has no such person
+          # and is left to a maintainer.
+          TRUST_USER="$PR_USER"
+          if [ "$PR_USER" = "$APP_BOT" ]; then
+            if [ "$EVENT_NAME" = "pull_request_target" ]; then
+              TRUST_USER="$EVENT_SENDER"
+            else
+              TRUST_USER=""
+            fi
+          fi
+
+          if [ -z "$TRUST_USER" ]; then
+            :
+          elif [ "$TRUST_USER" = "$APP_BOT" ]; then
+            TRUSTED=true
           # Check if user is a ScyllaDB org member (204 -> success/exit 0,
           # 404 -> not a member -> non-zero). Rely on the return code rather
           # than parsing stdout, which is empty for these --silent calls.
-          if gh_api_retry "orgs/scylladb/members/$PR_USER" --silent >/dev/null 2>&1; then
+          elif gh_api_retry "orgs/scylladb/members/$TRUST_USER" --silent >/dev/null 2>&1; then
             TRUSTED=true
           else
             # Check if user is in the external-contributors team
-            TEAM_STATE=$(gh_api_retry "orgs/scylladb/teams/external-contributors/memberships/$PR_USER" --jq '.state' 2>/dev/null || echo "none")
+            TEAM_STATE=$(gh_api_retry "orgs/scylladb/teams/external-contributors/memberships/$TRUST_USER" --jq '.state' 2>/dev/null || echo "none")
             if [ "$TEAM_STATE" = "active" ]; then
               TRUSTED=true
             fi
           fi
 
           if [ "$TRUSTED" = "false" ]; then
-            echo "::warning::PR submitted by external contributor ($PR_USER), CI will not trigger automatically"
+            echo "::warning::PR by $PR_USER is not trusted (checked: ${TRUST_USER:-nobody}), CI will not trigger automatically"
             TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
             gh_api_retry "repos/$PR_REPO/issues/$PR_NUMBER/comments" \
               -f body="@scylladb/scylla-maint please review and trigger CI for this pull request
