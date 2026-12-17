@@ -322,9 +322,17 @@ public:
     static boost::icl::interval<token>::interval_type range_to_interval(wrapping_interval<dht::token> r);
     static wrapping_interval<dht::token> interval_to_range(boost::icl::interval<token>::interval_type i);
 
-    future<> update_topology_change_info(dc_rack_fn& get_dc_rack);
-
-    const std::optional<topology_change_info>& get_topology_change_info() const;
+    // Describes the vnode ring as it will be once the nodes that are now
+    // bootstrapping, leaving or being replaced are done. Vnode replication
+    // maps take their pending and read replicas from it.
+    // Returns null when there is no such node.
+    // Calculated on the first call and kept, which is only safe for an
+    // immutable token_metadata: it is an internal error to call it on one
+    // that did not go through shared_token_metadata::freeze().
+    // The pointer is valid as long as this token_metadata.
+    // A bootstrapping or replacing node must already be in the topology:
+    // its datacenter and rack are taken from there.
+    future<const topology_change_info*> get_topology_change_info() const;
 
     token get_predecessor(token t) const;
 
@@ -375,7 +383,9 @@ public:
     friend class token_metadata_impl;
     friend class shared_token_metadata;
 private:
-    void set_version_tracker(version_tracker_t tracker);
+    // const, because the tracker is not part of the contents:
+    // shared_token_metadata sets it when it publishes a frozen token_metadata.
+    void set_version_tracker(version_tracker_t tracker) const;
 
     void set_shared_token_metadata(shared_token_metadata& stm);
 
@@ -399,13 +409,13 @@ using token_metadata_lock_func = noncopyable_function<future<token_metadata_lock
 
 class shared_token_metadata : public peering_sharded_service<shared_token_metadata> {
     named_gate _background_dispose_gate{"shared_token_metadata::background_dispose_gate"};
-    mutable_token_metadata_ptr _shared;
+    token_metadata_ptr _shared;
     token_metadata_lock_func _lock_func;
     std::chrono::steady_clock::duration _stall_detector_threshold = std::chrono::seconds(2);
 
     // We use this barrier during the transition to a new token_metadata version to ensure that the
     // system stops using previous versions. Here are the key points:
-    //   * A new phase begins when a mutable_token_metadata_ptr passed to shared_token_metadata::set has
+    //   * A new phase begins when a token_metadata_ptr passed to shared_token_metadata::set has
     //   a higher version than the current one.
     //   * Each shared_token_metadata::set call initiates an operation on the barrier. If multiple calls
     //   have the same version, multiple operations may be initiated with the same phase.
@@ -454,7 +464,13 @@ public:
         return _shared;
     }
 
-    void set(mutable_token_metadata_ptr tmptr) noexcept;
+    // Completes a token_metadata that is done being built and returns it as
+    // immutable. Anything derived from a token_metadata, such as replication
+    // maps, is derived from the result, and any further change is made to a clone.
+    // Freezing the same token_metadata twice is an internal error.
+    token_metadata_ptr freeze(mutable_token_metadata_ptr tmptr);
+
+    void set(token_metadata_ptr tmptr) noexcept;
 
     void set_stall_detector_threshold(std::chrono::steady_clock::duration threshold) {
         _stall_detector_threshold = threshold;
@@ -507,10 +523,11 @@ private:
 };
 
 class pending_token_metadata {
-    std::vector<locator::mutable_token_metadata_ptr> _shards{this_smp_shard_count()};
+    std::vector<locator::token_metadata_ptr> _shards{this_smp_shard_count()};
 public:
+    // Freezes new_token_metadata and its copies on the other shards.
     future<> assign(locator::mutable_token_metadata_ptr new_token_metadata);
-    locator::mutable_token_metadata_ptr& local();
+    locator::token_metadata_ptr& local();
     locator::token_metadata_ptr local() const;
     future<> destroy();
 };

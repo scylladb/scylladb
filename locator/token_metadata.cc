@@ -67,7 +67,14 @@ private:
     // The map between the existing node to be replaced and the replacing node
     std::unordered_map<host_id, host_id> _replacing_endpoints;
 
-    std::optional<topology_change_info> _topology_change_info;
+    // Set by freeze(). Not copied by clone_async(): a clone is yet to be frozen.
+    bool _frozen = false;
+
+    // Calculated by the first get_topology_change_info() call that finds a
+    // bootstrapping, leaving or replacing node. Not copied by clone_async().
+    mutable std::optional<topology_change_info> _topology_change_info;
+    // Makes concurrent get_topology_change_info() calls calculate it once.
+    mutable semaphore _topology_change_info_sem{1};
 
     utils::chunked_vector<token> _sorted_tokens;
 
@@ -233,11 +240,17 @@ public:
     static boost::icl::interval<token>::interval_type range_to_interval(wrapping_interval<dht::token> r);
     static wrapping_interval<dht::token> interval_to_range(boost::icl::interval<token>::interval_type i);
 
-public:
-    future<> update_topology_change_info(dc_rack_fn& get_dc_rack);
-    const std::optional<topology_change_info>& get_topology_change_info() const {
-        return _topology_change_info;
+private:
+    future<topology_change_info> calculate_topology_change_info() const;
+    // Called only by shared_token_metadata::freeze().
+    void freeze() {
+        if (_frozen) {
+            on_internal_error(tlogger, "token_metadata_impl::freeze: already frozen");
+        }
+        _frozen = true;
     }
+public:
+    future<const topology_change_info*> get_topology_change_info() const;
 public:
 
     token get_predecessor(token t) const;
@@ -307,6 +320,7 @@ public:
     }
 
     friend class token_metadata;
+    friend class shared_token_metadata;
 };
 
 thread_local long token_metadata_impl::_static_ring_version;
@@ -694,13 +708,21 @@ token_metadata_impl::interval_to_range(boost::icl::interval<token>::interval_typ
     return wrapping_interval<dht::token>({{i.lower(), start_inclusive}}, {{i.upper(), end_inclusive}});
 }
 
-future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rack) {
-    if (_bootstrap_tokens.empty() && _leaving_endpoints.empty() && _replacing_endpoints.empty()) {
-        co_await utils::clear_gently(_topology_change_info);
-        _topology_change_info.reset();
-        co_return;
+future<const topology_change_info*> token_metadata_impl::get_topology_change_info() const {
+    if (!_frozen) {
+        on_internal_error(tlogger, "get_topology_change_info: token_metadata is not frozen");
     }
+    if (_bootstrap_tokens.empty() && _leaving_endpoints.empty() && _replacing_endpoints.empty()) {
+        co_return nullptr;
+    }
+    const auto units = co_await get_units(_topology_change_info_sem, 1);
+    if (!_topology_change_info) {
+        _topology_change_info = co_await calculate_topology_change_info();
+    }
+    co_return &*_topology_change_info;
+}
 
+future<topology_change_info> token_metadata_impl::calculate_topology_change_info() const {
     // target_token_metadata incorporates all the changes from leaving, bootstrapping and replacing
     auto target_token_metadata = co_await clone_only_token_map(false);
     {
@@ -723,7 +745,12 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
         }
         // apply new_normal_tokens
         for (auto& [endpoint, tokens]: new_normal_tokens) {
-            target_token_metadata->update_topology(endpoint, get_dc_rack(endpoint), node::state::normal);
+            // A node missing from the topology would be added in the default
+            // datacenter and rack, and replicas would be chosen as if it were there.
+            if (!_topology.find_node(endpoint)) {
+                on_internal_error(tlogger, format("calculate_topology_change_info: bootstrapping or replacing node {} is not in the topology", endpoint));
+            }
+            target_token_metadata->update_topology(endpoint, std::nullopt, node::state::normal);
             co_await target_token_metadata->update_normal_tokens(std::move(tokens), endpoint);
         }
         // apply leaving endpoints
@@ -742,11 +769,9 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
     }
     std::sort(all_tokens.begin(), all_tokens.end());
 
-    auto prev_value = std::move(_topology_change_info);
-    _topology_change_info.emplace(make_lw_shared<token_metadata>(std::move(target_token_metadata)),
+    co_return topology_change_info(make_lw_shared<token_metadata>(std::move(target_token_metadata)),
         std::move(all_tokens),
         _read_new);
-    co_await utils::clear_gently(prev_value);
 }
 
 size_t token_metadata_impl::count_normal_token_owners() const {
@@ -1133,12 +1158,7 @@ token_metadata::interval_to_range(boost::icl::interval<token>::interval_type i) 
     return token_metadata_impl::interval_to_range(std::move(i));
 }
 
-future<>
-token_metadata::update_topology_change_info(dc_rack_fn& get_dc_rack) {
-    return _impl->update_topology_change_info(get_dc_rack);
-}
-
-const std::optional<topology_change_info>&
+future<const topology_change_info*>
 token_metadata::get_topology_change_info() const {
     return _impl->get_topology_change_info();
 }
@@ -1204,7 +1224,7 @@ token_metadata::set_version(version_t version) {
     _impl->set_version(version);
 }
 void
-token_metadata::set_version_tracker(version_tracker_t tracker) {
+token_metadata::set_version_tracker(version_tracker_t tracker) const {
     _impl->set_version_tracker(std::move(tracker));
 }
 
@@ -1259,7 +1279,13 @@ std::unordered_map<service::topology::version_t, int> shared_token_metadata::des
     return result;
 }
 
-void shared_token_metadata::set(mutable_token_metadata_ptr tmptr) noexcept {
+token_metadata_ptr shared_token_metadata::freeze(mutable_token_metadata_ptr tmptr) {
+    tmptr->set_shared_token_metadata(*this);
+    tmptr->_impl->freeze();
+    return tmptr;
+}
+
+void shared_token_metadata::set(token_metadata_ptr tmptr) noexcept {
     if (_shared->get_ring_version() >= tmptr->get_ring_version()) {
         on_internal_error(tlogger, format("shared_token_metadata: must not set non-increasing ring_version: {} -> {}", _shared->get_ring_version(), tmptr->get_ring_version()));
     }
@@ -1270,7 +1296,6 @@ void shared_token_metadata::set(mutable_token_metadata_ptr tmptr) noexcept {
         _stale_versions_in_use = _versions_barrier.advance_and_await();
     }
 
-    tmptr->set_shared_token_metadata(*this);
     _shared = std::move(tmptr);
     _shared->set_version_tracker(new_tracker(*_shared));
 
@@ -1291,11 +1316,12 @@ future<> shared_token_metadata::mutate_token_metadata(seastar::noncopyable_funct
     // when the modified token_metadata is committed.
     tm.invalidate_cached_rings();
     co_await func(tm);
-    set(make_token_metadata_ptr(std::move(tm)));
+    set(freeze(make_token_metadata_ptr(std::move(tm))));
 }
 
 void shared_token_metadata::mutate_token_metadata_for_test(seastar::noncopyable_function<void (token_metadata&)> func) {
-    auto& tm = *_shared;
+    // The only place that mutates a published token_metadata.
+    auto& tm = const_cast<token_metadata&>(*_shared);
     // bump the token_metadata ring_version
     // to invalidate cached token/replication mappings
     // when the modified token_metadata is committed.
@@ -1308,7 +1334,7 @@ future<> shared_token_metadata::mutate_on_all_shards(sharded<shared_token_metada
     SCYLLA_ASSERT(base_shard == 0);
     auto lk = co_await stm.local().get_lock();
 
-    std::vector<mutable_token_metadata_ptr> pending_token_metadata_ptr;
+    std::vector<token_metadata_ptr> pending_token_metadata_ptr;
     pending_token_metadata_ptr.resize(this_smp_shard_count());
     auto tmptr = stm.local().make_token_metadata_ptr(co_await stm.local().get()->clone_async());
     auto& tm = *tmptr;
@@ -1319,9 +1345,10 @@ future<> shared_token_metadata::mutate_on_all_shards(sharded<shared_token_metada
     co_await func(tm);
 
     // Apply the mutated token_metadata only after successfully cloning it on all shards.
-    pending_token_metadata_ptr[base_shard] = tmptr;
+    pending_token_metadata_ptr[base_shard] = stm.local().freeze(std::move(tmptr));
     co_await smp::invoke_on_others(base_shard, [&] () -> future<> {
-        pending_token_metadata_ptr[this_shard_id()] = stm.local().make_token_metadata_ptr(co_await tm.clone_async());
+        pending_token_metadata_ptr[this_shard_id()] = stm.local().freeze(
+                stm.local().make_token_metadata_ptr(co_await tm.clone_async()));
     });
 
     co_await stm.invoke_on_all([&] (shared_token_metadata& stm) {
@@ -1384,13 +1411,14 @@ future<> pending_token_metadata::assign(locator::mutable_token_metadata_ptr new_
     auto& sharded_token_metadata = new_token_metadata->get_shared_token_metadata().container();
     // clone a local copy of new_token_metadata on all other shards
     co_await smp::invoke_on_others([this, &new_token_metadata, &sharded_token_metadata] () -> future<> {
-        local() = sharded_token_metadata.local().make_token_metadata_ptr(
-                co_await new_token_metadata->clone_async());
+        auto& local_stm = sharded_token_metadata.local();
+        local() = local_stm.freeze(local_stm.make_token_metadata_ptr(
+                co_await new_token_metadata->clone_async()));
     });
-    local() = std::move(new_token_metadata);
+    local() = sharded_token_metadata.local().freeze(std::move(new_token_metadata));
 }
 
-locator::mutable_token_metadata_ptr& pending_token_metadata::local() {
+locator::token_metadata_ptr& pending_token_metadata::local() {
     return _shards[this_shard_id()];
 }
 
