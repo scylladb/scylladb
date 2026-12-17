@@ -290,6 +290,30 @@ public:
      */
     future<token_metadata> clone_async() const noexcept;
 
+    // References to the members which clones share (the token ring, the tablet metadata
+    // and their counterparts in the topology change info), for making one clone.
+    class shared_members {
+    public:
+        struct impl;
+        shared_members() noexcept;
+        explicit shared_members(std::unique_ptr<impl>) noexcept;
+        shared_members(shared_members&&) noexcept;
+        shared_members& operator=(shared_members&&) noexcept;
+        ~shared_members();
+    private:
+        std::unique_ptr<impl> _impl;
+        friend class token_metadata_impl;
+    };
+
+    // Returns the shared members for a clone on each other shard, indexed by shard id.
+    // Takes no cross-shard calls on the shard which owns them (the one which made this
+    // token_metadata), so a clone on another shard made from its entry takes none either.
+    future<std::vector<shared_members>> share_for_other_shards() const;
+
+    // Like clone_async(), but takes the shared members from `shared` (see
+    // share_for_other_shards()) instead of copying them. Leaves `shared` empty.
+    future<token_metadata> clone_async(shared_members& shared) const noexcept;
+
     /**
      * Create a copy of TokenMetadata with only tokenToEndpointMap. That is, pending ranges,
      * bootstrap tokens and leaving endpoints are not included in the copy.
@@ -378,6 +402,7 @@ public:
 
     friend class token_metadata_impl;
     friend class shared_token_metadata;
+    friend struct topology_change_info;
 private:
     void set_version_tracker(version_tracker_t tracker);
 
@@ -402,6 +427,12 @@ struct topology_change_info {
     // The copy may live on any shard.
     future<topology_change_info> clone_async() const;
     future<> clear_gently();
+private:
+    // Copies the references to the members which clones share into `shared`.
+    future<> share(token_metadata::shared_members::impl& shared) const;
+    // Takes the shared members from `shared`, leaving them empty.
+    future<topology_change_info> clone_async(token_metadata::shared_members::impl& shared) const;
+    friend class token_metadata_impl;
 };
 
 using token_metadata_lock = semaphore_units<>;

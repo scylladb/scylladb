@@ -85,6 +85,20 @@ struct alignas(seastar::cache_line_size) token_ring {
     static future<> mutate(token_ring_ptr& ring, noncopyable_function<future<>(mutator&)> func);
 };
 
+struct token_metadata::shared_members::impl {
+    token_ring_ptr ring;
+    foreign_ptr<lw_shared_ptr<const tablet_metadata>> tablets;
+    // Of the topology change info, if the token_metadata has one; empty otherwise.
+    foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens;
+    token_metadata::shared_members target;
+};
+
+token_metadata::shared_members::shared_members() noexcept = default;
+token_metadata::shared_members::shared_members(std::unique_ptr<impl> i) noexcept : _impl(std::move(i)) {}
+token_metadata::shared_members::shared_members(shared_members&&) noexcept = default;
+token_metadata::shared_members& token_metadata::shared_members::operator=(shared_members&&) noexcept = default;
+token_metadata::shared_members::~shared_members() = default;
+
 class token_metadata_impl final {
 private:
     // Null only after a move or clear_gently(), and in a shallow copy until its maker sets it.
@@ -254,6 +268,8 @@ public:
      * the function yields.
      */
     future<std::unique_ptr<token_metadata_impl>> clone_async() const noexcept;
+    // Like clone_async(), but takes the shared members from `shared`, leaving it empty.
+    future<std::unique_ptr<token_metadata_impl>> clone_async(token_metadata::shared_members& shared) const noexcept;
 
     /**
      * Create a copy of TokenMetadata with only tokenToEndpointMap. That is, pending ranges,
@@ -262,6 +278,13 @@ public:
      * the function yields.
      */
     future<std::unique_ptr<token_metadata_impl>> clone_only_token_map() const noexcept;
+    // Like clone_only_token_map(), but takes the token ring and the tablet metadata from `shared`.
+    future<std::unique_ptr<token_metadata_impl>> clone_only_token_map(token_metadata::shared_members::impl& shared) const noexcept;
+
+    // Copies the references to the token ring and the tablet metadata.
+    future<std::unique_ptr<token_metadata::shared_members::impl>> share_token_map() const;
+    // Copies the references to the members which clones share.
+    future<token_metadata::shared_members> share() const;
 
     /**
      * Create a copy of TokenMetadata with tokenToEndpointMap reflecting situation after all
@@ -410,7 +433,12 @@ token_metadata_impl::ring_range(const token& start) const {
 }
 
 future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async() const noexcept {
-    auto ret = co_await clone_only_token_map();
+    auto shared = co_await share();
+    co_return co_await clone_async(shared);
+}
+
+future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async(token_metadata::shared_members& shared) const noexcept {
+    auto ret = co_await clone_only_token_map(*shared._impl);
     ret->_bootstrap_tokens.reserve(_bootstrap_tokens.size());
     for (const auto& p : _bootstrap_tokens) {
         ret->_bootstrap_tokens.emplace(p);
@@ -419,7 +447,7 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async() 
     ret->_leaving_endpoints = _leaving_endpoints;
     ret->_replacing_endpoints = _replacing_endpoints;
     if (_topology_change_info) {
-        ret->_topology_change_info.emplace(co_await _topology_change_info->clone_async());
+        ret->_topology_change_info.emplace(co_await _topology_change_info->clone_async(*shared._impl));
     }
     ret->_ring_version = _ring_version;
     ret->_version = _version;
@@ -427,12 +455,32 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async() 
 }
 
 future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_token_map() const noexcept {
+    auto shared = co_await share_token_map();
+    co_return co_await clone_only_token_map(*shared);
+}
+
+future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_token_map(token_metadata::shared_members::impl& shared) const noexcept {
     auto ret = std::make_unique<token_metadata_impl>(shallow_copy{}, *this);
-    ret->_ring = co_await _ring.copy();
+    ret->_ring = std::move(shared.ring);
+    ret->_tablets = std::move(shared.tablets);
     ret->_topology = co_await _topology.clone_gently();
-    ret->_tablets = co_await _tablets.copy();
     ret->_read_new = _read_new;
     co_return ret;
+}
+
+future<std::unique_ptr<token_metadata::shared_members::impl>> token_metadata_impl::share_token_map() const {
+    auto s = std::make_unique<token_metadata::shared_members::impl>();
+    s->ring = co_await _ring.copy();
+    s->tablets = co_await _tablets.copy();
+    co_return s;
+}
+
+future<token_metadata::shared_members> token_metadata_impl::share() const {
+    auto s = co_await share_token_map();
+    if (_topology_change_info) {
+        co_await _topology_change_info->share(*s);
+    }
+    co_return token_metadata::shared_members(std::move(s));
 }
 
 future<> token_metadata_impl::clear_gently() noexcept {
@@ -969,9 +1017,20 @@ topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_
 }
 
 future<topology_change_info> topology_change_info::clone_async() const {
+    token_metadata::shared_members::impl shared;
+    co_await share(shared);
+    co_return co_await clone_async(shared);
+}
+
+future<> topology_change_info::share(token_metadata::shared_members::impl& shared) const {
+    shared.all_tokens = co_await all_tokens.copy();
     // The target has no topology_change_info of its own, so this doesn't recurse.
-    auto target = make_lw_shared<token_metadata>(co_await target_token_metadata->clone_async());
-    co_return topology_change_info(std::move(target), co_await all_tokens.copy(), read_new);
+    shared.target = co_await target_token_metadata->_impl->share();
+}
+
+future<topology_change_info> topology_change_info::clone_async(token_metadata::shared_members::impl& shared) const {
+    auto target = make_lw_shared<token_metadata>(co_await target_token_metadata->clone_async(shared.target));
+    co_return topology_change_info(std::move(target), std::move(shared.all_tokens), read_new);
 }
 
 future<> topology_change_info::clear_gently() {
@@ -1211,6 +1270,20 @@ future<token_metadata> token_metadata::clone_async() const noexcept {
     co_return token_metadata(co_await _impl->clone_async());
 }
 
+future<std::vector<token_metadata::shared_members>> token_metadata::share_for_other_shards() const {
+    std::vector<shared_members> ret(smp::count);
+    for (shard_id shard = 0; shard < smp::count; ++shard) {
+        if (shard != this_shard_id()) {
+            ret[shard] = co_await _impl->share();
+        }
+    }
+    co_return ret;
+}
+
+future<token_metadata> token_metadata::clone_async(shared_members& shared) const noexcept {
+    co_return token_metadata(co_await _impl->clone_async(shared));
+}
+
 future<token_metadata>
 token_metadata::clone_only_token_map() const noexcept {
     co_return token_metadata(co_await _impl->clone_only_token_map());
@@ -1441,8 +1514,9 @@ future<> shared_token_metadata::mutate_on_all_shards(sharded<shared_token_metada
 
     // Apply the mutated token_metadata only after successfully cloning it on all shards.
     pending_token_metadata_ptr[base_shard] = tmptr;
+    auto shared = co_await tm.share_for_other_shards();
     co_await smp::invoke_on_others(base_shard, [&] () -> future<> {
-        pending_token_metadata_ptr[this_shard_id()] = stm.local().make_token_metadata_ptr(co_await tm.clone_async());
+        pending_token_metadata_ptr[this_shard_id()] = stm.local().make_token_metadata_ptr(co_await tm.clone_async(shared[this_shard_id()]));
     });
 
     co_await stm.invoke_on_all([&] (shared_token_metadata& stm) {
@@ -1504,9 +1578,10 @@ gms::inet_address host_id_or_endpoint::resolve_endpoint(const gms::gossiper& g) 
 future<> pending_token_metadata::assign(locator::mutable_token_metadata_ptr new_token_metadata) {
     auto& sharded_token_metadata = new_token_metadata->get_shared_token_metadata().container();
     // clone a local copy of new_token_metadata on all other shards
-    co_await smp::invoke_on_others([this, &new_token_metadata, &sharded_token_metadata] () -> future<> {
+    auto shared = co_await new_token_metadata->share_for_other_shards();
+    co_await smp::invoke_on_others([this, &new_token_metadata, &sharded_token_metadata, &shared] () -> future<> {
         local() = sharded_token_metadata.local().make_token_metadata_ptr(
-                co_await new_token_metadata->clone_async());
+                co_await new_token_metadata->clone_async(shared[this_shard_id()]));
     });
     local() = std::move(new_token_metadata);
 }

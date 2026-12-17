@@ -2316,8 +2316,10 @@ future<token_metadata_change> storage_service::prepare_token_metadata_change(mut
         change.pending_token_metadata_ptr[base_shard] = tmptr;
         auto& sharded_token_metadata = _shared_token_metadata.container();
         // clone a local copy of updated token_metadata on all other shards
+        auto shared = co_await tmptr->share_for_other_shards();
         co_await smp::invoke_on_others(base_shard, [&, tmptr] () -> future<> {
-            change.pending_token_metadata_ptr[this_shard_id()] = sharded_token_metadata.local().make_token_metadata_ptr(co_await tmptr->clone_async());
+            change.pending_token_metadata_ptr[this_shard_id()] = sharded_token_metadata.local().make_token_metadata_ptr(
+                    co_await tmptr->clone_async(shared[this_shard_id()]));
         });
 
         // Precalculate new effective_replication_map for all keyspaces
