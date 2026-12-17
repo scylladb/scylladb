@@ -692,8 +692,9 @@ future<> storage_service::topology_state_load(state_change_hint hint, bool force
 
     using scope = topology_change_hint::scope;
     scope reload_kind = hint.topology_hint ? hint.topology_hint->reload_scope : scope::full;
-    // Normal nodes before a full reload; other reloads don't change them.
+    // Normal nodes and enabled features before a full reload; other reloads change neither.
     std::unordered_map<raft::server_id, replica_state> prev_normal_rs;
+    std::set<sstring> prev_enabled_features;
 
     if (reload_kind == scope::full) {
         std::unordered_set<locator::host_id> tablet_hosts = co_await replica::read_required_hosts(_qp);
@@ -702,6 +703,7 @@ future<> storage_service::topology_state_load(state_change_hint hint, bool force
         rtlogger.debug("topology_state_load: loading topology state");
         auto loaded = co_await _sys_ks.local().load_topology_state(tablet_hosts);
         prev_normal_rs = std::move(_topology_state_machine._topology.normal_nodes);
+        prev_enabled_features = std::move(_topology_state_machine._topology.enabled_features);
         _topology_state_machine._topology = std::move(loaded);
     } else if (reload_kind == scope::versions_only) {
         // Versions are monotonic; a re-applied stale command must not move them back.
@@ -724,7 +726,10 @@ future<> storage_service::topology_state_load(state_change_hint hint, bool force
     // Update the legacy `enabled_features` key in `system.scylla_local`.
     // It's OK to update it after enabling features because `system.topology` now
     // is the source of truth about enabled features.
-    co_await _sys_ks.local().save_local_enabled_features(topology.enabled_features, false);
+    // Only a full reload can change the set; skip the write if it didn't.
+    if (force_sync || (reload_kind == scope::full && topology.enabled_features != prev_enabled_features)) {
+        co_await _sys_ks.local().save_local_enabled_features(topology.enabled_features, false);
+    }
 
     auto saved_tmpr = get_token_metadata_ptr();
     {

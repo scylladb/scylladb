@@ -918,7 +918,7 @@ public:
 private:
      // State machine that is responsible for topology change
     topology_state_machine& _topology_state_machine;
-    // Set while topology_state_load() hasn't finished writing system.peers / system.local.
+    // Set while topology_state_load() hasn't finished writing system.peers / system.local / system.scylla_local.
     bool _topology_sync_incomplete = false;
 
     // Batches concurrent await_topology_quiesced() callers so that they share one
@@ -988,7 +988,7 @@ private:
     // This is called on all nodes for each new command received through raft
     // raft_group0_client::_read_apply_mutex must be held
     // Precondition: the topology mutations were already written to disk; the function only transitions the in-memory state machine.
-    // force_sync: rewrite system.peers and system.local even for unchanged nodes, so a manual reload can repair them.
+    // force_sync: rewrite system.peers, system.local and the enabled features even if unchanged, so a manual reload can repair them.
     future<> topology_transition(state_change_hint hint = {}, bool force_sync = false);
     
     // This is called on all nodes for each new command related to tablet-view-building, received through raft
