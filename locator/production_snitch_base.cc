@@ -15,6 +15,7 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
+#include <seastar/core/seastar.hh>
 #include <seastar/core/file.hh>
 
 namespace locator {
