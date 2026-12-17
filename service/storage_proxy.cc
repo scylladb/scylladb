@@ -5725,15 +5725,30 @@ public:
             return mutation_partition(std::move(diff), schema, std::move(ranges));
         };
 
+        // Without a tombstone nothing in the partition is shadowed. Data shadowed by the
+        // tombstone of its own collection is already gone, the replicas and the merge drop it.
+        // So is expired data, the replicas compacted their replies with the same cmd.timestamp.
+        // In a view, a row can also be shadowed because its marker isn't live.
+        auto may_have_shadowed_data = [&schema] (const mutation_partition& mp) {
+            return schema.is_view() || mp.partition_tombstone() || !mp.row_tombstones().empty()
+                    || std::ranges::any_of(mp.non_dummy_rows(), [] (const rows_entry& e) { return bool(e.row().deleted_at()); });
+        };
+
         // Сalculate differences: iterate over the versions from all the nodes and calculate the difference with the reconciled result.
         for (auto z : std::views::zip(versions, reconciled_partitions)) {
             // Diff against the reconciled mutation compacted without tombstone GC,
             // so that a diff never carries data shadowed by a tombstone in it. Otherwise
             // a replica holding a tombstone would get the shadowed data without it,
             // which can outlive the tombstone once the tombstone is purged
-            // (SCYLLADB-6092).
-            mutation m = std::get<1>(z).mut;
-            m.partition().compact_for_compaction(schema, never_gc, m.decorated_key(), cmd.timestamp, tombstone_gc_state::no_gc());
+            // (SCYLLADB-6092). The result is built from the reconciled mutation, so a copy
+            // is compacted, but only if there is anything to drop.
+            const mutation& reconciled = std::get<1>(z).mut;
+            std::optional<mutation> compacted;
+            if (may_have_shadowed_data(reconciled.partition())) {
+                compacted = reconciled;
+                compacted->partition().compact_for_compaction(schema, never_gc, compacted->decorated_key(), cmd.timestamp, tombstone_gc_state::no_gc());
+            }
+            const mutation& m = compacted ? *compacted : reconciled;
             size_t replica = 0;
             for (const version& v : std::get<0>(z)) {
                 const auto replica_index = replica++;
