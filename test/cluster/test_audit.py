@@ -1975,10 +1975,10 @@ class CQLAuditTester(AuditTester):
         """
         with helper_class() as helper:
             audit_settings = helper.update_audit_settings(self.audit_default_settings, modifiers={"audit_keyspaces": "ks,kss"})
-            session = await self.prepare(helper=helper, audit_settings=audit_settings, rf=3)
+            session = await self.prepare(helper=helper, audit_settings=audit_settings)
 
             try:
-                session.execute("CREATE KEYSPACE kss WITH replication = { 'class':'NetworkTopologyStrategy', 'replication_factor': 3 }")
+                session.execute("CREATE KEYSPACE kss WITH replication = { 'class':'NetworkTopologyStrategy', 'replication_factor': 1 }")
                 run_in_parallel([{"func": lambda: session.execute("use ks;")}, {"func": lambda: session.execute("use kss;")}] * 1000)
             finally:
                 session.execute("DROP KEYSPACE IF EXISTS kss")
