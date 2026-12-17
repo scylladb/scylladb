@@ -1164,10 +1164,6 @@ future<std::unique_ptr<scylla_metadata>> sstable::copy_scylla_metadata() {
     });
 }
 
-future<size_t> sstable::num_references() const {
-    return _storage->num_references(*this);
-}
-
 file_writer::~file_writer() {
     if (_closed) {
         return;

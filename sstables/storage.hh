@@ -203,7 +203,6 @@ public:
     // Free space available in the underlying storage.
     virtual future<uint64_t> free_space() const = 0;
     virtual future<> unlink_component(const sstable& sst, component_type) noexcept = 0;
-    virtual future<size_t> num_references(const sstable& sst) const = 0;
 
     virtual std::string_view prefix() const  = 0;
     virtual sstring component_fqn(const sstable& sst, component_type type) const  = 0;

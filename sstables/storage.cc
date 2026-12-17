@@ -115,7 +115,6 @@ public:
         return seastar::fs_avail(prefix());
     }
     virtual future<> unlink_component(const sstable& sst, component_type) noexcept override;
-    future<size_t> num_references(const sstable& sst) const override;
 
     virtual std::string_view prefix() const override { return _dir.native(); }
     sstring component_fqn(const sstable& sst, component_type type) const override {
@@ -800,11 +799,6 @@ future<> filesystem_storage::remove_by_registry_entry(entry_descriptor desc, loc
     on_internal_error(sstlog, "Filesystem storage doesn't keep its entries in registry");
 }
 
-future<size_t> filesystem_storage::num_references(const sstable& sst) const {
-    auto has_toc = co_await exists(sst, component_type::TOC);
-    co_return has_toc ? 1 : 0;
-}
-
 future<> filesystem_storage::unlink_component(const sstable& sst, component_type type) noexcept {
     std::string name;
     try {
@@ -904,7 +898,6 @@ public:
     }
     future<> copy_components(const sstable& sst, sstable_id sid, const std::unordered_set<component_type>& excluded_components) const;
     future<> unlink_component(const sstable& sst, component_type) noexcept override;
-    future<size_t> num_references(const sstable& sst) const override;
 
     sstable_id get_sstable_identifier(const sstable& sst) const {
         auto sid = sst.sstable_identifier();
@@ -930,7 +923,6 @@ public:
         return _client->object_exists(object_name(component_location), abort_source());
     }
 
-    future<size_t> num_references(sstable_id sid) const;
     // components excludes the TOC, which is deleted last.
     future<> delete_components(std::vector<sstring> components, sstable_id sid, bool log_errors) const;
     future<> create_reference(sstable_id sid, generation_type gen, locator::host_id node_owner) const;
@@ -1042,18 +1034,9 @@ sstring object_storage_prefix(const data_dictionary::storage_options::object_sto
     return object_storage_prefix(os.location);
 }
 
-future<size_t> object_storage_base::num_references(sstable_id sid) const {
-    auto refs = co_await list_object_storage_references(*_client, _bucket, prefix(), sid);
-    co_return refs.size();
-}
-
 future<> object_storage_base::create_reference(sstable_id sid, generation_type gen, locator::host_id node_owner) const {
     auto ref_name = make_ref_object_name(sid, gen, node_owner);
     co_await put_object(ref_name, memory_data_sink_buffers(), object_storage_attributes{});
-}
-
-future<size_t> object_storage_base::num_references(const sstable& sst) const {
-    return num_references(get_sstable_identifier(sst));
 }
 
 future<> object_storage_base::delete_components(std::vector<sstring> components, sstable_id sid, bool log_errors) const {
