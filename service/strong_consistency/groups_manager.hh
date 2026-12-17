@@ -312,8 +312,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     future<bool> truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
             service::frozen_topology_guard frozen_guard);
 
-    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid,
-        dht::token_range range);
+    future<> leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid);
 
     // Guards against a ping-pong of the leadership: withdraws the priority members of a
     // group for a while once this replica has gained its leadership too often.

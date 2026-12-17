@@ -80,28 +80,6 @@ static raft_ticker_type::duration get_tick_interval() {
             .value_or(raft_tick_interval);
 }
 
-// Returns the tokens the given group is responsible for: the range of the tablet it serves, or, for
-// a group which replaces the tablet's group once a resize is finalized, the range of the tablet it
-// will serve then. The range is the same before and after the finalization, and overlaps the
-// storage holding the group's data at both times.
-static dht::token_range token_range_of_group(const tablet_map& tablet_map, tablet_id tid, raft::group_id gid) {
-    if (tablet_map.get_tablet_raft_info(tid).group_id == gid) {
-        return tablet_map.get_token_range(tid);
-    }
-    // A child of this tablet's group. The left child of a split owns the tokens up to and
-    // including the split token, the right one the rest.
-    if (tablet_map.resize_decision().is_split()) {
-        const auto split_token = tablet_map.get_split_token(tid);
-        return tablet_map.get_token_range_after_split(
-                gid == tablet_map.get_raft_split_child_group_ids(tid).first ? split_token : tablet_map.get_last_token(tid));
-    }
-    // A merge produces a single child, which owns every token of each of its parents. No merge
-    // decision is emitted for a strongly consistent table yet, so this is not exercised.
-    const auto [first, second] = tablet_map.sibling_tablets(tid);
-    return dht::token_range::make(*tablet_map.get_token_range(first).start_copy(),
-            *tablet_map.get_token_range(second.value_or(first)).end_copy());
-}
-
 // The replicas of the tablet in its keyspace's preferred rack, or none if the keyspace
 // has no preferred rack.
 static std::vector<raft::server_id> preferred_leaders(const std::map<sstring, sstring>& preferred_rack,
@@ -861,9 +839,7 @@ future<> groups_manager::wait_for_table_raft_groups_on_all_hosts(table_id table,
     });
 }
 
-future<> groups_manager::leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid,
-        dht::token_range range) {
-    const range_based_tablet_id tablet{table, range};
+future<> groups_manager::leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid) {
     try {
         const auto schema = _db.find_schema(table);
         const auto server_id = state.server->id();
@@ -871,8 +847,8 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
         while (true) {
             const auto current_term = state.server->get_current_term();
             const auto current_leader = state.server->current_leader();
-            logger.trace("The raft group of tablet {}, group id {}, is in term {} with leader {}.",
-                tablet, gid, current_term, current_leader);
+            logger.trace("The raft group of table {}, group id {}, is in term {} with leader {}.",
+                table, gid, current_term, current_leader);
 
             // The only priority member of a child of a resize is the leader of its parent, and the
             // fiber wakes up whenever this replica learns of a new leader of the parent. We set it on
@@ -908,7 +884,7 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
 
             if (!leading) {
                 logger.debug("leader_info_updater({}, group_id={}): this replica {} is no longer a leader, current leader {}",
-                    tablet, gid, server_id, current_leader);
+                    table, gid, server_id, current_leader);
                 state.leader_info = std::nullopt;
                 continue;
             }
@@ -919,7 +895,7 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
                 maybe_reset_priority_members(state, gid);
             }
             logger.debug("leader_info_updater({}, group_id={}): current term {}, running read_barrier()",
-                tablet, gid,
+                table, gid,
                 current_term);
             // We intentionally pass nullptr here. If the tablet is leaving this node,
             // the Raft server will be aborted and the loop will break.
@@ -927,41 +903,46 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             // There's no reason to abort this operation in any other case.
             co_await state.server->read_barrier(nullptr);
 
-            const auto last_timestamp = schema->table().get_max_timestamp_for_token_range(range);
-            if (!last_timestamp) {
-                // storage_service::cleanup_tablet() removes the storage of a tablet only after
-                // cleanup_group() saw the group torn down, and the teardown waits for this fiber.
-                on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): the range is not stored by this shard",
-                        tablet, gid));
+            if (!state.storage_group_id) {
+                // The group has no storage here any more, e.g. it is the parent of a finalized
+                // resize, and update() has scheduled its deletion. leader_info stays from an
+                // older term, if any, so begin_mutate() hands out no timestamps for this one.
+                logger.debug("leader_info_updater({}, group_id={}): the group is detached from its storage, stopping",
+                        table, gid);
+                co_return;
             }
+            // storage_service::cleanup_tablet() removes the storage of a tablet only after
+            // cleanup_group() saw the group torn down, and the teardown waits for this fiber,
+            // so the storage is still here.
+            const auto last_timestamp = schema->table().get_max_timestamp_for_tablet(*state.storage_group_id);
             const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
             state.leader_info = leader_info {
                 .term = current_term,
-                .last_timestamp = std::max(*last_timestamp, truncate.truncated_at)
+                .last_timestamp = std::max(last_timestamp, truncate.truncated_at)
             };
             logger.debug("leader_info_updater({}, group_id={}): read_barrier() completed, "
                 "new leader term {}, last_timestamp {}",
-                tablet, gid,
+                table, gid,
                 state.leader_info->term,
                 state.leader_info->last_timestamp);
         }
     } catch (const raft::request_aborted&) {
         // thrown from read_barrier() and wait_for_state_change when the tablet leaves this shard
         logger.debug("leader_info_updater({}, group_id={}): got raft::request_aborted {}",
-            tablet, gid, std::current_exception());
+            table, gid, std::current_exception());
     } catch (const raft::stopped_error&) {
         // thrown from read_barrier() and wait_for_state_change when the tablet leaves this shard
         logger.debug("leader_info_updater({}, group_id={}): got raft::stopped_error {}",
-            tablet, gid, std::current_exception());
+            table, gid, std::current_exception());
     } catch (const replica::no_such_column_family&) {
         // thrown from find_schema() and schema->table() when the table is dropped
         logger.debug("leader_info_updater({}, group_id={}): got replica::no_such_column_family {}",
-            tablet, gid, std::current_exception());
+            table, gid, std::current_exception());
     } catch (...) {
         on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): unexpected exception: {}",
-            tablet, gid, std::current_exception()));
+            table, gid, std::current_exception()));
     }
 }
 
@@ -1318,8 +1299,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     if (!state.is_linked()) {
         _starting_groups.push_back(state);
     }
-    const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
-    chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
+    chain_control_op(state, id, [this, &state, tablet, id, tm, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
@@ -1329,7 +1309,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         if (state.metrics) {
             state.metrics->add_server(*state.server);
         }
-        state.leader_info_updater = leader_info_updater(state, tablet.table, id, range);
+        state.leader_info_updater = leader_info_updater(state, tablet.table, id);
         co_await wait_for_first_leader(tablet, id, state, *g);
 
         // If a restart is already queued behind us, the group isn't started yet; that
