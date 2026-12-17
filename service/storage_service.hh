@@ -918,6 +918,8 @@ public:
 private:
      // State machine that is responsible for topology change
     topology_state_machine& _topology_state_machine;
+    // Set while topology_state_load() hasn't finished writing system.peers / system.local / system.scylla_local.
+    bool _topology_sync_incomplete = false;
 
     // Batches concurrent await_topology_quiesced() callers so that they share one
     // group0 request instead of submitting one each. Only shard 0's instance is used,
@@ -986,7 +988,8 @@ private:
     // This is called on all nodes for each new command received through raft
     // raft_group0_client::_read_apply_mutex must be held
     // Precondition: the topology mutations were already written to disk; the function only transitions the in-memory state machine.
-    future<> topology_transition(state_change_hint hint = {});
+    // force_sync: rewrite system.peers, system.local and the enabled features even if unchanged, so a manual reload can repair them.
+    future<> topology_transition(state_change_hint hint = {}, bool force_sync = false);
     
     // This is called on all nodes for each new command related to tablet-view-building, received through raft
     // raft_group0_client::_read_apply_mutex must be held
@@ -1124,13 +1127,15 @@ private:
     // gossiper) to align it with the other raft topology nodes.
     // Optional target_node can be provided to restrict the synchronization to the specified node.
     // Returns a structure that describes which notifications to trigger after token metadata is updated.
-    future<nodes_to_notify_after_sync> sync_raft_topology_nodes(mutable_token_metadata_ptr tmptr, std::unordered_set<raft::server_id> prev_normal, std::optional<std::unordered_set<locator::host_id>> prev_released);
+    // prev_normal_rs: normal nodes before the reload; null rewrites the system tables for all of them.
+    future<nodes_to_notify_after_sync> sync_raft_topology_nodes(mutable_token_metadata_ptr tmptr, std::unordered_set<raft::server_id> prev_normal,
+            std::optional<std::unordered_set<locator::host_id>> prev_released, const std::unordered_map<raft::server_id, replica_state>* prev_normal_rs);
     // Triggers notifications (on_joined, on_left) based on the recent changes to token metadata, as described by the passed in structure.
     // This function should be called on the result of `sync_raft_topology_nodes`, after the global token metadata is updated.
     future<> notify_nodes_after_sync(nodes_to_notify_after_sync&& nodes_to_notify);
     // load topology state machine snapshot into memory
     // raft_group0_client::_read_apply_mutex must be held
-    future<> topology_state_load(state_change_hint hint = {});
+    future<> topology_state_load(state_change_hint hint = {}, bool force_sync = false);
     // Applies received raft snapshot to local state machine persistent storage
     // raft_group0_client::_read_apply_mutex must be held
     future<> merge_topology_snapshot(raft_snapshot snp);
