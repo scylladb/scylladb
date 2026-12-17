@@ -1395,6 +1395,19 @@ class CQLAuditTester(AuditTester):
                 assert len(errors) == 1
                 assert isinstance(errors[0], Unavailable)
 
+    async def _test_negative_audit_records_anonymous(self):
+        """
+        Test that a role statement denied to an anonymous user is audited (SCYLLADB-7073).
+        """
+        session = await self.prepare()
+        stmt = "CREATE ROLE test_role"
+
+        expected_entry = AuditEntry(category="DCL", table="", ks="", user="anonymous", cl="ONE", error=True, statement=stmt)
+
+        for request in [stmt, session.prepare(stmt)]:
+            with self.assert_entries_were_added(session, [expected_entry]):
+                assert_invalid(session, request, expected=Unauthorized)
+
     # @pytest.mark.parametrize("helper_class", [AuditBackendTable, AuditBackendSyslog, AuditBackendComposite])
     async def _test_role_password_masking(self, helper_class):
         """
@@ -1728,6 +1741,13 @@ class CQLAuditTester(AuditTester):
                                         statement="INSERT INTO ks.test1 (k, v1) VALUES (2, 2)", table="test1", user="test")
             with self.assert_entries_were_added(session, [expected_entry]):
                 assert_invalid(test_session, "INSERT INTO ks.test1 (k, v1) VALUES (2, 2)", expected=Unauthorized)
+
+            # A denied EXECUTE is audited like the denied QUERY above (SCYLLADB-7073).
+            prepared_insert = test_session.prepare("INSERT INTO ks.test1 (k, v1) VALUES (?, ?)")
+            expected_entry = AuditEntry(category="DML", cl="ONE", error=True, ks="ks",
+                                        statement="INSERT INTO ks.test1 (k, v1) VALUES (?, ?)", table="test1", user="test")
+            with self.assert_entries_were_added(session, [expected_entry]):
+                assert_invalid(test_session, prepared_insert.bind([3, 3]), expected=Unauthorized)
 
             session.execute("DROP USER IF EXISTS test")
 
@@ -2598,6 +2618,7 @@ async def test_audit_table_noauth(manager: ScyllaClusterManager, rules_mode: boo
     await t._test_audit_categories_part3(AuditBackendTable)
     await t._test_categories()
     await t._test_negative_audit_records_query()
+    await t._test_negative_audit_records_anonymous()
     await t._test_prepare(AuditBackendTable)
     await t._test_batch(AuditBackendTable)
     await t._test_batch_native_protocol(AuditBackendTable)
