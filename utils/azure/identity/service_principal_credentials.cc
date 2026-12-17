@@ -95,7 +95,7 @@ static future<::shared_ptr<tls::certificate_credentials>> make_creds(const sstri
     if (!priority_string.empty()) {
         creds->set_priority_string(priority_string);
     } else {
-        creds->set_priority_string(db::config::default_tls_priority);
+        creds->set_priority_string(db::config::default_outbound_tls_priority);
     }
     if (!truststore.empty()) {
         co_await creds->set_x509_trust_file(truststore, seastar::tls::x509_crt_format::PEM);
