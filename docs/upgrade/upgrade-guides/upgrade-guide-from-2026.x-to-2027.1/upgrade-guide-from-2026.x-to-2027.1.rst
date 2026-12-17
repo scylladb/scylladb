@@ -235,7 +235,10 @@ You should take note of the current version in case you want to :ref:`rollback <
                sudo apt-get dist-upgrade scylla
                sudo apt-get dist-upgrade scylla-machine-image
 
-      #. Run ``scylla_setup`` without ``running io_setup``.
+      #. Run ``scylla_setup`` without running ``io_setup``.
+
+         .. include:: /upgrade/_common/note-scylla-setup-resharding.rst
+
       #. Run ``sudo /opt/scylladb/scylla-machine-image/scylla_cloud_io_setup``.
 
 Start the node
