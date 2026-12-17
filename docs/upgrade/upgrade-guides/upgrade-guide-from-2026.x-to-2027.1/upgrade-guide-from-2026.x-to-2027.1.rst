@@ -43,7 +43,7 @@ We recommend upgrading the Monitoring Stack to the latest version.
 * If a node sets ``priority_string`` in ``server_encryption_options`` to a value
   without TLS 1.3, it cannot connect to upgraded nodes. Change the value to allow
   both TLS 1.2 and TLS 1.3, for example
-  ``SECURE128:-VERS-ALL:+VERS-TLS1.2:+VERS-TLS1.3:-GROUP-FFDHE2048:-RSA:-DHE-RSA``, and restart
+  ``SECURE128:-VERS-ALL:+VERS-TLS1.3:+VERS-TLS1.2:-GROUP-FFDHE2048:-RSA:-DHE-RSA``, and restart
   the nodes one at a time, so that every node uses it before any node is upgraded.
   This value disables the static RSA and DHE-RSA key exchanges of TLS 1.2. If a
   node's current value, or a client or server you set this value for, supports
