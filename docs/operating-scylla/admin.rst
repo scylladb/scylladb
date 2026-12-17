@@ -136,6 +136,11 @@ the ``AWS_DEFAULT_REGION`` environment variable. An S3 endpoint needs a region
 from one of the two. If neither supplies a non-empty value, ScyllaDB logs an
 error and ignores that endpoint.
 
+An ``https`` endpoint (S3, S3-compatible or GCS), as well as AWS STS and the GCS
+OAuth token server, must support TLS 1.3 with AES-256-GCM or AES-128-GCM. ScyllaDB prefers
+hybrid post-quantum (ML-KEM) key exchange with them. These TLS settings cannot
+be changed.
+
 .. _object-storage-gcs-config:
 
 Google Cloud Storage

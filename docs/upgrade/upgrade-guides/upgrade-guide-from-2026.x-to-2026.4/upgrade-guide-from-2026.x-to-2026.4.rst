@@ -36,6 +36,25 @@ version supports the ScyllaDB version to which you want to upgrade. See
   
 We recommend upgrading the Monitoring Stack to the latest version.
 
+**Check TLS Settings**
+
+The 2026.4 patch release that adds post-quantum TLS changes the TLS defaults
+for connections ScyllaDB makes to cloud services. Connections to ScyllaDB
+(CQL, Alternator, internode) are unchanged. Before upgrading to it or a later
+release:
+
+* Object storage endpoints (S3, GCS or S3-compatible), AWS STS, and the GCS
+  OAuth token server must support TLS 1.3 with AES-256-GCM or AES-128-GCM.
+  Their TLS settings cannot be overridden.
+* The vector store and the KMS, GCP and Azure key providers default to TLS 1.3
+  with AES-GCM. If one does not support it, set ``priority_string`` in
+  ``vector_store_encryption_options`` for the vector store, or in the key
+  provider's options; see :ref:`Encryption at Rest key providers <ear-key-providers>`.
+* These connections now offer post-quantum (ML-KEM) key exchange, which makes
+  the first TLS message ScyllaDB sends (the ClientHello) more than 1 KB larger,
+  usually more than one network packet. If a firewall or TLS-inspecting device
+  drops such connections, update the device.
+
 **Check Feature Updates**
 
 See the ScyllaDB Release Notes for the latest updates. The Release Notes are published 
