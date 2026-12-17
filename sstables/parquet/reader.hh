@@ -189,6 +189,10 @@ public:
 
     /// Drops the page and unpositions the cursor.
     void release() noexcept;
+    /// If the row group of the cursor's page, OffsetIndexes, and
+    /// dictionary ends at or before `row`, drops them, and unpositions the
+    /// cursor if it held a page.
+    void release_before(uint64_t row) noexcept;
 
     // The current row. The cursor must be positioned.
 
@@ -305,6 +309,15 @@ public:
     /// calls it so that it holds no page memory while it waits to be
     /// destroyed. The next move of a cursor reads its page again.
     void release_pages() noexcept;
+
+    /// Drops the pages, OffsetIndexes, and dictionaries that the cursors
+    /// hold of the row groups that end at or before `row`
+    /// (column_cursor::release_before()). A read that moves forward past
+    /// them, to rows that it will not leave again, calls it. A page of a
+    /// later row group is kept even if it ends before `row`: its read
+    /// request may also hold the bytes of the pages after it, which the
+    /// window would read again.
+    void release_pages_before(uint64_t row) noexcept;
 
     /// Stops the reads, and waits for those in flight (fetcher::close()).
     future<> close() noexcept;

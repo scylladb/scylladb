@@ -652,6 +652,12 @@ void row_decoder::release_pages() noexcept {
     _reader.release_pages();
 }
 
+void row_decoder::release_pages_before(uint64_t row) noexcept {
+    _positioned = false;
+    _pending.clear();
+    _reader.release_pages_before(row);
+}
+
 // Decoding
 
 const column_cursor* row_decoder::cursor(column_id c) const noexcept {

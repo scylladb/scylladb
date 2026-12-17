@@ -2500,6 +2500,38 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_counts_the_pages_that_a_cursor_skips) {
     r.close().get();
 }
 
+// The fetcher records the page that each cursor holds, so that the window
+// does not fetch it again. A cursor that drops its page clears the record.
+// Otherwise, cursors that read the same row after release_pages() missed
+// one after another, and each read its page alone.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_fetches_released_pages_together) {
+    auto ff = make_wide_file();
+    auto& o = *ff.o;
+    const auto columns = all_columns(ff.m);
+    auto [projection, info] = projection_of(ff.m, o.summary, columns);
+    for (bool forward : {true, false}) {
+        local_metadata_cache cache;
+        pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
+            .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
+        });
+        const uint64_t row = ff.m.rows / 2;
+        r.seek_all(row).get();
+        const auto first = r.stats();
+        BOOST_REQUIRE_EQUAL(first.page_misses, 1);
+        r.release_pages();
+        r.seek_all(row).get();
+        for (size_t k = 0; k < r.columns(); ++k) {
+            check_row(r.cursor(k), ff.m, info[k]);
+        }
+        const auto& st = r.stats();
+        BOOST_TEST_MESSAGE(fmt::format("forward {}: first seek: {} misses, {} reads; second seek: {} misses, {} reads", forward,
+                first.page_misses, first.reads, st.page_misses - first.page_misses, st.reads - first.reads));
+        BOOST_REQUIRE_EQUAL(st.pages_taken, 2 * columns.size());
+        BOOST_REQUIRE_EQUAL(st.page_misses - first.page_misses, 1);
+        r.close().get();
+    }
+}
+
 // Sequential reads
 
 namespace {

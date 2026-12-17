@@ -174,10 +174,19 @@ void fetcher::set_range(uint64_t begin, uint64_t end) noexcept {
         const uint32_t g = kv.first;
         return _summary.row_group_end_row(g) <= begin || _summary.row_group_first_row(g) >= end;
     });
+    // The new range may go on past the row group that the stream loaded
+    // ahead of. The next cursor that gets a row group loads the next one.
+    _streamed_ahead_of.reset();
 }
 
 void fetcher::drop_streamed() noexcept {
     _streamed.clear();
+}
+
+void fetcher::forget_taken(leaf_index c) noexcept {
+    if (auto pos = column_position(c)) {
+        _taken[*pos] = no_page;
+    }
 }
 
 void fetcher::want(page_key key, uint64_t offset, uint32_t size, bool now) {

@@ -215,6 +215,9 @@ public:
     /// Drops the pages that the cursors hold and the pages fetched ahead,
     /// and unpositions the decoder. The next position() reads again.
     void release_pages() noexcept;
+    /// Drops the pages of the row groups that end at or before `row`
+    /// (reader::release_pages_before()), and unpositions the decoder.
+    void release_pages_before(uint64_t row) noexcept;
     uint64_t current_row() const noexcept { return _row; }
 
     // The current row.

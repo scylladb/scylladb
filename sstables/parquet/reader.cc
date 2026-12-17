@@ -84,6 +84,12 @@ void reader::release_pages() noexcept {
     _fetcher.drop_streamed();
 }
 
+void reader::release_pages_before(uint64_t row) noexcept {
+    for (auto& c : _cursors) {
+        c->release_before(row);
+    }
+}
+
 future<> reader::close() noexcept {
     return _fetcher.close();
 }
@@ -143,6 +149,10 @@ bool column_cursor::try_null_region(uint64_t row) {
 }
 
 void column_cursor::drop_page() noexcept {
+    if (_page && _column) {
+        // So that the window fetches the page again if it needs it.
+        _reader._fetcher.forget_taken(*_column);
+    }
     _page.reset();
     _page_memory.reset();
 }
@@ -157,6 +167,18 @@ void column_cursor::release() noexcept {
     drop_page();
     drop_row_group();
     _state = state::unpositioned;
+}
+
+void column_cursor::release_before(uint64_t row) noexcept {
+    const auto& s = _reader._summary;
+    if (_row_group >= s.row_groups() || s.row_group_end_row(_row_group) > row) {
+        return;
+    }
+    if (_state == state::page) {
+        drop_page();
+        _state = state::unpositioned;
+    }
+    drop_row_group();
 }
 
 bool column_cursor::try_seek_far(uint64_t row) {
