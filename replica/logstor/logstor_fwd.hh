@@ -29,4 +29,11 @@ class record_stream_sink;
 // when the configured level is not in (0, 1] at start.
 inline constexpr double default_critical_disk_utilization_level = 0.9;
 
+// The default of the logstor_critical_memory_utilization_level option. A shard also uses this
+// level when the configured level is not in (0, 1] at start.
+// The level counts the memory of the segment manager and the write buffer, and the space that the
+// nodes and entries of the indexes use. It does not count the free space inside the memory segments
+// of the index regions, so logstor can take more of the shard memory than the level.
+inline constexpr double default_critical_memory_utilization_level = 0.6;
+
 } // namespace replica::logstor

@@ -2147,3 +2147,93 @@ async def test_full_shard_rejects_writes(manager: ScyllaClusterManager):
         await full_log.wait_for("Accepting writes again", from_mark=rejecting_mark, timeout=60)
 
         await cql.run_async(insert, [1000, value])
+
+
+async def test_shard_over_memory_level_rejects_new_keys(manager: ScyllaClusterManager):
+    """
+    Check a node whose logstor memory is above logstor_critical_memory_utilization_level: a write
+    of a new key fails with the critical disk utilization reason, a delete and an overwrite of an
+    existing key succeed, and new keys pass again when the level is raised.
+    Check also that the node follows its index memory: with the level between the logstor memory
+    before and after the writes of many new keys, the node rejects new keys, and it accepts them
+    again as soon as a truncate ends.
+    """
+    server = await manager.server_add(cmdline=['--smp=1'])
+    cql = manager.get_cql()
+    host_id = await manager.get_host_id(server.server_id)
+    rejection = f"{host_id} \\(CRITICAL_DISK_UTILIZATION\\)"
+    log = await manager.server_open_log(server.server_id)
+
+    async def set_level(level: float) -> None:
+        mark = await log.mark()
+        await manager.server_update_config(server.server_id, 'logstor_critical_memory_utilization_level', level)
+        await log.wait_for("Updating the critical memory utilization level to", from_mark=mark, timeout=60)
+
+    async def metric(name: str) -> float:
+        metrics = await manager.metrics.query(server.ip_addr)
+        return metrics.get(f"scylla_{name}") or 0
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'")
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        await asyncio.gather(*[cql.run_async(insert, [pk, 0]) for pk in range(100)])
+        total_memory = await metric("memory_total_memory")
+
+        # Most of the logstor memory of this node does not depend on the data, so the memory
+        # cannot fall to half, and the node stays above this level.
+        rejecting_mark = await log.mark()
+        await set_level(0.5 * await metric("memory_logstor_bytes") / total_memory)
+        await log.wait_for("Rejecting writes of new keys", from_mark=rejecting_mark, timeout=60)
+        # The node compares its memory with the new level at once, and it is still above the level,
+        # so it must not log a second warning.
+        await set_level(0.4 * await metric("memory_logstor_bytes") / total_memory)
+
+        with pytest.raises(WriteFailure, match=rejection) as failure:
+            await cql.run_async(insert, [1000, 0])
+        assert "logstor memory at" in str(failure.value), str(failure.value)
+        # An overwrite and a delete of an existing key add no key to the index, so they pass. A
+        # delete of a key that the node does not have adds a tombstone, and fails.
+        await cql.run_async(insert, [0, 1])
+        await cql.run_async(f"DELETE FROM {ks}.test WHERE pk = 1")
+        with pytest.raises(WriteFailure, match=rejection):
+            await cql.run_async(f"DELETE FROM {ks}.test WHERE pk = 3000")
+        assert await metric("logstor_writes_rejected_memory") == 2
+        assert await metric("logstor_writes_rejected_space") == 0
+        # The shard logs one warning when it goes above the level, and none for each rejected write.
+        assert len(await log.grep("Rejecting writes of new keys", from_mark=rejecting_mark)) == 1
+        assert not await log.grep("Failed to apply mutation", from_mark=rejecting_mark)
+
+        # A level of 1 turns the check off, and the node accepts new keys again at once.
+        await set_level(1.0)
+        await cql.run_async(insert, [1000, 0])
+        await log.wait_for("Accepting writes of new keys again", from_mark=rejecting_mark, timeout=60)
+
+        # The node measures its logstor memory at a fixed interval. Write new keys until their
+        # index entries alone take 192 KiB. The index takes at least twice the entries with its
+        # tree, so a limit of 192 KiB under the logstor memory is above the memory that the node
+        # had before these keys, and above the memory that it has after a truncate. Both hold
+        # also when the buffer pools of the node add or free one buffer of 128 KiB.
+        next_pk = 10000
+        keys_in_batch = 500
+        while await metric("memory_logstor_index_entries_bytes") < 192 * 1024:
+            await asyncio.gather(*[cql.run_async(insert, [pk, 0]) for pk in range(next_pk, next_pk + keys_in_batch)])
+            next_pk += keys_in_batch
+        await set_level((await metric("memory_logstor_bytes") - 192 * 1024) / total_memory)
+
+        async def write_new_key() -> bool:
+            nonlocal next_pk
+            next_pk += 1
+            try:
+                await cql.run_async(insert, [next_pk, 0])
+            except WriteFailure as failure:
+                assert "logstor memory at" in str(failure), str(failure)
+                return False
+            return True
+
+        async def new_key_rejected() -> bool | None:
+            return None if await write_new_key() else True
+        await wait_for(new_key_rejected, time.time() + 60)
+
+        # The truncate measures the logstor memory, so the first write after it passes.
+        await cql.run_async(f"TRUNCATE {ks}.test")
+        assert await write_new_key()

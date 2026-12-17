@@ -12,6 +12,7 @@
 #include <expected>
 #include <limits>
 #include <string_view>
+#include <seastar/util/noncopyable_function.hh>
 #include "mutation/timestamp.hh"
 #include "utils/updateable_value.hh"
 #include "replica/logstor/logstor_fwd.hh"
@@ -29,7 +30,9 @@ public:
     // `capacity` is the size that the level is a fraction of.
     // A `level` that is not in (0, 1] at start leaves `default_level` in effect, as a live update
     // to such a level leaves the level before it in effect.
-    utilization_level(std::string_view name, uint64_t capacity, double default_level, utils::updateable_value<double> level);
+    // `on_update` runs after each live update that changes the level.
+    utilization_level(std::string_view name, uint64_t capacity, double default_level, utils::updateable_value<double> level,
+            seastar::noncopyable_function<void()> on_update = {});
 
     utilization_level(const utilization_level&) = delete;
     utilization_level& operator=(const utilization_level&) = delete;
@@ -59,6 +62,10 @@ public:
     uint64_t limit() const noexcept {
         return _limit;
     }
+    // Returns the level that the limit comes from.
+    double level() const noexcept {
+        return _level_in_effect;
+    }
 
 private:
     const std::string_view _name;
@@ -69,6 +76,7 @@ private:
     // Set from set_warned() to the clear_warned() that returns true, so that a shard at the limit
     // logs one warning, not one for each write.
     bool _warned{false};
+    seastar::noncopyable_function<void()> _on_update;
     utils::updateable_value<double> _level;
     utils::observer<double> _level_observer;
 
@@ -77,10 +85,19 @@ private:
     bool set_level(double level) noexcept;
 };
 
-// Keeps the padded live record bytes of a shard under the space level, the fraction of the usable
-// capacity that logstor_critical_disk_utilization_level gives. It admits or rejects each write
-// before the write takes room in a buffer, and counts the frames of the admitted writes until
-// their index insert. A logstor holds one write admission, which refers to its segment manager.
+// Admits or rejects each write of a shard before the write takes room in a buffer, for two critical
+// levels. A logstor holds one write admission, which refers to its segment manager.
+// The two levels limit these usages:
+// - The space level keeps the padded live record bytes under the fraction of the usable capacity
+//   that logstor_critical_disk_utilization_level gives. Above it, the shard rejects each write
+//   whose index insert adds to the live records.
+// - The memory level keeps the logstor memory, most of which is the primary indexes, under the
+//   fraction of the shard memory that logstor_critical_memory_utilization_level gives. Above it,
+//   the shard rejects each write that adds an index entry, because nothing evicts the index
+//   entries.
+// The space level counts the frames of the admitted writes until their index insert. The memory
+// level compares the usage that update_memory_usage() gave last with its limit, so the logstor
+// memory can pass the limit by the index entries that the writes add between two updates.
 class write_admission {
 public:
     // Counts the padded frame of an admitted write in the pending bytes until it is destroyed.
@@ -97,28 +114,37 @@ public:
         ~pending_frame();
     };
 
-    write_admission(const segment_manager& segment_manager, utils::updateable_value<double> level);
+    // `available_memory` is the memory of the shard, which `memory_level` is a fraction of.
+    write_admission(const segment_manager& segment_manager, utils::updateable_value<double> space_level,
+            size_t available_memory, utils::updateable_value<double> memory_level);
 
     write_admission(const write_admission&) = delete;
     write_admission& operator=(const write_admission&) = delete;
 
     // Starts to reject the writes that add live records, with a warning, when the records that
-    // recovery added take the live records over the limit.
+    // recovery added take the live records over the limit of the space level.
     void after_recovery() noexcept;
 
+    // Sets the logstor memory of the shard that the memory level compares with its limit. Logs a
+    // warning when the shard starts to reject the writes of new keys, and an info line when it
+    // accepts them again.
+    void update_memory_usage(size_t usage) noexcept;
+
     // Returns the pending frame of a write to `key` at `ts` whose padded frame size is
-    // `padded_size`, or a critical_disk_utilization_exception when the write would take the live
-    // records over the limit and its index insert adds to the padded live record bytes.
-    // Under the limit the check does not look up the key, so the write path pays for the lookup
-    // only on a shard at its space level.
+    // `padded_size`, or a critical_disk_utilization_exception when a level rejects the write.
+    // Under both limits the check does not look up the key, so the write path pays for the lookup
+    // only on a shard above a level.
     std::expected<pending_frame, std::exception_ptr> admit(const primary_index& index, const primary_index_key& key,
             api::timestamp_type ts, size_t padded_size);
 
-    uint64_t writes_rejected() const noexcept {
-        return _writes_rejected;
+    uint64_t writes_rejected_space() const noexcept {
+        return _writes_rejected_space;
     }
-    uint64_t writes_admitted_over_level() const noexcept {
-        return _writes_admitted_over_level;
+    uint64_t writes_admitted_over_space_level() const noexcept {
+        return _writes_admitted_over_space_level;
+    }
+    uint64_t writes_rejected_memory() const noexcept {
+        return _writes_rejected_memory;
     }
 
 private:
@@ -126,24 +152,26 @@ private:
     // The space level, a fraction of the usable capacity. A write that adds to the live records
     // fails when its frame would take the live records and the pending frames above its limit.
     utilization_level _disk_space;
+    // The memory level, a fraction of the shard memory.
+    utilization_level _memory;
     // The padded frame sizes of the writes that passed the check and are not in the index yet, the
     // writes over the limit that add nothing to the live records included. The padded live record
     // bytes do not count these frames, so without them many writes in flight could pass the check
     // together and take the live records above the limit.
     uint64_t _pending_bytes{0};
-    uint64_t _writes_rejected{0};
-    uint64_t _writes_admitted_over_level{0};
-
-    // Returns true when the index insert of a write to `key` at `ts`, whose padded frame size is
-    // `padded_size`, would add to the padded live record bytes: the write of a key that `index`
-    // does not have, or a write that replaces a record with a smaller padded frame.
-    // A write older than the record in the index adds nothing, because the index keeps the newer
-    // record.
-    static bool adds_live_records(const primary_index& index, const primary_index_key& key, api::timestamp_type ts, size_t padded_size);
+    // The logstor memory of the shard at the last update_memory_usage().
+    size_t _memory_usage{0};
+    uint64_t _writes_rejected_space{0};
+    uint64_t _writes_admitted_over_space_level{0};
+    uint64_t _writes_rejected_memory{0};
 
     // Counts a write that the space level rejects, and logs a warning when the shard starts to
     // reject writes.
-    void note_rejected() noexcept;
+    void note_space_rejected() noexcept;
+
+    // Logs a warning when the memory usage goes above the limit, and an info line when the memory
+    // usage comes back under the limit.
+    void log_memory_level_crossing() noexcept;
 };
 
 } // namespace replica::logstor

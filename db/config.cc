@@ -1078,6 +1078,13 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "A delete or an overwrite of an existing key passes when its record is not larger than the old one, so that the shard can go back under the level. "
         "The usable store is the logstor disk of the shard less the segments that logstor keeps for compaction and for the separator. "
         "A value of 1 disables the check. The shard ignores a value outside (0, 1] with a warning and keeps the level in effect, which at start is the default.")
+    , logstor_critical_memory_utilization_level(this, "logstor_critical_memory_utilization_level", liveness::LiveUpdate, value_status::Used, replica::logstor::default_critical_memory_utilization_level,
+        "Limit on the memory that logstor uses on a shard, as a fraction of the shard memory. Most of this memory is the index of the keys of the logstor tables. "
+        "Above the limit, the shard rejects the writes to logstor tables that add a key with a critical disk utilization error. "
+        "A delete or an overwrite of an existing key passes, but it does not free memory. "
+        "Only a truncate, a drop, or the migration of tablets to other nodes brings the shard back under the limit. "
+        "The memory allocator holds more memory for the index than the index uses, so logstor takes more of the shard memory than this fraction, and the value must leave room for that. "
+        "A value of 1 disables the check. The shard ignores a value outside (0, 1] with a warning and keeps the level in effect, which at start is the default.")
     , file_cache_size_in_mb(this, "file_cache_size_in_mb", value_status::Unused, 512,
         "Total memory to use for SSTable-reading buffers.")
     , memtable_flush_queue_size(this, "memtable_flush_queue_size", value_status::Unused, 4,

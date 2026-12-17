@@ -66,7 +66,8 @@ logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker, t
             .flush_sg = config.flush_sg,
         }, [&sm = _segment_manager] (mixed_write_buffer& buf) { return sm.write(buf); })
     , _cache_tracker(shared_cache_tracker)
-    , _admission(_segment_manager, std::move(config.critical_disk_utilization_level)) {
+    , _admission(_segment_manager, std::move(config.critical_disk_utilization_level),
+            config.available_memory, std::move(config.critical_memory_utilization_level)) {
 
     namespace sm = seastar::metrics;
 
@@ -79,10 +80,10 @@ logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker, t
                        sm::description("Counts the writes that waited in the write buffer queue for room in a buffer.")),
         sm::make_counter("write_failures", [this] { return _stats.write_failures; },
                        sm::description("Number of writes that failed to be persisted.")),
-        sm::make_counter("writes_rejected_space", [this] { return _admission.writes_rejected(); },
+        sm::make_counter("writes_rejected_space", [this] { return _admission.writes_rejected_space(); },
                        sm::description("Counts the writes that the shard rejected because the live records would take more of the usable logstor store "
                                "than logstor_critical_disk_utilization_level allows. write_failures does not count them.")),
-        sm::make_counter("writes_admitted_over_space_level", [this] { return _admission.writes_admitted_over_level(); },
+        sm::make_counter("writes_admitted_over_space_level", [this] { return _admission.writes_admitted_over_space_level(); },
                        sm::description("Counts the writes that the shard accepted over logstor_critical_disk_utilization_level, because they do not add "
                                "to the live records: deletes and overwrites of existing keys whose record is not larger than the old one.")),
         sm::make_counter("tied_writes", [this] { return _stats.tied_writes; },
@@ -91,6 +92,9 @@ logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker, t
                        sm::description("Counts the writes that stored nothing, because the stored record with the same timestamp already had their content.")),
         sm::make_counter("tied_writes_merged", [this] { return _stats.tied_writes_merged; },
                        sm::description("Counts the writes that stored the merge of their record and the stored record with the same timestamp.")),
+        sm::make_counter("writes_rejected_memory", [this] { return _admission.writes_rejected_memory(); },
+                       sm::description("Counts the writes that the shard rejected because they add a key to the index while the logstor memory takes more "
+                               "of the shard memory than logstor_critical_memory_utilization_level allows. write_failures does not count them.")),
     });
 }
 
@@ -125,6 +129,10 @@ future<> logstor::stop() {
 
 size_t logstor::get_memory_usage() const {
     return _segment_manager.get_usage().memory_usage + _write_buffer.memory_usage();
+}
+
+void logstor::update_total_memory_usage(size_t total) noexcept {
+    _admission.update_memory_usage(total);
 }
 
 segment_manager& logstor::get_segment_manager() noexcept {
@@ -305,8 +313,8 @@ future<std::expected<bool, std::exception_ptr>> logstor::try_write_tied(const lo
                     "The merge of a write with the stored record of the same timestamp has size {}, which exceeds the maximum record size {}",
                     writer.record_size(), max_size)));
         }
-        // The space check admitted the frame of `incoming`, and the merge replaces the stored
-        // record with a frame that can be larger, so the check runs again on the merge.
+        // The write was admitted with the frame of `incoming`, and the merge replaces the stored
+        // record with a frame that can be larger, so the admission runs again on the merge.
         pending.reset();
         auto admitted = _admission.admit(index, key, incoming.header.timestamp,
                 ondisk::padded_frame_size(ondisk::record_frame_size(writer.record())));

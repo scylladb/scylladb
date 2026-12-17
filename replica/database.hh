@@ -2333,6 +2333,9 @@ public:
     void trigger_logstor_compaction(bool major);
     size_t get_logstor_memory_usage() const;
     size_t get_logstor_index_entries_memory_usage() const;
+    // Measures the logstor memory of this shard, and updates the two limits that depend on it: the
+    // dirty memory threshold and the memory level of logstor.
+    void update_logstor_memory_usage();
     void update_dirty_memory_threshold(size_t reserved_memory);
     // Space the logstor segments holding data take on this shard, which is less than the space of
     // the files logstor has allocated to hold them. Zero when logstor is unused.

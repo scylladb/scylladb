@@ -7,6 +7,7 @@
  */
 #include "replica/logstor/write_admission.hh"
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <fmt/format.h>
 #include <seastar/util/log.hh>
@@ -20,14 +21,19 @@ namespace replica::logstor {
 
 extern seastar::logger logstor_logger;
 
-utilization_level::utilization_level(std::string_view name, uint64_t capacity, double default_level, utils::updateable_value<double> level)
+utilization_level::utilization_level(std::string_view name, uint64_t capacity, double default_level, utils::updateable_value<double> level,
+        seastar::noncopyable_function<void()> on_update)
         : _name(name)
         , _capacity(capacity)
         , _level_in_effect(default_level)
+        , _on_update(std::move(on_update))
         , _level(std::move(level))
         , _level_observer(_level.observe([this] (double level) {
             if (set_level(level)) {
                 logstor_logger.info("Updating the critical {} utilization level to {}", _name, level);
+                if (_on_update) {
+                    _on_update();
+                }
             }
         })) {
     if (!set_level(_level())) {
@@ -80,9 +86,12 @@ write_admission::pending_frame::~pending_frame() {
     }
 }
 
-write_admission::write_admission(const segment_manager& segment_manager, utils::updateable_value<double> level)
+write_admission::write_admission(const segment_manager& segment_manager, utils::updateable_value<double> space_level,
+        size_t available_memory, utils::updateable_value<double> memory_level)
         : _segment_manager(segment_manager)
-        , _disk_space("disk", segment_manager.usable_capacity(), default_critical_disk_utilization_level, std::move(level)) {
+        , _disk_space("disk", segment_manager.usable_capacity(), default_critical_disk_utilization_level, std::move(space_level))
+        , _memory("memory", available_memory, default_critical_memory_utilization_level, std::move(memory_level),
+                [this] { log_memory_level_crossing(); }) {
 }
 
 void write_admission::after_recovery() noexcept {
@@ -96,34 +105,68 @@ void write_admission::after_recovery() noexcept {
     }
 }
 
+void write_admission::update_memory_usage(size_t usage) noexcept {
+    _memory_usage = usage;
+    log_memory_level_crossing();
+}
+
+// Returns true when the index insert of a write at `ts`, whose padded frame size is `padded_size`,
+// would add to the padded live record bytes, where `old` is the index value of the key of the write.
+// This is the write of a key that the index does not have, or a write that replaces a record with a
+// smaller padded frame.
+// A write older than the record in the index adds nothing, because the index keeps the newer record.
+static bool adds_live_records(const std::optional<index_entry>& old, api::timestamp_type ts, size_t padded_size) {
+    return !old || (old->timestamp <= ts && padded_size > ondisk::padded_frame_size(old->location.size));
+}
+
 std::expected<write_admission::pending_frame, std::exception_ptr> write_admission::admit(const primary_index& index, const primary_index_key& key,
         api::timestamp_type ts, size_t padded_size) {
-    const uint64_t used = _segment_manager.live_padded_record_bytes() + _pending_bytes;
-    if (_disk_space.above(used + padded_size)) [[unlikely]] {
-        if (adds_live_records(index, key, ts, padded_size)) {
-            note_rejected();
+    const uint64_t space_used = _segment_manager.live_padded_record_bytes() + _pending_bytes;
+    const bool over_space = _disk_space.above(space_used + padded_size);
+    const bool over_memory = _memory.above(_memory_usage);
+    if (over_space || over_memory) [[unlikely]] {
+        // The check looks up the key once for both levels. The memory level decides first, so that
+        // a write of a new key above both levels counts as a rejection of the memory level.
+        const auto old = index.find(key);
+        if (over_memory && !old) {
+            ++_writes_rejected_memory;
             return std::unexpected(std::make_exception_ptr(replica::critical_disk_utilization_exception(fmt::format(
-                    "rejected write mutation: logstor store at {:.0f}% of its space", _segment_manager.space_utilization() * 100))));
+                    "rejected write mutation: logstor memory at {:.0f}% of the shard memory", 100.0 * _memory_usage / _memory.capacity()))));
         }
-        ++_writes_admitted_over_level;
-    } else if (_disk_space.warned() && _disk_space.clear_warned(used)) [[unlikely]] {
+        if (over_space) {
+            if (adds_live_records(old, ts, padded_size)) {
+                note_space_rejected();
+                return std::unexpected(std::make_exception_ptr(replica::critical_disk_utilization_exception(fmt::format(
+                        "rejected write mutation: logstor store at {:.0f}% of its space", _segment_manager.space_utilization() * 100))));
+            }
+            ++_writes_admitted_over_space_level;
+        }
+    }
+    if (!over_space && _disk_space.warned() && _disk_space.clear_warned(space_used)) [[unlikely]] {
         logstor_logger.info("Accepting writes again, because live records and writes in flight take {} bytes, under the {} bytes "
-                "that the critical disk utilization level allows", used, _disk_space.limit());
+                "that the critical disk utilization level allows", space_used, _disk_space.limit());
     }
     return pending_frame(*this, padded_size);
 }
 
-bool write_admission::adds_live_records(const primary_index& index, const primary_index_key& key, api::timestamp_type ts, size_t padded_size) {
-    const auto old = index.find(key);
-    return !old || (old->timestamp <= ts && padded_size > ondisk::padded_frame_size(old->location.size));
-}
-
-void write_admission::note_rejected() noexcept {
-    ++_writes_rejected;
+void write_admission::note_space_rejected() noexcept {
+    ++_writes_rejected_space;
     if (_disk_space.set_warned()) {
         logstor_logger.warn("Rejecting writes, because live records and writes in flight take {} bytes, and a write would take them above the {} bytes "
                 "that the critical disk utilization level allows. The usable capacity is {} bytes",
                 _segment_manager.live_padded_record_bytes() + _pending_bytes, _disk_space.limit(), _disk_space.capacity());
+    }
+}
+
+void write_admission::log_memory_level_crossing() noexcept {
+    if (_memory.above(_memory_usage)) {
+        if (_memory.set_warned()) {
+            logstor_logger.warn("Rejecting writes of new keys, because the logstor memory takes {} bytes, above the critical memory utilization level {} "
+                    "of the {} bytes of shard memory", _memory_usage, _memory.level(), _memory.capacity());
+        }
+    } else if (_memory.clear_warned(_memory_usage)) {
+        logstor_logger.info("Accepting writes of new keys again, because the logstor memory takes {} bytes, under the critical memory utilization level {} "
+                "of the {} bytes of shard memory", _memory_usage, _memory.level(), _memory.capacity());
     }
 }
 
