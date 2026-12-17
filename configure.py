@@ -593,8 +593,7 @@ scylla_tests = set([
     'test/boost/enum_set_test',
     'test/boost/estimated_histogram_test',
     'test/boost/exception_container_test',
-    'test/boost/exceptions_fallback_test',
-    'test/boost/exceptions_optimized_test',
+    'test/boost/exceptions_test',
     'test/boost/expr_test',
     'test/boost/file_stream_test',
     'test/boost/flush_queue_test',
@@ -1932,8 +1931,7 @@ deps['test/boost/linearizing_input_stream_test'] = [
 deps['test/boost/api_test'] += api
 deps['test/boost/expr_test'] = ['test/boost/expr_test.cc', 'test/lib/expr_test_utils.cc'] + scylla_core + alternator
 deps['test/boost/rate_limiter_test'] = ['test/boost/rate_limiter_test.cc', 'db/rate_limiter.cc', 'utils/rate_limiter.cc']
-deps['test/boost/exceptions_optimized_test'] = ['test/boost/exceptions_optimized_test.cc', 'utils/exceptions.cc']
-deps['test/boost/exceptions_fallback_test'] = ['test/boost/exceptions_fallback_test.cc', 'utils/exceptions.cc']
+deps['test/boost/exceptions_test'] = ['test/boost/exceptions_test.cc', 'utils/exceptions.cc']
 
 deps['test/boost/duration_test'] += ['test/lib/exception_utils.cc']
 deps['test/boost/schema_loader_test'] += ['tools/schema_loader.cc', 'tools/read_mutation.cc']
@@ -2036,18 +2034,6 @@ perf_tests_link_rule = 'link' if args.perf_tests_debuginfo else 'link_stripped'
 regular_link_rule = 'link' if args.debuginfo else 'link_stripped'
 
 has_sanitize_address_use_after_scope = try_compile(compiler=args.cxx, flags=['-fsanitize-address-use-after-scope'], source='int f() {}')
-
-# Tell the code whether it is built against libstdc++, rather than have it
-# test __GLIBCXX__: that macro comes from the library's headers, which a C++20
-# module that imports the standard library does not see. Keep in sync with
-# CMakeLists.txt.
-if try_compile(compiler=args.cxx, source=textwrap.dedent('''\
-        #include <version>
-        #ifndef __GLIBCXX__
-        #error not libstdc++
-        #endif
-        ''')):
-    defines.append('SCYLLA_LIBSTDCXX')
 
 defines = ' '.join(['-D' + d for d in defines])
 

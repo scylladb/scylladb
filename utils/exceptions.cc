@@ -15,7 +15,6 @@
 #include <system_error>
 #include "utils/exceptions.hh"
 #include "exceptions/exceptions.hh"
-#include "utils/abi/eh_ia64.hh"
 
 bool check_exception(system_error_lambda_t f)
 {
@@ -71,33 +70,3 @@ bool is_timeout_exception(std::exception_ptr e) {
     }
     return false;
 }
-
-// The condition under which utils/exceptions.hh sets
-// optimized_exception_handling_available.
-#if defined(SCYLLA_LIBSTDCXX) && (defined(__x86_64__) || defined(__aarch64__))
-
-static_assert(utils::internal::optimized_exception_handling_available);
-
-#include <typeinfo>
-#include "utils/abi/eh_ia64.hh"
-
-void* utils::internal::try_catch_dynamic(std::exception_ptr& eptr, const std::type_info* catch_type) noexcept {
-    // In both libstdc++ and libc++, exception_ptr has just one field
-    // which is a pointer to the exception data
-    void* raw_ptr = reinterpret_cast<void*&>(eptr);
-    const std::type_info* ex_type = utils::abi::get_cxa_exception(raw_ptr)->exceptionType;
-
-    // __do_catch can return true and set raw_ptr to nullptr, but only in the case
-    // when catch_type is a pointer and a nullptr is thrown. try_catch_dynamic
-    // doesn't work with catching pointers.
-    if (catch_type->__do_catch(ex_type, &raw_ptr, 1)) {
-        return raw_ptr;
-    }
-    return nullptr;
-}
-
-#else
-
-static_assert(!utils::internal::optimized_exception_handling_available);
-
-#endif
