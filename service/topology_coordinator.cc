@@ -48,6 +48,8 @@
 #include "replica/tablet_mutation_builder.hh"
 #include "replica/tablets.hh"
 #include "db/config.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/schema_tables.hh"
 #include "db/view/view_builder.hh"
@@ -1356,7 +1358,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     future<keyspace_rf_change_kind> choose_keyspace_rf_change_kind(utils::UUID req_id,
             lw_shared_ptr<keyspace_metadata> old_ks_md,
             lw_shared_ptr<keyspace_metadata> new_ks_md,
-            const std::vector<schema_ptr>& tables_with_mvs) {
+            const std::vector<schema_ptr>& tables_with_mvs,
+            bool enforce_rack_list) {
         const auto& new_replication_strategy_config = new_ks_md->strategy_options();
         const auto& old_replication_strategy_config = old_ks_md->strategy_options();
         auto check_needs_colocation = [&] () -> future<bool> {
@@ -1370,7 +1373,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     }
                 }
             }
-            co_return rack_list_conversion ? co_await requires_rack_list_colocation(_db, get_token_metadata_ptr(), &_sys_ks, req_id) : false;
+            co_return rack_list_conversion ? co_await requires_rack_list_colocation(_db, get_token_metadata_ptr(), &_sys_ks, req_id, enforce_rack_list) : false;
         };
         auto all_changes_are_0_N = [&] {
             auto all_dcs = old_replication_strategy_config | std::views::keys;
@@ -1487,7 +1490,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     auto tmptr = get_token_metadata_ptr();
                     cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{saved_ks_props.begin(), saved_ks_props.end()}};
                     new_ks_props.validate(_db.features());
-                    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, _db.features(), _db.get_config());
+                    const bool enforce_rack_list = co_await db::cluster_config_manager::read_cluster_scope_boolean_config(
+                            _sys_ks.query_processor(), guard, db::cluster_config_registry::option_name::enforce_rack_list);
+                    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, _db.features(), _db.get_config(), enforce_rack_list);
                     _db.validate_keyspace_update(*ks_md);
                     size_t unimportant_init_tablet_count = 2; // must be a power of 2
                     locator::tablet_map new_tablet_map{unimportant_init_tablet_count};
@@ -1495,7 +1500,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     auto tables_with_mvs = ks.metadata()->tables();
                     auto views = ks.metadata()->views();
                     tables_with_mvs.insert(tables_with_mvs.end(), views.begin(), views.end());
-                    auto rf_change_kind = co_await choose_keyspace_rf_change_kind(req_id, ks.metadata(), ks_md, tables_with_mvs);
+                    auto rf_change_kind = co_await choose_keyspace_rf_change_kind(req_id, ks.metadata(), ks_md, tables_with_mvs, enforce_rack_list);
                     switch (rf_change_kind) {
                         case keyspace_rf_change_kind::default_rf_change: {
                             if (!tables_with_mvs.empty()) {
@@ -2376,7 +2381,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
     // Updates keyspace properties; removes system_schema.keyspaces::next_replication;
     // finishes RF change request; Removes request from system.topology::ongoing_rf_changes.
-    void generate_rf_change_completion_update(group0_update_collector& out, const group0_guard& guard, const rf_change_completion_info& completion) {
+    void generate_rf_change_completion_update(group0_update_collector& out, const group0_guard& guard, const rf_change_completion_info& completion,
+            bool enforce_rack_list) {
         if (rtlogger.is_enabled(seastar::log_level::debug)) {
             sstring props_str;
             for (const auto& [key, value] : completion.saved_ks_props) {
@@ -2391,7 +2397,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (error.empty()) {
                 cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{completion.saved_ks_props.begin(), completion.saved_ks_props.end()}};
                 new_ks_props.validate(_db.features());
-                auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config());
+                auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config(), enforce_rack_list);
                 ks_md->clear_next_strategy_options();
 
                 auto schema_muts = prepare_keyspace_update_announcement(_db, ks_md, guard.write_timestamp());
@@ -2447,7 +2453,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             generate_rf_change_abort_update(out, guard, abort_info);
         }
         if (rf_change_plan.completion.has_value()) {
-            generate_rf_change_completion_update(out, guard, *rf_change_plan.completion);
+            const bool enforce_rack_list = co_await db::cluster_config_manager::read_cluster_scope_boolean_config(
+                    _sys_ks.query_processor(), guard, db::cluster_config_registry::option_name::enforce_rack_list);
+            generate_rf_change_completion_update(out, guard, *rf_change_plan.completion, enforce_rack_list);
         }
     }
 
@@ -4099,7 +4107,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         // The state may have changed since the API path asked the same questions. Whether
         // the keyspace will be RF-rack-valid is the API path's to warn about.
         const auto* nts = validate_keyspace_for_migration(_db, ks_name, _topo_sm._topology);
-        validate_rf_for_tablets_migration(_db, tmptr, *nts, ks_name);
+        co_await validate_rf_for_tablets_migration(_db, _sys_ks.query_processor(), guard, tmptr, *nts, ks_name);
         co_await validate_keyspace_views_for_tablets_migration(_db, _sys_ks, _topo_sm._topology, ks_name);
         auto& ks = _db.find_keyspace(ks_name);
         const auto erm = ks.get_static_effective_replication_map();

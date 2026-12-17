@@ -19,6 +19,8 @@
 #include "cdc/cdc_extension.hh"
 #include "auth/service.hh"
 #include "cql3/cql3_type.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/consistency_level_type.hh"
 #include "db/view/view.hh"
@@ -216,7 +218,7 @@ void executor::maybe_audit(
 }
 
 static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_view keyspace_name, service::storage_proxy& sp, gms::gossiper& gossiper, api::timestamp_type,
-        const std::map<sstring, sstring>& tags_map, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode);
+        const std::map<sstring, sstring>& tags_map, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode, bool enforce_rack_list);
 
 static std::optional<unsigned> get_initial_tablet_count(const std::map<sstring, sstring>& tags_map,
     const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode);
@@ -2564,7 +2566,21 @@ future<executor::request_return_type> executor::commit_table_creation(
         auto group0_guard = co_await _mm.start_group0_operation(std::nullopt, &_stop_as);
         auto ts = group0_guard.write_timestamp();
         utils::chunked_vector<mutation> schema_mutations;
-        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+        // A keyspace that the user created before the table keeps its own replication.
+        // Build the default one only for a keyspace that CreateTable creates.
+        const auto existing_keyspace = _proxy.data_dictionary().try_find_keyspace(keyspace_name);
+        lw_shared_ptr<keyspace_metadata> ksm;
+        if (existing_keyspace) {
+            ksm = existing_keyspace->metadata();
+        } else {
+            const bool enforce_rack_list = co_await db::cluster_config_manager::read_cluster_scope_boolean_config(
+                    _system_keyspace.query_processor(), group0_guard, db::cluster_config_registry::option_name::enforce_rack_list);
+            try {
+                ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode, enforce_rack_list);
+            } catch (const exceptions::configuration_exception& e) {
+                co_return api_error::validation(fmt::format("Cannot create table '{}': {}", table_name, e.what()));
+            }
+        }
         locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
         const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
         auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
@@ -2638,12 +2654,11 @@ future<executor::request_return_type> executor::commit_table_creation(
             }
         }
         bool table_already_exists = false;
-        try {
+        if (existing_keyspace) {
+            // Not validated again: its replication may name a datacenter that has no nodes any more.
+            table_already_exists = _proxy.data_dictionary().has_schema(keyspace_name, table_name);
+        } else {
             schema_mutations = service::prepare_new_keyspace_announcement(_proxy.local_db(), ksm, ts);
-        } catch (exceptions::already_exists_exception&) {
-            if (_proxy.data_dictionary().has_schema(keyspace_name, table_name)) {
-                table_already_exists = true;
-            }
         }
         if (table_already_exists) {
             // The user may have retried a CreateTable operation after it timed
@@ -5900,7 +5915,7 @@ static std::optional<unsigned> get_initial_tablet_count(const std::map<sstring, 
 // A smaller cluster (presumably, a test only), gets RF=1. The user may
 // manually create the keyspace to override this predefined behavior.
 static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_view keyspace_name, service::storage_proxy& sp, gms::gossiper& gossiper, api::timestamp_type ts,
-            const std::map<sstring, sstring>& tags_map, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode) {
+            const std::map<sstring, sstring>& tags_map, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode, bool enforce_rack_list) {
     auto initial_tablets = get_initial_tablet_count(tags_map, feat, tablets_mode);
     if (feat.tablets) {
         if (tags_map.contains(INITIAL_TABLETS_TAG_KEY)) {
@@ -5939,7 +5954,7 @@ static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_vie
     tablet_opts["enabled"] = initial_tablets ? "true" : "false";
     props.add_property(cql3::statements::ks_prop_defs::KW_TABLETS, std::move(tablet_opts));
     props.validate(feat);
-    return props.as_ks_metadata(sstring(keyspace_name), *sp.get_token_metadata_ptr(), feat, sp.local_db().get_config());
+    return props.as_ks_metadata(sstring(keyspace_name), *sp.get_token_metadata_ptr(), feat, sp.local_db().get_config(), enforce_rack_list);
 }
 
 future<> executor::start() {
