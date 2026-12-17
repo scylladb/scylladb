@@ -18,6 +18,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/core/future-util.hh>
 #include <yaml-cpp/yaml.h>
+#include <gnutls/gnutls.h>
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "utils/updateable_value.hh"
@@ -1258,4 +1259,21 @@ SEASTAR_THREAD_TEST_CASE(test_config_not_broadcast_on_other_shard) {
         cfg->data_file_directories.set({"/some/dir"});
         BOOST_REQUIRE_EQUAL(cfg->data_file_directories(), std::vector<sstring>{"/some/dir"});
     }).get();
+}
+
+// GnuTLS's SECURE128 does not enable the hybrid post-quantum ML-KEM groups, so a
+// default priority string that does not list them silently loses post-quantum key
+// exchange. Check that the default parses and offers X25519-MLKEM768 first.
+SEASTAR_THREAD_TEST_CASE(test_default_tls_priority_prefers_ml_kem) {
+    for (const auto& prio : {db::config::default_tls_priority}) {
+        gnutls_priority_t p;
+        const char* err_pos = nullptr;
+        BOOST_REQUIRE_MESSAGE(gnutls_priority_init(&p, prio.c_str(), &err_pos) == GNUTLS_E_SUCCESS,
+                fmt::format("{} fails to parse at {}", prio, err_pos ? err_pos : ""));
+        const unsigned* groups;
+        int n = gnutls_priority_group_list(p, &groups);
+        BOOST_REQUIRE_GT(n, 1);
+        BOOST_REQUIRE_EQUAL(gnutls_group_get_name(gnutls_group_t(groups[0])), std::string_view("X25519-MLKEM768"));
+        gnutls_priority_deinit(p);
+    }
 }

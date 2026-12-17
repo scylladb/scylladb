@@ -1,6 +1,7 @@
 find_package(cryptopp REQUIRED)
 find_package(rapidxml REQUIRED)
-find_package(GnuTLS 3.3.26 REQUIRED)
+# 3.8.9 for the ML-KEM groups named in db::config's default TLS priority strings.
+find_package(GnuTLS 3.8.9 REQUIRED)
 add_library(utils STATIC)
 target_sources(utils
   PRIVATE

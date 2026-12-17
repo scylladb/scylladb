@@ -713,7 +713,14 @@ public:
     named_value<bool> force_effective_capacity_to_raw_disk_capacity;
 
     // Inline so that utils/http.cc can use it without linking db/config.cc (url_parse_test).
-    static inline const sstring default_tls_priority{"SECURE128:-VERS-ALL:+VERS-TLS1.3:-GROUP-FFDHE2048"};
+    //
+    // For all TLS except KMIP: TLS 1.3 only; hybrid post-quantum ML-KEM
+    // groups are listed first.
+    static inline const sstring default_tls_priority{
+        "SECURE128:-VERS-ALL:+VERS-TLS1.3"
+        ":-GROUP-ALL:+GROUP-X25519-MLKEM768:+GROUP-SECP384R1-MLKEM1024:+GROUP-SECP256R1-MLKEM768"
+        ":+GROUP-SECP256R1:+GROUP-SECP384R1:+GROUP-SECP521R1:+GROUP-X25519:+GROUP-X448"
+        ":+GROUP-FFDHE3072:+GROUP-FFDHE4096:+GROUP-FFDHE6144:+GROUP-FFDHE8192"};
 private:
     template<typename T>
     struct log_legacy_value : public named_value<T> {
