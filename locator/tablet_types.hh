@@ -154,6 +154,31 @@ enum tablet_range_side {
     right = 1,
 };
 
+// Addresses the data of a tablet, or, while a resize is in progress, the data which a tablet
+// of the resized tablet map will own.
+struct tablet_range_id {
+    // What the id covers, relative to its tablet.
+    enum class kind : uint8_t {
+        // The tablet itself.
+        whole,
+        // One half of the tablet, while the tablet is being split.
+        split_left,
+        split_right,
+        // The tablet and the next one, while the two are being merged. A pair is addressed by
+        // its left tablet only, so that it has a single id.
+        merge_pair,
+    };
+
+    tablet_id tablet;
+    kind range_kind;
+
+    // Implicit, so that a tablet_id addresses the whole tablet.
+    tablet_range_id(tablet_id tablet, kind range_kind = kind::whole)
+        : tablet(tablet)
+        , range_kind(range_kind)
+    {}
+};
+
 } // namespace locator
 
 namespace std {
