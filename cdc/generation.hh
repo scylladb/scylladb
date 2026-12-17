@@ -150,6 +150,12 @@ using table_streams = std::map<api::timestamp_type, committed_stream_set>;
 bool is_cdc_generation_optimal(const cdc::topology_description& gen, const locator::token_metadata& tm);
 
 /*
+ * True if every token of the ring and of joining nodes ends a range of `gen`, so that each log write goes
+ * to the replicas of its base partition. Unlike `is_cdc_generation_optimal`, extra ranges are fine.
+ */
+bool cdc_generation_covers_ring(const cdc::topology_description& gen, const locator::token_metadata& tm);
+
+/*
  * Generate a set of CDC stream identifiers such that for each shard
  * and vnode pair there exists a stream whose token falls into this vnode
  * and is owned by this shard. It is sometimes not possible to generate

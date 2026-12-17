@@ -10,6 +10,7 @@
 #include <random>
 #include <unordered_set>
 #include <algorithm>
+#include <ranges>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 
@@ -230,6 +231,15 @@ bool is_cdc_generation_optimal(const cdc::topology_description& gen, const locat
         }
         return true;
     }
+}
+
+bool cdc_generation_covers_ring(const cdc::topology_description& gen, const locator::token_metadata& tm) {
+    // Entries are sorted by range end (see cdc::metadata), so search instead of building a set.
+    auto is_range_end = [&] (const dht::token& t) {
+        return std::ranges::binary_search(gen.entries(), t, std::less<>{}, &token_range_description::token_range_end);
+    };
+    return std::ranges::all_of(tm.sorted_tokens(), is_range_end)
+        && std::ranges::all_of(tm.get_bootstrap_tokens() | std::views::keys, is_range_end);
 }
 
 static future<utils::chunked_vector<mutation>> get_common_cdc_generation_mutations(
