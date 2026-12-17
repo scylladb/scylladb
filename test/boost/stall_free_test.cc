@@ -745,6 +745,68 @@ SEASTAR_THREAD_TEST_CASE(test_clear_gently_chunked_vector) {
     }
 }
 
+SEASTAR_THREAD_TEST_CASE(test_clear_gently_chunked_vector_trivially_destructible) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    // The chunks are freed one at a time
+    static_assert(utils::TriviallyClearableSequence<vector_type>);
+    static_assert(utils::PartiallyClearableSequence<vector_type>);
+    const size_t c = vector_type::max_chunk_capacity();
+
+    for (size_t size : {size_t(0), size_t(1), c - 1, c, c + 1, 3 * c + c / 2}) {
+        vector_type v;
+        for (size_t i = 0; i < size; ++i) {
+            v.push_back(i);
+        }
+        // Reserve more chunks than are in use
+        v.reserve(size + 2 * c);
+
+        utils::clear_gently(v).get();
+        BOOST_REQUIRE(v.empty());
+        BOOST_REQUIRE_EQUAL(v.size(), 0);
+        BOOST_REQUIRE_EQUAL(v.capacity(), 0);
+        BOOST_REQUIRE_EQUAL(v.external_memory_usage(), 0);
+
+        // The vector can be reused after clear_gently
+        for (size_t i = 0; i < size; ++i) {
+            v.push_back(2 * i);
+        }
+        BOOST_REQUIRE_EQUAL(v.size(), size);
+        for (size_t i = 0; i < size; ++i) {
+            BOOST_REQUIRE_EQUAL(v[i], 2 * i);
+        }
+
+        utils::dispose_gently(std::move(v)).get();
+    }
+}
+
+namespace {
+
+// Trivially destructible, yet it has a clear_gently method.
+struct trivially_destructible_clear_gently_tracker {
+    static inline size_t cleared = 0;
+    future<> clear_gently() noexcept {
+        ++cleared;
+        return make_ready_future<>();
+    }
+};
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_clear_gently_chunked_vector_trivially_destructible_with_clear_gently_method) {
+    using vector_type = utils::chunked_vector<trivially_destructible_clear_gently_tracker, 512>;
+    static_assert(std::is_trivially_destructible_v<vector_type::value_type>);
+    // clear_gently must still be called on each element,
+    // so the vector must not be cleared a chunk at a time.
+    static_assert(!utils::TriviallyClearableSequence<vector_type>);
+    constexpr size_t count = 100;
+
+    vector_type v(count);
+    trivially_destructible_clear_gently_tracker::cleared = 0;
+    utils::clear_gently(v).get();
+    BOOST_REQUIRE(v.empty());
+    BOOST_REQUIRE_EQUAL(trivially_destructible_clear_gently_tracker::cleared, count);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_dispose_gently_chunked_vector) {
     std::vector<int> res;
     utils::chunked_vector<clear_gently_tracker<int>> v;

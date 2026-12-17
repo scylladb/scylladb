@@ -178,6 +178,21 @@ public:
     }
 
     void clear();
+    /// Clear some of the elements and free their memory.
+    ///
+    /// Allows clearing the vector and freeing its memory chunk-by-chunk,
+    /// avoiding stalls when a lot of chunks are freed.
+    /// Destroys the elements in the last chunk, if any, and frees that chunk,
+    /// whether it holds elements or it is only reserved.
+    /// Returns true when no chunks are left, so calling it repeatedly until
+    /// it returns true clears the vector and frees all of its chunks.
+    /// Does nothing, and returns true, if the vector has no chunks.
+    ///
+    /// The recommended way to use this method is by calling utils::clear_gently() from stall_free.hh
+    /// instead of looping with this method directly. utils::clear_gently() will repeatedly call this
+    /// method, yielding between calls when necessary, if the elements are trivially destructible,
+    /// and it clears the elements one by one otherwise.
+    bool clear_partial() noexcept;
     void shrink_to_fit();
     void resize(size_t n);
     void reserve(size_t n) {
@@ -654,6 +669,22 @@ chunked_vector<T, max_contiguous_allocation>::clear() {
         pop_back();
     }
     shrink_to_fit();
+}
+
+template <typename T, size_t max_contiguous_allocation>
+bool
+chunked_vector<T, max_contiguous_allocation>::clear_partial() noexcept {
+    if (_chunks.empty()) {
+        return true;
+    }
+    auto last_chunk_start = (_chunks.size() - 1) * max_chunk_capacity();
+    if (_size > last_chunk_start) {
+        std::destroy_n(_chunks.back().get(), _size - last_chunk_start);
+        _size = last_chunk_start;
+    }
+    _chunks.pop_back();
+    _capacity = last_chunk_start;
+    return _chunks.empty();
 }
 
 template <typename T, size_t max_contiguous_allocation>

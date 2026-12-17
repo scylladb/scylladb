@@ -101,6 +101,16 @@ concept TriviallyClearableSequence =
         { s.clear() } -> std::same_as<void>;
     };
 
+// A sequence that supports partial clear (e.g. utils::chunked_vector):
+// clear_partial() destroys some of its last elements and frees their memory,
+// and returns true when nothing is left for it to do, so that calling it
+// until it returns true clears the sequence and frees its memory one piece
+// at a time.
+template <typename T>
+concept PartiallyClearableSequence = Sequence<T> && requires (T s) {
+    { s.clear_partial() } noexcept -> std::same_as<bool>;
+};
+
 template <typename T>
 concept Container = Iterable<T> && requires (T x, typename T::iterator it) {
     x.erase(it);
@@ -226,6 +236,18 @@ future<> clear_gently(T& s) noexcept {
     // Note: clear() is pointless in this case since it keeps the allocation
     // and since the values are trivially destructible it achieves nothing.
     // `s = {}` will free the vector/string allocation.
+    if constexpr (PartiallyClearableSequence<T>) {
+        // Freeing all the chunks of a large chunked sequence at once may stall,
+        // so free them one at a time, and yield in between as needed.
+        // repeat allocates only if it needs to yield.
+        return repeat([&s] {
+            return make_ready_future<stop_iteration>(s.clear_partial());
+        }).then([&s] {
+            // Free also what the sequence may still hold on to when it is clear,
+            // like the chunked_vector list of chunks.
+            s = {};
+        });
+    }
     s = {};
     return make_ready_future<>();
 }
