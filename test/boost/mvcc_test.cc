@@ -2172,6 +2172,38 @@ SEASTAR_TEST_CASE(test_apply_to_incomplete_with_dummies) {
     });
 }
 
+// Applying a mutation of an older schema to a cache entry upgrades the source
+// entry by adding a version on top, so apply_to_incomplete() sees source versions
+// of both schemas.
+SEASTAR_THREAD_TEST_CASE(test_apply_to_incomplete_upgrades_static_row_of_old_versions) {
+    auto s1 = schema_builder(this_smp_shard_count(), "ks", "cf")
+        .with_column("pk", utf8_type, column_kind::partition_key)
+        .with_column("ck", utf8_type, column_kind::clustering_key)
+        .with_column("s_a", utf8_type, column_kind::static_column)
+        .with_column("s_b", utf8_type, column_kind::static_column)
+        .with_column("s_c", utf8_type, column_kind::static_column)
+        .with_column("v", utf8_type, column_kind::regular_column)
+        .build();
+    // Moves s_b from static column id 1 to 0, and s_c from 2 to 1.
+    auto s2 = schema_builder(s1)
+        .remove_column("s_a")
+        .build();
+    auto ts = api::new_timestamp();
+    auto pk = partition_key::from_single_value(*s1, serialized(0));
+
+    mvcc_container ms(s2);
+    auto e = ms.make_evictable(mutation_partition(*s2));
+
+    mutation m(s1, pk);
+    m.set_static_cell("s_b", data_value("b_value"), ts);
+    e += m;
+
+    mutation expected(s2, pk);
+    expected.set_static_cell("s_b", data_value("b_value"), ts);
+    expected.partition().ensure_last_dummy(*s2);
+    assert_that(s2, e.squashed()).is_equal_to(*s2, expected.partition());
+}
+
 SEASTAR_TEST_CASE(test_gentle_schema_upgrades) {
     return seastar::async([] {
         auto ts1 = api::new_timestamp();
