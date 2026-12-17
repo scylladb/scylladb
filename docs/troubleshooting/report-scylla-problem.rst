@@ -9,6 +9,8 @@ In general, there are two types of issues:
 * **ScyllaDB failure** - There is some kind of failure, possibly due to a connectivity issue, a timeout, or otherwise, where the ScyllaDB server or the ScyllaDB nodes are not working. These cases require you to send :ref:`ScyllaDB Doctor vitals and ScyllaDB logs <report-scylla-problem-scylla-doctor>`, as well as `Core Dump`_ files (if available), to ScyllaDB support.
 * **ScyllaDB performance** - you have noticed some type of degradation of service with ScyllaDB reads or writes. If it is clearly a performance case and not a failure, refer to `Report a performance problem`_.
 
+If you run ScyllaDB in Docker, see :ref:`Collect data from ScyllaDB in Docker <report-problem-docker>`.
+
 Once you have used our diagnostic tools to report the current status, you need to `Send files to ScyllaDB support`_ for further analysis.
 
 Make sure the ScyllaDB system logs are configured properly to report info level messages: `install debug info <https://github.com/scylladb/scylla/wiki/How-to-install-scylla-debug-info/>`_.
@@ -160,6 +162,8 @@ Include the following information in your report:
 * A `Client Metrics`_ Report
 * The contents of your tracing data. See :ref:`Collecting Tracing Data <tracing-collecting-tracing-data>`.
 
+If you run ScyllaDB in Docker, see :ref:`Collect data from ScyllaDB in Docker <report-problem-docker>`.
+
 Metrics Reports
 ...............
 
@@ -167,6 +171,8 @@ There are two types of metrics you need to collect: ScyllaDB Server and ScyllaDB
 
 .. note:: 
    It is highly recommended to use the ScyllaDB monitoring stack so that the Prometheus metrics collected can be shared. 
+
+.. _report-problem-server-metrics:
 
 Server Metrics
 ~~~~~~~~~~~~~~
@@ -199,7 +205,7 @@ Use ``scyllatop`` instead.
 
 .. code-block:: shell
    
-   ostat -x 1`` to observe the disk utilization. 
+   iostat -x 1
 
 5. Collect run time statistics.
 
@@ -266,6 +272,70 @@ Client Metrics
 ~~~~~~~~~~~~~~
  
 Check the client CPU using ``top``. If the CPU is close to 100%, the bottleneck is the client CPU. In this case, you should add more loaders to stress ScyllaDB.
+
+.. _report-problem-docker:
+
+Collect data from ScyllaDB in Docker
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ScyllaDB Docker image doesn't include tools such as ``perf`` or ``iostat``, and ScyllaDB logs are
+written to the standard output of the container instead of the system journal.
+If you run ScyllaDB in Docker, collect the data as follows. Replace ``<container>`` with
+the name or ID of the ScyllaDB container.
+
+#. Install ScyllaDB Doctor in the container, run it, and copy the vitals file to the host:
+
+   .. code-block:: shell
+
+      docker exec -u root <container> microdnf install -y scylla-doctor
+      docker exec -u root -w /tmp <container> scylla-doctor -sov CQL,rpc_address,<cql-address> --save-vitals <unique-host-id>.vitals.json
+      docker cp <container>:/tmp/<unique-host-id>.vitals.json .
+
+   Replace ``<cql-address>`` with the address on which ScyllaDB accepts CQL connections. By default, it is
+   the IP address of the container. To get it, run ``docker exec <container> hostname -i``.
+
+   ScyllaDB Doctor skips the checks that are not available in a container and reports them as ``SKIPPED``.
+   If CQL authentication is enabled, provide the credentials as described in
+   :ref:`ScyllaDB Doctor <report-scylla-problem-scylla-doctor>`.
+
+   The container must be running. If it stopped because of the failure and you cannot start it again, skip this step.
+
+#. Save the ScyllaDB logs. ScyllaDB Doctor doesn't collect them in a container. This command also works
+   if the container is stopped:
+
+   .. code-block:: shell
+
+      docker logs <container> > <unique-host-id>.scylla.log 2>&1
+
+#. To report a performance problem on a Linux host, collect the CPU, disk, and ``perf`` data on the host, not in
+   the container. The ``sysstat`` package and the ``perf`` tool must be installed on the host.
+   See :ref:`Server Metrics <report-problem-server-metrics>` for more information.
+
+   a. Save the CPU and disk statistics:
+
+      .. code-block:: shell
+
+         sar -P ALL 1 10 > <unique-host-id>.sar.txt
+         iostat -x 1 10 > <unique-host-id>.iostat.txt
+
+   b. Get the host PID of the ScyllaDB process that runs in the container:
+
+      .. code-block:: shell
+
+         docker top <container> -C scylla -o pid
+
+   c. Record the ``perf`` data for that process, and make the file readable so that you can upload it:
+
+      .. code-block:: shell
+
+         sudo perf record --call-graph dwarf -F 99 -p <pid> -o <unique-host-id>.perf.data sleep 10
+         sudo chown $USER <unique-host-id>.perf.data
+
+   Skip this step if you use Docker Desktop. It runs containers in a virtual machine, so these tools
+   don't show the CPU and disk usage of ScyllaDB.
+
+Repeat these steps for every node in the cluster, using a different ``<unique-host-id>`` for each node.
+Then, upload the files. See :ref:`Send files to ScyllaDB support <report-problem-send-files-to-support>`.
 
 .. _report-problem-send-files-to-support:
 
