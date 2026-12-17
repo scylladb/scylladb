@@ -367,6 +367,10 @@ public:
         gms::feature_service& features, gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer,
         sharded<raft_resize_tracker>& resize_tracker);
 
+    // Re-registers the table's metrics, if it has any, as the aggregated_metrics option now
+    // resolves. A failure is logged, and leaves the table without metrics until the next change.
+    void update_table_metrics_reporting(const sstring& ks_name, const sstring& cf_name) noexcept;
+
     // Called whenever a new token_metadata is published on this shard.
     // Starts raft::server instances for all strongly consistent tablets now
     // residing on this shard, and schedules removal of servers for tablets
