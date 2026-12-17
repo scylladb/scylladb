@@ -7,6 +7,8 @@
  */
 
 #include "coordinator.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/consistency_level_type.hh"
 #include "exceptions/exceptions.hh"
 #include "raft/raft.hh"
@@ -528,11 +530,51 @@ auto coordinator::acquire_server(const schema& schema, const replica_selector& r
     });
 }
 
+static const db::cluster_config_registry::option& no_leader_timeout_option() {
+    constexpr auto name = db::cluster_config_registry::option_name::strongly_consistent_tables_no_leader_timeout_in_seconds;
+    const auto* option = db::cluster_config_registry::find(name);
+    if (!option) {
+        on_internal_error(logger, format("{} is not a registered cluster config option", name));
+    }
+    return *option;
+}
+
+std::exception_ptr coordinator::lost_quorum_error(const schema& schema, const raft_server& server,
+        const replica_selector& replicas, db::consistency_level cl) const {
+    const auto no_leader_for = server.no_leader_for();
+    // Only saves work: most requests find a leader known, and resolving the option below
+    // allocates and parses text.
+    if (no_leader_for == lowres_clock::duration::zero()) {
+        return nullptr;
+    }
+    const auto limit = std::chrono::seconds(_cluster_config_manager.resolve_integer_config(_no_leader_timeout_option, {}));
+    // 0 disables failing fast.
+    if (limit == 0s || no_leader_for <= limit) {
+        return nullptr;
+    }
+    // With a quorum alive, the group may have a leader this replica lost track of.
+    // The request's wait for a leader pings the group and finds it.
+    if (server.server().has_quorum()) {
+        return nullptr;
+    }
+    // With more than 3 voters, one of the few alive can be the leader. An idle leader sends
+    // nothing on its own, so ask for it, for the next requests to find it.
+    server.server().ping_leader();
+    // Reports no live replica: a downgrading retry policy retries at the level the alive
+    // count allows, and a QUORUM read retried at ONE gets a relaxed read, not a linearizable one.
+    return std::make_exception_ptr(exceptions::unavailable_exception(
+            format("Tablet {} of {}.{} has had no raft leader for more than {}s",
+                    replicas.tablet_id(), schema.ks_name(), schema.cf_name(), limit.count()),
+            cl, replicas.required_replicas(true), 0));
+}
+
 coordinator::coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
-        scheduling_group_key stats_key)
+        const db::cluster_config_manager& cluster_config_manager, scheduling_group_key stats_key)
     : _groups_manager(groups_manager)
     , _db(db)
     , _gossiper(gossiper)
+    , _cluster_config_manager(cluster_config_manager)
+    , _no_leader_timeout_option(no_leader_timeout_option())
     , _stats_key(stats_key)
 {
 }
@@ -642,8 +684,8 @@ auto coordinator::mutate(schema_ptr schema,
                 "The outcome of this statement is unknown. It may or may not have been applied. "
                 "Retrying the statement may be necessary."));
         } else if (try_catch<exceptions::unavailable_exception>(ex)) {
-            logger.trace("mutate(): no live replica, table {}.{}, token {}", schema->ks_name(), schema->cf_name(), token);
-            ++get_stats().write_errors_unavailable;
+            logger.trace("mutate(): {}, table {}.{}, token {}", ex, schema->ks_name(), schema->cf_name(), token);
+            count_error([] (auto& s) { ++s.write_errors_unavailable; });
             return ex;
         } else if (try_catch<replica::no_such_column_family>(ex)
                 // The exception type doesn't say which table is missing.
@@ -702,6 +744,10 @@ auto coordinator::mutate(schema_ptr schema,
             co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
         }
 
+        // A write refused here has no entry that can still commit, so the client can retry it.
+        if (auto ex = lost_quorum_error(*schema, *server, *replicas, cl)) {
+            co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
+        }
         auto disposition = server->begin_mutate(aoe.abort_source());
         if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
             const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
@@ -896,8 +942,8 @@ auto coordinator::query(schema_ptr schema,
             return std::make_exception_ptr(read_timeout(schema->ks_name(), schema->cf_name(), cl,
                     replicas.value().required_replicas(rtype == read_type::linearizable)));
         } else if (try_catch<exceptions::unavailable_exception>(ex)) {
-            logger.trace("query(): no live replica, table {}.{}, read cmd {}", schema->ks_name(), schema->cf_name(), cmd);
-            ++get_stats().read_errors_unavailable;
+            logger.trace("query(): {}, table {}.{}, read cmd {}", ex, schema->ks_name(), schema->cf_name(), cmd);
+            count_error([] (auto& s) { ++s.read_errors_unavailable; });
             return ex;
         } else if (try_catch<replica::no_such_column_family>(ex)
                 // The exception type doesn't say which table is missing.
@@ -949,6 +995,9 @@ auto coordinator::query(schema_ptr schema,
                 co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
             }
 
+            if (auto ex = lost_quorum_error(*schema, server, *replicas, cl)) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
+            }
             auto disposition = server.begin_read(aoe.abort_source());
             if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
                 const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};

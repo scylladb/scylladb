@@ -310,6 +310,7 @@ void fsm::become_leader() {
 
     _last_election_time = _clock.now();
     _ping_leader = false;
+    _no_leader_since.reset();
 
     // LeaseGuard: at election time every existing log entry predates this
     // leader's term, so the newest of them is the deposed leader's lease. Record
@@ -376,6 +377,7 @@ void fsm::become_follower(server_id leader) {
     std::exchange(_state, follower{.current_leader = leader});
     if (leader != server_id{}) {
         _ping_leader = false;
+        _no_leader_since.reset();
         _last_election_time = _clock.now();
     }
 }
@@ -1164,6 +1166,19 @@ void fsm::tick() {
     if (is_follower() && !current_leader() && _ping_leader) {
         send_ping_messages();
     }
+
+    if (!current_leader() && !_no_leader_since) {
+        _no_leader_since = _clock.now();
+    }
+}
+
+bool fsm::has_quorum() const {
+    // The servers an election could win with: those alive count as granted votes.
+    raft::votes votes(_log.get_configuration());
+    for (const auto& server : votes.voters()) {
+        votes.register_vote(server.id, _failure_detector.is_alive(server.id));
+    }
+    return votes.tally_votes() == vote_result::WON;
 }
 
 bool fsm::report_log_full() {
