@@ -5,7 +5,6 @@ Admin Tools
    :maxdepth: 2
    :hidden:
    
-   Nodetool Reference </operating-scylla/nodetool>
    CQLSh </cql/cqlsh>
    Admin REST API </operating-scylla/rest>
    Tracing </using-scylla/tracing>
