@@ -594,10 +594,10 @@ auto coordinator::mutate(schema_ptr schema,
 
     std::optional<replica_selector> replicas = select_replicas(*schema, token);
 
-    // State of the request as it advances through its stages. Each pointer
-    // is null until the corresponding stage has been reached, so log messages
+    // State of the request as it advances through its stages. Each is
+    // unset until the corresponding stage has been reached, so log messages
     // never print stale or uninitialized values.
-    raft_server* server = nullptr;
+    std::optional<raft_server> server;
     const raft_server::timestamp_with_term* ts_with_term = nullptr;
     bool entry_may_commit = false;
 
@@ -706,7 +706,7 @@ auto coordinator::mutate(schema_ptr schema,
         mark_write_latency.cancel();
         co_return std::move(*redirect);
     }
-    server = &get<raft_server>(op_result);
+    server.emplace(std::move(get<raft_server>(op_result)));
     table_stats = server->table_stats();
 
     while (true) {
@@ -959,8 +959,8 @@ auto coordinator::query(schema_ptr schema,
         mark_read_latency.cancel();
         co_return std::move(*redirect);
     }
-    auto& server = get<raft_server>(op_result);
-    table_stats = server.table_stats();
+    std::optional<raft_server> server(std::move(get<raft_server>(op_result)));
+    table_stats = server->table_stats();
 
     if (rtype == read_type::linearizable) {
         // For linearizable reads we may need to forward to the raft leader.
@@ -970,7 +970,7 @@ auto coordinator::query(schema_ptr schema,
                 co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
             }
 
-            auto disposition = server.begin_read(aoe.abort_source());
+            auto disposition = server->begin_read(aoe.abort_source());
             if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
                 const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
                 const auto* target = replicas->find_replica(leader_host_id);
@@ -987,7 +987,7 @@ auto coordinator::query(schema_ptr schema,
 
                     ++get_stats().read_retries_stale_leader;
                     future<> f = co_await coroutine::as_future(
-                            server.server().wait_for_leader(&aoe.abort_source(), true));
+                            server->server().wait_for_leader(&aoe.abort_source(), true));
                     if (f.failed()) {
                         co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
                     }
@@ -1004,7 +1004,7 @@ auto coordinator::query(schema_ptr schema,
                 if (trace_state) {
                     tracing::trace(trace_state, "Waiting for a leader of raft group {}: no leader is known, this replica is {} of its configuration",
                             replicas->group_id(),
-                            server.server().get_configuration().contains(server.server().id()) ? "a member" : "not a member");
+                            server->server().get_configuration().contains(server->server().id()) ? "a member" : "not a member");
                 }
                 future<> f = co_await coroutine::as_future(std::move(wait_for_leader->future));
                 if (f.failed()) {
@@ -1019,7 +1019,7 @@ auto coordinator::query(schema_ptr schema,
             utils::wait_for_message(5min));
 
         tracing::trace(trace_state, "Running a read barrier on raft group {}", replicas->group_id());
-        future<> f = co_await coroutine::as_future(server.server().read_barrier(&aoe.abort_source()));
+        future<> f = co_await coroutine::as_future(server->server().read_barrier(&aoe.abort_source()));
         if (f.failed()) {
             co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
         }
@@ -1048,8 +1048,8 @@ auto coordinator::query(schema_ptr schema,
     // routing info.
     std::optional<locator::host_id> leader;
     if (rtype == read_type::linearizable) {
-        leader = locator::host_id{server.server().id().uuid()};
-    } else if (const auto named = server.server().current_leader();
+        leader = locator::host_id{server->server().id().uuid()};
+    } else if (const auto named = server->server().current_leader();
             named && replicas->find_replica(locator::host_id{named.uuid()})) {
         leader = locator::host_id{named.uuid()};
     }
