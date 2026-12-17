@@ -114,26 +114,68 @@ struct model {
     void add(column_id c, entry e) {
         columns[c][rows - 1].push_back(std::move(e));
     }
-    // Whether the column belongs in the file's schema: it is always
-    // present, or it has a value or a null above level 0.
-    bool included(column_id c) const {
-        if (schema.get_column(c).always_present) {
-            return true;
-        }
-        for (const auto& row : columns[c]) {
-            for (const auto& e : row) {
+    // The first row in which the column has content: a value or a null
+    // above level 0.
+    std::optional<size_t> first_content(column_id c) const {
+        for (size_t row = 0; row < rows; ++row) {
+            for (const auto& e : columns[c][row]) {
                 if (e.def > 0 || e.value) {
-                    return true;
+                    return row;
                 }
             }
         }
-        return false;
+        return std::nullopt;
     }
-    std::vector<column_id> file_columns() const {
-        std::vector<column_id> r;
+    // Whether the column belongs in the file's schema without whole units:
+    // it is always present, or it has content.
+    bool included(column_id c) const {
+        return schema.get_column(c).always_present || first_content(c);
+    }
+    // The file order of writer.hh, computed from the rows at which the row
+    // groups end: the units in the order in which they enter the file, and
+    // their leaves in the file, in schema order.
+    struct file_order {
+        std::vector<column_id> columns;
+        std::vector<pq::node_id> units;
+    };
+    file_order order_in_file(const std::vector<size_t>& row_group_ends, bool whole_units) const {
+        const auto& top_level = schema.get_node(pq::schema::root).children;
+        std::vector<std::vector<column_id>> leaves(top_level.size());
         for (column_id c : schema.columns_in_schema_order()) {
-            if (included(c)) {
-                r.push_back(c);
+            pq::node_id n = schema.get_column(c).node;
+            while (schema.get_node(n).parent != pq::schema::root) {
+                n = schema.get_node(n).parent;
+            }
+            leaves[std::ranges::find(top_level, n) - top_level.begin()].push_back(c);
+        }
+        // When each unit enters the file: -1 for a unit with an
+        // always-present leaf, else the row group of its first content.
+        std::vector<std::pair<int64_t, size_t>> entries;
+        for (size_t u = 0; u < leaves.size(); ++u) {
+            std::optional<int64_t> when;
+            for (column_id c : leaves[u]) {
+                std::optional<int64_t> w;
+                if (schema.get_column(c).always_present) {
+                    w = -1;
+                } else if (auto row = first_content(c)) {
+                    w = std::ranges::upper_bound(row_group_ends, *row) - row_group_ends.begin();
+                }
+                if (w && (!when || *w < *when)) {
+                    when = w;
+                }
+            }
+            if (when) {
+                entries.emplace_back(*when, u);
+            }
+        }
+        std::ranges::sort(entries);
+        file_order r;
+        for (const auto& [when, u] : entries) {
+            r.units.push_back(top_level[u]);
+            for (column_id c : leaves[u]) {
+                if (whole_units || included(c)) {
+                    r.columns.push_back(c);
+                }
             }
         }
         return r;
@@ -215,6 +257,15 @@ struct written_file {
     pq::writer_stats stats;
     // The ordinals of the rows that start a page set, as end_row() reported.
     std::set<uint64_t> page_set_starts{0};
+    // The number of rows before the end of each row group.
+    std::vector<size_t> row_group_ends;
+    bool whole_units = false;
+    // The ordinal of each column, as writer::ordinal() first reported it.
+    std::vector<std::optional<uint32_t>> ordinals;
+
+    model::file_order order(const model& m) const {
+        return m.order_in_file(row_group_ends, whole_units);
+    }
 };
 
 // Writes the rows of `m` with `cfg`, checking the size measures on the way.
@@ -225,8 +276,22 @@ written_file write_model(const model& m, pq::writer_config cfg, std::vector<pq::
     memory_data_sink_buffers bufs;
     sstables::file_writer fw(data_sink(std::make_unique<memory_data_sink>(bufs)));
     written_file f;
+    f.whole_units = cfg.whole_units;
+    f.ordinals.resize(m.schema.columns());
     {
         pq::writer w(fw, m.schema, cfg, std::move(handle));
+        // An ordinal never changes once it is set.
+        auto check_ordinals = [&] {
+            for (column_id c = 0; c < m.schema.columns(); ++c) {
+                const auto o = w.ordinal(c);
+                if (f.ordinals[c]) {
+                    BOOST_REQUIRE(o == f.ordinals[c]);
+                } else {
+                    f.ordinals[c] = o;
+                }
+            }
+        };
+        check_ordinals();
         uint64_t raw = 0;
         for (size_t row = 0; row < m.rows; ++row) {
             for (column_id c = 0; c < m.columns.size(); ++c) {
@@ -238,14 +303,24 @@ written_file write_model(const model& m, pq::writer_config cfg, std::vector<pq::
             BOOST_REQUIRE_EQUAL(w.current_row_raw_size(), m.row_raw_size(row));
             raw += w.current_row_raw_size();
             BOOST_REQUIRE_LE(w.flushed_size(), w.estimated_size());
+            const auto row_groups = w.stats().row_groups;
             if (w.end_row()) {
                 f.page_set_starts.insert(w.rows());
+            }
+            if (w.stats().row_groups != row_groups) {
+                f.row_group_ends.push_back(w.rows());
+                check_ordinals();
             }
             BOOST_REQUIRE_EQUAL(w.rows(), row + 1);
             BOOST_REQUIRE_EQUAL(w.raw_size(), raw);
         }
+        const auto row_groups = w.stats().row_groups;
         f.result = w.finish(std::move(kv));
         f.stats = w.stats();
+        if (f.stats.row_groups != row_groups) {
+            f.row_group_ends.push_back(m.rows);
+        }
+        check_ordinals();
         BOOST_REQUIRE_EQUAL(f.result.rows, m.rows);
         BOOST_REQUIRE_EQUAL(f.result.raw_size, raw);
     }
@@ -341,7 +416,7 @@ std::string dotted(const std::vector<sstring>& path) {
 void check_with_arrow(const written_file& f, const model& m, const std::vector<pq::key_value>& kv = {}) {
     auto reader = open_with_arrow(f.data);
     auto meta = reader->metadata();
-    const auto cols = m.file_columns();
+    const auto cols = f.order(m).columns;
     BOOST_REQUIRE_EQUAL(meta->num_rows(), int64_t(m.rows));
     BOOST_REQUIRE_EQUAL(meta->num_columns(), int(cols.size()));
     BOOST_REQUIRE_EQUAL(meta->num_row_groups(), int(f.result.row_groups));
@@ -500,12 +575,20 @@ struct layout {
 layout check_layout(const written_file& f, const model& m, const pq::writer_config& cfg) {
     const auto& file = f.data;
     const auto md = parse_footer(f);
-    const auto cols = m.file_columns();
+    const auto order = f.order(m);
+    const auto& cols = order.columns;
     std::vector<bool> included(m.schema.columns());
     for (auto c : cols) {
         included[c] = true;
     }
-    BOOST_REQUIRE(md.schema == m.schema.to_elements(included, m.schema.get_node(pq::schema::root).children));
+    BOOST_REQUIRE(md.schema == m.schema.to_elements(included, order.units));
+    // With whole units, each column's ordinal is its final position from
+    // the start.
+    for (column_id c = 0; c < m.schema.columns(); ++c) {
+        const auto k = std::ranges::find(cols, c) - cols.begin();
+        const auto expected = f.whole_units && size_t(k) < cols.size() ? std::optional<uint32_t>(k) : std::nullopt;
+        BOOST_REQUIRE_MESSAGE(f.ordinals[c] == expected, fmt::format("ordinal of {}", dotted(m.schema.path(c))));
+    }
     BOOST_REQUIRE_EQUAL(md.num_rows, int64_t(m.rows));
     BOOST_REQUIRE_EQUAL(md.row_groups.size(), f.result.row_groups);
     BOOST_REQUIRE_EQUAL(md.created_by.value_or(""), cfg.created_by);
@@ -830,7 +913,7 @@ written_file run_random(pq::writer_config cfg, size_t rows, uint64_t seed, size_
     auto l = check_layout(f, m, cfg);
     check_page_index_with_arrow(f, l);
     // The always-present column that is null in the whole file has only late chunks.
-    const auto cols = m.file_columns();
+    const auto cols = f.order(m).columns;
     const auto key_pos = std::ranges::find(cols, rs.key_all_null) - cols.begin();
     BOOST_REQUIRE_EQUAL(l.first_in_place[key_pos], f.result.row_groups);
     // The late column is in place from a later row group.
@@ -870,6 +953,98 @@ SEASTAR_THREAD_TEST_CASE(test_random_files_all_codecs) {
     cfg = small_config(codec::gzip);
     cfg.compression_level = 1;
     run_random(cfg, 1000, seed++, 0);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_random_files_whole_units) {
+    auto cfg = small_config(pq::compression_codec::zstd);
+    cfg.whole_units = true;
+    auto f = run_random(cfg, 4000, 21, 2500);
+    BOOST_REQUIRE_GT(f.result.row_groups, 3);
+    BOOST_REQUIRE_GT(f.stats.late_chunks, 0);
+}
+
+// Each unit (top-level field) enters the file in the row group in which
+// one of its leaves first has content. Units that enter in the same row
+// group are in declaration order. Leaves are in declaration order within
+// their unit. With whole units, a unit brings all its leaves, and each
+// leaf's position is final when its unit enters the file.
+SEASTAR_THREAD_TEST_CASE(test_activation_order) {
+    pq::schema s;
+    const auto opt = repetition_type::optional;
+    const auto k = s.add_column(pq::schema::root, "k", opt, physical_type::int32, {.always_present = true});
+    const auto a = s.add_column(pq::schema::root, "a", opt, physical_type::int32);
+    const auto g = s.add_group(pq::schema::root, "g", repetition_type::required);
+    const auto g1 = s.add_column(g, "g1", opt, physical_type::int32);
+    const auto g2 = s.add_column(g, "g2", opt, physical_type::int32);
+    const auto g3 = s.add_column(g, "g3", opt, physical_type::int32);
+    const auto b = s.add_column(pq::schema::root, "b", opt, physical_type::int32);
+    const auto c = s.add_column(pq::schema::root, "c", opt, physical_type::int32);
+    const auto l = s.add_list(pq::schema::root, "l", physical_type::int32);
+    const auto never = s.add_column(pq::schema::root, "never", opt, physical_type::int32);
+
+    // Row groups of 10 rows.
+    model m(s);
+    auto value = [&] (column_id col, int32_t v) {
+        m.add(col, entry{.rep = 0, .def = m.schema.get_column(col).max_def, .value = bytes_of_value(v)});
+    };
+    for (size_t row = 0; row < 50; ++row) {
+        m.add_row();
+        switch (row) {
+        // Row group 0.
+        case 0: value(k, 1); break;
+        case 5: value(c, 2); break;
+        // Row group 1: two units, which enter in declaration order.
+        case 12: value(b, 3); break;
+        case 15: value(a, 4); break;
+        // Row group 2: a middle leaf of the group, and the list.
+        case 22: value(g2, 5); break;
+        case 25: value(l, 6); break;
+        // Row group 3: the first leaf of the group.
+        case 33: value(g1, 7); break;
+        // Row group 4: nothing enters.
+        case 45: value(c, 8); break;
+        }
+    }
+    auto cfg = small_config();
+    cfg.max_page_set_rows = 10;
+    cfg.row_group_size = 0;
+
+    auto names = [] (const written_file& f) {
+        std::vector<std::string> r;
+        auto reader = open_with_arrow(f.data);
+        for (int i = 0; i < reader->metadata()->num_columns(); ++i) {
+            r.push_back(reader->metadata()->schema()->Column(i)->path()->ToDotString());
+        }
+        return fmt::format("{}", fmt::join(r, " "));
+    };
+    for (bool whole : {false, true}) {
+        BOOST_TEST_MESSAGE(fmt::format("whole units: {}", whole));
+        cfg.whole_units = whole;
+        auto f = write_model(m, cfg);
+        BOOST_REQUIRE_EQUAL(f.result.row_groups, 5);
+        check_with_arrow(f, m);
+        auto layout = check_layout(f, m, cfg);
+        check_page_index_with_arrow(f, layout);
+        if (!whole) {
+            // g1 goes before g2, which was in the file first.
+            BOOST_REQUIRE_EQUAL(names(f), "k c a b g.g1 g.g2 l.list.element");
+            for (auto col : {k, a, b, c, g1, g2, g3, l, never}) {
+                BOOST_REQUIRE(!f.ordinals[col]);
+            }
+        } else {
+            BOOST_REQUIRE_EQUAL(names(f), "k c a b g.g1 g.g2 g.g3 l.list.element");
+            const std::vector<std::pair<column_id, uint32_t>> expected = {{k, 0}, {c, 1}, {a, 2}, {b, 3}, {g1, 4}, {g2, 5}, {g3, 6}, {l, 7}};
+            for (const auto& [col, ordinal] : expected) {
+                BOOST_REQUIRE(f.ordinals[col] == ordinal);
+            }
+            BOOST_REQUIRE(!f.ordinals[never]);
+            // g3 never has content, so all its chunks are late.
+            BOOST_REQUIRE_EQUAL(layout.first_in_place[6], 5);
+        }
+        // g1 is in place from row group 3, and late before.
+        BOOST_REQUIRE_EQUAL(layout.first_in_place[4], 3);
+        BOOST_REQUIRE_EQUAL(layout.first_in_place[5], 2);
+    }
 }
 
 SEASTAR_THREAD_TEST_CASE(test_default_config) {

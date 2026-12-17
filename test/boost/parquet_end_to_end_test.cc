@@ -342,6 +342,8 @@ struct file_report {
     int row_groups = 0;
     // Column chunks without an OffsetIndex: the chunks of late columns.
     int late_chunks = 0;
+    // 1 if the column `late` entered the file after the first row group.
+    int late_fields = 0;
 };
 
 // Opens a Data file with the low-level Arrow reader, and checks its
@@ -362,6 +364,8 @@ file_report check_structure(const std::string& path, const std::string& data, co
     report.row_groups = meta->num_row_groups();
     auto page_index = reader->GetPageIndexReader();
     BOOST_REQUIRE(page_index);
+    // The first row group in which each column is in place.
+    std::vector<int> first_in_place(meta->num_columns(), meta->num_row_groups());
     for (int rg = 0; rg < meta->num_row_groups(); ++rg) {
         const auto rg_meta = meta->RowGroup(rg);
         const int64_t rg_rows = rg_meta->num_rows();
@@ -385,6 +389,7 @@ file_report check_structure(const std::string& path, const std::string& data, co
                 ++report.late_chunks;
                 continue;
             }
+            first_in_place[c] = std::min(first_in_place[c], rg);
             const auto& pages = offset_index->page_locations();
             BOOST_REQUIRE_MESSAGE(!pages.empty(), what);
             BOOST_REQUIRE_MESSAGE(pages.front().first_row_index == 0, what);
@@ -410,6 +415,23 @@ file_report check_structure(const std::string& path, const std::string& data, co
     BOOST_REQUIRE_GE(fields.size(), keys.size() + 1);
     BOOST_REQUIRE(std::equal(keys.begin(), keys.end(), fields.begin()));
     BOOST_REQUIRE(std::ranges::find(fields, "_scylla_kind") != fields.end());
+
+    // The other top-level fields are in the order in which they entered the
+    // file: the first row group in which one of their leaves is in place.
+    std::map<std::string, int> entered;
+    for (int c = 0; c < meta->num_columns(); ++c) {
+        const auto field = schema.Column(c)->path()->ToDotVector().front();
+        const auto [it, inserted] = entered.emplace(field, first_in_place[c]);
+        it->second = std::min(it->second, first_in_place[c]);
+    }
+    for (size_t i = keys.size() + 1; i < fields.size(); ++i) {
+        BOOST_REQUIRE_MESSAGE(entered.at(fields[i - 1]) <= entered.at(fields[i]),
+                fmt::format("{}: {} entered in row group {}, before {} in row group {}", path, fields[i], entered.at(fields[i]),
+                        fields[i - 1], entered.at(fields[i - 1])));
+    }
+    if (entered.contains("late") && entered.at("late") > 0) {
+        ++report.late_fields;
+    }
     return report;
 }
 
@@ -567,6 +589,7 @@ void check_files(cql_test_env& e, bool check_values) {
     std::map<sstring, table_values> arrow_values;
     std::map<sstring, int> max_row_groups;
     std::map<sstring, int> late_chunks;
+    std::map<sstring, int> late_fields;
     for (const auto& path : parquet_data_files_on_disk(e)) {
         const auto& sst = live.at(path);
         testlog.info("Checking {} of {}", path, sst.table);
@@ -574,6 +597,7 @@ void check_files(cql_test_env& e, bool check_values) {
         const auto report = check_structure(path, data, sst, codec_of(sst.table));
         max_row_groups[sst.table] = std::max(max_row_groups[sst.table], report.row_groups);
         late_chunks[sst.table] += report.late_chunks;
+        late_fields[sst.table] += report.late_fields;
         collect_values(data, sst.table == counter_table, arrow_values[sst.table]);
     }
 
@@ -586,8 +610,10 @@ void check_files(cql_test_env& e, bool check_values) {
     }
     for (const auto& t : codec_tables) {
         // In the file that holds the whole wide partition, `late` has
-        // values only from row first_late_row on, so it has late chunks.
+        // values only from row first_late_row on, so it has late chunks,
+        // and it enters the file after the first row group.
         BOOST_REQUIRE_GT(late_chunks[t.name], 0);
+        BOOST_REQUIRE_GT(late_fields[t.name], 0);
     }
     for (const auto& t : all_tables()) {
         const auto expected = cql_values(e, t);
