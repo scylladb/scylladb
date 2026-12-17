@@ -416,8 +416,8 @@ private:
     template <typename Committed>
     void resolve_waiters(waiter_queue& waiters, index_t upto, Committed committed);
 
-    // Wake up all waiter that wait for entries with idx smaller of equal to the one provided
-    // to be applied.
+    // Report the applied index to the persistence and wake up all waiter that wait for
+    // entries with idx smaller of equal to it to be applied.
     void signal_applied();
 
     // Processes FSM output by doing the following steps in order:
@@ -1394,6 +1394,8 @@ void server_impl::resolve_waiters(waiter_queue& waiters, index_t upto, Committed
 }
 
 void server_impl::signal_applied() {
+    _persistence->on_applied(_applied_idx);
+
     auto it = _awaited_indexes.begin();
 
     while (it != _awaited_indexes.end()) {

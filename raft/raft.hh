@@ -819,6 +819,23 @@ public:
     // entries.
     virtual future<> truncate_log(index_t idx) = 0;
 
+    // Raft's applied index reached idx. Every entry at or below idx is
+    // applied: each command was passed to state_machine::apply() and that
+    // call returned, every other entry was passed over, or a loaded snapshot
+    // covers it. Dummy and configuration entries advance the index like
+    // commands do.
+    //
+    // idx never goes down. For entries applied from the log,
+    // store_commit_idx() was called with an index at or above idx before
+    // this call; a loaded snapshot can be above it. There is no call for the
+    // index the server starts with, which is the index of the snapshot
+    // load_snapshot_descriptor() returned, and none after the server stops
+    // applying.
+    //
+    // Called between two state_machine::apply() calls. Must not yield, throw
+    // or call the server.
+    virtual void on_applied(index_t idx) noexcept {}
+
     // Stop the persistence instance by aborting the work that can be
     // aborted and waiting for all the rest to complete. Any
     // unfinished store/load operation may return an error after

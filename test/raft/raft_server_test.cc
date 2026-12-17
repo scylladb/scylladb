@@ -2538,3 +2538,84 @@ SEASTAR_THREAD_TEST_CASE(test_read_barrier_waits_for_a_tick_when_the_leader_is_u
     BOOST_CHECK_THROW(barrier.get(), raft::request_aborted);
     cluster.connect_all();
 }
+
+// Follow what node 0 reports to persistence::on_applied(). Set before the cluster
+// starts, so that the entries of the first election are seen as well.
+static auto track_applied_on_node_0() {
+    applied_idxs.clear();
+    last_stored_entry = nullptr;
+    track_applied_idx = to_raft_id(0);
+    return defer([] noexcept {
+        track_applied_idx.reset();
+        applied_idxs.clear();
+        last_stored_entry = nullptr;
+    });
+}
+
+// The last index reported to persistence::on_applied() is the index of the last
+// entry stored.
+static bool applied_reached_last_stored_entry() {
+    return last_stored_entry && !applied_idxs.empty() && applied_idxs.back() == last_stored_entry->idx;
+}
+
+// persistence::on_applied() counts every entry, not only commands. The state
+// machine is given commands only, so a persistence that waits for a log entry
+// to be applied learns of a dummy or a configuration entry at the end of the log
+// through this call alone.
+SEASTAR_THREAD_TEST_CASE(test_persistence_applied_counts_a_dummy_entry) {
+    auto clear_track = track_applied_on_node_0();
+    auto cluster = get_default_cluster(test_case{.nodes = 3});
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+
+    // Node 0 is elected with nothing in its log, so all it stores is the dummy
+    // entry of its term.
+    cluster.get_server(0).read_barrier(nullptr).get();
+    BOOST_REQUIRE(eventually_true(applied_reached_last_stored_entry));
+    BOOST_REQUIRE(std::holds_alternative<raft::log_entry::dummy>(last_stored_entry->data));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_persistence_applied_counts_a_configuration_entry) {
+    auto clear_track = track_applied_on_node_0();
+    auto cluster = get_default_cluster(test_case{.nodes = 3});
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+
+    // Removing node 2 appends a joint configuration and then the final one,
+    // which stays the last entry of the log.
+    cluster.get_server(0).set_configuration(config_set({node_id{0}, node_id{1}}), nullptr).get();
+    BOOST_REQUIRE(eventually_true(applied_reached_last_stored_entry));
+    BOOST_REQUIRE(std::holds_alternative<raft::configuration>(last_stored_entry->data));
+    BOOST_REQUIRE(std::ranges::is_sorted(applied_idxs));
+}
+
+// A command at the end of the log is reported after state_machine::apply()
+// returned for it.
+SEASTAR_THREAD_TEST_CASE(test_persistence_applied_follows_the_apply_of_a_command) {
+    auto clear_track = track_applied_on_node_0();
+    auto cluster = get_default_cluster(test_case{.nodes = 3});
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+
+    cluster.get_server(0).read_barrier(nullptr).get();
+    BOOST_REQUIRE(eventually_true(applied_reached_last_stored_entry));
+    const auto before = applied_idxs.back();
+
+    delay_apply = to_raft_id(0);
+    auto clear_delay = defer([] noexcept {
+        delay_apply.reset();
+        if (apply_release.waiters()) {
+            apply_release.signal();
+        }
+    });
+    auto added = cluster.get_server(0).add_entry(create_command(1), raft::wait_type::applied, nullptr);
+    apply_entered.wait().get();
+    // The state machine is inside apply(), so the command is not applied yet.
+    BOOST_REQUIRE_EQUAL(applied_idxs.back(), before);
+
+    apply_release.signal();
+    added.get();
+    BOOST_REQUIRE(eventually_true(applied_reached_last_stored_entry));
+    BOOST_REQUIRE(std::holds_alternative<raft::command>(last_stored_entry->data));
+    BOOST_REQUIRE(std::ranges::is_sorted(applied_idxs));
+}

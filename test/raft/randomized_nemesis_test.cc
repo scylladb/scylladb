@@ -1030,6 +1030,8 @@ template <typename State>
 class persistence_proxy : public raft::persistence {
     snapshots_t<State>& _snapshots;
     lw_shared_ptr<::persistence<State>> _persistence;
+    // The last index raft reported applied, to check that it never goes down.
+    raft::index_t _applied_idx{0};
 
 public:
     persistence_proxy(snapshots_t<State>& snaps, lw_shared_ptr<::persistence<State>> persistence)
@@ -1082,6 +1084,11 @@ public:
     virtual future<> truncate_log(raft::index_t idx) override {
         _persistence->truncate_log(idx);
         co_return;
+    }
+
+    virtual void on_applied(raft::index_t idx) noexcept override {
+        SCYLLA_ASSERT(idx >= _applied_idx);
+        _applied_idx = idx;
     }
 
     virtual future<> abort() override {

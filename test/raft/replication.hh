@@ -344,6 +344,13 @@ extern std::optional<raft::server_id> track_stored_commit_idx;
 extern raft::index_t stored_commit_idx;
 extern seastar::condition_variable stored_commit_idx_changed;
 
+// When set to a server id, applied_idxs collects every index that server's
+// applier fiber passes to persistence::on_applied(), and last_stored_entry is the
+// last entry its io_fiber passed to store_log_entries().
+extern std::optional<raft::server_id> track_applied_idx;
+extern std::vector<raft::index_t> applied_idxs;
+extern raft::log_entry_ptr last_stored_entry;
+
 // How many requests of each kind a server tried to send to other servers.
 struct rpc_requests_sent {
     uint64_t send_snapshot = 0;
@@ -608,7 +615,12 @@ public:
     future<raft::snapshot_descriptor> load_snapshot_descriptor() override {
         return make_ready_future<raft::snapshot_descriptor>(_conf.snapshot);
     }
-    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override { return seastar::sleep(1us); };
+    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override {
+        if (track_applied_idx == _id && !entries.empty()) {
+            last_stored_entry = entries.back();
+        }
+        return seastar::sleep(1us);
+    };
     future<raft::log_entries> load_log() override {
         raft::log_entries log;
         for (auto&& e : _conf.log) {
@@ -617,6 +629,11 @@ public:
         return make_ready_future<raft::log_entries>(std::move(log));
     }
     future<> truncate_log(raft::index_t idx) override { return make_ready_future<>(); }
+    void on_applied(raft::index_t idx) noexcept override {
+        if (track_applied_idx == _id) {
+            applied_idxs.push_back(idx);
+        }
+    }
     future<> abort() override { return make_ready_future<>(); }
 };
 
