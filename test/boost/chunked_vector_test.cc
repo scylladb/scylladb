@@ -842,3 +842,28 @@ BOOST_AUTO_TEST_CASE(tests_clone_partial_exception_safety) {
     }
     BOOST_REQUIRE(checker.ok());
 }
+
+// utils::clear_gently() relies on erasing the elements of the last chunk
+// for freeing the chunks one at a time.
+BOOST_AUTO_TEST_CASE(test_erase_last_chunk_frees_it) {
+    constexpr size_t chunk_size = 512;
+    using chunked_vector = utils::chunked_vector<uint64_t, chunk_size>;
+    constexpr size_t c = chunked_vector::max_chunk_capacity();
+
+    for (size_t size : {size_t(1), c - 1, c, c + 1, 3 * c + c / 2}) {
+        chunked_vector v;
+        for (size_t i = 0; i < size; ++i) {
+            v.push_back(i);
+        }
+        while (!v.empty()) {
+            const size_t last_chunk_start = (v.size() - 1) / c * c;
+            v.erase(v.begin() + last_chunk_start, v.end());
+            BOOST_REQUIRE_EQUAL(v.size(), last_chunk_start);
+            BOOST_REQUIRE_EQUAL(v.capacity(), last_chunk_start);
+            for (size_t i = 0; i < v.size(); ++i) {
+                BOOST_REQUIRE_EQUAL(v[i], i);
+            }
+        }
+        BOOST_REQUIRE_EQUAL(v.external_memory_usage(), 0);
+    }
+}

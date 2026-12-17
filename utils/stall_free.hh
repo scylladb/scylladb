@@ -102,6 +102,16 @@ concept TriviallyClearableSequence =
         { s.clear() } -> std::same_as<void>;
     };
 
+// A sequence that keeps its elements in chunks of up to max_chunk_capacity() elements each,
+// and frees the chunks that are no longer needed when elements are erased from its end
+// (e.g. utils::chunked_vector).
+template <typename T>
+concept ChunkedSequence = Sequence<T> && requires (T s) {
+    { T::max_chunk_capacity() } -> std::same_as<size_t>;
+    { s.size() } -> std::same_as<size_t>;
+    s.erase(s.begin(), s.end());
+};
+
 template <typename T>
 concept Container = Iterable<T> && requires (T x, typename T::iterator it) {
     x.erase(it);
@@ -227,6 +237,21 @@ future<> clear_gently(T& s) noexcept {
     // Note: clear() is pointless in this case since it keeps the allocation
     // and since the values are trivially destructible it achieves nothing.
     // `s = {}` will free the vector/string allocation.
+    if constexpr (ChunkedSequence<T>) {
+        // Freeing all the chunks of a large chunked sequence at once may stall,
+        // so free them one at a time, from last to first, by erasing
+        // the elements of the last chunk, and yield in between as needed.
+        // Erasing these elements costs nothing as they are trivially destructible.
+        // do_until allocates only if it needs to yield.
+        return do_until([&s] { return s.empty(); }, [&s] {
+            const size_t chunk_capacity = T::max_chunk_capacity();
+            const size_t last_chunk_start = (s.size() - 1) / chunk_capacity * chunk_capacity;
+            s.erase(s.begin() + last_chunk_start, s.end());
+            return make_ready_future<>();
+        }).then([&s] {
+            s = {};
+        });
+    }
     s = {};
     return make_ready_future<>();
 }
