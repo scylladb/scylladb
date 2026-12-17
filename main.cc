@@ -504,8 +504,9 @@ static void cpu_sanity() {
 #ifdef __x86_64__
     // Must match the -march baseline in configure.py's default_target_arch().
     __builtin_cpu_init();
-    if (!__builtin_cpu_supports("x86-64-v3") || !__builtin_cpu_supports("pclmul")) {
-        static constexpr std::string_view msg = "Scylla requires a processor with x86-64-v3 (AVX2) and PCLMUL support\n";
+    if (!__builtin_cpu_supports("x86-64-v3") || !__builtin_cpu_supports("pclmul")
+            || !__builtin_cpu_supports("aes")) {
+        static constexpr std::string_view msg = "Scylla requires a processor with x86-64-v3 (AVX2), PCLMUL and AES-NI support\n";
         (void)!::write(STDERR_FILENO, msg.data(), msg.size());
         _exit(71);
     }

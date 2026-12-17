@@ -2381,7 +2381,7 @@ if args.target != '':
     user_cflags += ' -march=' + args.target
 
 if platform.machine() == 'x86_64':
-    user_cflags += ' -mpclmul'
+    user_cflags += ' -mpclmul -maes'
 
 if args.time_trace:
     user_cflags += ' -ftime-trace'

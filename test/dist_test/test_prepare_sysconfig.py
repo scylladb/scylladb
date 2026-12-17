@@ -10,8 +10,8 @@ from test.dist_test.conftest import SCRIPTS_DIR
 # The shipped default, read before pyfakefs hides the real filesystem.
 SYSCONFIG = (SCRIPTS_DIR.parent / 'sysconfig' / 'scylla-server').read_text()
 NUMA = '/sys/devices/system/cpu/cpu0/topology/core_cpus'
-# x86-64-v3 flags scylla_prepare requires, minus pclmulqdq.
-CPU_FLAGS = 'fpu sse4_2 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave'
+# The flags scylla_prepare requires: x86-64-v3, plus PCLMUL and AES-NI.
+CPU_FLAGS = 'fpu sse4_2 pclmulqdq aes avx avx2 bmi1 bmi2 f16c fma abm movbe xsave'
 
 
 def sysconfig(**overrides):
@@ -27,18 +27,20 @@ def sysconfig(**overrides):
 def prepare(scripts, monkeypatch):
     """A machine scylla_prepare can tune: x86 CPU with the needed flags, a scylla.yaml and valid NUMA sysfs."""
     monkeypatch.setattr('platform.machine', lambda: 'x86_64')
-    scripts.file('/proc/cpuinfo', f'processor\t: 0\nflags\t\t: {CPU_FLAGS} pclmulqdq\n')
+    scripts.file('/proc/cpuinfo', f'processor\t: 0\nflags\t\t: {CPU_FLAGS}\n')
     scripts.file('/etc/scylla/scylla.yaml', 'data_file_directories: [/var/lib/scylla/data]\n')
     scripts.file(NUMA)
     return scripts
 
 
-def test_prepare_missing_cpu_flags(prepare, capsys):
-    """A CPU without a needed flag (here PCLMUL) can't run Scylla, so prepare must stop and name it."""
+@pytest.mark.parametrize('flag', ['pclmulqdq', 'aes'])
+def test_prepare_missing_cpu_flags(prepare, capsys, flag):
+    """A CPU without a needed flag can't run Scylla, so prepare must stop and name it."""
     prepare.fs.remove('/proc/cpuinfo')
-    prepare.file('/proc/cpuinfo', f'flags\t\t: {CPU_FLAGS}\n')
+    flags = ' '.join(f for f in CPU_FLAGS.split() if f != flag)
+    prepare.file('/proc/cpuinfo', f'flags\t\t: {flags}\n')
     assert prepare.run('scylla_prepare') == 1
-    assert 'lacks the following features: pclmulqdq' in capsys.readouterr().out
+    assert f'lacks the following features: {flag}' in capsys.readouterr().out
 
 
 def test_prepare_virtio(prepare):
