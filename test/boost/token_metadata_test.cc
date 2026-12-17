@@ -46,10 +46,11 @@ namespace {
 
     template <typename Strategy>
     mutable_static_erm_ptr create_erm(mutable_token_metadata_ptr tmptr, replication_strategy_config_options opts = {}) {
-        tmptr->update_topology_change_info().get();
-        auto& topo = tmptr->get_topology();
+        auto& stm = tmptr->get_shared_token_metadata();
+        auto tm = stm.freeze(std::move(tmptr));
+        auto& topo = tm->get_topology();
         auto strategy = seastar::make_shared<Strategy>(replication_strategy_params(opts, std::nullopt, std::nullopt), &topo);
-        return calculate_vnode_effective_replication_map(std::move(strategy), tmptr).get();
+        return calculate_vnode_effective_replication_map(std::move(strategy), std::move(tm)).get();
     }
 }
 
@@ -264,6 +265,8 @@ SEASTAR_THREAD_TEST_CASE(test_endpoints_for_reading_when_bootstrap_with_replicas
     }
 
     {
+        // create_erm() froze token_metadata, so the change goes to a clone.
+        token_metadata = stm.make_token_metadata_ptr(token_metadata->clone_async().get());
         token_metadata->set_read_new(locator::token_metadata::read_new_t::yes);
         auto erm = create_erm<simple_strategy>(token_metadata, {{"replication_factor", "2"}});
 
@@ -300,6 +303,35 @@ SEASTAR_THREAD_TEST_CASE(test_replace_node_with_same_endpoint) {
     BOOST_REQUIRE_EQUAL(erm->get_natural_replicas(dht::token::from_int64(1)),
         host_id_vector_replica_set{e1_id1});
     BOOST_REQUIRE_EQUAL(token_metadata->get_endpoint(t1), e1_id1);
+}
+
+// Every shard but the first, and every later token_metadata mutation, works on
+// a clone of the token_metadata in which the topology change was recorded.
+// A replication map calculated from a clone must still have the pending
+// and read replicas (SCYLLADB-6443).
+SEASTAR_THREAD_TEST_CASE(test_pending_and_read_endpoints_after_clone) {
+    const auto t1 = dht::token::from_int64(1);
+    const auto t2 = dht::token::from_int64(100);
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto token_metadata = stm.make_token_metadata_ptr();
+    token_metadata->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    token_metadata->update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+    token_metadata->update_normal_tokens({t1}, e1_id).get();
+    token_metadata->add_bootstrap_token(t2, e2_id);
+    token_metadata->set_read_new(token_metadata::read_new_t::yes);
+
+    auto clone = stm.make_token_metadata_ptr(token_metadata->clone_async().get());
+    auto erm = create_erm<simple_strategy>(clone, {{"replication_factor", "1"}});
+    BOOST_REQUIRE_EQUAL(erm->get_pending_replicas(dht::token::from_int64(2)),
+        host_id_vector_topology_change{e2_id});
+    BOOST_REQUIRE_EQUAL(erm->get_replicas_for_reading(dht::token::from_int64(2)),
+        host_id_vector_replica_set{e2_id});
 }
 
 SEASTAR_THREAD_TEST_CASE(test_stale_version_notification) {

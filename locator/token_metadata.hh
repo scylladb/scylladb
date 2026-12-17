@@ -322,11 +322,17 @@ public:
     static boost::icl::interval<token>::interval_type range_to_interval(wrapping_interval<dht::token> r);
     static wrapping_interval<dht::token> interval_to_range(boost::icl::interval<token>::interval_type i);
 
+    // Describes the vnode ring as it will be once the nodes that are now
+    // bootstrapping, leaving or being replaced are done. Vnode replication
+    // maps take their pending and read replicas from it.
+    // Returns null when there is no such node.
+    // Calculated on the first call and kept, which is only safe for an
+    // immutable token_metadata: it is an internal error to call it on one
+    // that did not go through shared_token_metadata::freeze().
+    // The pointer is valid as long as this token_metadata.
     // A bootstrapping or replacing node must already be in the topology:
     // its datacenter and rack are taken from there.
-    future<> update_topology_change_info();
-
-    const std::optional<topology_change_info>& get_topology_change_info() const;
+    future<const topology_change_info*> get_topology_change_info() const;
 
     token get_predecessor(token t) const;
 
@@ -461,6 +467,7 @@ public:
     // Completes a token_metadata that is done being built and returns it as
     // immutable. Anything derived from a token_metadata, such as replication
     // maps, is derived from the result, and any further change is made to a clone.
+    // Freezing the same token_metadata twice is an internal error.
     token_metadata_ptr freeze(mutable_token_metadata_ptr tmptr);
 
     void set(token_metadata_ptr tmptr) noexcept;

@@ -533,7 +533,6 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
                     co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
                 } else {
                     tmptr->add_bootstrap_tokens(rs.ring.value().tokens, host_id);
-                    co_await update_topology_change_info(tmptr, ::format("bootstrapping node {}/{}", id, ip));
                 }
             }
             break;
@@ -556,14 +555,12 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             update_topology(host_id, rs);
             co_await tmptr->update_normal_tokens(rs.ring.value().tokens, host_id);
             tmptr->add_leaving_endpoint(host_id);
-            co_await update_topology_change_info(tmptr, ::format("{} {}/{}", rs.state, id, ip));
             break;
         case node_state::replacing: {
             if (!_topology_state_machine._topology.req_param.contains(id)) {
                 on_internal_error(rtlogger, format("No request parameters for replacing node {}", id));
             }
             auto replaced_id = std::get<replace_param>(_topology_state_machine._topology.req_param[id]).replaced_id;
-            auto existing_ip = _address_map.find(locator::host_id{replaced_id.uuid()});
             const auto replaced_host_id = locator::host_id(replaced_id.uuid());
             tmptr->update_topology(replaced_host_id, std::nullopt, locator::node::state::being_replaced);
             // The pair makes the replacing node a pending replica in vnode
@@ -572,7 +569,6 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             if (rs.ring.has_value()) {
                 update_topology(host_id, rs);
                 tmptr->add_replacing_endpoint(replaced_host_id, host_id);
-                co_await update_topology_change_info(tmptr, ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip));
             }
         }
             break;
@@ -4107,36 +4103,21 @@ future<> storage_service::mutate_token_metadata(std::function<future<> (mutable_
     co_await replicate_to_all_cores(std::move(tmptr));
 }
 
-future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr tmptr, sstring reason) {
-    SCYLLA_ASSERT(this_shard_id() == 0);
-
-    try {
-        co_await tmptr->update_topology_change_info();
-    } catch (...) {
-        auto ep = std::current_exception();
-        slogger.error("Failed to update topology change info for {}: {}", reason, ep);
-        std::rethrow_exception(std::move(ep));
-    }
-}
-
-future<> storage_service::update_topology_change_info(sstring reason, acquire_merge_lock acquire_merge_lock) {
-    return mutate_token_metadata([this, reason = std::move(reason)] (mutable_token_metadata_ptr tmptr) mutable {
-        return update_topology_change_info(std::move(tmptr), std::move(reason));
-    }, acquire_merge_lock);
-}
-
 future<> storage_service::keyspace_changed(const sstring& ks_name) {
     // The keyspace_changed notification is called on all shards
     // after any keyspace schema change, but we need to mutate_token_metadata
     // once after all shards are done with database::update_keyspace.
-    // mutate_token_metadata (via update_topology_change_info) will update the
+    // mutate_token_metadata will update the
     // token metadata and effective_replication_map on all shards.
     if (this_shard_id() != 0) {
         return make_ready_future<>();
     }
-    // Update pending ranges since keyspace can be changed after we calculate pending ranges.
-    sstring reason = ::format("keyspace {}", ks_name);
-    return update_topology_change_info(reason, acquire_merge_lock::no);
+    // Nothing in token_metadata changes here. Its new ring version makes
+    // replicate_to_all_cores calculate the replication maps again with the
+    // current replication strategy of each keyspace and assign them to the tables.
+    return mutate_token_metadata([] (mutable_token_metadata_ptr) {
+        return make_ready_future<>();
+    }, acquire_merge_lock::no);
 }
 
 future<locator::mutable_token_metadata_ptr> storage_service::prepare_tablet_metadata(const locator::tablet_metadata_change_hint& hint, mutable_token_metadata_ptr pending_token_metadata) {
