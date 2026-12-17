@@ -322,7 +322,9 @@ public:
     static boost::icl::interval<token>::interval_type range_to_interval(wrapping_interval<dht::token> r);
     static wrapping_interval<dht::token> interval_to_range(boost::icl::interval<token>::interval_type i);
 
-    future<> update_topology_change_info(dc_rack_fn& get_dc_rack);
+    // A bootstrapping or replacing node must already be in the topology:
+    // its datacenter and rack are taken from there.
+    future<> update_topology_change_info();
 
     const std::optional<topology_change_info>& get_topology_change_info() const;
 

@@ -46,8 +46,7 @@ namespace {
 
     template <typename Strategy>
     mutable_static_erm_ptr create_erm(mutable_token_metadata_ptr tmptr, replication_strategy_config_options opts = {}) {
-        dc_rack_fn get_dc_rack_fn = get_dc_rack;
-        tmptr->update_topology_change_info(get_dc_rack_fn).get();
+        tmptr->update_topology_change_info().get();
         auto& topo = tmptr->get_topology();
         auto strategy = seastar::make_shared<Strategy>(replication_strategy_params(opts, std::nullopt, std::nullopt), &topo);
         return calculate_vnode_effective_replication_map(std::move(strategy), tmptr).get();

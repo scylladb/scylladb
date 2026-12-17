@@ -234,7 +234,7 @@ public:
     static wrapping_interval<dht::token> interval_to_range(boost::icl::interval<token>::interval_type i);
 
 public:
-    future<> update_topology_change_info(dc_rack_fn& get_dc_rack);
+    future<> update_topology_change_info();
     const std::optional<topology_change_info>& get_topology_change_info() const {
         return _topology_change_info;
     }
@@ -694,7 +694,7 @@ token_metadata_impl::interval_to_range(boost::icl::interval<token>::interval_typ
     return wrapping_interval<dht::token>({{i.lower(), start_inclusive}}, {{i.upper(), end_inclusive}});
 }
 
-future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rack) {
+future<> token_metadata_impl::update_topology_change_info() {
     if (_bootstrap_tokens.empty() && _leaving_endpoints.empty() && _replacing_endpoints.empty()) {
         co_await utils::clear_gently(_topology_change_info);
         _topology_change_info.reset();
@@ -723,7 +723,12 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
         }
         // apply new_normal_tokens
         for (auto& [endpoint, tokens]: new_normal_tokens) {
-            target_token_metadata->update_topology(endpoint, get_dc_rack(endpoint), node::state::normal);
+            // A node missing from the topology would be added in the default
+            // datacenter and rack, and replicas would be chosen as if it were there.
+            if (!_topology.find_node(endpoint)) {
+                on_internal_error(tlogger, format("update_topology_change_info: bootstrapping or replacing node {} is not in the topology", endpoint));
+            }
+            target_token_metadata->update_topology(endpoint, std::nullopt, node::state::normal);
             co_await target_token_metadata->update_normal_tokens(std::move(tokens), endpoint);
         }
         // apply leaving endpoints
@@ -1134,8 +1139,8 @@ token_metadata::interval_to_range(boost::icl::interval<token>::interval_type i) 
 }
 
 future<>
-token_metadata::update_topology_change_info(dc_rack_fn& get_dc_rack) {
-    return _impl->update_topology_change_info(get_dc_rack);
+token_metadata::update_topology_change_info() {
+    return _impl->update_topology_change_info();
 }
 
 const std::optional<topology_change_info>&

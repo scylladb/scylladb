@@ -4109,18 +4109,7 @@ future<> storage_service::update_topology_change_info(mutable_token_metadata_ptr
     SCYLLA_ASSERT(this_shard_id() == 0);
 
     try {
-        locator::dc_rack_fn get_dc_rack_by_host_id([this, &tm = *tmptr] (locator::host_id host_id) -> std::optional<locator::endpoint_dc_rack> {
-            const auto server_id = raft::server_id(host_id.uuid());
-            const auto* node = _topology_state_machine._topology.find(server_id);
-            if (node) {
-                return locator::endpoint_dc_rack {
-                    .dc = node->second.datacenter,
-                    .rack = node->second.rack,
-                };
-            }
-            return std::nullopt;
-        });
-        co_await tmptr->update_topology_change_info(get_dc_rack_by_host_id);
+        co_await tmptr->update_topology_change_info();
     } catch (...) {
         auto ep = std::current_exception();
         slogger.error("Failed to update topology change info for {}: {}", reason, ep);
