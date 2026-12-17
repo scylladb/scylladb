@@ -95,6 +95,13 @@ async def test_tablets_are_rebuilt_in_parallel(manager: ScyllaClusterManager, sa
     cmdline = [
         '--logger-log-level', 'load_balancer=debug',
     ]
+    # The streaming caps don't keep the rebuilds of the two nodes interleaved: the
+    # rebuilds of one node can hold the shards which the other one needs until it is
+    # drained (SCYLLADB-7190). Raise the caps, so that they don't bind.
+    config = {
+        'tablet_streaming_read_concurrency_per_shard': 100,
+        'tablet_streaming_write_concurrency_per_shard': 100,
+    }
 
     # same_rack == True
     # rack1: 2 servers
@@ -104,7 +111,7 @@ async def test_tablets_are_rebuilt_in_parallel(manager: ScyllaClusterManager, sa
     # rack1: 3 servers (will have 1 removed)
     # rack2: 2 servers (will have 1 removed)
 
-    servers = await manager.servers_add(5, cmdline=cmdline, property_file=[
+    servers = await manager.servers_add(5, cmdline=cmdline, config=config, property_file=[
         {"dc": "dc1", "rack": "rack1"},
         {"dc": "dc1", "rack": "rack1"},
         {"dc": "dc1", "rack": "rack2"},
