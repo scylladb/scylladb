@@ -2264,7 +2264,7 @@ future<> storage_service::join_cluster(sharded<service::storage_proxy>& proxy,
             std::move(loaded_endpoints), start_hm, new_generation);
 }
 
-future<token_metadata_change> storage_service::prepare_token_metadata_change(mutable_token_metadata_ptr tmptr, const schema_getter& schema_getter) {
+future<token_metadata_change> storage_service::prepare_token_metadata_change(locator::token_metadata_ptr tmptr, const schema_getter& schema_getter) {
     SCYLLA_ASSERT(this_shard_id() == 0);
     std::exception_ptr ex;
     token_metadata_change change;
@@ -2293,7 +2293,9 @@ future<token_metadata_change> storage_service::prepare_token_metadata_change(mut
         auto& sharded_token_metadata = _shared_token_metadata.container();
         // clone a local copy of updated token_metadata on all other shards
         co_await smp::invoke_on_others(base_shard, [&, tmptr] () -> future<> {
-            change.pending_token_metadata_ptr[this_shard_id()] = sharded_token_metadata.local().make_token_metadata_ptr(co_await tmptr->clone_async());
+            auto& local_stm = sharded_token_metadata.local();
+            change.pending_token_metadata_ptr[this_shard_id()] = local_stm.freeze(
+                    local_stm.make_token_metadata_ptr(co_await tmptr->clone_async()));
         });
 
         // Precalculate new effective_replication_map for all keyspaces
@@ -2481,7 +2483,7 @@ future<> storage_service::replicate_to_all_cores(mutable_token_metadata_ptr tmpt
     };
 
     db_schema_getter getter{_db};
-    auto change = co_await prepare_token_metadata_change(tmptr, getter);
+    auto change = co_await prepare_token_metadata_change(_shared_token_metadata.freeze(std::move(tmptr)), getter);
     co_await container().invoke_on_all([&change] (storage_service& ss) {
         ss.commit_token_metadata_change(change);
     });

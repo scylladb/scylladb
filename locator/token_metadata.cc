@@ -1209,7 +1209,7 @@ token_metadata::set_version(version_t version) {
     _impl->set_version(version);
 }
 void
-token_metadata::set_version_tracker(version_tracker_t tracker) {
+token_metadata::set_version_tracker(version_tracker_t tracker) const {
     _impl->set_version_tracker(std::move(tracker));
 }
 
@@ -1264,7 +1264,12 @@ std::unordered_map<service::topology::version_t, int> shared_token_metadata::des
     return result;
 }
 
-void shared_token_metadata::set(mutable_token_metadata_ptr tmptr) noexcept {
+token_metadata_ptr shared_token_metadata::freeze(mutable_token_metadata_ptr tmptr) {
+    tmptr->set_shared_token_metadata(*this);
+    return tmptr;
+}
+
+void shared_token_metadata::set(token_metadata_ptr tmptr) noexcept {
     if (_shared->get_ring_version() >= tmptr->get_ring_version()) {
         on_internal_error(tlogger, format("shared_token_metadata: must not set non-increasing ring_version: {} -> {}", _shared->get_ring_version(), tmptr->get_ring_version()));
     }
@@ -1275,7 +1280,6 @@ void shared_token_metadata::set(mutable_token_metadata_ptr tmptr) noexcept {
         _stale_versions_in_use = _versions_barrier.advance_and_await();
     }
 
-    tmptr->set_shared_token_metadata(*this);
     _shared = std::move(tmptr);
     _shared->set_version_tracker(new_tracker(*_shared));
 
@@ -1296,11 +1300,12 @@ future<> shared_token_metadata::mutate_token_metadata(seastar::noncopyable_funct
     // when the modified token_metadata is committed.
     tm.invalidate_cached_rings();
     co_await func(tm);
-    set(make_token_metadata_ptr(std::move(tm)));
+    set(freeze(make_token_metadata_ptr(std::move(tm))));
 }
 
 void shared_token_metadata::mutate_token_metadata_for_test(seastar::noncopyable_function<void (token_metadata&)> func) {
-    auto& tm = *_shared;
+    // The only place that mutates a published token_metadata.
+    auto& tm = const_cast<token_metadata&>(*_shared);
     // bump the token_metadata ring_version
     // to invalidate cached token/replication mappings
     // when the modified token_metadata is committed.
@@ -1313,7 +1318,7 @@ future<> shared_token_metadata::mutate_on_all_shards(sharded<shared_token_metada
     SCYLLA_ASSERT(base_shard == 0);
     auto lk = co_await stm.local().get_lock();
 
-    std::vector<mutable_token_metadata_ptr> pending_token_metadata_ptr;
+    std::vector<token_metadata_ptr> pending_token_metadata_ptr;
     pending_token_metadata_ptr.resize(this_smp_shard_count());
     auto tmptr = stm.local().make_token_metadata_ptr(co_await stm.local().get()->clone_async());
     auto& tm = *tmptr;
@@ -1324,9 +1329,10 @@ future<> shared_token_metadata::mutate_on_all_shards(sharded<shared_token_metada
     co_await func(tm);
 
     // Apply the mutated token_metadata only after successfully cloning it on all shards.
-    pending_token_metadata_ptr[base_shard] = tmptr;
+    pending_token_metadata_ptr[base_shard] = stm.local().freeze(std::move(tmptr));
     co_await smp::invoke_on_others(base_shard, [&] () -> future<> {
-        pending_token_metadata_ptr[this_shard_id()] = stm.local().make_token_metadata_ptr(co_await tm.clone_async());
+        pending_token_metadata_ptr[this_shard_id()] = stm.local().freeze(
+                stm.local().make_token_metadata_ptr(co_await tm.clone_async()));
     });
 
     co_await stm.invoke_on_all([&] (shared_token_metadata& stm) {
@@ -1389,13 +1395,14 @@ future<> pending_token_metadata::assign(locator::mutable_token_metadata_ptr new_
     auto& sharded_token_metadata = new_token_metadata->get_shared_token_metadata().container();
     // clone a local copy of new_token_metadata on all other shards
     co_await smp::invoke_on_others([this, &new_token_metadata, &sharded_token_metadata] () -> future<> {
-        local() = sharded_token_metadata.local().make_token_metadata_ptr(
-                co_await new_token_metadata->clone_async());
+        auto& local_stm = sharded_token_metadata.local();
+        local() = local_stm.freeze(local_stm.make_token_metadata_ptr(
+                co_await new_token_metadata->clone_async()));
     });
-    local() = std::move(new_token_metadata);
+    local() = sharded_token_metadata.local().freeze(std::move(new_token_metadata));
 }
 
-locator::mutable_token_metadata_ptr& pending_token_metadata::local() {
+locator::token_metadata_ptr& pending_token_metadata::local() {
     return _shards[this_shard_id()];
 }
 

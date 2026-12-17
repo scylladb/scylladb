@@ -157,7 +157,7 @@ using remove_unset = seastar::bool_class<class remove_unset_tag>;
 using restore_repair = seastar::bool_class<class restore_repair_tag>;
 
 struct token_metadata_change {
-    std::vector<locator::mutable_token_metadata_ptr> pending_token_metadata_ptr{this_smp_shard_count()};
+    std::vector<locator::token_metadata_ptr> pending_token_metadata_ptr{this_smp_shard_count()};
     std::vector<std::unordered_map<sstring, locator::static_effective_replication_map_ptr>> pending_effective_replication_maps{this_smp_shard_count()};
     std::vector<std::unordered_map<table_id, locator::effective_replication_map_ptr>> pending_table_erms{this_smp_shard_count()};
     std::vector<std::unordered_map<table_id, locator::effective_replication_map_ptr>> pending_view_erms{this_smp_shard_count()};
@@ -382,7 +382,8 @@ private:
     // Prepares token metadata change without making it visible. Combined with commit function
     // and appropriate lock it does exactly the same as mutate_token_metadata.
     // Note: prepare_token_metadata_change must be called on shard 0.
-    future<token_metadata_change> prepare_token_metadata_change(mutable_token_metadata_ptr tmptr,
+    // tmptr must be frozen, see shared_token_metadata::freeze().
+    future<token_metadata_change> prepare_token_metadata_change(token_metadata_ptr tmptr,
             const schema_getter& loader);
 
     // Commits prepared token metadata changes. Must be called under token_metadata_lock
