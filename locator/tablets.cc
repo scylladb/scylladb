@@ -532,6 +532,7 @@ future<> tablet_metadata::mutate_tablet_map_async(table_id id, noncopyable_funct
 
 future<tablet_metadata> tablet_metadata::copy() const {
     tablet_metadata copy;
+    copy._tablets.reserve(_tablets.size());
     for (const auto& e : _tablets) {
         copy._tablets.emplace(e.first, co_await e.second.copy());
     }
