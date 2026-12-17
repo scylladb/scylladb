@@ -141,7 +141,7 @@ void for_each_leaf(const cell_columns& c, F f) {
         f(std::optional(c.value));
         f(c.map_key);
         meta(c.meta);
-        f(c.key_empty);
+        f(c.keys_empty);
         f(c.list_key);
         f(c.shard_id);
         f(c.clock);
@@ -1101,7 +1101,7 @@ std::optional<atomic_cell_or_collection> row_decoder::decode_collection(const re
     list_leaf expiry_list = list(c.meta.expiry);
     list_leaf dt_list = list(c.meta.deletion_time);
     list_leaf empty_list = list(c.meta.empty);
-    list_leaf key_empty_list = list(c.key_empty);
+    list_leaf key_empty_list = list(c.keys_empty);
 
     if (values.is_null()) {
         if (!keys.is_null() || !list_keys.is_null() || !ts_list.is_null() || !ttl_list.is_null() || !expiry_list.is_null()

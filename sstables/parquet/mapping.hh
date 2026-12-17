@@ -31,25 +31,50 @@
 // not valid UTF-8, or is empty. Such a name becomes `_scylla_x` followed by
 // the lowercase hexadecimal form of its bytes.
 //
-// The top-level fields of the Parquet schema are, in order:
+// The schema is mostly flat. Its top-level fields are called units. A unit
+// is a leaf, a LIST, a MAP, or the group of a non-frozen UDT. The units are:
 //
-// - The partition key columns, then the clustering key columns, in key
-//   order. They are always in the file's schema, even when they are null
-//   in the whole file. The reader matches them by position. Their names
-//   come from the table schema at write time, and the reader does not
-//   compare them with the current schema.
-// - The value columns of the static columns, then those of the regular
-//   columns, in the order of the serialization header.
-// - The reserved group `_scylla`. It is required, so it adds no definition level.
+// - The key columns, under their Parquet names.
+// - The value field of each static and regular column, under its Parquet
+//   name.
+// - The row-level fields `_scylla_<leaf>` (see "Row-level columns").
+// - The metadata fields `_scylla_<leaf>_<c>` of each CQL column c that has
+//   cell metadata, where <c> is the Parquet name of c (see "Cells").
 //
-// `_scylla` holds the row-level columns (see "Row-level columns"), then the
-// required group `_scylla.cells`. That group holds one required subgroup per
-// CQL column that has cell metadata, under the column's Parquet name: key
-// columns first, then static, then regular columns, in the same orders as above.
+// Order. The partition key columns, then the clustering key columns, come
+// first, in key order. They are always in the file's schema, even when they
+// are null in the whole file. The reader matches them by position. Their
+// names come from the table schema at write time, and the reader does not
+// compare them with the current schema.
 //
-// Any column that is null in the whole file, except a key column, is
-// absent from the file's schema. The reader treats an absent column as
-// entirely null. A group without columns is absent as well.
+// The other units follow in declaration order:
+//
+// 1. The value fields of the static columns, then those of the regular
+//    columns, in the order of the serialization header.
+// 2. The row-level fields, in the order of the table in "Row-level columns".
+// 3. The metadata fields of the key columns, then those of the static
+//    columns, then those of the regular columns, in the orders above. The
+//    fields of one column are in the order in which "Cells" lists them.
+//
+// Inside a unit, the leaves are in depth-first order.
+//
+// Names. No two units have the same name:
+//
+// - A Parquet name of a CQL column starts with `_scylla` only if it is
+//   escaped, and then it starts with `_scylla_x`. No leaf name starts with
+//   `x`.
+// - No leaf name is another leaf name followed by `_`, and no row-level
+//   leaf name starts with a metadata leaf name followed by `_`. So
+//   `_scylla_<a>_<c>` and `_scylla_<b>_<d>` are equal only if a = b and
+//   c = d. This is why the empty markers of keys are `keys_empty`:
+//   `key_empty` could collide with `key`, and `empty_key` with `empty`.
+// - The Parquet names of two CQL columns differ, and are never empty.
+//
+// metadata_leaf_names and row_leaf_names list the leaf names.
+//
+// Absent leaves. Any leaf that is null in the whole file, except a key
+// column, is absent from the file's schema. The reader treats an absent
+// leaf as entirely null. A group without leaves is absent as well.
 //
 // All leaves are optional unless stated otherwise. In this comment, "null"
 // means that the row has no value in the leaf (or, for a list, that the
@@ -104,7 +129,7 @@
 //
 // Where the empty markers are:
 //
-// - Key column k: `_scylla.cells.<k>.empty`.
+// - Key column k: `_scylla_empty_<k>`.
 // - Cell values and collection elements: see "Cells".
 //
 //
@@ -112,8 +137,8 @@
 // =================
 //
 // Every Parquet row is one mutation fragment in sstable order, except that
-// a partition start has no row of its own. Row-level columns are leaves of
-// `_scylla`:
+// a partition start has no row of its own. Each row-level column is a
+// top-level leaf `_scylla_<leaf>`:
 //
 //   Leaf                            Type    Meaning
 //   ------------------------------  ------  ------------------------------------------------------------
@@ -193,7 +218,8 @@
 // Defaults. Let D be the row's defaults: the timestamp `ts`, and the pair
 // (`ttl`, `expiry`), which may be absent. A cell, a collection element, or a
 // UDT field has these metadata leaves, scalar for a cell or a field, and
-// lists with one entry per element for a collection:
+// lists with one entry per element for a collection. The leaf <leaf> of
+// column c is the top-level field `_scylla_<leaf>_<c>`, except for UDTs.
 //
 //   ts             INT64    timestamp minus D.ts; null means no difference
 //   ttl            INT32    null means "D.ttl"; 0 means "does not expire"
@@ -230,7 +256,7 @@
 // Atomic column c (a native type or a frozen type):
 //
 //   c                                    the value, typed as above; null for a dead cell
-//   _scylla.cells.<c>.ts, .ttl, .expiry, .deletion_time, .empty
+//   _scylla_ts_<c>, _scylla_ttl_<c>, _scylla_expiry_<c>, _scylla_deletion_time_<c>, _scylla_empty_<c>
 //
 // Non-frozen collection c. The value is a LIST or a MAP under c. Each
 // metadata leaf of the elements is a LIST of optional entries, which is
@@ -239,39 +265,49 @@
 // entry means the same for one element. The writer never writes an empty
 // list: a collection without elements has a null value list.
 //
+// The metadata fields of a collection, in order (only <leaf> is shown):
+//
+//   ts, ttl, expiry, deletion_time   element lists, as above
+//   empty                            empty markers of the map values, set
+//                                    elements, or list values (if their type
+//                                    is fixed-width)
+//   keys_empty                       empty markers of the map keys (if K is
+//                                    fixed-width)
+//   key                              list keys (see list<V> below)
+//   keys_empty                       empty markers of the list keys
+//   tomb_ts, tomb_deletion_time      the collection tombstone: its timestamp
+//                                    minus D.ts, and its deletion time; scalar
+//
 //   map<K,V>   c: MAP, required key K, optional value V.
 //              A dead entry has a null value.
-//              .key_empty: empty markers of the keys (if K is fixed-width).
-//              .empty: empty markers of the values (if V is fixed-width).
 //   set<K>     c: LIST of required K. A dead element differs from a live one
 //              only by its deletion time.
-//              .empty: empty markers of the elements (if K is fixed-width).
 //   list<V>    c: LIST of optional V. A dead element is a null.
-//              .key: LIST of required FIXED_LEN_BYTE_ARRAY(16) UUID, the
-//              timeuuid cell keys, one per element. Non-null exactly when c is.
-//              .key_empty: empty markers of the keys. An empty key is valid
-//              CQL (an empty timeuuid) and stores the placeholder.
-//              .empty: empty markers of the values (if V is fixed-width).
+//              `_scylla_key_<c>`: LIST of required FIXED_LEN_BYTE_ARRAY(16)
+//              UUID, the timeuuid cell keys, one per element. Non-null
+//              exactly when c is. An empty key is valid CQL (an empty
+//              timeuuid) and stores the placeholder.
 //
-// Every non-frozen collection also has `_scylla.cells.<c>.ts`, `.ttl`,
-// `.expiry`, `.deletion_time` as element lists, and the scalar collection
-// tombstone leaves `.tomb_ts` (timestamp minus D.ts) and
-// `.tomb_deletion_time`. The collection cell exists if its value list or
-// its tombstone deletion time is non-null. An empty collection without a
-// tombstone is not written.
+// The collection cell exists if its value list or its tombstone deletion
+// time is non-null. An empty collection without a tombstone is not written.
 //
 // Non-frozen UDT c. The value is a required group c with one optional leaf
-// per field, in field order, under the field's Parquet name. The reader
-// matches fields by position. Each field has the metadata of an atomic
-// column under `_scylla.cells.<c>.fields.<field>`. The collection tombstone
-// leaves are `_scylla.cells.<c>.tomb_ts` and `.tomb_deletion_time`.
+// per field, in field order, under the field's Parquet name. The metadata
+// uses one required group per metadata leaf, `_scylla_ts_<c>`,
+// `_scylla_ttl_<c>`, `_scylla_expiry_<c>`, `_scylla_deletion_time_<c>`, and
+// `_scylla_empty_<c>`, in this order. Each group has one scalar leaf per
+// field, in field order, under the field's Parquet name. The empty group has
+// leaves only for the fields of fixed-width types, and does not exist if
+// there are none. The collection tombstone leaves `_scylla_tomb_ts_<c>` and
+// `_scylla_tomb_deletion_time_<c>` follow.
 //
 // Counter column c. The value is a LIST of required INT64 under c: the
-// shard values. `_scylla.cells.<c>.shard_id` (LIST of required
-// FIXED_LEN_BYTE_ARRAY(16) UUID) and `.clock` (LIST of required INT64) hold
-// the shard ids and the logical clocks, in shard order, and are non-null
-// exactly when c is. `.ts` and `.deletion_time` are scalar, as for an atomic
-// cell. A counter never expires: it has no `ttl` or `expiry` leaves, and the
+// shard values. Its metadata fields are, in order: `_scylla_ts_<c>` and
+// `_scylla_deletion_time_<c>`, scalar as for an atomic cell, then
+// `_scylla_shard_id_<c>` (LIST of required FIXED_LEN_BYTE_ARRAY(16) UUID)
+// and `_scylla_clock_<c>` (LIST of required INT64). The lists hold the
+// shard ids and the logical clocks, in shard order, and are non-null
+// exactly when c is. A counter never expires: it has no `ttl` or `expiry` leaves, and the
 // row's TTL defaults do not apply to it. A live counter cell has a non-null
 // value list, which is empty if the cell has no shards. A dead counter cell
 // has a null value list.
@@ -288,6 +324,7 @@
 // max_key_value_size bytes (128 KiB - 1, metadata.hh), so a dictionary that is
 // larger once encoded must be split over several keys under the prefix.
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -313,10 +350,22 @@ namespace sstables::parquet {
 
 class writer;
 
-/// The name of the reserved group, and the prefix that parquet_name() escapes.
+/// The reserved prefix: the prefix that parquet_name() escapes, and the
+/// start of the names of the row-level and metadata fields.
 inline constexpr std::string_view reserved_name = "_scylla";
 /// The prefix of escaped names, followed by the hexadecimal form of the CQL name.
 inline constexpr std::string_view escaped_name_prefix = "_scylla_x";
+
+/// The leaf names of the metadata fields `_scylla_<leaf>_<column>`. See
+/// "Names" at the top of this file for the rules that keep names unique.
+inline constexpr std::array<std::string_view, 11> metadata_leaf_names = {
+    "ts", "ttl", "expiry", "deletion_time", "empty", "keys_empty", "key", "tomb_ts", "tomb_deletion_time", "shard_id", "clock",
+};
+/// The leaf names of the row-level fields `_scylla_<leaf>`, in declaration order.
+inline constexpr std::array<std::string_view, 11> row_leaf_names = {
+    "kind", "partition_tomb_ts", "partition_tomb_deletion_time", "ts", "ttl", "expiry", "marker_deletion_time",
+    "tomb_ts", "tomb_deletion_time", "shadowable_tomb_ts", "shadowable_tomb_deletion_time",
+};
 
 /// The reserved prefix of key-value metadata keys.
 inline constexpr std::string_view metadata_key_prefix = "scylla.";
@@ -451,7 +500,7 @@ struct cell_columns {
     /// (collections, as lists). Unused for UDTs.
     cell_metadata_columns meta{};
     /// The empty markers of the keys of a map or a list.
-    std::optional<column_id> key_empty;
+    std::optional<column_id> keys_empty;
     /// The timeuuid keys of a list.
     std::optional<column_id> list_key;
     /// The collection tombstone, for collections and UDTs.
@@ -496,7 +545,8 @@ struct row_columns {
 /// by their column ids. The reader computes the same mapping from the
 /// sstable's serialization header, finds the leaves in the file by their
 /// paths (schema().path(id)), and checks the file's schema against
-/// schema().to_elements() for the leaves that the file has.
+/// schema().to_elements() for the leaves and the order of units that the
+/// file has.
 class table_mapping {
     schema _schema;
     row_columns _row{};
@@ -504,8 +554,6 @@ class table_mapping {
     utils::chunked_vector<key_columns> _clustering_key;
     utils::chunked_vector<cell_columns> _static;
     utils::chunked_vector<cell_columns> _regular;
-    node_id _reserved = 0;
-    node_id _cells = 0;
 
     table_mapping() = default;
     key_columns add_key_value(const sstring& name, data_type type, bool partition_key);
@@ -537,10 +585,12 @@ public:
 /// then the clustering key columns.
 std::vector<sstring> key_parquet_names(const ::schema& s);
 
-/// Whether the Parquet name of every column of `s`, and of every field of
-/// its non-frozen UDTs, is at most max_name_size bytes long. The Parquet
-/// schema rejects longer names, so a table for which this is false cannot
-/// be written as Parquet.
+/// Whether every name that the mapping makes for `s` is at most
+/// max_name_size bytes long: the metadata field names, which add a prefix
+/// to the Parquet name of each column, and the Parquet names of the fields
+/// of its non-frozen UDTs. It assumes the longest prefix for every column.
+/// The Parquet schema rejects longer names, so a table for which this is
+/// false cannot be written as Parquet.
 bool parquet_names_fit(const ::schema& s) noexcept;
 
 /// The types of the partition key columns in a serialization header, which

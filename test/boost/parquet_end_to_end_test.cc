@@ -397,8 +397,8 @@ file_report check_structure(const std::string& path, const std::string& data, co
     }
     BOOST_REQUIRE_EQUAL(rows_in_row_groups, meta->num_rows());
 
-    // Key columns come first, under their CQL names, and every other
-    // top-level field is a CQL column or the reserved group.
+    // Key columns come first, under their CQL names. The row-level and
+    // metadata fields are top-level fields too.
     const auto* root = schema.group_node();
     std::vector<std::string> fields;
     for (int i = 0; i < root->field_count(); ++i) {
@@ -409,7 +409,7 @@ file_report check_structure(const std::string& path, const std::string& data, co
             : std::vector<std::string>{"pk", "pk2", "ck", "ck2"};
     BOOST_REQUIRE_GE(fields.size(), keys.size() + 1);
     BOOST_REQUIRE(std::equal(keys.begin(), keys.end(), fields.begin()));
-    BOOST_REQUIRE_EQUAL(fields.back(), "_scylla");
+    BOOST_REQUIRE(std::ranges::find(fields, "_scylla_kind") != fields.end());
     return report;
 }
 

@@ -680,6 +680,16 @@ writer::writer(sstables::file_writer& out, schema s, writer_config cfg, std::uni
             bad_use(seastar::format("column {} has unsupported type {}", fmt::join(_schema.path(c), "."), int(t)));
         }
     }
+    // Sibling names must differ.
+    std::vector<std::pair<node_id, std::string_view>> names;
+    names.reserve(_schema.nodes().size());
+    for (node_id n = 1; n < _schema.nodes().size(); ++n) {
+        names.emplace_back(_schema.get_node(n).parent, _schema.get_node(n).name);
+    }
+    std::ranges::sort(names);
+    if (auto it = std::ranges::adjacent_find(names); it != names.end()) {
+        bad_use(seastar::format("duplicate name {}", it->second));
+    }
 }
 
 writer::~writer() = default;

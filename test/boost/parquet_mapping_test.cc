@@ -20,6 +20,8 @@
 // arrays are hexadecimal ("0x0102"), except STRING values, which are quoted.
 
 #include <map>
+#include <set>
+#include <span>
 #include <random>
 #include <string>
 #include <vector>
@@ -392,25 +394,117 @@ SEASTAR_THREAD_TEST_CASE(test_parquet_names) {
     const bytes not_utf8{int8_t(0x61), int8_t(0xff)};
     BOOST_REQUIRE_EQUAL(pq::parquet_name(not_utf8), "_scylla_x61ff");
 
-    // The longest names whose Parquet names fit, plain and escaped, and
-    // names one byte longer.
+    // The longest names whose metadata field names fit, plain and escaped,
+    // and names one byte longer. The check assumes the longest prefix,
+    // `_scylla_tomb_deletion_time_`, for every column.
     auto fits = [] (std::string name, std::string field = "f", bool frozen = false) {
         auto ut = user_type_impl::get_instance("ks", to_bytes("ut"), {to_bytes(field)}, {int32_type}, !frozen);
         return pq::parquet_names_fit(*table_schema({{name, int32_type}, {"u", ut}}));
     };
-    const size_t max = pq::max_name_size;
+    const size_t max = pq::max_name_size - std::string_view("_scylla_tomb_deletion_time_").size();
     const size_t max_escaped = (max - pq::escaped_name_prefix.size()) / 2;
     BOOST_REQUIRE(fits(std::string(max, 'a')));
     BOOST_REQUIRE(!fits(std::string(max + 1, 'a')));
     BOOST_REQUIRE(fits("_scylla" + std::string(max_escaped - 7, 'a')));
     BOOST_REQUIRE(!fits("_scylla" + std::string(max_escaped - 6, 'a')));
-    BOOST_REQUIRE(!fits("v", std::string(max + 1, 'a')));
+    // A field name gets no prefix.
+    BOOST_REQUIRE(fits("v", std::string(pq::max_name_size, 'a')));
+    BOOST_REQUIRE(!fits("v", std::string(pq::max_name_size + 1, 'a')));
     // The fields of a frozen UDT have no Parquet names.
-    BOOST_REQUIRE(fits("v", std::string(max + 1, 'a'), true));
+    BOOST_REQUIRE(fits("v", std::string(pq::max_name_size + 1, 'a'), true));
 }
 
-// Every leaf of a table with every column shape, in schema order, and the
-// leaves that a file with little data keeps.
+// No two top-level fields can have the same name. See "Names" in mapping.hh.
+SEASTAR_THREAD_TEST_CASE(test_names_do_not_collide) {
+    // The rules on the leaf names.
+    for (std::string_view a : pq::metadata_leaf_names) {
+        BOOST_REQUIRE(!a.starts_with('x'));
+        const auto prefix = fmt::format("{}_", a);
+        for (std::string_view b : pq::metadata_leaf_names) {
+            BOOST_REQUIRE_MESSAGE(!b.starts_with(prefix), fmt::format("{} starts with {}", b, prefix));
+        }
+        for (std::string_view r : pq::row_leaf_names) {
+            BOOST_REQUIRE_MESSAGE(!r.starts_with(prefix), fmt::format("{} starts with {}", r, prefix));
+        }
+    }
+    for (std::string_view r : pq::row_leaf_names) {
+        BOOST_REQUIRE(!r.starts_with('x'));
+    }
+
+    // A table with a column of each shape, and with columns whose names
+    // would make collisions if the rules did not hold. `_scylla_<a>_<X>`
+    // equals `_scylla_<b>_<base>` when b is a leaf name h_t and X is
+    // t_<base>, and it equals `_scylla_<r>` when the row-level leaf name r
+    // is <a>_X. So the names are the tails t of the leaf names, alone and
+    // followed by `_<base>`. The tails include `key` and `empty`, of the
+    // rejected names `empty_key` and `key_empty` for the empty markers of keys.
+    std::set<std::string> tails{"key", "empty"};
+    for (const auto& names : {std::span<const std::string_view>(pq::metadata_leaf_names), std::span<const std::string_view>(pq::row_leaf_names)}) {
+        for (std::string_view n : names) {
+            for (size_t i = n.find('_'); i != std::string_view::npos; i = n.find('_', i + 1)) {
+                tails.emplace(n.substr(i + 1));
+            }
+        }
+    }
+    auto ut = user_type_impl::get_instance("ks", to_bytes("ut"), {to_bytes("f")}, {int32_type}, true);
+    const std::vector<std::pair<std::string, data_type>> bases = {
+        {"a", int32_type},
+        {"m", map_type_impl::get_instance(int32_type, int32_type, true)},
+        {"st", set_type_impl::get_instance(int32_type, true)},
+        {"l", list_type_impl::get_instance(int32_type, true)},
+        {"u", ut},
+    };
+    std::vector<std::pair<std::string, data_type>> columns = bases;
+    const auto adversary = list_type_impl::get_instance(int32_type, true);
+    for (const auto& t : tails) {
+        columns.emplace_back(t, adversary);
+        for (const auto& [base, type] : bases) {
+            columns.emplace_back(fmt::format("{}_{}", t, base), adversary);
+        }
+    }
+    // Names that are escaped.
+    columns.emplace_back("_scylla_kind", int32_type);
+    columns.emplace_back("_scylla_ts_a", int32_type);
+
+    auto check = [] (schema_ptr s) {
+        const auto header = sstables::make_serialization_header(*s, encoding_stats{});
+        const auto m = pq::table_mapping::from_header(header, pq::key_parquet_names(*s));
+        std::set<std::string> column_names;
+        for (const auto& c : s->all_columns()) {
+            column_names.insert(std::string(pq::parquet_name(c.name())));
+        }
+        const auto& sch = m.get_schema();
+        std::set<std::string> seen;
+        for (pq::node_id n : sch.get_node(pq::schema::root).children) {
+            const std::string name(sch.get_node(n).name);
+            BOOST_REQUIRE_MESSAGE(seen.insert(name).second, "duplicate " + name);
+            if (column_names.contains(name)) {
+                continue;
+            }
+            // Every other name is a row-level or a metadata field name.
+            BOOST_REQUIRE_MESSAGE(name.starts_with("_scylla_"), name);
+            const std::string_view rest = std::string_view(name).substr(8);
+            bool known = std::ranges::find(pq::row_leaf_names, rest) != pq::row_leaf_names.end();
+            for (std::string_view leaf : pq::metadata_leaf_names) {
+                known |= rest.starts_with(fmt::format("{}_", leaf)) && column_names.contains(std::string(rest.substr(leaf.size() + 1)));
+            }
+            BOOST_REQUIRE_MESSAGE(known, name);
+        }
+        BOOST_REQUIRE_GT(seen.size(), column_names.size() * 5);
+    };
+    check(table_schema(columns));
+
+    // A counter table.
+    std::vector<std::pair<std::string, data_type>> counters{{"c", counter_type}};
+    for (const auto& t : tails) {
+        counters.emplace_back(t, counter_type);
+        counters.emplace_back(fmt::format("{}_c", t), counter_type);
+    }
+    check(table_schema(counters));
+}
+
+// Every leaf of a table with every column shape, in declaration order, and
+// the leaves that a file with little data keeps.
 SEASTAR_THREAD_TEST_CASE(test_schema_layout) {
     auto ut = user_type_impl::get_instance("ks", to_bytes("ut"), {to_bytes("a"), to_bytes("b")}, {int32_type, utf8_type}, true);
     auto s = schema_builder(this_smp_shard_count(), "ks", "t")
@@ -436,27 +530,25 @@ SEASTAR_THREAD_TEST_CASE(test_schema_layout) {
     const std::vector<std::string> expected = {
         "p1", "p2", "c1", "c2",
         "s", "f", "l.list.element", "m.key_value.key", "m.key_value.value", "st.list.element", "u.a", "u.b", "v",
-        "_scylla.kind", "_scylla.partition_tomb_ts", "_scylla.partition_tomb_deletion_time", "_scylla.ts", "_scylla.ttl",
-        "_scylla.expiry", "_scylla.marker_deletion_time", "_scylla.tomb_ts", "_scylla.tomb_deletion_time",
-        "_scylla.shadowable_tomb_ts", "_scylla.shadowable_tomb_deletion_time",
-        "_scylla.cells.p1.empty", "_scylla.cells.c1.empty",
-        "_scylla.cells.s.ts", "_scylla.cells.s.ttl", "_scylla.cells.s.expiry", "_scylla.cells.s.deletion_time", "_scylla.cells.s.empty",
-        "_scylla.cells.f.ts", "_scylla.cells.f.ttl", "_scylla.cells.f.expiry", "_scylla.cells.f.deletion_time",
-        "_scylla.cells.l.ts.list.element", "_scylla.cells.l.ttl.list.element", "_scylla.cells.l.expiry.list.element",
-        "_scylla.cells.l.deletion_time.list.element", "_scylla.cells.l.key.list.element",
-        "_scylla.cells.l.key_empty.list.element", "_scylla.cells.l.tomb_ts", "_scylla.cells.l.tomb_deletion_time",
-        "_scylla.cells.m.ts.list.element", "_scylla.cells.m.ttl.list.element", "_scylla.cells.m.expiry.list.element",
-        "_scylla.cells.m.deletion_time.list.element", "_scylla.cells.m.key_empty.list.element",
-        "_scylla.cells.m.tomb_ts", "_scylla.cells.m.tomb_deletion_time",
-        "_scylla.cells.st.ts.list.element", "_scylla.cells.st.ttl.list.element", "_scylla.cells.st.expiry.list.element",
-        "_scylla.cells.st.deletion_time.list.element", "_scylla.cells.st.empty.list.element",
-        "_scylla.cells.st.tomb_ts", "_scylla.cells.st.tomb_deletion_time",
-        "_scylla.cells.u.fields.a.ts", "_scylla.cells.u.fields.a.ttl", "_scylla.cells.u.fields.a.expiry",
-        "_scylla.cells.u.fields.a.deletion_time", "_scylla.cells.u.fields.a.empty",
-        "_scylla.cells.u.fields.b.ts", "_scylla.cells.u.fields.b.ttl", "_scylla.cells.u.fields.b.expiry",
-        "_scylla.cells.u.fields.b.deletion_time",
-        "_scylla.cells.u.tomb_ts", "_scylla.cells.u.tomb_deletion_time",
-        "_scylla.cells.v.ts", "_scylla.cells.v.ttl", "_scylla.cells.v.expiry", "_scylla.cells.v.deletion_time", "_scylla.cells.v.empty",
+        "_scylla_kind", "_scylla_partition_tomb_ts", "_scylla_partition_tomb_deletion_time", "_scylla_ts", "_scylla_ttl",
+        "_scylla_expiry", "_scylla_marker_deletion_time", "_scylla_tomb_ts", "_scylla_tomb_deletion_time",
+        "_scylla_shadowable_tomb_ts", "_scylla_shadowable_tomb_deletion_time",
+        "_scylla_empty_p1", "_scylla_empty_c1",
+        "_scylla_ts_s", "_scylla_ttl_s", "_scylla_expiry_s", "_scylla_deletion_time_s", "_scylla_empty_s",
+        "_scylla_ts_f", "_scylla_ttl_f", "_scylla_expiry_f", "_scylla_deletion_time_f",
+        "_scylla_ts_l.list.element", "_scylla_ttl_l.list.element", "_scylla_expiry_l.list.element",
+        "_scylla_deletion_time_l.list.element", "_scylla_key_l.list.element",
+        "_scylla_keys_empty_l.list.element", "_scylla_tomb_ts_l", "_scylla_tomb_deletion_time_l",
+        "_scylla_ts_m.list.element", "_scylla_ttl_m.list.element", "_scylla_expiry_m.list.element",
+        "_scylla_deletion_time_m.list.element", "_scylla_keys_empty_m.list.element",
+        "_scylla_tomb_ts_m", "_scylla_tomb_deletion_time_m",
+        "_scylla_ts_st.list.element", "_scylla_ttl_st.list.element", "_scylla_expiry_st.list.element",
+        "_scylla_deletion_time_st.list.element", "_scylla_empty_st.list.element",
+        "_scylla_tomb_ts_st", "_scylla_tomb_deletion_time_st",
+        "_scylla_ts_u.a", "_scylla_ts_u.b", "_scylla_ttl_u.a", "_scylla_ttl_u.b", "_scylla_expiry_u.a", "_scylla_expiry_u.b",
+        "_scylla_deletion_time_u.a", "_scylla_deletion_time_u.b", "_scylla_empty_u.a",
+        "_scylla_tomb_ts_u", "_scylla_tomb_deletion_time_u",
+        "_scylla_ts_v", "_scylla_ttl_v", "_scylla_expiry_v", "_scylla_deletion_time_v", "_scylla_empty_v",
     };
     require_same(paths, expected);
     BOOST_REQUIRE(m.clustering_key()[0].type == int32_type);
@@ -468,7 +560,7 @@ SEASTAR_THREAD_TEST_CASE(test_schema_layout) {
     w.end_partition();
     arrow_file f(w.finish());
     require_same(f.paths(), (std::vector<std::string>{"p1", "p2", "c1", "c2",
-            "_scylla.kind", "_scylla.partition_tomb_ts", "_scylla.partition_tomb_deletion_time"}));
+            "_scylla_kind", "_scylla_partition_tomb_ts", "_scylla_partition_tomb_deletion_time"}));
     require_column(f, "c1", {"null"});
     require_column(f, "c2", {"null"});
     BOOST_REQUIRE_EQUAL(f.key_value("scylla.layout"), "1");
@@ -578,12 +670,12 @@ SEASTAR_THREAD_TEST_CASE(test_native_types) {
         BOOST_REQUIRE_EQUAL(f.type_of(c.name), c.parquet_type);
         require_column(f, c.name, {c.stored, c.empty});
         if (c.has_marker) {
-            require_column(f, "_scylla.cells." + c.name + ".empty", {"null", "true"});
+            require_column(f, "_scylla_empty_" + c.name, {"null", "true"});
         }
-        require_absent(f, "_scylla.cells." + c.name + ".ts");
+        require_absent(f, "_scylla_ts_" + c.name);
     }
-    require_column(f, "_scylla.ts", {"100", "100"});
-    require_column(f, "_scylla.kind", {"2", "2"});
+    require_column(f, "_scylla_ts", {"100", "100"});
+    require_column(f, "_scylla_kind", {"2", "2"});
 
     // The reader's conversion restores the CQL bytes.
     BOOST_REQUIRE_EQUAL(pq::to_cql_value(pq::value_type::boolean, true), serialized(boolean_type, "true"));
@@ -646,16 +738,16 @@ SEASTAR_THREAD_TEST_CASE(test_partitions) {
     w.end_partition();
     arrow_file f(w.finish());
 
-    require_column(f, "_scylla.kind", {"0", "0", "1", "2", "2", "3"});
+    require_column(f, "_scylla_kind", {"0", "0", "1", "2", "2", "3"});
     require_column(f, "pk", {"1", "2", "3", "null", "null", "4"});
     require_column(f, "ck", {"null", "null", "null", "0", "1", "7"});
-    require_column(f, "_scylla.partition_tomb_ts", {"10", "null", "5", "null", "null", "null"});
-    require_column(f, "_scylla.partition_tomb_deletion_time", {"1000", "null", "1001", "null", "null", "null"});
-    require_column(f, "_scylla.ts", {"null", "null", "20", "20", "20", "30"});
+    require_column(f, "_scylla_partition_tomb_ts", {"10", "null", "5", "null", "null", "null"});
+    require_column(f, "_scylla_partition_tomb_deletion_time", {"1000", "null", "1001", "null", "null", "null"});
+    require_column(f, "_scylla_ts", {"null", "null", "20", "20", "20", "30"});
     require_column(f, "s", {"null", "null", "30", "null", "null", "null"});
     require_column(f, "v", {"null", "null", "null", "0", "1", "null"});
-    require_absent(f, "_scylla.ttl");
-    require_absent(f, "_scylla.cells.v.ts");
+    require_absent(f, "_scylla_ttl");
+    require_absent(f, "_scylla_ts_v");
 }
 
 // The row marker in its four states, and the defaults that it supplies.
@@ -699,15 +791,15 @@ SEASTAR_THREAD_TEST_CASE(test_markers) {
     w.end_partition();
     arrow_file f(w.finish());
 
-    require_column(f, "_scylla.kind", {"2", "3", "3", "3", "3"});
-    require_column(f, "_scylla.ts", {"7", "10", "11", "12", "14"});
-    require_column(f, "_scylla.ttl", {"100", "null", "3600", "60", "null"});
-    require_column(f, "_scylla.expiry", {"5000", "null", "9000", "4500", "null"});
-    require_column(f, "_scylla.marker_deletion_time", {"null", "null", "null", "4000", "4100"});
+    require_column(f, "_scylla_kind", {"2", "3", "3", "3", "3"});
+    require_column(f, "_scylla_ts", {"7", "10", "11", "12", "14"});
+    require_column(f, "_scylla_ttl", {"100", "null", "3600", "60", "null"});
+    require_column(f, "_scylla_expiry", {"5000", "null", "9000", "4500", "null"});
+    require_column(f, "_scylla_marker_deletion_time", {"null", "null", "null", "4000", "4100"});
     require_column(f, "v", {"0", "1", "2", "3", "null"});
-    require_column(f, "_scylla.cells.v.ts", {"null", "null", "null", "1", "null"});
-    require_absent(f, "_scylla.cells.v.ttl");
-    require_absent(f, "_scylla.cells.v.expiry");
+    require_column(f, "_scylla_ts_v", {"null", "null", "null", "1", "null"});
+    require_absent(f, "_scylla_ttl_v");
+    require_absent(f, "_scylla_expiry_v");
 }
 
 // Every row of the truth table of cell TTLs and expiry times, and
@@ -748,31 +840,31 @@ SEASTAR_THREAD_TEST_CASE(test_cell_metadata) {
     w.end_partition();
     arrow_file f(w.finish());
 
-    require_column(f, "_scylla.ts", {"50", "60", fmt::to_string(api::max_timestamp)});
-    require_column(f, "_scylla.ttl", {"100", "null", "null"});
-    require_column(f, "_scylla.expiry", {"5000", "null", "null"});
+    require_column(f, "_scylla_ts", {"50", "60", fmt::to_string(api::max_timestamp)});
+    require_column(f, "_scylla_ttl", {"100", "null", "null"});
+    require_column(f, "_scylla_expiry", {"5000", "null", "null"});
     require_column(f, "a", {"1", "1", "1"});
     // A column with only dead cells has no values.
     require_absent(f, "f");
-    require_column(f, "_scylla.cells.a.ttl", {"0", "null", "null"});
-    require_absent(f, "_scylla.cells.a.expiry");
-    require_column(f, "_scylla.cells.b.ttl", {"null", "100", "null"});
-    require_column(f, "_scylla.cells.b.expiry", {"null", "5000", "null"});
-    require_column(f, "_scylla.cells.c.ttl", {"200", "null", "null"});
-    require_absent(f, "_scylla.cells.c.expiry");
-    require_absent(f, "_scylla.cells.d.ttl");
-    require_column(f, "_scylla.cells.d.expiry", {"6000", "null", "null"});
-    require_column(f, "_scylla.cells.e.ttl", {"300", "null", "null"});
-    require_column(f, "_scylla.cells.e.expiry", {"7000", "null", "null"});
-    require_absent(f, "_scylla.cells.f.ttl");
-    require_column(f, "_scylla.cells.f.deletion_time", {"8000", "8000", "null"});
-    require_column(f, "_scylla.cells.c.ts", {"1", "null", "null"});
-    require_column(f, "_scylla.cells.d.ts", {"-1", "null", "null"});
-    require_column(f, "_scylla.cells.f.ts", {"2", "null", "null"});
+    require_column(f, "_scylla_ttl_a", {"0", "null", "null"});
+    require_absent(f, "_scylla_expiry_a");
+    require_column(f, "_scylla_ttl_b", {"null", "100", "null"});
+    require_column(f, "_scylla_expiry_b", {"null", "5000", "null"});
+    require_column(f, "_scylla_ttl_c", {"200", "null", "null"});
+    require_absent(f, "_scylla_expiry_c");
+    require_absent(f, "_scylla_ttl_d");
+    require_column(f, "_scylla_expiry_d", {"6000", "null", "null"});
+    require_column(f, "_scylla_ttl_e", {"300", "null", "null"});
+    require_column(f, "_scylla_expiry_e", {"7000", "null", "null"});
+    require_absent(f, "_scylla_ttl_f");
+    require_column(f, "_scylla_deletion_time_f", {"8000", "8000", "null"});
+    require_column(f, "_scylla_ts_c", {"1", "null", "null"});
+    require_column(f, "_scylla_ts_d", {"-1", "null", "null"});
+    require_column(f, "_scylla_ts_f", {"2", "null", "null"});
     // min - max wraps to 1 + 1 = 2 (api::min_timestamp is -max + 1), and -1 - max wraps to min.
-    require_column(f, "_scylla.cells.a.ts", {"null", "null", "2"});
-    require_column(f, "_scylla.cells.b.ts", {"null", "null", fmt::to_string(std::numeric_limits<int64_t>::min())});
-    require_absent(f, "_scylla.cells.b.deletion_time");
+    require_column(f, "_scylla_ts_a", {"null", "null", "2"});
+    require_column(f, "_scylla_ts_b", {"null", "null", fmt::to_string(std::numeric_limits<int64_t>::min())});
+    require_absent(f, "_scylla_deletion_time_b");
 }
 
 // Row tombstones and shadowable tombstones, with timestamps equal to and
@@ -809,11 +901,11 @@ SEASTAR_THREAD_TEST_CASE(test_row_tombstones) {
     w.end_partition();
     arrow_file f(w.finish());
 
-    require_column(f, "_scylla.ts", {"40", "50", "30", "70"});
-    require_column(f, "_scylla.tomb_ts", {"null", "-5", "null", "-5"});
-    require_column(f, "_scylla.tomb_deletion_time", {"900", "901", "null", "903"});
-    require_column(f, "_scylla.shadowable_tomb_ts", {"null", "null", "30", "null"});
-    require_column(f, "_scylla.shadowable_tomb_deletion_time", {"null", "null", "902", "904"});
+    require_column(f, "_scylla_ts", {"40", "50", "30", "70"});
+    require_column(f, "_scylla_tomb_ts", {"null", "-5", "null", "-5"});
+    require_column(f, "_scylla_tomb_deletion_time", {"900", "901", "null", "903"});
+    require_column(f, "_scylla_shadowable_tomb_ts", {"null", "null", "30", "null"});
+    require_column(f, "_scylla_shadowable_tomb_deletion_time", {"null", "null", "902", "904"});
 }
 
 // Range tombstone bounds, a boundary, prefixes, and empty clustering key components.
@@ -842,15 +934,15 @@ SEASTAR_THREAD_TEST_CASE(test_range_tombstones) {
     w.end_partition();
     arrow_file f(w.finish());
 
-    require_column(f, "_scylla.kind", {"4", "3", "7", "4", "6", "5", "6"});
+    require_column(f, "_scylla_kind", {"4", "3", "7", "4", "6", "5", "6"});
     require_column(f, "c1", {"null", "0", "1", "1", "2", "2", "null"});
     require_column(f, "c2", {"null", "''", "null", "null", "'x'", "'x'", "null"});
-    require_column(f, "_scylla.cells.c1.empty", {"null", "true", "null", "null", "null", "null", "null"});
-    require_absent(f, "_scylla.cells.c2.empty");
-    require_column(f, "_scylla.ts", {"10", "30", "10", "20", "20", "25", "25"});
-    require_column(f, "_scylla.tomb_deletion_time", {"100", "null", "100", "200", "200", "250", "250"});
-    require_absent(f, "_scylla.tomb_ts");
-    require_absent(f, "_scylla.ttl");
+    require_column(f, "_scylla_empty_c1", {"null", "true", "null", "null", "null", "null", "null"});
+    require_absent(f, "_scylla_empty_c2");
+    require_column(f, "_scylla_ts", {"10", "30", "10", "20", "20", "25", "25"});
+    require_column(f, "_scylla_tomb_deletion_time", {"100", "null", "100", "200", "200", "250", "250"});
+    require_absent(f, "_scylla_tomb_ts");
+    require_absent(f, "_scylla_ttl");
     require_column(f, "pk", {"1", "null", "null", "null", "null", "null", "null"});
 }
 
@@ -869,8 +961,8 @@ SEASTAR_THREAD_TEST_CASE(test_empty_partition_key_components) {
     arrow_file f(w.finish());
     require_column(f, "p1", {"0", "3"});
     require_column(f, "p2", {"0x00000000000000000000000000000000", "0x00112233445566778899aabbccddeeff"});
-    require_column(f, "_scylla.cells.p1.empty", {"true", "null"});
-    require_column(f, "_scylla.cells.p2.empty", {"true", "null"});
+    require_column(f, "_scylla_empty_p1", {"true", "null"});
+    require_column(f, "_scylla_empty_p2", {"true", "null"});
 
     // A single-column text key, as in a secondary index.
     auto single = schema_builder(this_smp_shard_count(), "ks", "t").with_column("p", utf8_type, column_kind::partition_key).with_column("v", int32_type).build();
@@ -879,7 +971,7 @@ SEASTAR_THREAD_TEST_CASE(test_empty_partition_key_components) {
     w2.end_partition();
     arrow_file f2(w2.finish());
     require_column(f2, "p", {"''"});
-    require_absent(f2, "_scylla.cells.p.empty");
+    require_absent(f2, "_scylla_empty_p");
 }
 
 // CQL accepts any byte in a boolean, and the token is a hash of the
@@ -966,35 +1058,35 @@ SEASTAR_THREAD_TEST_CASE(test_collections) {
 
     BOOST_REQUIRE_EQUAL(f.type_of("m.key_value.key"), "INT32 Int(bitWidth=32, isSigned=true) INT_32");
     BOOST_REQUIRE_EQUAL(f.type_of("l.list.element"), "BYTE_ARRAY String UTF8");
-    BOOST_REQUIRE_EQUAL(f.type_of("_scylla.cells.l.key.list.element"), "FIXED_LEN_BYTE_ARRAY(16) None NONE");
+    BOOST_REQUIRE_EQUAL(f.type_of("_scylla_key_l.list.element"), "FIXED_LEN_BYTE_ARRAY(16) None NONE");
 
     require_column(f, "m.key_value.key", {"[1, 2]", "[0, 1, 2]", "null"});
     require_column(f, "m.key_value.value", {"[11, 12]", "[13, null, 0]", "null"});
-    require_column(f, "_scylla.cells.m.key_empty.list.element", {"null", "[true, null, null]", "null"});
-    require_column(f, "_scylla.cells.m.empty.list.element", {"null", "[null, null, true]", "null"});
-    require_column(f, "_scylla.cells.m.ts.list.element", {"null", "[null, 1, null]", "null"});
-    require_column(f, "_scylla.cells.m.ttl.list.element", {"null", "[null, null, 50]", "null"});
-    require_column(f, "_scylla.cells.m.expiry.list.element", {"null", "[null, null, 700]", "null"});
-    require_column(f, "_scylla.cells.m.deletion_time.list.element", {"null", "[null, 600, null]", "null"});
-    require_column(f, "_scylla.cells.m.tomb_ts", {"null", "-1", "null"});
-    require_column(f, "_scylla.cells.m.tomb_deletion_time", {"null", "500", "null"});
+    require_column(f, "_scylla_keys_empty_m.list.element", {"null", "[true, null, null]", "null"});
+    require_column(f, "_scylla_empty_m.list.element", {"null", "[null, null, true]", "null"});
+    require_column(f, "_scylla_ts_m.list.element", {"null", "[null, 1, null]", "null"});
+    require_column(f, "_scylla_ttl_m.list.element", {"null", "[null, null, 50]", "null"});
+    require_column(f, "_scylla_expiry_m.list.element", {"null", "[null, null, 700]", "null"});
+    require_column(f, "_scylla_deletion_time_m.list.element", {"null", "[null, 600, null]", "null"});
+    require_column(f, "_scylla_tomb_ts_m", {"null", "-1", "null"});
+    require_column(f, "_scylla_tomb_deletion_time_m", {"null", "500", "null"});
 
     require_column(f, "st.list.element", {"[5]", "[0, 6]", "null"});
-    require_column(f, "_scylla.cells.st.empty.list.element", {"null", "[true, null]", "null"});
-    require_column(f, "_scylla.cells.st.ts.list.element", {"null", "[2, null]", "null"});
-    require_column(f, "_scylla.cells.st.deletion_time.list.element", {"null", "[null, 601]", "null"});
-    require_column(f, "_scylla.cells.st.tomb_ts", {"null", "-1", "null"});
+    require_column(f, "_scylla_empty_st.list.element", {"null", "[true, null]", "null"});
+    require_column(f, "_scylla_ts_st.list.element", {"null", "[2, null]", "null"});
+    require_column(f, "_scylla_deletion_time_st.list.element", {"null", "[null, 601]", "null"});
+    require_column(f, "_scylla_tomb_ts_st", {"null", "-1", "null"});
 
     require_column(f, "l.list.element", {"['a']", "['e', null, '']", "null"});
-    require_column(f, "_scylla.cells.l.key.list.element", {"[0xd2177dd0eaa211dea572001b779c76e3]",
+    require_column(f, "_scylla_key_l.list.element", {"[0xd2177dd0eaa211dea572001b779c76e3]",
             "[0x00000000000000000000000000000000, 0xd2177dd0eaa211dea572001b779c76e3, 0xd2177dd1eaa211dea572001b779c76e3]", "null"});
-    require_column(f, "_scylla.cells.l.key_empty.list.element", {"null", "[true, null, null]", "null"});
-    require_column(f, "_scylla.cells.l.deletion_time.list.element", {"null", "[null, 602, null]", "null"});
-    require_column(f, "_scylla.cells.l.tomb_ts", {"null", "null", "-1"});
-    require_column(f, "_scylla.cells.l.tomb_deletion_time", {"null", "null", "800"});
-    require_absent(f, "_scylla.cells.l.ts.list.element");
-    require_absent(f, "_scylla.cells.l.ttl.list.element");
-    require_absent(f, "_scylla.cells.st.ttl.list.element");
+    require_column(f, "_scylla_keys_empty_l.list.element", {"null", "[true, null, null]", "null"});
+    require_column(f, "_scylla_deletion_time_l.list.element", {"null", "[null, 602, null]", "null"});
+    require_column(f, "_scylla_tomb_ts_l", {"null", "null", "-1"});
+    require_column(f, "_scylla_tomb_deletion_time_l", {"null", "null", "800"});
+    require_absent(f, "_scylla_ts_l.list.element");
+    require_absent(f, "_scylla_ttl_l.list.element");
+    require_absent(f, "_scylla_ttl_st.list.element");
 }
 
 // A non-frozen UDT: a group of fields with the metadata of atomic cells.
@@ -1029,13 +1121,13 @@ SEASTAR_THREAD_TEST_CASE(test_udt) {
     require_column(f, "u.a", {"0", "null"});
     require_column(f, "u._scylla_x5f7363796c6c61", {"null", "'x'"});
     require_absent(f, "u.c");
-    require_column(f, "_scylla.cells.u.fields.a.empty", {"true", "null"});
-    require_column(f, "_scylla.cells.u.fields._scylla_x5f7363796c6c61.deletion_time", {"200", "null"});
-    require_column(f, "_scylla.cells.u.fields._scylla_x5f7363796c6c61.ts", {"1", "null"});
-    require_column(f, "_scylla.cells.u.fields._scylla_x5f7363796c6c61.ttl", {"null", "5"});
-    require_column(f, "_scylla.cells.u.fields._scylla_x5f7363796c6c61.expiry", {"null", "300"});
-    require_column(f, "_scylla.cells.u.tomb_ts", {"-1", "null"});
-    require_column(f, "_scylla.cells.u.tomb_deletion_time", {"100", "null"});
+    require_column(f, "_scylla_empty_u.a", {"true", "null"});
+    require_column(f, "_scylla_deletion_time_u._scylla_x5f7363796c6c61", {"200", "null"});
+    require_column(f, "_scylla_ts_u._scylla_x5f7363796c6c61", {"1", "null"});
+    require_column(f, "_scylla_ttl_u._scylla_x5f7363796c6c61", {"null", "5"});
+    require_column(f, "_scylla_expiry_u._scylla_x5f7363796c6c61", {"null", "300"});
+    require_column(f, "_scylla_tomb_ts_u", {"-1", "null"});
+    require_column(f, "_scylla_tomb_deletion_time_u", {"100", "null"});
 }
 
 // Counters: shard lists, a dead counter, and a counter without shards.
@@ -1072,14 +1164,14 @@ SEASTAR_THREAD_TEST_CASE(test_counters) {
 
     BOOST_REQUIRE_EQUAL(f.type_of("c.list.element"), "INT64 None NONE");
     require_column(f, "c.list.element", {"[5, -3]", "null", "[]"});
-    BOOST_REQUIRE_EQUAL(f.type_of("_scylla.cells.c.shard_id.list.element"), "FIXED_LEN_BYTE_ARRAY(16) None NONE");
-    require_column(f, "_scylla.cells.c.shard_id.list.element", {
+    BOOST_REQUIRE_EQUAL(f.type_of("_scylla_shard_id_c.list.element"), "FIXED_LEN_BYTE_ARRAY(16) None NONE");
+    require_column(f, "_scylla_shard_id_c.list.element", {
             "[0x00000000000000000000000000000001, 0x00000000000000000000000000000002]", "null", "[]"});
-    require_column(f, "_scylla.cells.c.clock.list.element", {"[1, 7]", "null", "[]"});
-    require_column(f, "_scylla.cells.c.deletion_time", {"null", "400", "null"});
-    require_column(f, "_scylla.ts", {"10", "11", "12"});
-    require_absent(f, "_scylla.cells.c.ts");
-    require_absent(f, "_scylla.cells.c.ttl");
+    require_column(f, "_scylla_clock_c.list.element", {"[1, 7]", "null", "[]"});
+    require_column(f, "_scylla_deletion_time_c", {"null", "400", "null"});
+    require_column(f, "_scylla_ts", {"10", "11", "12"});
+    require_absent(f, "_scylla_ts_c");
+    require_absent(f, "_scylla_ttl_c");
 }
 
 // Column names that need the escape rule.
@@ -1107,11 +1199,11 @@ SEASTAR_THREAD_TEST_CASE(test_escaped_column_names) {
     arrow_file f(w.finish());
     require_same(f.paths(), (std::vector<std::string>{
             "_scylla_x5f7363796c6c61", "_scylla_x5f7363796c6c615f78", "_scylla_x", "_scylla_x5f7363796c6c617a", "ok",
-            "_scylla.kind", "_scylla.ts", "_scylla.cells._scylla_x5f7363796c6c617a.ts", "_scylla.cells.ok.empty"}));
+            "_scylla_kind", "_scylla_ts", "_scylla_ts__scylla_x5f7363796c6c617a", "_scylla_empty_ok"}));
     require_column(f, "_scylla_x5f7363796c6c61", {"1"});
     require_column(f, "_scylla_x", {"3"});
     require_column(f, "_scylla_x5f7363796c6c617a", {"'v'"});
-    require_column(f, "_scylla.cells._scylla_x5f7363796c6c617a.ts", {"1"});
+    require_column(f, "_scylla_ts__scylla_x5f7363796c6c617a", {"1"});
 }
 
 namespace {
@@ -1156,8 +1248,8 @@ void check_invariants(arrow_file& f, const schema& s, const std::vector<uint64_t
         }
     }
     require_same(non_null, partition_starts);
-    const auto kinds = f.column("_scylla.kind");
-    const auto ts = f.column("_scylla.ts");
+    const auto kinds = f.column("_scylla_kind");
+    const auto ts = f.column("_scylla_ts");
     std::vector<rows> ck;
     for (const auto& c : s.clustering_key_columns()) {
         ck.push_back(f.column(pq::parquet_name(c.name())));
@@ -1210,8 +1302,8 @@ void check_invariants(arrow_file& f, const schema& s, const std::vector<uint64_t
             return r;
         };
         const auto value_lengths = lengths(values);
-        for (const char* leaf : {"ts", "ttl", "expiry", "deletion_time", "empty", "key_empty", "key"}) {
-            const auto path = fmt::format("_scylla.cells.{}.{}.list.element", name, leaf);
+        for (const char* leaf : {"ts", "ttl", "expiry", "deletion_time", "empty", "keys_empty", "key"}) {
+            const auto path = fmt::format("_scylla_{}_{}.list.element", leaf, name);
             if (!f.has(path)) {
                 continue;
             }

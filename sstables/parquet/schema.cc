@@ -32,11 +32,6 @@ node_id schema::add_node(node_id parent, sstring name, repetition_type rep) {
     if (parent >= _nodes.size() || _nodes[parent].column) {
         on_internal_error(schema_logger, seastar::format("Parquet schema: parent {} of {} is not a group", parent, name));
     }
-    for (node_id sibling : _nodes[parent].children) {
-        if (_nodes[sibling].name == name) {
-            on_internal_error(schema_logger, seastar::format("Parquet schema: duplicate name {}", name));
-        }
-    }
     const auto& p = _nodes[parent];
     node n{
         .name = std::move(name),

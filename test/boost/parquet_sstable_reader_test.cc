@@ -1299,7 +1299,7 @@ SEASTAR_THREAD_TEST_CASE(test_reverse_read_io_is_bounded) {
 namespace {
 
 // A table whose raw size per row is known: a clustering row with one cell
-// of `v` has the values of `_scylla.kind` (4 bytes), `_scylla.ts` (8 bytes),
+// of `v` has the values of `_scylla_kind` (4 bytes), `_scylla_ts` (8 bytes),
 // `ck` (4 bytes), and `v`. The first row of a partition also has `pk`
 // (4 bytes). The cell has the row's default timestamp, so its own
 // timestamp column is null.

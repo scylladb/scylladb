@@ -237,15 +237,18 @@ SEASTAR_TEST_CASE(test_sstable_data_format_ignored_by_system_and_compact_storage
         flush(e, "system", "local");
         BOOST_REQUIRE(formats_on_disk(e, "system", "local") == native_only);
 
-        // A column name whose Parquet name is longer than a reader accepts.
+        // A column name whose metadata field names are longer than a reader
+        // accepts. The longest prefix of a metadata field name is
+        // `_scylla_tomb_deletion_time_`.
         auto with_column = [] (std::string name) {
             return schema_builder(this_smp_shard_count(), "tks", "long")
                     .with_column("pk", int32_type, column_kind::partition_key)
                     .with_column(to_bytes(name), int32_type)
                     .build();
         };
-        BOOST_REQUIRE(sstables::sstables_manager::may_use_parquet(*with_column(std::string(sstables::parquet::max_name_size, 'a'))));
-        BOOST_REQUIRE(!sstables::sstables_manager::may_use_parquet(*with_column(std::string(sstables::parquet::max_name_size + 1, 'a'))));
+        const size_t max = sstables::parquet::max_name_size - std::string_view("_scylla_tomb_deletion_time_").size();
+        BOOST_REQUIRE(sstables::sstables_manager::may_use_parquet(*with_column(std::string(max, 'a'))));
+        BOOST_REQUIRE(!sstables::sstables_manager::may_use_parquet(*with_column(std::string(max + 1, 'a'))));
     }, make_config());
 }
 
