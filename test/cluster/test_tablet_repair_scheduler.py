@@ -746,11 +746,9 @@ async def test_tablet_auto_repair_cfg_disable_per_table_enable(manager: ScyllaCl
 
 async def test_tablet_auto_repair_cfg_disable_cluster_enable(manager: ScyllaClusterManager):
     cmdline = ["--auto-repair-enabled-default", "0",  "--auto-repair-threshold-default-in-seconds", "1"]
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
-
     # Enable auto repair at cluster scope
-    await cql.run_async("ALTER CLUSTER WITH auto_repair_enabled = true")
-    await cql.run_async("ALTER CLUSTER WITH auto_repair_threshold_in_seconds = 1")
+    manager.initial_cluster_config = {"auto_repair_enabled": True, "auto_repair_threshold_in_seconds": 1}
+    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
 
     # Check repair is executed
     await check_has_repair_time(cql, hosts[0:1], table_id)
