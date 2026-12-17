@@ -370,8 +370,7 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_tok
     ret->_normal_token_owners = _normal_token_owners;
     ret->_topology = co_await _topology.clone_gently();
     if (clone_sorted_tokens) {
-        ret->_sorted_tokens = _sorted_tokens;
-        co_await coroutine::maybe_yield();
+        ret->_sorted_tokens = co_await utils::clone_gently(_sorted_tokens);
     }
     ret->_tablets = co_await _tablets.copy();
     ret->_read_new = _read_new;
@@ -735,7 +734,7 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
 
     // merge tokens from token_to_endpoint and bootstrap_tokens,
     // preserving tokens of leaving endpoints
-    auto all_tokens = sorted_tokens();
+    auto all_tokens = co_await utils::clone_gently(sorted_tokens());
     all_tokens.reserve(sorted_tokens().size() + get_bootstrap_tokens().size());
     for (const auto& p: get_bootstrap_tokens()) {
         all_tokens.push_back(p.first);
