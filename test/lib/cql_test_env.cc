@@ -74,6 +74,7 @@
 #include "db/system_distributed_keyspace.hh"
 #include "repair/row_level.hh"
 #include "transport/cql_protocol_extension.hh"
+#include "transport/server.hh"
 #include "utils/assert.hh"
 #include "utils/only_on_shard0.hh"
 #include "utils/cross-shard-barrier.hh"
@@ -191,6 +192,8 @@ private:
     sharded<service::strong_consistency::raft_resize_tracker> _raft_resize_tracker;
     sharded<service::strong_consistency::groups_manager> _groups_manager;
     sharded<service::strong_consistency::coordinator> _sc_coordinator;
+    // Never started: storage_service skips the forwarded CQL requests when it is not running.
+    sharded<cql_transport::cql_forwarding_service> _cql_forwarding_service;
     sharded<service::storage_service> _ss;
     sharded<locator::shared_token_metadata> _token_metadata;
     sharded<locator::effective_replication_map_factory> _erm_factory;
@@ -1096,7 +1099,8 @@ private:
                 std::ref(_gossip_address_map),
                 compression_dict_updated_callback,
                 only_on_shard0(&*_disk_space_monitor_shard0),
-                std::ref(_groups_manager)
+                std::ref(_groups_manager),
+                std::ref(_cql_forwarding_service)
             ).get();
             auto stop_storage_service = defer_verbose_shutdown("storage service", [this] { _ss.stop().get(); });
 

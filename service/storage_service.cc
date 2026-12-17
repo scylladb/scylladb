@@ -211,7 +211,8 @@ storage_service::storage_service(abort_source& abort_source,
     gms::gossip_address_map& address_map,
     std::function<future<void>(std::string_view)> compression_dictionary_updated_callback,
     utils::disk_space_monitor* disk_space_monitor,
-    strong_consistency::groups_manager& groups_manager
+    strong_consistency::groups_manager& groups_manager,
+    sharded<cql_transport::cql_forwarding_service>& cql_forwarding_service
     )
         : _abort_source(abort_source)
         , _feature_service(feature_service)
@@ -254,6 +255,7 @@ storage_service::storage_service(abort_source& abort_source,
         , _compression_dictionary_updated_callback(std::move(compression_dictionary_updated_callback))
         , _disk_space_monitor(disk_space_monitor)
         , _groups_manager(groups_manager)
+        , _cql_forwarding_service(cql_forwarding_service)
 {
     tm.register_module(_node_ops_module->get_name(), _node_ops_module);
     tm.register_module(_tablets_module->get_name(), _tablets_module);
@@ -2077,8 +2079,8 @@ future<> storage_service::stop_transport() {
 
             // Forwarded CQL requests must finish before the drain shuts down the commitlog.
             // We wait for them after messaging_service has shut down, so no new ones arrive.
-            if (_drain_forwarded_cql_requests) {
-                _drain_forwarded_cql_requests().get();
+            if (_cql_forwarding_service.local_is_initialized()) {
+                _cql_forwarding_service.invoke_on_all(&cql_transport::cql_forwarding_service::drain).get();
                 step("drain forwarded CQL requests done");
             }
 
@@ -7768,10 +7770,6 @@ future<> storage_service::start_maintenance_mode() {
         token_metadata->update_topology(my_host_id(), _snitch.local()->get_location(), locator::node::state::normal, this_smp_shard_count());
         return token_metadata->update_normal_tokens({ dht::token{} }, my_host_id());
     }, acquire_merge_lock::yes);
-}
-
-void storage_service::set_forwarded_cql_requests_drain(std::function<future<>()> drain) {
-    _drain_forwarded_cql_requests = std::move(drain);
 }
 
 future<> storage_service::register_protocol_server(protocol_server& server, bool start_instantly) {

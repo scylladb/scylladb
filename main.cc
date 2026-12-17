@@ -2209,6 +2209,9 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 api::unset_server_sstable_dicts(ctx).get();
             });
 
+            // Started later, before messaging starts listening, but storage_service uses it on shutdown.
+            sharded<cql_transport::cql_forwarding_service> cql_forwarding_service;
+
             checkpoint(stop_signal, "initializing storage service");
             debug::the_storage_service = &ss;
             ss.start(std::ref(stop_signal.as_sharded_abort_source()),
@@ -2222,7 +2225,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 std::ref(tsm), std::ref(vbsm), std::ref(task_manager), std::ref(gossip_address_map),
                 compression_dict_updated_callback,
                 only_on_shard0(&*disk_space_monitor_shard0),
-                std::ref(groups_manager)
+                std::ref(groups_manager),
+                std::ref(cql_forwarding_service)
             ).get();
 
             auto stop_storage_service = defer_verbose_shutdown("storage_service", [&] {
@@ -2682,14 +2686,9 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             // The forwarding verbs must be registered before messaging starts listening,
             // because this node may already lead Raft groups of strongly consistent tablets.
-            sharded<cql_transport::cql_forwarding_service> cql_forwarding_service;
             cql_forwarding_service.start(std::ref(qp), std::ref(cql_processor), std::ref(auth_service), std::ref(sl_controller),
                     std::ref(messaging), cql_sg_stats_key).get();
-            ss.local().set_forwarded_cql_requests_drain([&cql_forwarding_service] {
-                return cql_forwarding_service.invoke_on_all(&cql_transport::cql_forwarding_service::drain);
-            });
-            auto stop_cql_forwarding_service = defer_verbose_shutdown("CQL forwarding service", [&ss, &cql_forwarding_service] {
-                ss.local().set_forwarded_cql_requests_drain({});
+            auto stop_cql_forwarding_service = defer_verbose_shutdown("CQL forwarding service", [&cql_forwarding_service] {
                 cql_forwarding_service.stop().get();
             });
 
