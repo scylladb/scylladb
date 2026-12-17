@@ -2341,7 +2341,8 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_grows_with_the_read) {
 
 // A read that skips keeps its window across the skips, and shrinks it
 // until the skips drop about 25% of the bytes. A window that fills up to
-// the budget at each skip drops most of them.
+// the budget drops more: the pages that the skips pass over. The pages
+// after a skip are kept, and taken.
 SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_shrinks_when_the_read_skips) {
     auto ff = make_read_ahead_file();
     auto& o = *ff.o;
@@ -2408,7 +2409,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_shrinks_when_the_read_skips) {
             BOOST_REQUIRE_LE(st.dropped_bytes, counted / 4 + step_bytes);
         }
     }
-    BOOST_REQUIRE_GT(dropped_by_skips[true], 4 * dropped_by_skips[false]);
+    BOOST_REQUIRE_GT(dropped_by_skips[true], dropped_by_skips[false]);
 }
 
 namespace {
@@ -2437,6 +2438,51 @@ fetch_file make_wide_file() {
 }
 
 } // anonymous namespace
+
+// A skip into the pages fetched ahead keeps them. The cursors take them
+// without a miss, and the window goes on from the first page taken, so the
+// read after the skip does not miss either.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_keeps_the_pages_ahead_of_a_skip) {
+    auto ff = make_read_ahead_file();
+    auto& o = *ff.o;
+    const std::vector<pq::leaf_index> columns{0, 1, 2};
+    auto [projection, info] = projection_of(ff.m, o.summary, columns);
+    const uint64_t step_bytes = largest_step(o, 0, columns);
+    const auto idx = read_index(o, 0);
+    const uint64_t rows_per_page = idx->rows() / idx->pages(0);
+    local_metadata_cache cache;
+    pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{});
+    const uint64_t warm_rows = 20000;
+    r.seek_all(0).get();
+    for (uint64_t row = 1; row < warm_rows; ++row) {
+        for (size_t k = 0; k < r.columns(); ++k) {
+            step(r.cursor(k), true);
+        }
+    }
+    const auto before = r.stats();
+    // The window holds many steps ahead of the cursors.
+    BOOST_REQUIRE_GT(before.max_pending_bytes, 8 * step_bytes);
+    // A skip of about three pages of each column, as to the next partition.
+    const uint64_t target = warm_rows + 3 * rows_per_page;
+    r.fast_forward_to(target, ff.m.rows);
+    r.seek_all(target).get();
+    for (size_t k = 0; k < r.columns(); ++k) {
+        check_row(r.cursor(k), ff.m, info[k]);
+    }
+    const auto at_skip = r.stats();
+    for (uint64_t row = target + 1; row < target + 20000; ++row) {
+        for (size_t k = 0; k < r.columns(); ++k) {
+            step(r.cursor(k), true);
+        }
+    }
+    const auto after = r.stats();
+    BOOST_TEST_MESSAGE(fmt::format("before the skip: {} misses, {} bytes read; at the skip: {} misses, {} bytes read, {} dropped; "
+            "after: {} misses", before.page_misses, before.bytes_read, at_skip.page_misses, at_skip.bytes_read, at_skip.dropped_bytes,
+            after.page_misses));
+    BOOST_REQUIRE_EQUAL(at_skip.page_misses, before.page_misses);
+    BOOST_REQUIRE_EQUAL(after.page_misses, before.page_misses);
+    r.close().get();
+}
 
 // A read of one row fetches the page of the row in each column, and
 // nothing ahead. While the cursors take those pages, the target grows by

@@ -58,6 +58,11 @@
 // - When a cursor asks for a page outside the window, the window restarts
 //   at the cursor's row. It takes one step, which covers the page, and
 //   goes on up to the target.
+// - set_range() keeps the pages fetched ahead in the row groups that the
+//   new range overlaps: a skip to the next partition, or within one,
+//   often lands among them. The window restarts at the next page that a
+//   cursor takes, whether kept or not, and steps over the kept pages
+//   without fetching them again.
 // - When the bytes fetched or in flight and not yet taken fall below half
 //   the target, the window refills up to the target. So each refill reads
 //   about half the target, in requests of a useful size, and the next
@@ -544,6 +549,7 @@ class fetcher {
     void drop_behind(page_key key);
     void enter_row_group(uint32_t g, row_group_index_ptr idx, uint64_t row_in_group, bool now);
     void reset_window(uint32_t g, row_group_index_ptr idx, uint64_t row);
+    void stop_window() noexcept;
     step_result step(bool now);
     void extend(bool on_miss);
     void advance(bool on_miss);
@@ -570,12 +576,17 @@ public:
             stream_opener open_stream = {});
     ~fetcher();
 
-    /// Sets the rows to read, [begin, end). Drops the pages fetched ahead,
-    /// and the streamed row groups outside the range. The read-ahead
-    /// window keeps its counts of the bytes used and dropped. A sequential
-    /// read streams ahead in the new range from the next row group that a
-    /// cursor gets.
+    /// Sets the rows to read, [begin, end). Keeps the pages fetched ahead,
+    /// and the streamed row groups, of the row groups that overlap the
+    /// range, and drops the others. The read-ahead window restarts at the
+    /// next page that a cursor takes, and keeps its counts of the bytes
+    /// used and dropped. A sequential read streams ahead in the new range
+    /// from the next row group that a cursor gets.
     void set_range(uint64_t begin, uint64_t end) noexcept;
+
+    /// Drops the pages fetched ahead. The window restarts at the next page
+    /// that a cursor takes.
+    void drop_pending() noexcept;
 
     /// Drops the streamed row groups. Pages taken from them keep their bytes.
     void drop_streamed() noexcept;

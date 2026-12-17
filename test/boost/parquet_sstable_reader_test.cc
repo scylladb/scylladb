@@ -2018,6 +2018,53 @@ SEASTAR_THREAD_TEST_CASE(test_range_scan_of_partition_heads_does_not_stream) {
     }).get();
 }
 
+// A range scan of small partitions that stops each partition after its
+// first row skips to the next partition, which is in the pages fetched
+// ahead. Those pages are kept, so the scan reads about as much as the
+// same scan that reads every row. Without them, it read a third more.
+SEASTAR_THREAD_TEST_CASE(test_range_scan_of_small_partition_heads_reads_the_file_once) {
+    test_env::do_with_async([] (test_env& env) {
+        const auto& stats = parquet::local_shard_stats;
+        simple_schema ss;
+        auto s = ss.schema();
+        std::mt19937 engine(1);
+        utils::chunked_vector<mutation> muts;
+        for (const auto& pk : ss.make_pkeys(20000)) {
+            mutation m(s, pk);
+            for (int i = 0; i < 4; ++i) {
+                ss.add_row(m, ss.make_ckey(i), tests::random::get_sstring(32, engine));
+            }
+            muts.push_back(std::move(m));
+        }
+        auto sst = write(env, s, muts, mu_parquet);
+        // The slice makes the reads random ones, which do not stream.
+        const auto slice = partition_slice_builder(*s).with_partition_row_limit(1).build();
+        // Scans the sstable. With `heads`, skips to the next partition after
+        // the first clustering row of each.
+        auto scan = [&] (bool heads) {
+            const auto before = stats;
+            auto fresh = env.reusable_sst(s, sst).get();
+            auto rd = fresh->make_reader(s, env.make_reader_permit(), query::full_partition_range, slice);
+            auto close = deferred_close(rd);
+            uint64_t partitions = 0;
+            while (auto mf = rd().get()) {
+                partitions += mf->is_partition_start();
+                if (heads && mf->is_clustering_row()) {
+                    rd.next_partition().get();
+                }
+            }
+            close.close_now();
+            BOOST_REQUIRE_EQUAL(partitions, muts.size());
+            testlog.info("heads {}: {} requests, {} bytes read, data file of {} bytes", heads, stats.read_requests - before.read_requests,
+                    stats.bytes_read - before.bytes_read, sst->data_size());
+            return stats.bytes_read - before.bytes_read;
+        };
+        const uint64_t all = scan(false);
+        const uint64_t heads = scan(true);
+        BOOST_REQUIRE_LE(heads, all * 21 / 20);
+    }).get();
+}
+
 // The shard counters behind the Parquet metrics (sstables/parquet/stats.hh)
 // count the pages and row groups of a file when its writer finishes, the
 // reads of a reader when it closes, and the memory of the footer summary

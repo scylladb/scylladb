@@ -80,7 +80,7 @@ void reader::release_pages() noexcept {
     for (auto& c : _cursors) {
         c->release();
     }
-    _fetcher.set_range(_options.begin, _options.end);
+    _fetcher.drop_pending();
     _fetcher.drop_streamed();
 }
 
