@@ -566,7 +566,7 @@ SEASTAR_TEST_CASE(test_raft_batch_record_and_trim_from) {
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 1);
         BOOST_REQUIRE_EQUAL(segment_queue.front().first_index, raft::index_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue.front().max_index, raft::index_t(10));
-        BOOST_REQUIRE_EQUAL(segment_queue.front().max_term(), raft::term_t(1));
+        BOOST_REQUIRE_EQUAL(segment_queue.front().last_term, raft::term_t(1));
         // The record's one reference is the handle the batch was written with, at the
         // batch's own position.
         BOOST_REQUIRE(bool(segment_queue.front().ref));
@@ -579,14 +579,14 @@ SEASTAR_TEST_CASE(test_raft_batch_record_and_trim_from) {
     });
 }
 
-// Test: trim_from() trims `max`, the term runs and the configurations. Entries a
+// Test: trim_from() trims `max` and the configurations. The configuration entries a
 // leader change discarded leave no trace in the record.
-SEASTAR_TEST_CASE(test_trim_from_drops_terms_and_configs) {
+SEASTAR_TEST_CASE(test_trim_from_drops_configs) {
     return cl_test([](commitlog& log) -> future<> {
         auto gid = make_group_id();
         auto rg_tid = make_table_id();
 
-        // Three term runs, two configurations.
+        // Two configurations.
         raft::log_entry_ptr_list entries = {
             make_command_entry(raft::term_t(1), raft::index_t(1)),
             make_config_entry(raft::term_t(1), raft::index_t(2)),
@@ -604,30 +604,22 @@ SEASTAR_TEST_CASE(test_trim_from_drops_terms_and_configs) {
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 1);
         auto& record = segment_queue.front();
         BOOST_REQUIRE_EQUAL(record.max_index, raft::index_t(8));
-        BOOST_REQUIRE_EQUAL(record.terms.size(), 3);
         BOOST_REQUIRE_EQUAL(record.configs.size(), 2);
 
-        // 6..8 go: the run that starts at 5 stays, the configuration at 6 goes.
+        // 6..8 go, and the configuration at 6 with them.
         record.trim_from(raft::index_t(6));
         BOOST_REQUIRE_EQUAL(record.max_index, raft::index_t(5));
-        BOOST_REQUIRE_EQUAL(record.terms.size(), 3);
-        BOOST_REQUIRE_EQUAL(record.max_term(), raft::term_t(3));
         BOOST_REQUIRE_EQUAL(record.configs.size(), 1);
         BOOST_REQUIRE_EQUAL(record.configs.back().first, raft::index_t(2));
 
-        // 3..5 go: two term runs with them, so the reported term falls back to 1.
+        // 3..5 go: the configuration at 2 stays.
         record.trim_from(raft::index_t(3));
         BOOST_REQUIRE_EQUAL(record.max_index, raft::index_t(2));
-        BOOST_REQUIRE_EQUAL(record.terms.size(), 1);
-        BOOST_REQUIRE_EQUAL(record.max_term(), raft::term_t(1));
         BOOST_REQUIRE_EQUAL(record.configs.size(), 1);
 
-        // Only index 1 is left: no configuration, and the first term run survives
-        // because a record always reports some term.
+        // Only index 1 is left: no configuration.
         record.trim_from(raft::index_t(2));
         BOOST_REQUIRE_EQUAL(record.max_index, raft::index_t(1));
-        BOOST_REQUIRE_EQUAL(record.terms.size(), 1);
-        BOOST_REQUIRE_EQUAL(record.max_term(), raft::term_t(1));
         BOOST_REQUIRE(record.configs.empty());
         BOOST_REQUIRE(record.last_conf() == nullptr);
     });
@@ -799,22 +791,28 @@ SEASTAR_TEST_CASE(test_raft_batch_records_across_segments) {
         for (int i = 0; i < 4; ++i) {
             replacement.push_back(make_command_entry_sized(raft::term_t(2), cut + raft::index_t(i), 64 * 1024));
         }
+        // What raft passes with the truncation: the entry before the batch is of term 1.
+        const raft::log_truncation end_before_cut{
+            .prev_term = raft::term_t(1),
+            .prev_conf = std::get<raft::configuration>(make_config_entry(raft::term_t(1), raft::index_t(1))->data),
+        };
         service::strong_consistency::account_batch(segment_queue,
                 co_await service::strong_consistency::write_raft_batch(
-                        log, rg_tid, gid, raft::index_t(0), replacement), replacement);
+                        log, rg_tid, gid, raft::index_t(0), replacement), replacement, &end_before_cut);
 
         // The newest record is gone, the middle one covers only its first index, and
         // the batch has a record of its own: its segment is newer than the middle one's.
+        // The middle record's term is the one raft passed.
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 3);
         BOOST_REQUIRE_EQUAL(segment_queue[1].segment(), middle_segment);
         BOOST_REQUIRE_EQUAL(segment_queue[1].first_index, middle_first);
         BOOST_REQUIRE_EQUAL(segment_queue[1].max_index, middle_first);
-        BOOST_REQUIRE_EQUAL(segment_queue[1].max_term(), raft::term_t(1));
+        BOOST_REQUIRE_EQUAL(segment_queue[1].last_term, raft::term_t(1));
         BOOST_REQUIRE(bool(segment_queue[1].ref));
         BOOST_REQUIRE_GT(segment_queue[2].segment(), middle_segment);
         BOOST_REQUIRE_EQUAL(segment_queue[2].first_index, cut);
         BOOST_REQUIRE_EQUAL(segment_queue[2].max_index, cut + raft::index_t{3});
-        BOOST_REQUIRE_EQUAL(segment_queue[2].max_term(), raft::term_t(2));
+        BOOST_REQUIRE_EQUAL(segment_queue[2].last_term, raft::term_t(2));
         // The clamped record still holds its segment, for the one entry it kept.
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 2);
     });
@@ -832,14 +830,21 @@ SEASTAR_TEST_CASE(test_account_batch_pops_the_records_a_replacement_covers) {
 
         std::deque<service::strong_consistency::segment_record> segment_queue;
         // Writes and accounts one batch of four 64KB commands of `term`, starting at `first`.
-        const auto write_batch = [&](raft::term_t term, raft::index_t first) -> future<> {
+        // `term_before` is what raft passes with a truncation: the term of the entry
+        // before `first`.
+        const auto write_batch = [&](raft::term_t term, raft::index_t first,
+                raft::term_t term_before = raft::term_t(0)) -> future<> {
             raft::log_entry_ptr_list batch;
             for (int i = 0; i < 4; ++i) {
                 batch.push_back(make_command_entry_sized(term, first + raft::index_t(i), 64 * 1024));
             }
+            const raft::log_truncation end_before_cut{
+                .prev_term = term_before,
+                .prev_conf = std::get<raft::configuration>(make_config_entry(raft::term_t(1), raft::index_t(1))->data),
+            };
             service::strong_consistency::account_batch(segment_queue,
                     co_await service::strong_consistency::write_raft_batch(
-                            log, rg_tid, gid, raft::index_t(0), batch), batch);
+                            log, rg_tid, gid, raft::index_t(0), batch), batch, &end_before_cut);
         };
 
         // The log of a term-1 leader, over three segments.
@@ -856,26 +861,30 @@ SEASTAR_TEST_CASE(test_account_batch_pops_the_records_a_replacement_covers) {
         const auto oldest_segment = segment_queue[0].segment();
         const auto oldest_max = segment_queue[0].max_index;
         const auto middle_first = segment_queue[1].first_index;
-        co_await write_batch(raft::term_t(2), middle_first);
+        co_await write_batch(raft::term_t(2), middle_first, raft::term_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 2);
         BOOST_REQUIRE_EQUAL(segment_queue[0].segment(), oldest_segment);
         BOOST_REQUIRE_EQUAL(segment_queue[0].first_index, raft::index_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue[0].max_index, oldest_max);
         BOOST_REQUIRE_EQUAL(segment_queue[1].first_index, middle_first);
         BOOST_REQUIRE_EQUAL(segment_queue[1].max_index, middle_first + raft::index_t{3});
-        BOOST_REQUIRE_EQUAL(segment_queue[1].max_term(), raft::term_t(2));
+        BOOST_REQUIRE_EQUAL(segment_queue[1].last_term, raft::term_t(2));
+        // The oldest record was not cut, so it did not take the term raft passed.
+        BOOST_REQUIRE_EQUAL(segment_queue[0].last_term, raft::term_t(1));
         // The middle record's segment is sealed, and its reference went with the record.
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 1);
 
         // A batch starting at 2, below the first index of the record the previous batch
-        // started: that record goes, and the oldest one is clamped to index 1.
-        co_await write_batch(raft::term_t(3), raft::index_t(2));
+        // started: that record goes, and the oldest one is clamped to index 1, with the
+        // term raft passed for that entry.
+        co_await write_batch(raft::term_t(3), raft::index_t(2), raft::term_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 2);
         BOOST_REQUIRE_EQUAL(segment_queue[0].segment(), oldest_segment);
         BOOST_REQUIRE_EQUAL(segment_queue[0].max_index, raft::index_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue[1].first_index, raft::index_t(2));
         BOOST_REQUIRE_EQUAL(segment_queue[1].max_index, raft::index_t(5));
-        BOOST_REQUIRE_EQUAL(segment_queue[1].max_term(), raft::term_t(3));
+        BOOST_REQUIRE_EQUAL(segment_queue[1].last_term, raft::term_t(3));
+        BOOST_REQUIRE_EQUAL(segment_queue[0].last_term, raft::term_t(1));
 
         // A batch starting at the oldest record's first index: nothing of the old log
         // is left, and no sealed segment is held.
@@ -884,15 +893,15 @@ SEASTAR_TEST_CASE(test_account_batch_pops_the_records_a_replacement_covers) {
         BOOST_REQUIRE_GT(segment_queue[0].segment(), oldest_segment);
         BOOST_REQUIRE_EQUAL(segment_queue[0].first_index, raft::index_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue[0].max_index, raft::index_t(4));
-        BOOST_REQUIRE_EQUAL(segment_queue[0].max_term(), raft::term_t(4));
+        BOOST_REQUIRE_EQUAL(segment_queue[0].last_term, raft::term_t(4));
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 0);
     });
 }
 
 // Test: a batch that starts inside the newest record and landed in that record's own
 // segment. The record is clamped at the batch's first index and then takes the batch: it
-// drops the terms, configurations and non-command indexes of the replaced entries, picks
-// up those of the new ones, and keeps the reference it had.
+// drops the configurations of the replaced entries, picks up those of the new ones,
+// takes the term of the batch's last entry, and keeps the reference it had.
 SEASTAR_TEST_CASE(test_account_batch_replaces_the_end_of_the_newest_record) {
     return cl_test([](commitlog& log) -> future<> {
         auto gid = make_group_id();
@@ -931,16 +940,19 @@ SEASTAR_TEST_CASE(test_account_batch_replaces_the_end_of_the_newest_record) {
                 log, rg_tid, gid, raft::index_t(0), replacement);
         // Both batches are small, so they share the segment.
         BOOST_REQUIRE_EQUAL(replacement_handle.rp().id, first_batch_position.id);
-        service::strong_consistency::account_batch(segment_queue, std::move(replacement_handle), replacement);
+        const raft::log_truncation end_before_cut{
+            .prev_term = raft::term_t(1),
+            .prev_conf = std::get<raft::configuration>(make_config_entry(raft::term_t(1), raft::index_t(1))->data),
+        };
+        service::strong_consistency::account_batch(segment_queue, std::move(replacement_handle), replacement,
+                &end_before_cut);
 
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 1);
         const auto& record = segment_queue.front();
         BOOST_REQUIRE_EQUAL(record.first_index, raft::index_t(1));
         BOOST_REQUIRE_EQUAL(record.max_index, raft::index_t(8));
-        // 1..5 keep term 1, and the run that starts at 6 is the new leader's.
-        BOOST_REQUIRE_EQUAL(record.terms.size(), 2);
-        BOOST_REQUIRE_EQUAL(record.terms.back().idx, raft::index_t(6));
-        BOOST_REQUIRE_EQUAL(record.max_term(), raft::term_t(2));
+        // The record's last entry is the new leader's.
+        BOOST_REQUIRE_EQUAL(record.last_term, raft::term_t(2));
         // The configuration at 7 and the dummy at 9 went with the old entries.
         BOOST_REQUIRE_EQUAL(record.configs.size(), 1);
         BOOST_REQUIRE_EQUAL(record.configs.back().first, raft::index_t(2));
@@ -960,8 +972,7 @@ SEASTAR_TEST_CASE(test_account_batch_replaces_the_end_of_the_newest_record) {
         BOOST_REQUIRE_EQUAL(segment_queue.size(), 1);
         BOOST_REQUIRE_EQUAL(segment_queue.front().first_index, raft::index_t(1));
         BOOST_REQUIRE_EQUAL(segment_queue.front().max_index, raft::index_t(1));
-        BOOST_REQUIRE_EQUAL(segment_queue.front().terms.size(), 1);
-        BOOST_REQUIRE_EQUAL(segment_queue.front().max_term(), raft::term_t(3));
+        BOOST_REQUIRE_EQUAL(segment_queue.front().last_term, raft::term_t(3));
         BOOST_REQUIRE(segment_queue.front().configs.empty());
         BOOST_REQUIRE(segment_queue.front().ref.rp() == last_batch_position);
     });
@@ -1268,6 +1279,57 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_gate_and_front_reference) {
         // does not take the closing back.
         rc.mark_segment_closed(db::replay_position(segment - 1, 0));
         BOOST_REQUIRE(rc.front_releasable(newest));
+    });
+}
+
+// Test: a record cut by a replacement batch ends at an older entry, and takes that
+// entry's term from what raft passes with the truncation. It is then released like any
+// other record, on its own, with that term.
+SEASTAR_TEST_CASE(test_raft_commitlog_cut_record_takes_the_term_before_the_cut) {
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
+        auto gid = make_group_id();
+        auto tid = make_table_id();
+        auto rg_tid = make_table_id();
+        service::strong_consistency::raft_commitlog rc(gid, log, tid, rg_tid, {});
+
+        // 1..2 of term 1 and 3..4 of term 2, in one batch.
+        co_await log.force_new_active_segment();
+        raft::log_entry_ptr_list old_leader = {
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_command_entry(raft::term_t(1), raft::index_t(2)),
+            make_command_entry(raft::term_t(2), raft::index_t(3)),
+            make_command_entry(raft::term_t(2), raft::index_t(4)),
+        };
+        co_await rc.store_log_entries(old_leader, raft::index_t(0));
+        const auto first_segment = rc.pin_target_table_for_apply(raft::index_t(1)).rp().id;
+
+        // A leader of term 3 replaces 3..4, in a newer segment. The entry before its
+        // batch, at 2, is of term 1.
+        co_await log.force_new_active_segment();
+        raft::log_entry_ptr_list new_leader = {
+            make_command_entry(raft::term_t(3), raft::index_t(3)),
+            make_command_entry(raft::term_t(3), raft::index_t(4)),
+        };
+        const raft::log_truncation end_before_cut{
+            .prev_term = raft::term_t(1),
+            .prev_conf = std::get<raft::configuration>(make_config_entry(raft::term_t(1), raft::index_t(1))->data),
+        };
+        co_await rc.store_log_entries(new_leader, raft::index_t(0), &end_before_cut);
+
+        // The first record holds 1..2 now, and goes once 2 is applied: the record after
+        // it shows that its segment is closed.
+        BOOST_REQUIRE(!rc.front_releasable(raft::index_t(1)));
+        const auto* cut = rc.front_releasable(raft::index_t(2));
+        BOOST_REQUIRE(cut);
+        BOOST_REQUIRE_EQUAL(cut->segment(), first_segment);
+        BOOST_REQUIRE_EQUAL(cut->max_index, raft::index_t(2));
+        BOOST_REQUIRE_EQUAL(cut->last_term, raft::term_t(1));
+
+        // The replacement is in the record after it.
+        rc.pop_released();
+        BOOST_REQUIRE_GT(rc.pin_target_table_for_apply(raft::index_t(3)).rp().id, first_segment);
     });
 }
 
@@ -2693,11 +2755,7 @@ SEASTAR_TEST_CASE(test_finalize_rewrites_the_tail_as_one_batch) {
         const auto& record = queue.front();
         BOOST_REQUIRE_EQUAL(record.first_index, raft::index_t(3));
         BOOST_REQUIRE_EQUAL(record.max_index, raft::index_t(6));
-        BOOST_REQUIRE_EQUAL(record.terms.size(), 2u);
-        BOOST_REQUIRE_EQUAL(record.terms.front().idx, raft::index_t(3));
-        BOOST_REQUIRE_EQUAL(record.terms.front().term, raft::term_t(1));
-        BOOST_REQUIRE_EQUAL(record.terms.back().idx, raft::index_t(5));
-        BOOST_REQUIRE_EQUAL(record.max_term(), raft::term_t(2));
+        BOOST_REQUIRE_EQUAL(record.last_term, raft::term_t(2));
         BOOST_REQUIRE(record.last_conf() != nullptr);
         BOOST_REQUIRE_EQUAL(record.configs.back().first, raft::index_t(6));
         // Dummies and a configuration only, so no command of the tail waits to be applied.

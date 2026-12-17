@@ -43,10 +43,6 @@ seastar::logger logger("raft_commitlog");
 
 void segment_record::trim_from(const raft::index_t idx) {
     max_index = idx - raft::index_t{1};
-    // The first term run survives: a record is only clamped when first_index < idx.
-    while (terms.size() > 1 && terms.back().idx >= idx) {
-        terms.pop_back();
-    }
     while (!configs.empty() && configs.back().first >= idx) {
         configs.pop_back();
     }
@@ -65,7 +61,7 @@ future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_t
 }
 
 void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& handle,
-        std::span<const raft::log_entry_ptr> entries) {
+        std::span<const raft::log_entry_ptr> entries, const raft::log_truncation* end_before_cut) {
     if (entries.empty()) {
         return;
     }
@@ -75,7 +71,13 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
         if (newest.first_index >= first) {
             segment_queue.pop_back();
         } else {
+            if (!end_before_cut) {
+                on_internal_error(logger, fmt::format(
+                        "raft batch starting at {} cuts the record [{}, {}], and raft passed no end of the log before it",
+                        first, newest.first_index, newest.max_index));
+            }
             newest.trim_from(first);
+            newest.last_term = end_before_cut->prev_term;
         }
     }
     // Segment ids strictly increase, so a batch either extends the newest record
@@ -87,24 +89,17 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
                 handle.rp().id, segment_queue.back().segment()));
     }
     if (segment_queue.empty() || handle.rp().id > segment_queue.back().segment()) {
-        // Built whole before it joins the queue. A throw partway through would
-        // otherwise leave a record with no reference and no terms at the front, and
-        // that record passes every release gate: the next flush round would
-        // persist index 0 over the group's real descriptor.
         segment_record fresh;
         fresh.ref = std::move(handle);
         fresh.first_index = first;
-        fresh.terms.push_back(raft_term_and_index{.idx = first, .term = entries.front()->term});
         segment_queue.push_back(std::move(fresh));
     }
     // If the batch landed in the same segment, the record already holds the
     // segment and this batch's own handle is dropped.
     auto& record = segment_queue.back();
     record.max_index = entries.back()->idx;
+    record.last_term = entries.back()->term;
     for (const auto& entry : entries) {
-        if (record.terms.back().term != entry->term) {
-            record.terms.push_back(raft_term_and_index{.idx = entry->idx, .term = entry->term});
-        }
         if (const auto* config = std::get_if<raft::configuration>(&entry->data)) {
             record.configs.emplace_back(entry->idx, *config);
         }
@@ -131,14 +126,14 @@ raft_commitlog::~raft_commitlog() {
 }
 
 future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr>& entries,
-        raft::index_t commit_idx) {
+        raft::index_t commit_idx, const raft::log_truncation* end_before_cut) {
     if (entries.empty()) {
         co_return;
     }
     auto handle = co_await write_raft_batch(_commit_log, _raft_groups_table_id, _group_id, commit_idx, entries);
     // No preemption from here on: a release between the write and the accounting
     // would see a queue that does not hold the batch yet.
-    account_batch(_segment_queue, std::move(handle), entries);
+    account_batch(_segment_queue, std::move(handle), entries, end_before_cut);
     logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
             _group_id, entries.front()->idx, entries.back()->idx,
             _segment_queue.size());

@@ -212,7 +212,7 @@ future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_des
 }
 
 future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) {
-    co_await _raft_commitlog.store_log_entries(entries, _commit_index);
+    co_await _raft_commitlog.store_log_entries(entries, _commit_index, truncation);
     // A record after the front one closes it, and a replacement can cut the
     // front record back to applied entries.
     maybe_release();
@@ -269,7 +269,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
     const auto ckey = clustering_key::make_empty();
     const api::timestamp_type ts = next_raft_groups_row_timestamp();
     m.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(record.max_index.value())), ts);
-    m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.max_term().value())), ts);
+    m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.last_term.value())), ts);
     m.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(_snapshot_config)), ts);
     m.partition().clustered_row(*schema, ckey).apply(row_marker(ts));
 
@@ -279,7 +279,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
     // frees the reference.
     _db.find_column_family(_raft_groups_table_id).apply(m, std::move(record.ref));
     rgslog.debug("released record for group_id={}: segment={}, snapshot=({}, {})",
-            _group_id, segment, record.max_index, record.max_term());
+            _group_id, segment, record.max_index, record.last_term);
 }
 
 future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_storage::load_descriptor(

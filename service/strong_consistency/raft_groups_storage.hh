@@ -123,8 +123,7 @@ public:
     // group has made durable.
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
     // Also drops what the entries replace, once the entries are durable: until
-    // then a crash must find the old end of the log on disk. See account_batch(),
-    // which tells a replacement by its indexes.
+    // then a crash must find the old end of the log on disk. See account_batch().
     // May release records, once the entries are durable.
     future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation = nullptr) override;
     // May release records: a record waits for raft's applied index to reach its

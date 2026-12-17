@@ -33,11 +33,6 @@ class system_keyspace;
 
 namespace service::strong_consistency {
 
-struct raft_term_and_index {
-    raft::index_t idx{0};
-    raft::term_t term{0};
-};
-
 // One record per commitlog segment holding this group's entries.
 struct segment_record {
     // The reference the record's first batch was written with, accounted to
@@ -48,19 +43,13 @@ struct segment_record {
     // Index range of this group's entries in the segment, both ends inclusive.
     raft::index_t first_index{0};
     raft::index_t max_index{0};
-    // (index, term) runs, ascending: the term of the entry at any index in
-    // [first_index, max_index] is the term of the last run at or below it.
-    utils::chunked_vector<raft_term_and_index> terms;
+    // The term of the entry at max_index.
+    raft::term_t last_term{0};
     // Configurations this record's entries carried, in index order.
     utils::chunked_vector<std::pair<raft::index_t, raft::configuration>> configs;
 
     db::segment_id_type segment() const {
         return ref.rp().id;
-    }
-
-    // Term of the entry at `max_index`, the term persisted with that index.
-    raft::term_t max_term() const {
-        return terms.empty() ? raft::term_t{0} : terms.back().term;
     }
 
     // The newest configuration the record's entries carried, nullptr if none did.
@@ -145,13 +134,18 @@ future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_t
 // its first index on: raft truncated its log there before writing the batch. The
 // records holding only replaced entries are dropped with their references, and the
 // one straddling the batch's first index is clamped. This happens here, after the
-// batch is durable, and not when raft announces the truncation: until then the
-// replaced entries are the only copy of that part of the log on disk.
+// batch is durable: until then the replaced entries are the only copy of that part
+// of the log on disk.
 //
 // The batch then extends the newest record, or starts a new one when it landed in
 // a segment new to the group.
+//
+// `end_before_cut` describes the entry right before the batch's first index. A
+// clamped record ends there, and takes its term from it: the record keeps the term
+// of its last entry only. It is required when the batch replaces entries, and not
+// used otherwise.
 void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& handle,
-        std::span<const raft::log_entry_ptr> entries);
+        std::span<const raft::log_entry_ptr> entries, const raft::log_truncation* end_before_cut = nullptr);
 
 // One group's raft log in the commitlog: which segments hold it, what index range
 // each holds, and which references keep them. raft_groups_storage owns the group's
@@ -196,7 +190,7 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
 //    v
 //  WRITE DESCRIPTOR  mutation --> system.raft_groups memtable
 //    |                 snapshot_idx  = max_index
-//    |                 snapshot_term = max_term()
+//    |                 snapshot_term = last_term
 //    |                 snapshot_config
 //    |                 carrying ref  <== MOVED IN
 //    v
@@ -238,8 +232,10 @@ public:
         db::cf_id_type raft_groups_table_id, recovered_raft_log recovered);
     ~raft_commitlog();
 
-    // Write the entries as one batch (see write_raft_batch) and account it.
-    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, raft::index_t commit_idx);
+    // Write the entries as one batch (see write_raft_batch) and account it. See
+    // account_batch() for `end_before_cut`.
+    future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, raft::index_t commit_idx,
+            const raft::log_truncation* end_before_cut = nullptr);
 
     // Another reference to the segment holding `idx`, accounted to the tablet's
     // table, for the memtable the applied mutation goes into. The reference sits at
