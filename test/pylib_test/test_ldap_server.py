@@ -45,6 +45,11 @@ async def test_reclaims_a_leaked_toxiproxy(host, tmp_path, caplog):
 async def test_refuses_to_start_when_the_port_is_held_by_something_else(host, tmp_path):
     """Only our own leftovers are reclaimed; anything else on the port is reported, not killed."""
     squatter = socket.socket()
+    # The previous test killed toxiproxy-servers on this same host and port (the registry hands
+    # out released hosts first), and one of their connections may still be closing, bound to
+    # the port (SCYLLADB-7525). toxiproxy-server sets SO_REUSEADDR on its sockets; with it set
+    # here too, bind() ignores such a socket, but still fails if anything listens on the port.
+    squatter.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     squatter.bind((host, TP_PORT))
     squatter.listen(16)  # start_ldap probes the port twice and never gets accepted, so leave slack
     try:
