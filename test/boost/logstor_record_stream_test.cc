@@ -313,7 +313,7 @@ struct failing_sink {
 // Writes the records through the write path and flushes them into one segment of the group.
 void write_segment(logstor& ls, test_logstor_group& group, schema_ptr schema, std::span<const test_record> records) {
     for (const auto& r : records) {
-        ls.write(make_mutation(schema, r), write_target(&group, {}), db::no_timeout).get();
+        ls.write(make_mutation(schema, r), group.target(), db::no_timeout).get();
     }
     ls.flush_to_separator().get();
     group.flush_separator().get();
@@ -753,7 +753,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_sink_keeps_a_newer_local_record) {
     env.catalog.add(group);
 
     const test_record local{.pk = "pk0", .value = "local", .timestamp = 2000};
-    env.ls.write(make_mutation(schema, local), write_target(&group, {}), db::no_timeout).get();
+    env.ls.write(make_mutation(schema, local), group.target(), db::no_timeout).get();
     env.ls.flush_to_separator().get();
     group.flush_separator().get();
     const auto local_entry = lookup_location(group.logstor_index(), index_key_of(schema, local), *schema);
@@ -795,7 +795,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_sink_replaces_a_local_record_of_the
     env.catalog.add(group);
 
     const test_record local{.pk = "pk0", .value = "local", .timestamp = 1000};
-    env.ls.write(make_mutation(schema, local), write_target(&group, {}), db::no_timeout).get();
+    env.ls.write(make_mutation(schema, local), group.target(), db::no_timeout).get();
     const auto superseded_before = segment_manager_metric("stream_records_superseded");
 
     // "local" is the larger value, so a merge of the two records would keep the local one.
