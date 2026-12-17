@@ -712,15 +712,19 @@ public:
 
     named_value<bool> force_effective_capacity_to_raw_disk_capacity;
 
-    // Inline so that utils/http.cc can use it without linking db/config.cc (url_parse_test).
+    // Inline so that utils/http.cc can use them without linking db/config.cc (url_parse_test).
     //
-    // For all TLS except KMIP: TLS 1.3 only; hybrid post-quantum ML-KEM
-    // groups are listed first.
-    static inline const sstring default_tls_priority{
-        "SECURE128:-VERS-ALL:+VERS-TLS1.3"
+    // Hybrid post-quantum ML-KEM groups are listed first.
+    static inline const sstring default_tls_groups{
         ":-GROUP-ALL:+GROUP-X25519-MLKEM768:+GROUP-SECP384R1-MLKEM1024:+GROUP-SECP256R1-MLKEM768"
         ":+GROUP-SECP256R1:+GROUP-SECP384R1:+GROUP-SECP521R1:+GROUP-X25519:+GROUP-X448"
         ":+GROUP-FFDHE3072:+GROUP-FFDHE4096:+GROUP-FFDHE6144:+GROUP-FFDHE8192"};
+    // For CQL, internode and Alternator: TLS 1.3 only.
+    static inline const sstring default_tls_priority{sstring("SECURE128:-VERS-ALL:+VERS-TLS1.3") + default_tls_groups};
+    // For cloud services (AWS, GCP and Azure KMS, S3, GCS, STS) and the vector store: as above,
+    // with AES-GCM only.
+    static inline const sstring default_outbound_tls_priority{
+        sstring("SECURE128:-VERS-ALL:+VERS-TLS1.3:-CIPHER-ALL:+AES-256-GCM:+AES-128-GCM") + default_tls_groups};
 private:
     template<typename T>
     struct log_legacy_value : public named_value<T> {

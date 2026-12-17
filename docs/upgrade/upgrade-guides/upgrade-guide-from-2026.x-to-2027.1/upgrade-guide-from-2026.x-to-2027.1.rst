@@ -50,6 +50,10 @@ We recommend upgrading the Monitoring Stack to the latest version.
   neither ECDHE nor TLS 1.3, remove ``:-DHE-RSA`` (and ``:-GROUP-FFDHE2048`` for
   2048-bit DHE) if it supports DHE, or ``:-RSA`` if it supports only static RSA,
   until it supports ECDHE or TLS 1.3.
+  This value has no post-quantum (ML-KEM) groups, as older versions do not know
+  them. Once every node is upgraded, use the TLS 1.2 value from
+  :doc:`Client-to-Node Encryption </operating-scylla/security/client-node-encryption>`,
+  which still offers post-quantum key exchange to TLS 1.3 peers.
 * To find CQL clients that connect with a TLS version older than 1.3, run the
   following on each node; ``system.clients`` lists only the connections to the
   node you query, and only current connections, so also check clients that
@@ -75,7 +79,13 @@ We recommend upgrading the Monitoring Stack to the latest version.
   See :ref:`Encryption at Rest key providers <ear-key-providers>`.
 * Object storage endpoints (S3, GCS or S3-compatible), AWS STS, and the GCS
   OAuth token server (the ``token_uri`` in the service-account credentials) must
-  support TLS 1.3. Their TLS settings cannot be overridden.
+  support TLS 1.3 with AES-256-GCM or AES-128-GCM. Their TLS settings cannot be overridden. The vector store and the KMS, GCP and Azure key providers use the
+  same default, which their ``priority_string`` can override.
+* ScyllaDB now offers post-quantum (ML-KEM) key exchange, which makes the first
+  TLS message it sends (the ClientHello) more than 1 KB larger, usually more
+  than one network packet. If a firewall or TLS-inspecting device drops such
+  connections, update the device; for internode connections, you can instead set
+  ``priority_string`` in ``server_encryption_options`` without the ML-KEM groups.
 
 **Check Feature Updates**
 

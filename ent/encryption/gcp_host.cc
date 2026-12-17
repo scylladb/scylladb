@@ -382,7 +382,7 @@ future<> encryption::gcp_host::impl::init() {
     if (!_options.priority_string.empty()) {
         _certs->set_priority_string(_options.priority_string);
     } else {
-        _certs->set_priority_string(db::config::default_tls_priority);
+        _certs->set_priority_string(db::config::default_outbound_tls_priority);
     }
     if (!_options.certfile.empty()) {
         co_await _certs->set_x509_key_file(_options.certfile, _options.keyfile, seastar::tls::x509_crt_format::PEM);
