@@ -26,9 +26,11 @@ Disabling stops the following actions:
   cluster does not take over its share of tablets until load balancing is
   enabled again.
 * Migrating tablets between the shards of a node.
-* Starting and completing tablet splits and merges, and scheduling the tablet
-  migrations which prepare a merge. A split or a merge which is in progress
-  is not cancelled. It completes after load balancing is enabled again.
+* Starting tablet splits and merges, and scheduling the tablet migrations which
+  prepare a merge. ScyllaDB cancels the splits and merges which are in
+  progress. They start over after load balancing is enabled again, if the
+  tables still need them. Split compactions which are already running on nodes
+  continue.
 
 Tablet migrations which move tablets away from a node which is being
 decommissioned, removed or replaced are not affected, and ScyllaDB keeps
