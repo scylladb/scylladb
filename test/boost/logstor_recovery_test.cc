@@ -95,7 +95,7 @@ public:
 };
 
 void write(logstor& ls, test_logstor_group& group, const mutation& m) {
-    ls.write(m, write_target(&group, {}), db::no_timeout).get();
+    ls.write(m, group.target(), db::no_timeout).get();
 }
 
 // Writes the mutations and flushes the group's separator once, so that they end up in one full
@@ -811,7 +811,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_under_mixed_work
     for (size_t i = 0; i < write_count; ++i) {
         const auto key = rng() % key_count;
         const auto ts = timestamps[i];
-        ls.write(make_kv_mutation(schema, seastar::format("pk{}", key), seastar::format("v{}-{}", i, filler), ts), write_target(&cg, {}), db::no_timeout).get();
+        ls.write(make_kv_mutation(schema, seastar::format("pk{}", key), seastar::format("v{}-{}", i, filler), ts), cg.target(), db::no_timeout).get();
         if (i % 40 == 39) {
             ls.flush_to_separator().get();
             cg.flush_separator().get();

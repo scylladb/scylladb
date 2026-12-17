@@ -196,7 +196,7 @@ std::set<log_segment_id> snapshot_segment_ids(const utils::chunked_vector<segmen
 // single segment of the group.
 void write_and_flush_segment(logstor& ls, test_logstor_group& cg, std::span<const mutation> ms) {
     for (const auto& m : ms) {
-        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        ls.write(m, cg.target(), db::no_timeout).get();
     }
     ls.flush_to_separator().get();
     cg.flush_separator().get();
@@ -800,7 +800,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
     }
 
     for (const auto& expected : mutations) {
-        ls.write(freeze(expected), *schema, write_target(&cg, {}), db::no_timeout).get();
+        ls.write(freeze(expected), *schema, cg.target(), db::no_timeout).get();
         ls.flush_to_separator().get();
         cg.flush_separator().get();
 
@@ -811,7 +811,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
 
     auto altered = schema_builder(schema).with_column("z", long_type).build();
     BOOST_REQUIRE(altered->version() != schema->version());
-    BOOST_REQUIRE_THROW(ls.write(freeze(mutations.front()), *altered, write_target(&cg, {}), db::no_timeout).get(),
+    BOOST_REQUIRE_THROW(ls.write(freeze(mutations.front()), *altered, cg.target(), db::no_timeout).get(),
             schema_mismatch_error);
 }
 
@@ -838,11 +838,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_rejects_a_key_over_the_frame_key_siz
     seastar::write_be<uint16_t>(reinterpret_cast<char*>(over.data()), over_value_size);
     std::fill(over.begin() + sizeof(uint16_t), over.end(), int8_t('k'));
     auto too_large = make_kv_mutation(schema, partition_key::from_bytes(over), "v");
-    BOOST_REQUIRE_THROW(ls.write(too_large, write_target(&cg, {}), db::no_timeout).get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(ls.write(too_large, cg.target(), db::no_timeout).get(), std::runtime_error);
 
     auto largest = make_kv_mutation(schema, sstring(ondisk::max_key_size - sizeof(uint16_t), 'k'), "v");
     BOOST_REQUIRE_EQUAL(largest.key().representation().size(), ondisk::max_key_size);
-    ls.write(largest, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(largest, cg.target(), db::no_timeout).get();
     auto actual = read_mutation(ls, schema, cg.logstor_index(), largest.decorated_key(), schema->full_slice()).get();
     BOOST_REQUIRE(actual);
     assert_that(*actual).is_equal_to(largest);
@@ -871,7 +871,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_largest_accepted_record_can_be_separated) 
     auto expected = make_kv_mutation_of_record_size(schema, "pk0", max_size);
     auto key = expected.decorated_key();
 
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
     cg.flush_separator().get();
 
@@ -895,7 +895,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_stop_fails_the_future) {
 
     test_logstor_group cg(schema, ls);
     auto m = make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1));
-    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(m, cg.target(), db::no_timeout).get();
     ls.stop().get();
 
     BOOST_REQUIRE_THROW(read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get(), gate_closed_exception);
@@ -920,7 +920,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_short_read) {
 
     test_logstor_group cg(schema, ls);
     auto expected = make_kv_mutation(schema, "pk0", "short-read-value");
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
 
     utils::get_local_injector().enable("logstor_read_short", true);
     auto actual = read_mutation(ls, schema, cg.logstor_index(), expected.decorated_key(), schema->full_slice()).get();
@@ -945,7 +945,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_fails_after_two_short_reads) {
 
     test_logstor_group cg(schema, ls);
     auto m = make_kv_mutation(schema, "pk0", "v0");
-    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(m, cg.target(), db::no_timeout).get();
 
     // The test truncates the file of the record's segment to zero bytes, so each read of the record
     // frame starts at the end of the file and returns no bytes.
@@ -977,7 +977,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
     const auto max_size = chunk_layout::max_record_size_any_kind(segment_size, test_registry().add(*schema));
 
     auto too_big = make_kv_mutation_of_record_size(schema, "pk0", max_size + 1);
-    BOOST_REQUIRE_THROW(ls.write(too_big, write_target(&cg, {}), db::no_timeout).get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(ls.write(too_big, cg.target(), db::no_timeout).get(), std::runtime_error);
 
     BOOST_REQUIRE(!cg.separator_has_data());
 }
@@ -2023,7 +2023,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_write_io_error_signals_disk_error)
 
     utils::get_local_injector().enable("logstor_segment_write_io_error", true /* one shot */);
     auto m = make_kv_mutation(schema, "pk0", "io-error-value");
-    BOOST_REQUIRE_THROW(ls.write(m, write_target(&cg, {}), db::no_timeout).get(), storage_io_error);
+    BOOST_REQUIRE_THROW(ls.write(m, cg.target(), db::no_timeout).get(), storage_io_error);
     BOOST_REQUIRE_EQUAL(signalled, 1u);
 
     // Only the segment of the failed write failed, so a write to a new segment still succeeds and
@@ -2052,6 +2052,27 @@ static double read_segment_manager_metric(std::string_view name) {
     return read_metric("logstor_sm", name);
 }
 
+// Checks that a group can end right after a write to it. The write returns before the separator
+// gets the record of the write, so the group waits for the separator, and the separator does not
+// use a destroyed group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_group_ends_right_after_a_write) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    {
+        test_logstor_group cg(schema, ls);
+        ls.write(make_kv_mutation(schema, "pk0", "v0"), cg.target(), db::no_timeout).get();
+    }
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_task_failures"), 0);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
     auto schema = make_kv_schema();
     tmpdir dir;
@@ -2068,7 +2089,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
 
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
 
     BOOST_REQUIRE(cg.separator_has_data());
@@ -2158,7 +2179,7 @@ public:
     }
 
     future<> write(const mutation& m) {
-        return ls.write(m, write_target(&*cg, {}), db::no_timeout);
+        return ls.write(m, cg->target(), db::no_timeout);
     }
 
     // Writes a partition tombstone of `key` at `ts`.
@@ -2459,7 +2480,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_discarded_group_does_not_free_its_unflushe
 
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
     BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 1u);
 
@@ -2520,7 +2541,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_closed_group_takes_no_separator_writes) {
 
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
 
     // The separator refused the record, so the group holds nothing: no buffer of its own, no reference
@@ -2563,7 +2584,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_write_to_a_closed_group_closes_i
 
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
 
     // After the write completes, the separator fiber takes the record, gets a buffer for the group,
     // and waits at the injection.
@@ -2604,7 +2625,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
     const sstring value = "separator-value";
     const auto keys = std::array<sstring, 2>{"pk0", "pk1"};
     for (const auto& pk : keys) {
-        ls.write(make_kv_mutation(schema, pk, value), write_target(&cg, {}), db::no_timeout).get();
+        ls.write(make_kv_mutation(schema, pk, value), cg.target(), db::no_timeout).get();
     }
     ls.flush_to_separator().get();
     cg.flush_separator().get();
@@ -2686,7 +2707,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
     auto disable = seastar::defer([&injector, flush_wait] noexcept { injector.disable(flush_wait); });
 
     auto write_to_separator_buffer = [&] (const mutation& m) {
-        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        ls.write(m, cg.target(), db::no_timeout).get();
         ls.flush_to_separator().get();
     };
 
@@ -3839,7 +3860,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_disk_too_small_for_a_write_besid
     // write to its group. If it could not, the copy would wait for a segment for ever, and so would
     // the shutdown, which flushes the separator too. The pool is refilled in the background.
     const auto m = make_kv_mutation(schema, "pk", "v", api::timestamp_type(1));
-    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(m, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
     BOOST_REQUIRE(eventually_true([] {
         return read_segment_manager_metric("segment_pool_size") > compaction_segment_reserve;
@@ -4674,7 +4695,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_uses_free_segments_when_file_format_fails)
     // pool is full. Wait for the background format of the next file, and then make each later format
     // fail. The format checks the injection before it creates the file, so the format of that file is
     // not affected.
-    ls.write(make_kv_mutation(schema, "first", "value"), write_target(&cg, {}), db::no_timeout).get();
+    ls.write(make_kv_mutation(schema, "first", "value"), cg.target(), db::no_timeout).get();
     BOOST_REQUIRE(eventually_true([&] { return sm.get_usage().disk_usage >= 5 * file_size; }));
     const auto allocated_files = sm.get_usage().disk_usage / file_size;
     BOOST_REQUIRE(eventually_true([&] { return seastar::file_exists(file_path(allocated_files)).get(); }));
