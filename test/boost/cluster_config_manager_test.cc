@@ -1550,7 +1550,7 @@ SEASTAR_TEST_CASE(test_compaction_controller_switches_by_cluster_config) {
         e.execute_cql("ALTER CLUSTER WITH compaction_controller = NULL").get();
         mgr.local().refresh().get();
         BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
-    });
+    }, without_conf_initial_cluster_config());
 }
 
 // compaction_rate_matching_controller_shadow_mode runs the rate-matching controller in a dry
@@ -1583,7 +1583,7 @@ SEASTAR_TEST_CASE(test_compaction_shadow_mode_by_cluster_config) {
         BOOST_REQUIRE(shadow_runs());
         alter("compaction_rate_matching_controller_shadow_mode = NULL");
         BOOST_REQUIRE(no_shadow());
-    });
+    }, without_conf_initial_cluster_config());
 }
 
 // The tuning options of the rate-matching compaction controller are cluster config options at the
