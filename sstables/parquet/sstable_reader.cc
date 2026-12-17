@@ -161,6 +161,7 @@ class sstable_mutation_reader final : public mutation_reader::impl {
     const query::partition_slice& _slice;
     tracing::trace_state_ptr _trace_state;
     const streamed_mutation::forwarding _fwd;
+    const mutation_reader::forwarding _fwd_mr;
     read_monitor& _monitor;
     std::unique_ptr<abstract_index_reader> _index_reader;
     const bool _single_partition_read;
@@ -531,10 +532,22 @@ class sstable_mutation_reader final : public mutation_reader::impl {
     // rows left to read. A combined reader keeps the sstable readers of a
     // single-partition read until the read ends, and a decoded page can be
     // as large as the value that it holds.
+    //
+    // A range read that may be fast-forwarded to a later partition range
+    // keeps them, unless it read up to the end of the file: the next range
+    // often starts in the same pages, or in the same streamed row group.
+    // Cleanup compaction and vnode streaming fast-forward a reader over
+    // many ranges with small gaps, and the row cache over the gaps between
+    // the partitions that it holds. do_fast_forward_to() drops the pages
+    // of the row groups that end before the new range.
     void release_pages() noexcept {
-        if (_rows) {
-            _rows->release_pages();
+        if (!_rows) {
+            return;
         }
+        if (_fwd_mr && !_single_partition_read && _end_row < _codec->summary().rows()) {
+            return;
+        }
+        _rows->release_pages();
     }
 
     // Fragments
@@ -1094,6 +1107,11 @@ class sstable_mutation_reader final : public mutation_reader::impl {
             co_await coroutine::try_future(advance_index_until_unseen_partition());
             positions = index_positions();
         }
+        // The reader never reads the rows before the new range. So the
+        // pages that it kept at the end of the previous range (see
+        // release_pages()) are of no use if their row groups end there, for
+        // example after a fast-forward far away.
+        _rows->release_pages_before(positions.start);
         if (positions.start < *positions.end) {
             _read_enabled = true;
             _index_in_current_partition = index_in_partition;
@@ -1141,8 +1159,9 @@ public:
             tracing::trace_state_ptr trace_state,
             streamed_mutation::forwarding fwd,
             // Read-ahead stops at the end of the current partition range
-            // whether or not the reader may be fast-forwarded past it.
-            [[maybe_unused]] mutation_reader::forwarding fwd_mr,
+            // whether or not the reader may be fast-forwarded past it. A
+            // reader that may be keeps its pages at the end of the range.
+            mutation_reader::forwarding fwd_mr,
             read_monitor& monitor,
             std::unique_ptr<abstract_index_reader> ir,
             const utils::hashed_key* single_partition_read_murmur_hash,
@@ -1153,6 +1172,7 @@ public:
         , _slice(_slice_holder.get())
         , _trace_state(std::move(trace_state))
         , _fwd(fwd)
+        , _fwd_mr(fwd_mr)
         , _monitor(monitor)
         , _index_reader(std::move(ir))
         , _single_partition_read(_index_reader && pr.is_singular())

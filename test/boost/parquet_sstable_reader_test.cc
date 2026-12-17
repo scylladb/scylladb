@@ -2592,6 +2592,88 @@ SEASTAR_THREAD_TEST_CASE(test_read_ahead_stops_at_the_end_of_the_range) {
     }).get();
 }
 
+// A reader that may be fast-forwarded to another partition range keeps its
+// pages and its streamed row groups at the end of a range, because the next
+// range often starts in them. Cleanup compaction and vnode streaming read
+// so, through make_multi_range_reader(). Here one reader is fast-forwarded
+// over 40 token ranges with a gap of one partition between them, with a
+// full slice (a sequential read, which streams) and with a clustering slice
+// (a random read). When the reader dropped its pages at the end of each
+// range, it read the file 8 times. A fast-forward to a range far away
+// drops the pages of the row groups before it.
+SEASTAR_THREAD_TEST_CASE(test_fast_forwarded_reader_reads_the_file_once) {
+    test_env::do_with_async([] (test_env& env) {
+        auto s = int_columns_table(5);
+        // The partitions are those of the local shard.
+        const auto muts = int_columns_partitions(s, 8000, 4, 13);
+        const size_t n = muts.size();
+        auto sst = write(env, s, muts, mu_parquet, [] (sstable_writer_config& cfg) {
+            cfg.parquet_page_set_size = 16384;
+            cfg.parquet_min_page_size = 4096;
+            cfg.parquet_row_group_size = 64 << 10;
+        });
+        const auto& summary = sst->get_parquet_file_summary();
+        BOOST_REQUIRE_GE(summary.row_groups(), 4);
+        const size_t count = 40;
+        const size_t step = n / count;
+        BOOST_REQUIRE_GE(step, 4);
+        dht::partition_range_vector ranges;
+        std::vector<std::vector<mutation>> expected;
+        for (size_t i = 0; i < count; ++i) {
+            const size_t first = i * step;
+            const size_t last = (i + 1) * step - 1;
+            ranges.push_back(dht::to_partition_range(dht::token_range::make(
+                    {muts[first].decorated_key().token(), false}, {muts[last].decorated_key().token(), true})));
+            expected.emplace_back(muts.begin() + first + 1, muts.begin() + last + 1);
+        }
+        const auto sliced = partition_slice_builder(*s).with_range(query::clustering_range::make_starting_with(
+                clustering_key::from_single_value(*s, int32_type->decompose(int32_t(0))))).build();
+        const uint64_t file_size = sst->ondisk_data_size();
+        for (const auto& [name, slice] : {std::pair("full slice", &s->full_slice()), std::pair("clustering slice", &sliced)}) {
+            auto fresh = env.reusable_sst(s, sst).get();
+            auto counting = make_shared<counting_file_impl>(sstables::test(fresh).data_file());
+            auto original = sstables::test(fresh).data_file();
+            sstables::test(fresh).data_file() = file(counting);
+            auto rd = fresh->make_reader(s, env.make_reader_permit(), ranges.front(), *slice, nullptr,
+                    streamed_mutation::forwarding::no, mutation_reader::forwarding::yes);
+            auto close = deferred_close(rd);
+            for (size_t i = 0; i < ranges.size(); ++i) {
+                if (i) {
+                    rd.fast_forward_to(ranges[i]).get();
+                }
+                check_equal(read_partitions(rd), expected[i]);
+            }
+            close.close_now();
+            sstables::test(fresh).data_file() = original;
+            testlog.info("{}: file of {} bytes in {} row groups, {} ranges: {} reads, {} bytes", name, file_size, summary.row_groups(),
+                    ranges.size(), counting->reads, counting->bytes);
+            // Each byte is read about once. The blocks at the ends of the
+            // requests may be read twice.
+            BOOST_REQUIRE_LE(counting->bytes, file_size * 3 / 2);
+        }
+
+        // The memory that the read holds after the first range, and after
+        // a fast-forward to the last range, in the last row group. The read
+        // streams, and the first range is in the first row group, which the
+        // fast-forward drops with the pages.
+        auto& sem = env.semaphore();
+        const auto base = sem.consumed_resources().memory;
+        auto fresh = env.reusable_sst(s, sst).get();
+        auto rd = fresh->make_reader(s, env.make_reader_permit(), ranges.front(), s->full_slice(), nullptr,
+                streamed_mutation::forwarding::no, mutation_reader::forwarding::yes);
+        auto close = deferred_close(rd);
+        check_equal(read_partitions(rd), expected.front());
+        const auto at_end = sem.consumed_resources().memory - base;
+        rd.fast_forward_to(ranges.back()).get();
+        const auto forwarded = sem.consumed_resources().memory - base;
+        const int64_t first_row_group = summary.region_size(0) + summary.row_group(0).offset_index_length;
+        testlog.info("memory: {} at the end of the first range, {} after a fast-forward to the last range, the first row group has {} bytes",
+                at_end, forwarded, first_row_group);
+        BOOST_REQUIRE_GE(at_end - forwarded, first_row_group);
+        check_equal(read_partitions(rd), expected.back());
+    }).get();
+}
+
 // The read side of a table with many columns makes no allocation above
 // 128 KiB: the footer summary, the mapping, the read plan, and the reader.
 // The sstable is written before the check, which covers reads only.

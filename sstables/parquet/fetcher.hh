@@ -572,11 +572,17 @@ public:
 
     /// Sets the rows to read, [begin, end). Drops the pages fetched ahead,
     /// and the streamed row groups outside the range. The read-ahead
-    /// window keeps its counts of the bytes used and dropped.
+    /// window keeps its counts of the bytes used and dropped. A sequential
+    /// read streams ahead in the new range from the next row group that a
+    /// cursor gets.
     void set_range(uint64_t begin, uint64_t end) noexcept;
 
     /// Drops the streamed row groups. Pages taken from them keep their bytes.
     void drop_streamed() noexcept;
+
+    /// The cursor of column `c` dropped the page that it took last. The
+    /// window then fetches that page again when it covers it.
+    void forget_taken(leaf_index c) noexcept;
 
     /// Returns the OffsetIndexes of the projected columns of row group `g`.
     /// It copies them from the cache, or reads and decodes the OffsetIndex
