@@ -103,8 +103,11 @@ static dht::partition_range as_ring_position_range(const dht::token_range& r) {
 
 /**
  * Estimates for the specified ranges of the table identified by `cf_id`, considering its sstables across all shards.
+ * For a tablet table, a range's estimate is the largest of any shard's rather than their sum: a tablet's sstables
+ * are on one shard of the node, or, while it migrates between shards, cloned on two of them.
  */
-static future<std::vector<system_keyspace::range_estimates>> estimate(replica::database& db, table_id cf_id, schema_ptr schema, std::vector<token_range> trs) {
+static future<std::vector<system_keyspace::range_estimates>> estimate(replica::database& db, table_id cf_id, schema_ptr schema, std::vector<token_range> trs,
+        bool uses_tablets) {
     struct range_estimate {
         int64_t count = 0;
         utils::estimated_histogram hist{0};
@@ -202,8 +205,14 @@ static future<std::vector<system_keyspace::range_estimates>> estimate(replica::d
     };
 
     // Combine partial results from two shards.
-    auto reduce = [] (shard_estimate a, const shard_estimate& b) {
+    auto reduce = [uses_tablets] (shard_estimate a, const shard_estimate& b) {
         for (size_t i = 0; i < a.size(); ++i) {
+            if (uses_tablets) {
+                if (b[i].count > a[i].count) {
+                    a[i] = b[i];
+                }
+                continue;
+            }
             a[i].count += b[i].count;
             a[i].hist.merge(b[i].hist);
         }
@@ -446,12 +455,13 @@ size_estimates_mutation_reader::estimates_for_current_keyspace() const {
                 }
                 // Bound the per-call vector (it is also copied to every shard).
                 if (wanted.size() >= max_ranges_per_estimate) {
-                    std::ranges::move(co_await estimate(_db, s->id(), s, std::exchange(wanted, {})), std::back_inserter(estimates));
+                    std::ranges::move(co_await estimate(_db, s->id(), s, std::exchange(wanted, {}), table_ranges == &tablet_ranges),
+                            std::back_inserter(estimates));
                 }
             }
         }
         if (!wanted.empty()) {
-            std::ranges::move(co_await estimate(_db, s->id(), s, std::move(wanted)), std::back_inserter(estimates));
+            std::ranges::move(co_await estimate(_db, s->id(), s, std::move(wanted), table_ranges == &tablet_ranges), std::back_inserter(estimates));
         }
         if (limit_reached) {
             co_return estimates;
