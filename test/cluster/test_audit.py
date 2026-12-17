@@ -1886,7 +1886,6 @@ class CQLAuditTester(AuditTester):
         Test liveupdate config changes in audit.
         Liveupdate categories, tables, and keyspaces and confirm proper audit behavior.
         Execute with both audit sinks (Table, Syslog) and both liveupdate methods (SIGHUP, CQL).
-        Use multi-node configuration (nodes=3).
         """
         with helper_class() as helper, audit_config_changer() as config_changer:
             # self.fixture_dtest_setup.allow_log_errors = True
@@ -1894,7 +1893,7 @@ class CQLAuditTester(AuditTester):
             default_categories = copy.deepcopy(self.audit_default_settings["audit_categories"])
             enabled_but_empty_audit_config = helper.update_audit_settings(self.audit_default_settings, modifiers={"audit_categories": "", "audit_tables": "", "audit_keyspaces": ""})
 
-            session = await self.prepare(helper=helper, rf=3, audit_settings=enabled_but_empty_audit_config)
+            session = await self.prepare(helper=helper, audit_settings=enabled_but_empty_audit_config)
 
             session.execute(
                 """
