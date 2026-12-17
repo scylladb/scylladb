@@ -2495,12 +2495,10 @@ async def test_audit_table_noauth(manager: ScyllaClusterManager, rules_mode: boo
     t = CQLAuditTester(manager, rules_mode=rules_mode)
     await t._test_using_non_existent_keyspace(AuditBackendTable)
     await t._test_audit_keyspace(AuditBackendTable)
-    await t._test_audit_keyspace_extra_parameter(AuditBackendTable)
     await t._test_audit_keyspace_many_ks(AuditBackendTable)
     await t._test_audit_keyspace_table_not_exists(AuditBackendTable)
     await t._test_audit_audit_ks()
     await t._test_audit_table()
-    await t._test_audit_table_extra_parameter()
     await t._test_audit_table_audit_keyspaces_empty()
     await t._test_audit_table_no_ks()
     await t._test_audit_categories_part1()
@@ -2512,6 +2510,9 @@ async def test_audit_table_noauth(manager: ScyllaClusterManager, rules_mode: boo
     await t._test_prepare(AuditBackendTable)
     await t._test_batch(AuditBackendTable)
     await t._test_batch_native_protocol(AuditBackendTable)
+    # These set options that are applied by restarting the node, so they run last.
+    await t._test_audit_keyspace_extra_parameter(AuditBackendTable)
+    await t._test_audit_table_extra_parameter()
     await t._test_empty_keyspace_ddl(AuditBackendTable)
 
 
@@ -2634,7 +2635,6 @@ async def test_audit_syslog_noauth(manager: ScyllaClusterManager, rules_mode: bo
     Syslog = functools.partial(AuditBackendSyslog, socket_path=syslog_socket_path)
     await t._test_using_non_existent_keyspace(Syslog)
     await t._test_audit_keyspace(Syslog)
-    await t._test_audit_keyspace_extra_parameter(Syslog)
     await t._test_audit_keyspace_many_ks(Syslog)
     await t._test_audit_keyspace_table_not_exists(Syslog)
     await t._test_audit_categories_part2(Syslog)
@@ -2642,6 +2642,8 @@ async def test_audit_syslog_noauth(manager: ScyllaClusterManager, rules_mode: bo
     await t._test_prepare(Syslog)
     await t._test_batch(Syslog)
     await t._test_batch_native_protocol(Syslog)
+    # These set options that are applied by restarting the node, so they run last.
+    await t._test_audit_keyspace_extra_parameter(Syslog)
     await t._test_empty_keyspace_ddl(Syslog)
 
 
@@ -2666,7 +2668,6 @@ async def test_audit_composite_noauth(manager: ScyllaClusterManager, rules_mode:
     Composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path)
     await t._test_using_non_existent_keyspace(Composite)
     await t._test_audit_keyspace(Composite)
-    await t._test_audit_keyspace_extra_parameter(Composite)
     await t._test_audit_keyspace_many_ks(Composite)
     await t._test_audit_keyspace_table_not_exists(Composite)
     await t._test_audit_categories_part2(Composite)
@@ -2674,6 +2675,8 @@ async def test_audit_composite_noauth(manager: ScyllaClusterManager, rules_mode:
     await t._test_prepare(Composite)
     await t._test_batch(Composite)
     await t._test_batch_native_protocol(Composite)
+    # These set options that are applied by restarting the node, so they run last.
+    await t._test_audit_keyspace_extra_parameter(Composite)
     await t._test_empty_keyspace_ddl(Composite)
 
 
