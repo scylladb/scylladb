@@ -167,7 +167,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         seastar::weak_ptr<table_metrics> metrics;
         // Owned by the raft::server. Cleared before that server is destroyed,
         // so the commitlog's flush handler never sees a dangling pointer.
-        raft_groups_storage* storage = nullptr;
+        raft_groups_storage* raft_storage = nullptr;
 
         shared_future<> server_control_op = make_ready_future<>();
 

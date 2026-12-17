@@ -483,7 +483,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     // owns it, so a throw destroys it with the server, and a published pointer to
     // a destroyed persistence dangles in the flush handler.
     if (auto it = _raft_groups.find(group_id); it != _raft_groups.end()) {
-        it->second.storage = &persistence_ref;
+        it->second.raft_storage = &persistence_ref;
         // The commitlog calls a flush handler only for closures after it is
         // registered (see add_flush_handler). Replay runs before groups_manager
         // exists, so a segment holding the replayed tail can already have been
@@ -535,11 +535,11 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         // which release_all() requires. Clearing the pointer keeps the flush
         // handler out of the persistence before the raft::server that owns it
         // destroys it below.
-        if (state.storage) {
+        if (state.raft_storage) {
             if (reason == group_deletion_reason::tablet_left) {
-                state.storage->release_all();
+                state.raft_storage->release_all();
             }
-            state.storage = nullptr;
+            state.raft_storage = nullptr;
         }
 
         co_await std::move(gate_fut);
@@ -1566,13 +1566,13 @@ future<> groups_manager::start() {
                 return;
             }
             for (auto& [group_id, state] : _raft_groups) {
-                if (!state.storage) {
+                if (!state.raft_storage) {
                     continue;
                 }
                 // The commitlog catches a throw out of the handler, so an escaped
                 // failure in one group skips every group after it this round.
                 try {
-                    state.storage->mark_segment_closed(pos);
+                    state.raft_storage->mark_segment_closed(pos);
                 } catch (...) {
                     logger.warn("group_id={}: releasing on a flush round failed: {}",
                             group_id, std::current_exception());
