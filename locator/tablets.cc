@@ -703,12 +703,7 @@ tablet_map tablet_map::clone() const {
 future<tablet_map> tablet_map::clone_gently() const {
     auto ids = co_await _tablet_ids.clone_gently();
 
-    tablet_container tablets;
-    tablets.reserve(_tablets.size());
-    for (const auto& t : _tablets) {
-        tablets.emplace_back(t);
-        co_await coroutine::maybe_yield();
-    }
+    auto tablets = co_await utils::clone_gently(_tablets);
 
     transitions_map transitions;
     transitions.reserve(_transitions.size());
@@ -717,12 +712,7 @@ future<tablet_map> tablet_map::clone_gently() const {
         co_await coroutine::maybe_yield();
     }
 
-    raft_info_container raft_info;
-    raft_info.reserve(_raft_info.size());
-    for (const auto& i: _raft_info) {
-        raft_info.emplace_back(i);
-        co_await coroutine::maybe_yield();
-    }
+    auto raft_info = co_await utils::clone_gently(_raft_info);
 
     raft_resize_map raft_resizes;
     raft_resizes.reserve(_raft_resizes.size());
