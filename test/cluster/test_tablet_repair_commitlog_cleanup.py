@@ -153,3 +153,118 @@ async def test_tablet_repair_cleanup_record_keeps_unflushed_writes(manager: Scyl
             assert not missing_b, f"tablet B rows lost on {h}: {sorted(missing_b)}"
             missing_victims = set(victims_a) - after
             assert not missing_victims, f"writes to tablet A after its repair were lost on commitlog replay on {h}: {sorted(missing_victims)}"
+
+
+async def test_tablet_metadata_reload_keeps_cleanup_records(manager: ScyllaClusterManager):
+    """Reproducer for SCYLLADB-7499.
+
+    A reload of the tablet metadata must save a commitlog cleanup record only
+    for a tablet whose repair time changed, not for every local tablet which
+    has a repair time.
+
+    Steps:
+    1. 2 nodes, --smp 1, table with 8 tablets, RF=2. Write to all tablets
+       and repair them all, so each tablet has a repair time and a record.
+    2. Write to all tablets and flush the table, so a record saved from now
+       on would have a new position.
+    3. Reload the topology state on each node, which reloads all tablets:
+       no write to system.commitlog_cleanups, records unchanged.
+    4. Repair one tablet: one write on each node, and only the record of
+       that tablet is new.
+    5. Restart a node, which drops its records and loads the repair times
+       while no tablet has a flushed position. Write to all tablets, flush
+       and reload: each tablet gets a record, in one write. Reload again:
+       no write.
+    """
+    num_tablets = 8
+    # The repair time of a tablet is the time of the hints and batchlog flush
+    # done for its repair. Don't reuse the flush of an earlier repair, so the
+    # second repair of a tablet gets a new repair time.
+    config = {'repair_hints_batchlog_flush_cache_time_in_ms': 0}
+    property_files = [{"dc": "dc1", "rack": f"r{i}"} for i in range(2)]
+    servers = await manager.servers_add(2, config=config, cmdline=['--smp', '1'], property_file=property_files)
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    await manager.api.disable_tablet_balancing(servers[0].ip_addr)
+
+    async def get_num_writes(server) -> int:
+        return await manager.api.client.get_json("/column_family/metrics/write/system:commitlog_cleanups", host=server.ip_addr)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}"
+                                          f" AND tablets = {{'initial': {num_tablets}}}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        table_id = await manager.get_table_id(ks, "test")
+
+        tablets = sorted(await get_all_tablet_replicas(manager, servers[0], ks, "test"), key=lambda t: t.last_token)
+        assert len(tablets) == num_tablets
+        last_tokens = [t.last_token for t in tablets]
+
+        async def insert(keys):
+            stmts = [SimpleStatement(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k})", consistency_level=ConsistencyLevel.ALL) for k in keys]
+            await asyncio.gather(*[cql.run_async(s) for s in stmts])
+
+        async def get_records(h):
+            return sorted(await get_cleanup_records(cql, h, table_id))
+
+        # Step 1: 400 keys put rows into each of the 8 tablets. The repair of a
+        # tablet flushes it, so each record gets a valid position.
+        await insert(range(400))
+        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
+
+        # The record is saved when a node reloads the tablet metadata, which may be
+        # after the repair request returned.
+        async def all_records_saved(h):
+            recs = await get_records(h)
+            return recs if {r[2] for r in recs} >= set(last_tokens) else None
+
+        records = {}
+        for h in hosts:
+            records[h] = await wait_for(lambda: all_records_saved(h), time.time() + 60)
+            assert len(records[h]) == num_tablets
+
+        # Step 2: advance the flushed position of every tablet.
+        await insert(range(400, 800))
+        for s in servers:
+            await manager.api.keyspace_flush(s.ip_addr, ks, "test")
+
+        # Step 3: a reload of all tablets saves nothing.
+        for s, h in zip(servers, hosts):
+            writes_before = await get_num_writes(s)
+            await manager.api.reload_raft_topology_state(s.ip_addr)
+            assert await get_num_writes(s) == writes_before, f"cleanup records saved on reload on {h}"
+            assert await get_records(h) == records[h]
+
+        # Step 4: the repair of one tablet saves one record, in one write.
+        # The repair time has a granularity of one second, and a repair in the
+        # same second as the first one would not change it, so nothing is saved.
+        await asyncio.sleep(1.1)
+        writes_before = [await get_num_writes(s) for s in servers]
+        repaired_token = last_tokens[3]
+        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", repaired_token)
+
+        async def new_record_saved(h):
+            recs = await get_records(h)
+            return recs if recs != records[h] else None
+
+        for s, h, before in zip(servers, hosts, writes_before):
+            recs = await wait_for(lambda: new_record_saved(h), time.time() + 60)
+            new_recs = [r for r in recs if r not in records[h]]
+            assert [r[2] for r in new_recs] == [repaired_token], f"unexpected new cleanup records on {h}: {new_recs}"
+            assert await get_num_writes(s) == before + 1
+
+        # Step 5: a repair time loaded before the tablet had a flushed position
+        # gets its record on the first reload after the tablet flushed.
+        await manager.server_restart(servers[0].server_id)
+        cql = await reconnect_driver(manager)
+        hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 120)
+        assert await get_records(hosts[0]) == []
+
+        await insert(range(800, 1200))
+        await manager.api.keyspace_flush(servers[0].ip_addr, ks, "test")
+        writes_before = await get_num_writes(servers[0])
+        await manager.api.reload_raft_topology_state(servers[0].ip_addr)
+        assert {r[2] for r in await get_records(hosts[0])} == set(last_tokens)
+        assert await get_num_writes(servers[0]) == writes_before + 1
+
+        await manager.api.reload_raft_topology_state(servers[0].ip_addr)
+        assert await get_num_writes(servers[0]) == writes_before + 1
