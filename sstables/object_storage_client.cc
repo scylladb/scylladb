@@ -293,7 +293,7 @@ public:
     }
     file make_readable_file(object_name name, abort_source* as) override {
         return _client->make_readable_file(name.bucket(), name.object(),
-                [scf = _shard_client, name] {
+                [scf = _shard_client] {
                     return scf();
                 }, as);
     }
