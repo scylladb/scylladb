@@ -93,8 +93,36 @@ through many small writes.
 Reading the Data file with other tools
 --------------------------------------
 
-The Data file of a Parquet SSTable is a standard Parquet file. Apache Spark 4.3 needs extra
-settings to read some of them:
+The Data file of a Parquet SSTable is a standard Parquet file. Its rows are not the rows of the
+table. Each row of the file holds one piece of a partition, in the order of the SSTable: a static
+row, a clustering row, or one end of a range deletion. A reader of the file must take the
+following into account:
+
+* The partition key is set only on the first row of each partition, and is null on the other rows
+  of the partition. Carry the key over from the row where it is set.
+* The column ``_scylla_kind`` tells what a row holds:
+
+  * ``0``: a partition with nothing else in this SSTable. The row holds only the partition key,
+    and maybe a partition deletion.
+  * ``1``: the static row of the partition.
+  * ``2`` and ``3``: a clustering row. Only these rows correspond to rows of the table.
+  * ``4`` to ``7``: the start or the end of a range deletion. The row holds a prefix of the
+    clustering key and no values.
+
+* A null value can mean that the column has no value in this SSTable, or that the row holds a
+  deletion of the value. The deletion time is in the column ``_scylla_deletion_time_<column>``.
+* A value can be expired. Its TTL and expiry time are in other ``_scylla`` columns, and can come
+  from the defaults of its row.
+* A column that has no data in a file is absent from that file's Parquet schema. So the Data files
+  of one table can have different schemas.
+* The file holds only the writes that are in this SSTable. The data of one row of the table can be
+  in several SSTables, and a deletion in one SSTable can delete data in another one. Only a read
+  that merges all SSTables of the table, as ScyllaDB does, gives the current rows of the table.
+
+The ``_scylla`` columns hold the timestamps, TTLs, and deletions of the data. The ScyllaDB source
+tree describes all of them in ``docs/dev/sstable-parquet-format.md``.
+
+Apache Spark 4.3 needs extra settings to read some of the files:
 
 * A ``uuid`` or ``timeuuid`` column has the Parquet ``UUID`` annotation, and Spark cannot infer
   the schema of a file that has one. Such a read fails with

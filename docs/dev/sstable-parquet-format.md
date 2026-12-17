@@ -87,41 +87,85 @@ types of the static and regular columns, and for the types of the key columns.
 The writer and the reader both derive the Parquet schema from it
 (`table_mapping::from_header`).
 
-The root schema element is named `schema`. Its children are, in this order:
+The root schema element is named `schema`. The schema is mostly flat. The
+children of the root are called *units*. A unit is a leaf, a `LIST`, a `MAP`,
+or the group of a non-frozen UDT. The units are:
+
+- The key columns, under their Parquet names (section 2.11).
+- The value field of each static and regular column, under its Parquet name.
+- The row-level fields `_scylla_<leaf>` (section 2.3).
+- The metadata fields `_scylla_<leaf>_<c>` of each CQL column that has cell
+  metadata, where `<c>` is the Parquet name of the column (sections 2.8 to
+  2.10).
+
+The *declaration order* of the units is:
 
 1. The partition key columns, then the clustering key columns, in key order.
-2. The value columns of the static columns, then those of the regular columns,
+2. The value fields of the static columns, then those of the regular columns,
    in the order of the serialization header.
-3. The required group `_scylla`.
+3. The row-level fields, in the order of the table in section 2.3.
+4. The metadata fields of the key columns, then those of the static columns,
+   then those of the regular columns, in the orders above. The fields of one
+   column are in the order in which sections 2.8 to 2.10 list them.
 
-`_scylla` holds the row-level leaves (section 2.3), followed by the required
-group `_scylla.cells`. `_scylla.cells` holds one required subgroup per CQL
-column that has cell metadata, under the column's Parquet name. Key columns
-come first, then static columns, then regular columns, in the orders above.
+The units of a file are in *activation order*:
 
-A required group adds no definition level. So `_scylla`, `_scylla.cells`, and
-their subgroups add no definition level.
+- The key columns come first, in key order. They are always in the file's
+  schema (section 2.13). The reader matches them by position.
+- Each other unit is appended to the file's schema at the end of the row
+  group in which one of its leaves first has content (section 2.13). Units
+  that are appended in the same row group are in declaration order.
+- Inside a unit, the leaves are in declaration order, which is depth-first.
+
+The reader matches every leaf by its path, so it does not depend on the order
+of the units. The writer fixes the position of each leaf when its unit enters
+the file, because Parquet modular encryption binds each column chunk to the
+position of its leaf (see the writer's whole-unit mode in section 2.13).
+
+A required group adds no definition level. So the group of a non-frozen UDT,
+and the metadata groups of a UDT, add no definition level.
 
 All leaves are optional, except where this document says otherwise.
 
 `test_schema_layout` in `parquet_mapping_test.cc` lists every leaf of a table
-with every column shape, in schema order.
+with every column shape, in declaration order. `test_activation_order` in the
+same file shows the activation order.
+
+**Names.** No two units have the same name:
+
+- The Parquet name of a CQL column starts with `_scylla` only if it is
+  escaped, and then it starts with `_scylla_x` (section 2.11). No leaf name
+  starts with `x`.
+- No leaf name is another leaf name followed by `_`, and no row-level leaf
+  name starts with a metadata leaf name followed by `_`. So
+  `_scylla_<a>_<c>` and `_scylla_<b>_<d>` are equal only if a = b and c = d.
+  For this reason, the empty markers of keys are `keys_empty`: the name
+  `key_empty` could collide with the list keys `key`, as in
+  `_scylla_key_empty_c` for a column `empty_c`, and `empty_key` could collide
+  with `empty`, as in `_scylla_empty_key_c` for a column `key_c`.
+- The Parquet names of two CQL columns differ, and are never empty.
+
+The metadata leaf names are `ts`, `ttl`, `expiry`, `deletion_time`, `empty`,
+`keys_empty`, `key`, `tomb_ts`, `tomb_deletion_time`, `shard_id`, and `clock`.
+`test_names_do_not_collide` checks these rules.
 
 ### 2.3 Row-level leaves
 
+Each row-level leaf is a top-level field.
+
 | Leaf | Type | Meaning |
 |---|---|---|
-| `_scylla.kind` | `INT32` | The fragment kind (section 2.4). Non-null on every row. |
-| `_scylla.partition_tomb_ts` | `INT64` | The absolute timestamp of the partition tombstone. |
-| `_scylla.partition_tomb_deletion_time` | `INT64` | The deletion time of the partition tombstone. |
-| `_scylla.ts` | `INT64` | The row's default timestamp. Null exactly on kind `none`. On a bound row, the range tombstone's timestamp. |
-| `_scylla.ttl` | `INT32` | The row's default TTL, in seconds. |
-| `_scylla.expiry` | `INT64` | The row's default expiry time. |
-| `_scylla.marker_deletion_time` | `INT64` | The deletion time of a dead row marker. |
-| `_scylla.tomb_ts` | `INT64` | The row tombstone's timestamp minus `ts`. |
-| `_scylla.tomb_deletion_time` | `INT64` | The deletion time of the row tombstone, or of the range tombstone on a bound row. |
-| `_scylla.shadowable_tomb_ts` | `INT64` | The shadowable tombstone's timestamp minus `ts`. |
-| `_scylla.shadowable_tomb_deletion_time` | `INT64` | The deletion time of the shadowable tombstone. |
+| `_scylla_kind` | `INT32` | The fragment kind (section 2.4). Non-null on every row. |
+| `_scylla_partition_tomb_ts` | `INT64` | The absolute timestamp of the partition tombstone. |
+| `_scylla_partition_tomb_deletion_time` | `INT64` | The deletion time of the partition tombstone. |
+| `_scylla_ts` | `INT64` | The row's default timestamp. Null exactly on kind `none`. On a bound row, the range tombstone's timestamp. |
+| `_scylla_ttl` | `INT32` | The row's default TTL, in seconds. |
+| `_scylla_expiry` | `INT64` | The row's default expiry time. |
+| `_scylla_marker_deletion_time` | `INT64` | The deletion time of a dead row marker. |
+| `_scylla_tomb_ts` | `INT64` | The row tombstone's timestamp minus `ts`. |
+| `_scylla_tomb_deletion_time` | `INT64` | The deletion time of the row tombstone, or of the range tombstone on a bound row. |
+| `_scylla_shadowable_tomb_ts` | `INT64` | The shadowable tombstone's timestamp minus `ts`. |
+| `_scylla_shadowable_tomb_deletion_time` | `INT64` | The deletion time of the shadowable tombstone. |
 
 Rules for times and tombstones:
 
@@ -259,7 +303,8 @@ The reader decodes each cell as follows:
 An atomic column `c` (a native type or a frozen type) has these leaves:
 
     c                                  the value; null for a dead cell
-    _scylla.cells.<c>.ts, .ttl, .expiry, .deletion_time, .empty
+    _scylla_ts_<c>, _scylla_ttl_<c>, _scylla_expiry_<c>,
+    _scylla_deletion_time_<c>, _scylla_empty_<c>
 
 ### 2.9 Non-frozen collections, UDTs, and counters
 
@@ -274,8 +319,8 @@ a required leaf `key`, and an optional leaf `value`. So the leaf paths end in
 `.list.element`, or in `.key_value.key` and `.key_value.value`.
 
 **Element metadata lists.** For a map, a set, or a list column `c`, the
-leaves `_scylla.cells.<c>.ts`, `.ttl`, `.expiry`, and `.deletion_time` are
-lists of optional elements. A metadata list is either null for the row, or has
+leaves `_scylla_ts_<c>`, `_scylla_ttl_<c>`, `_scylla_expiry_<c>`, and
+`_scylla_deletion_time_<c>` are lists of optional elements. A metadata list is either null for the row, or has
 exactly one entry per element, in element order.
 
 A null list means that the leaf is null for every element. A null entry means
@@ -288,22 +333,26 @@ The value leaves, by collection type:
 
 | CQL type | Value leaves under `c` | Dead element | Extra metadata lists |
 |---|---|---|---|
-| `map<K,V>` | `MAP`: required key K, optional value V | The value is null. | `.empty` for values if V is fixed-width; `.key_empty` for keys if K is fixed-width. |
-| `set<K>` | `LIST` of required K | Stays in the list. Only its deletion time tells it apart. | `.empty` if K is fixed-width. |
-| `list<V>` | `LIST` of optional V | The element is null. | `.empty` if V is fixed-width; `.key` and `.key_empty` (see below). |
+| `map<K,V>` | `MAP`: required key K, optional value V | The value is null. | `_scylla_empty_<c>` for values if V is fixed-width; `_scylla_keys_empty_<c>` for keys if K is fixed-width. |
+| `set<K>` | `LIST` of required K | Stays in the list. Only its deletion time tells it apart. | `_scylla_empty_<c>` if K is fixed-width. |
+| `list<V>` | `LIST` of optional V | The element is null. | `_scylla_empty_<c>` if V is fixed-width; `_scylla_key_<c>` and `_scylla_keys_empty_<c>` (see below). |
 
-- `_scylla.cells.<c>.key` of a list column is a `LIST` of required
+The metadata fields of a collection are in this order: `ts`, `ttl`, `expiry`,
+`deletion_time`, `empty`, then `keys_empty` for a map, or `key` and
+`keys_empty` for a list, then `tomb_ts` and `tomb_deletion_time`.
+
+- `_scylla_key_<c>` of a list column is a `LIST` of required
   `FIXED_LEN_BYTE_ARRAY(16)` without an annotation. It holds the timeuuid
   cell keys, one per element. It is non-null exactly when the value list is.
   A list key can be empty, because an empty timeuuid is a valid CQL value.
 - A set element is the cell key itself.
 - An empty map key of a fixed-width type, an empty list key, and an empty set
   element of a fixed-width type store the placeholder. Their markers are in
-  `.key_empty` (map and list) or `.empty` (set).
+  `_scylla_keys_empty_<c>` (map and list) or `_scylla_empty_<c>` (set).
 
 **Collection tombstone.** Every non-frozen collection column, including a
-UDT, has two scalar leaves: `_scylla.cells.<c>.tomb_ts`, the tombstone's
-timestamp minus D.ts, and `_scylla.cells.<c>.tomb_deletion_time`, its deletion
+UDT, has two scalar leaves: `_scylla_tomb_ts_<c>`, the tombstone's
+timestamp minus D.ts, and `_scylla_tomb_deletion_time_<c>`, its deletion
 time. The collection cell exists if its value list, or its tombstone deletion time,
 is non-null. The writer does not write an empty collection without a
 tombstone.
@@ -311,20 +360,25 @@ tombstone.
 **Non-frozen UDT.** The value of a UDT column `c` is a required group `c`. It
 has one optional leaf per field, in field order, under the field's Parquet
 name. The group adds no definition level. Each field has the scalar metadata
-of an atomic column under `_scylla.cells.<c>.fields.<field>`. The collection
-tombstone leaves are `_scylla.cells.<c>.tomb_ts` and `.tomb_deletion_time`.
-The reader matches fields by position. A field without a cell is null in all
-its leaves.
+of an atomic column. The metadata uses one required group per metadata leaf:
+`_scylla_ts_<c>`, `_scylla_ttl_<c>`, `_scylla_expiry_<c>`,
+`_scylla_deletion_time_<c>`, and `_scylla_empty_<c>`, in this order. Each
+group has one leaf per field, in field order, under the field's Parquet name,
+so the timestamp of field `f` is `_scylla_ts_<c>.<f>`. The group
+`_scylla_empty_<c>` has leaves only for the fields of fixed-width types, and
+does not exist if there are none. The collection tombstone leaves
+`_scylla_tomb_ts_<c>` and `_scylla_tomb_deletion_time_<c>` follow. A field
+without a cell is null in all its leaves.
 
 **Counter.** A counter column `c` has these leaves:
 
 | Leaf | Type | Content |
 |---|---|---|
 | `c` | `LIST` of required `INT64` | The shard values. |
-| `_scylla.cells.<c>.shard_id` | `LIST` of required `FIXED_LEN_BYTE_ARRAY(16)` | The shard ids: the most significant 64 bits, then the least significant 64 bits, each big-endian. |
-| `_scylla.cells.<c>.clock` | `LIST` of required `INT64` | The logical clocks. |
-| `_scylla.cells.<c>.ts` | `INT64`, scalar | The timestamp minus D.ts. |
-| `_scylla.cells.<c>.deletion_time` | `INT64`, scalar | Non-null exactly when the cell is dead. |
+| `_scylla_ts_<c>` | `INT64`, scalar | The timestamp minus D.ts. |
+| `_scylla_deletion_time_<c>` | `INT64`, scalar | Non-null exactly when the cell is dead. |
+| `_scylla_shard_id_<c>` | `LIST` of required `FIXED_LEN_BYTE_ARRAY(16)` | The shard ids: the most significant 64 bits, then the least significant 64 bits, each big-endian. |
+| `_scylla_clock_<c>` | `LIST` of required `INT64` | The logical clocks. |
 
 The three lists are in shard order, have the same length, and are non-null
 exactly together. A live counter cell has non-null lists, which are empty if
@@ -347,18 +401,18 @@ Where the markers are:
 
 | Value | Marker leaf |
 |---|---|
-| Key column `k` | `_scylla.cells.<k>.empty` |
-| Atomic cell of column `c` | `_scylla.cells.<c>.empty` |
-| UDT field `f` of column `c` | `_scylla.cells.<c>.fields.<f>.empty` |
-| Map value, set element, list element | `_scylla.cells.<c>.empty`, a list |
-| Map key, list key | `_scylla.cells.<c>.key_empty`, a list |
+| Key column `k` | `_scylla_empty_<k>` |
+| Atomic cell of column `c` | `_scylla_empty_<c>` |
+| UDT field `f` of column `c` | `_scylla_empty_<c>.<f>` |
+| Map value, set element, list element | `_scylla_empty_<c>`, a list |
+| Map key, list key | `_scylla_keys_empty_<c>`, a list |
 
-A key column of a `BYTE_ARRAY` type has no `_scylla.cells.<k>` subgroup.
+A key column of a `BYTE_ARRAY` type has no `_scylla_empty_<k>` field.
 
 ### 2.11 Column names
 
-Value leaves and `_scylla.cells` subgroups use the Parquet name of the CQL
-column or UDT field. `parquet_name()` computes it:
+Value fields, metadata fields, and the leaves of UDT groups use the Parquet
+name of the CQL column or UDT field. `parquet_name()` computes it:
 
 - The Parquet name is the CQL name, with three exceptions: a name that starts
   with `_scylla`, a name that is not valid UTF-8, and an empty name.
@@ -380,6 +434,11 @@ the table schema and applies the same rule. The reader takes the key names
 from the first top-level fields of the file's schema, matching by position. It
 does not compare them with the current schema, so a renamed key column has no
 effect.
+
+A metadata field name adds a prefix of up to 27 bytes, `_scylla_tomb_deletion_time_`,
+to the Parquet name. A table can use Parquet only if every such name, for the
+longest prefix, and every field name of its non-frozen UDTs fit in 128 KiB - 1
+bytes, the longest string that the reader accepts (`parquet_names_fit()`).
 
 ### 2.12 Value types
 
@@ -418,19 +477,27 @@ UUIDs, but they have no `UUID` annotation: Spark rejects every file that has a
 
 ### 2.13 Absent columns
 
-A leaf that is null in the whole file is absent from the file's schema. A group
-without leaves is absent as well. Key columns are the exception: they are
-always in the file's schema, because the reader matches them by position. The
-reader treats an absent leaf as entirely null.
+A leaf *has content* from its first entry that is a value, or a null with a
+definition level above 0. For example, an empty counter list gives its leaves
+content.
 
-A leaf counts as non-null from its first entry that is a value, or a null with
-a definition level above 0. For example, an empty counter list makes its
-leaves present.
+A leaf without content in the whole file is absent from the file's schema. A
+group without leaves is absent as well. Key columns are the exception: they
+are always in the file's schema, because the reader matches them by position.
+The reader treats an absent leaf as entirely null.
+
+The writer has a whole-unit mode (`writer_config::whole_units`), which
+modular encryption needs. In this mode, once a unit is in the file, all its
+leaves are, even those without content. So the position of a leaf is final
+when its unit enters the file. Without this mode, a leaf of a unit that is
+already in the file enters the file when it first has content. It goes among
+the leaves of its unit in declaration order, and moves the leaves after it.
+Nothing in a file without encryption depends on the position of a leaf.
 
 For example, take a table with plain inserts, no TTLs, no deletions, and no
 empty values, where the cells of each row share one timestamp. Its file has
-only these leaves: the key columns, the value columns, `_scylla.kind`, and
-`_scylla.ts`.
+only these leaves: the key columns, the value columns, `_scylla_kind`, and
+`_scylla_ts`.
 
 The reader does not read a static or regular column that the reading schema
 lacks. If the schema has not dropped the column, the column must have no
@@ -485,7 +552,7 @@ file after applying the cap.
 ### 3.1 File structure
 
     PAR1
-    row group 0: in-place chunks in schema order, then their OffsetIndexes in the same order
+    row group 0: in-place chunks in file order, then their OffsetIndexes in the same order
     row group 1: the same
     ...
     late chunks (entirely null, without an OffsetIndex)
@@ -495,8 +562,10 @@ file after applying the cap.
 
 A *column chunk* (chunk) holds the pages of one leaf in one row group. A chunk
 is *in place* if it lies in its row group's region. A leaf's chunks are in
-place from the first row group in which it is non-null (section 2.13) to the
-last row group. The earlier chunks of the leaf are *late*.
+place from the first row group in which it has content (section 2.13) to the
+last row group. The earlier chunks of the leaf are *late*. The *file order* is
+the order of the leaves in the file's schema (section 2.2). The position of a
+leaf in it is the index of its chunk in every row group.
 
 ### 3.2 Layout invariants
 
@@ -507,15 +576,16 @@ OffsetIndex block (`page_decoder.hh`). It rejects a file that breaks them.
 - The first in-place chunk of row group 0 starts after the 4 magic bytes. The
   first in-place chunk of any other row group starts where the OffsetIndex
   block of the previous row group ends.
-- The in-place chunks of a row group are adjacent and in schema order. Each one
+- The in-place chunks of a row group are adjacent and in file order. Each one
   starts at the end of the previous one's last data page.
 - The OffsetIndex block of a row group follows its last in-place chunk
   directly. It holds one OffsetIndex per in-place chunk, in the same order,
   with no gaps.
-- The late chunks are adjacent, in schema order and then in row group order.
+- The late chunks are adjacent, in file order and then in row group order.
   They start at the end of the last row group's OffsetIndex block and end at
   the footer.
-- A key column that is null in the whole file has only late chunks.
+- A key column without content in the whole file has only late chunks. So
+  does a leaf without content that the whole-unit mode keeps (section 2.13).
 - All chunks of a leaf use the same compression codec.
 - Every chunk has at least one data page.
 - Every chunk records its null count in the footer: the entries with a
