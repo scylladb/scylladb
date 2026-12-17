@@ -300,7 +300,14 @@ future<> shared_tombstone_gc_state::flush_pending_repair_time_update(sharded<rep
     co_await sys_ks.invoke_on_all([&pending_updates, &db] (db::system_keyspace& local_sys_ks) -> future<> {
         auto& localdb = db.local();
         auto& shared_gc_state = localdb.get_compaction_manager().get_shared_tombstone_gc_state();
-        auto shard_maps = make_lw_shared<per_table_history_maps>(shared_gc_state.get_reconcile_history_maps());
+        struct history_update {
+            table_id table;
+            const range_repair_time* update;
+            db::replay_position rp;
+        };
+        // The updates of this shard, those of a table next to each other.
+        utils::chunked_vector<history_update> updates;
+        utils::chunked_vector<db::system_keyspace::commitlog_cleanup_record> records;
         for (auto& x : pending_updates) {
             auto& table = x.first;
             auto t = localdb.get_tables_metadata().get_table_if_exists(table);
@@ -330,15 +337,48 @@ future<> shared_tombstone_gc_state::flush_pending_repair_time_update(sharded<rep
                     // tombstones of this range are purged.
                     if (t && !t->uses_strong_consistency()) {
                         high_rp = t->highest_flushed_replay_position(update.range);
-                        co_await local_sys_ks.save_commitlog_cleanup_record(table, update.range, high_rp);
                     }
-                    do_update_repair_time(*shard_maps, table, update.range, update.time, high_rp);
-                    dblog.debug("Flush pending repair time for tombstone gc: table={} range={} repair_time={}",
-                            table, update.range, update.time);
+                    if (high_rp.valid()) {
+                        records.push_back({table, update.range, high_rp});
+                    }
+                    updates.push_back({table, &update, high_rp});
                 }
             }
         }
-        shared_gc_state._reconcile_history_maps = std::move(shard_maps);
+        if (updates.empty()) {
+            co_return;
+        }
+        // The records are saved before the history gets their positions: gc ignores
+        // the commitlog segments below a position only because replay skips them.
+        // They go into one write per max_commitlog_cleanup_records_per_mutation records.
+        co_await local_sys_ks.save_commitlog_cleanup_records(std::move(records));
+        // A batch of updates is applied to the history current at that time, with no
+        // suspension in between, so a change made to it during a suspension is kept.
+        static constexpr size_t max_batch_size = 1000;
+        for (size_t begin = 0; begin < updates.size(); ) {
+            size_t end = begin + 1;
+            while (end < updates.size() && end - begin < max_batch_size && updates[end].table == updates[begin].table) {
+                ++end;
+            }
+            shared_gc_state.mutate_repair_history([&updates, begin, end] (per_table_history_maps& maps) {
+                const auto table = updates[begin].table;
+                // One copy of the table's map for the batch.
+                auto [it, inserted] = maps.try_emplace(table, lw_shared_ptr<repair_history_map>(nullptr));
+                if (inserted || !it->second) { // check for failed past update, leaving behind nullptr
+                    it->second = seastar::make_lw_shared<repair_history_map>();
+                } else {
+                    it->second = seastar::make_lw_shared<repair_history_map>(*it->second);
+                }
+                for (size_t i = begin; i < end; ++i) {
+                    const auto& u = updates[i];
+                    *it->second += std::make_pair(locator::token_metadata::range_to_interval(u.update->range), repair_history_entry{u.update->time, u.rp});
+                    dblog.debug("Flush pending repair time for tombstone gc: table={} range={} repair_time={}",
+                            u.table, u.update->range, u.update->time);
+                }
+            });
+            begin = end;
+            co_await coroutine::maybe_yield();
+        }
     });
 };
 
