@@ -53,8 +53,6 @@ struct segment_record {
     utils::chunked_vector<raft_term_and_index> terms;
     // Configurations this record's entries carried, in index order.
     utils::chunked_vector<std::pair<raft::index_t, raft::configuration>> configs;
-    // Indexes of the dummy and configuration entries.
-    utils::chunked_vector<raft::index_t> noncmd_indexes;
 
     db::segment_id_type segment() const {
         return ref.rp().id;
@@ -64,10 +62,6 @@ struct segment_record {
     raft::term_t max_term() const {
         return terms.empty() ? raft::term_t{0} : terms.back().term;
     }
-
-    // Highest command index in [first_index, max_index]; disengaged for a
-    // record holding only dummies and configurations.
-    std::optional<raft::index_t> last_cmd() const;
 
     // The newest configuration the record's entries carried, nullptr if none did.
     const raft::configuration* last_conf() const {
@@ -169,31 +163,36 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
 //  WRITE        store_log_entries(entries, commit_idx)
 //    |            `- write_raft_batch --> commitlog.add(force_sync=yes)
 //    |                 one batch = one commitlog entry = ONE position
-//    v            `- account_batch --> new record, or extend the newest
+//    |            `- account_batch --> new record, or extend the newest
+//    v            `- maybe_release(): a new record closes the one before it
 //  +------------------------------------------------------------------+
 //  | segment held by: the record's ref (under system.raft_groups)     |
 //  +------------------------------------------------------------------+
 //    |
-//    +- COMMIT  store_commit_idx(i) --> _commit_index --> maybe_release()
+//    +- COMMIT  store_commit_idx(i) --> _commit_index
 //    |            no IO at all
 //    |
-//    +- APPLY   state_machine::apply()
+//    +- APPLY   state_machine::apply(), per command N
+//    |            _apply_index = N - 1 --> maybe_release(), so the front
+//    |            record holds N
 //    |            a write:    ref.clone(tablet table) --> the TABLET TABLE's
 //    |                        memtable
 //    |            a marker or a truncate: ref.clone(raft_groups) --> the
 //    |                        raft_groups memtable, with the cells it writes
-//    |            note_applied(idx) --> _apply_index --> maybe_release()
+//    |
+//    +- APPLIED raft's applier fiber, after each batch of applied entries,
+//    |            also one of dummy and configuration entries only
+//    |            --> on_applied(idx) --> _apply_index --> maybe_release()
 //    |
 //    +- CLOSE   commitlog round --> groups_manager handler
 //    |            --> mark_segment_closed(pos) --> maybe_release()
 //    v
-//  RELEASE GATE  front_releasable(commit_idx, apply_idx)
+//  RELEASE GATE  front_releasable(apply_idx)
 //  +------------------------------------------------------------------+
 //  | closed     size()>1  OR  segment <= the last reported round      |
-//  | committed  max_index <= commit_idx                               |
-//  | applied    !last_cmd()  OR  *last_cmd() <= apply_idx             |
+//  | applied    max_index <= apply_idx                                |
 //  +------------------------------------------------------------------+
-//    | all three
+//    | both
 //    v
 //  WRITE DESCRIPTOR  mutation --> system.raft_groups memtable
 //    |                 snapshot_idx  = max_index
@@ -246,9 +245,9 @@ public:
     // table, for the memtable the applied mutation goes into. The reference sits at
     // the segment start; retention counts per segment, so the count is exact.
     //
-    // `idx` must be in the front record. Commands apply in index order and
-    // raft_groups_storage releases a record as soon as its last command is
-    // applied, so the command being applied is always there.
+    // The front record holds `idx`: raft_groups_storage releases every record
+    // below `idx` before it asks for the reference, and a record that reaches
+    // `idx` is not released before `idx` is applied.
     db::rp_handle pin_target_table_for_apply(raft::index_t idx) const;
     // Like pin_target_table_for_apply(), but accounted to system.raft_groups, for
     // an entry whose apply writes to the group's row there: a resize marker or a
@@ -262,7 +261,10 @@ public:
     // The oldest record that may now be released, or nullptr. Ownership stays
     // here: the caller persists the descriptor, moving the record's ref out, then
     // calls pop_released().
-    segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx);
+    //
+    // Every entry at or below `apply_idx` is applied. An applied entry is
+    // committed, so there is no separate check of the commit index.
+    segment_record* front_releasable(raft::index_t apply_idx);
     void pop_released();
 
     // Give up every reference this group holds, for good: for a group destroyed

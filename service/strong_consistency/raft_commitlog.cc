@@ -41,20 +41,6 @@ namespace {
 seastar::logger logger("raft_commitlog");
 } // namespace
 
-std::optional<raft::index_t> segment_record::last_cmd() const {
-    // noncmd_indexes ascends, so the entries after the last command are a run
-    // ending at max_index. Walk that run back: the first index not in it is the
-    // last command.
-    raft::index_t idx = max_index;
-    for (auto it = noncmd_indexes.rbegin(); it != noncmd_indexes.rend() && *it == idx; ++it) {
-        if (idx == first_index) {
-            return std::nullopt;
-        }
-        --idx;
-    }
-    return idx;
-}
-
 void segment_record::trim_from(const raft::index_t idx) {
     max_index = idx - raft::index_t{1};
     // The first term run survives: a record is only clamped when first_index < idx.
@@ -63,9 +49,6 @@ void segment_record::trim_from(const raft::index_t idx) {
     }
     while (!configs.empty() && configs.back().first >= idx) {
         configs.pop_back();
-    }
-    while (!noncmd_indexes.empty() && noncmd_indexes.back() >= idx) {
-        noncmd_indexes.pop_back();
     }
 }
 
@@ -124,9 +107,6 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
         }
         if (const auto* config = std::get_if<raft::configuration>(&entry->data)) {
             record.configs.emplace_back(entry->idx, *config);
-        }
-        if (!std::holds_alternative<raft::command>(entry->data)) {
-            record.noncmd_indexes.push_back(entry->idx);
         }
     }
 }
@@ -190,7 +170,7 @@ void raft_commitlog::mark_segment_closed(db::replay_position pos) {
     _closed_up_to = std::max(_closed_up_to, pos);
 }
 
-segment_record* raft_commitlog::front_releasable(raft::index_t commit_idx, raft::index_t apply_idx) {
+segment_record* raft_commitlog::front_releasable(raft::index_t apply_idx) {
     if (_segment_queue.empty()) {
         return nullptr;
     }
@@ -201,10 +181,7 @@ segment_record* raft_commitlog::front_releasable(raft::index_t commit_idx, raft:
     // only closed segments.
     const bool is_closed = _segment_queue.size() > 1
             || record.segment() <= _closed_up_to.id;
-    if (!is_closed || record.max_index > commit_idx) {
-        return nullptr;
-    }
-    if (const auto last_cmd = record.last_cmd(); last_cmd && *last_cmd > apply_idx) {
+    if (!is_closed || record.max_index > apply_idx) {
         return nullptr;
     }
     return &record;

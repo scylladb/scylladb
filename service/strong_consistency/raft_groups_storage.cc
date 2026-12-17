@@ -117,7 +117,6 @@ future<> raft_groups_storage::store_commit_idx(raft::index_t idx) {
     // No IO: the commit index reaches the row through the record releases, and
     // after a crash through the commit_idx in the batch headers.
     _commit_index = idx;
-    maybe_release();
     return make_ready_future<>();
 }
 
@@ -213,7 +212,10 @@ future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_des
 }
 
 future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries, const raft::log_truncation* truncation) {
-    return _raft_commitlog.store_log_entries(entries, _commit_index);
+    co_await _raft_commitlog.store_log_entries(entries, _commit_index);
+    // A record after the front one closes it, and a replacement can cut the
+    // front record back to applied entries.
+    maybe_release();
 }
 
 future<> raft_groups_storage::abort() {
@@ -221,14 +223,18 @@ future<> raft_groups_storage::abort() {
 }
 
 db::rp_handle raft_groups_storage::pin_target_table_for_apply(raft::index_t idx) {
+    // Every entry below `idx` is applied: release the records they fill.
+    on_applied(idx - raft::index_t{1});
     return _raft_commitlog.pin_target_table_for_apply(idx);
 }
 
 db::rp_handle raft_groups_storage::pin_raft_groups_for_apply(raft::index_t idx) {
+    // Every entry below `idx` is applied: release the records they fill.
+    on_applied(idx - raft::index_t{1});
     return _raft_commitlog.pin_raft_groups_for_apply(idx);
 }
 
-void raft_groups_storage::note_applied(raft::index_t idx) {
+void raft_groups_storage::on_applied(raft::index_t idx) noexcept {
     _apply_index = std::max(_apply_index, idx);
     maybe_release();
 }
@@ -243,7 +249,7 @@ void raft_groups_storage::mark_segment_closed(db::replay_position pos) noexcept 
 }
 
 void raft_groups_storage::maybe_release() noexcept {
-    while (auto* record = _raft_commitlog.front_releasable(_commit_index, _apply_index)) {
+    while (auto* record = _raft_commitlog.front_releasable(_apply_index)) {
         write_snapshot_descriptor(*record);
         _raft_commitlog.pop_released();
     }
