@@ -2123,6 +2123,7 @@ void mutation_partition::accept(const schema& s, mutation_partition_visitor& v) 
             }
         });
     }
+    v.accept_end_of_partition();
 }
 
 void

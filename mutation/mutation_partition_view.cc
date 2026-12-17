@@ -186,6 +186,7 @@ void mutation_partition_view::do_accept(const column_mapping& cm, Visitor& visit
         };
         read_and_visit_row(cells, cm, column_kind::regular_column, cell_visitor{visitor});
     }
+    visitor.accept_end_of_partition();
 }
 
 template<typename Visitor>
@@ -232,6 +233,7 @@ future<> mutation_partition_view::do_accept_gently(const column_mapping& cm, Vis
         read_and_visit_row(cells, cm, column_kind::regular_column, cell_visitor{visitor});
         co_await coroutine::maybe_yield();
     }
+    visitor.accept_end_of_partition();
 }
 
 template<typename AsyncVisitor>
