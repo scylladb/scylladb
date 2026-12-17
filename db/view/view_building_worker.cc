@@ -703,6 +703,8 @@ future<> view_building_worker::do_build_range(table_id base_id, std::vector<tabl
         gc_clock::time_point now = gc_clock::now();
         auto base_cf = _db.find_column_family(base_id).shared_from_this();
         reader_permit permit = _db.get_reader_concurrency_semaphore().make_tracking_only_permit(nullptr, "build_views_range", db::no_timeout, {});
+        // The base sstables are read over the whole tablet range.
+        permit.set_bulk_read();
         auto slice = make_partition_slice(*base_cf->schema());
         auto range = get_tablet_token_range(base_id, last_token);
         auto prange = dht::to_partition_range(range);

@@ -574,6 +574,13 @@ uint64_t compaction_progress_monitor::get_progress() const {
     return _progress;
 }
 
+// Compaction reads its input sstables whole.
+static reader_permit make_bulk_read_permit(compaction_group_view& table_s) {
+    auto permit = table_s.make_compaction_reader_permit();
+    permit.set_bulk_read();
+    return permit;
+}
+
 class compaction {
 protected:
     compaction_data& _cdata;
@@ -665,7 +672,7 @@ protected:
         , _table_s(table_s)
         , _sstable_creator(std::move(descriptor.creator))
         , _schema(descriptor.schema ? std::move(descriptor.schema) : _table_s.schema())
-        , _permit(_table_s.make_compaction_reader_permit())
+        , _permit(make_bulk_read_permit(_table_s))
         , _sstables(std::move(descriptor.sstables))
         , _type(descriptor.options.type())
         , _max_sstable_size(descriptor.max_sstable_bytes)

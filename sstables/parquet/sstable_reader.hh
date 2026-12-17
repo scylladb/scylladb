@@ -113,6 +113,11 @@ public:
 /// and the `validate` mode of scrub make that pass (file_verifier.hh, and
 /// validate() below). Scrub in its other modes does not, because the pass
 /// would double its I/O without checking anything that it outputs.
+///
+/// With `caching` yes, a random read adds the OffsetIndex blocks and the
+/// dictionaries that it decodes to the sstable's metadata cache. A bulk
+/// read (reader_permit::set_bulk_read()) never adds them, because it reads
+/// each row group once. Every read finds the entries that are cached.
 mutation_reader make_reader(
         shared_sstable sstable,
         schema_ptr schema,
@@ -125,11 +130,13 @@ mutation_reader make_reader(
         read_monitor& monitor,
         integrity_check integrity,
         std::unique_ptr<abstract_index_reader> ir,
+        use_caching caching,
         const utils::hashed_key* single_partition_read_murmur_hash);
 
 /// A reader of the whole sstable that does not use the index, as
 /// mx::make_full_scan_reader(). It does not support fast-forwarding or
-/// next_partition(). `integrity` adds nothing, as for make_reader().
+/// next_partition(). `integrity` adds nothing, as for make_reader(). It
+/// does not add entries to the metadata cache.
 mutation_reader make_full_scan_reader(
         shared_sstable sstable,
         schema_ptr schema,

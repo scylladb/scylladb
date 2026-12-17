@@ -233,12 +233,13 @@ enum class read_direction {
 /// read-ahead window has the budget as its target. A random read's window
 /// adapts to the read.
 enum class read_hint {
-    /// Any rows, with skips: single-partition reads, and range scans with a
-    /// clustering slice or with fast-forwarding.
+    /// Any rows, with skips: every read that is not sequential, including
+    /// user range scans, which often read a small part of the file.
     random,
-    /// Many rows in file order, with few skips: compaction, and range
-    /// scans of whole partitions. A forward read with a stream opener
-    /// streams the small row groups.
+    /// The whole file, or a large part of it, in file order: compaction,
+    /// repair, streaming, view building, and full scans (scrub, validation,
+    /// tools). A forward read with a stream opener streams the small row
+    /// groups.
     sequential,
 };
 
@@ -499,6 +500,9 @@ class fetcher {
     // Whether the window's target is the budget from the first page: the
     // caller declared a sequential read, which does not skip.
     bool _full_budget = false;
+    // Whether the OffsetIndex blocks that this read decodes are added to
+    // the cache.
+    bool _populate_cache = true;
     std::optional<input_stream<char>> _stream;
     // The file offset of the stream's next byte, and of its end.
     uint64_t _stream_pos = 0;
@@ -570,10 +574,11 @@ public:
     /// the cache or decodes are charged to `permit`. `f` must not charge
     /// its reads to the permit as well. A sequential read takes its
     /// stream from `open_stream`, whose buffers must not be charged to the
-    /// permit either.
+    /// permit either. With `populate_cache` false, the fetcher still finds
+    /// OffsetIndex blocks in the cache, but does not add the ones it reads.
     fetcher(file f, const file_summary& s, metadata_cache& cache, std::vector<leaf_index> columns,
             read_direction direction, read_hint hint, fetch_policy policy, std::optional<reader_permit> permit = {},
-            stream_opener open_stream = {});
+            stream_opener open_stream = {}, bool populate_cache = true);
     ~fetcher();
 
     /// Sets the rows to read, [begin, end). Keeps the pages fetched ahead,
@@ -597,7 +602,7 @@ public:
 
     /// Returns the OffsetIndexes of the projected columns of row group `g`.
     /// It copies them from the cache, or reads and decodes the OffsetIndex
-    /// block and adds it to the cache.
+    /// block and adds it to the cache if the fetcher populates the cache.
     future<row_group_index_ptr> get_index(uint32_t g);
 
     /// Returns the bytes of data page `j` of column `c` in row group `g`,

@@ -1018,6 +1018,8 @@ public:
     // When compaction_time is engaged, the reader's output will be compacted, with the provided query time.
     // This compaction doesn't do tombstone garbage collection.
     // Reads the full slice, unless `slice` is given, which must outlive the reader.
+    // Streaming and repair read large parts of each sstable, in order, so
+    // every overload marks the permit as a bulk read (reader_permit::set_bulk_read()).
     mutation_reader make_streaming_reader(schema_ptr schema, reader_permit permit,
             const dht::partition_range_vector& ranges, gc_clock::time_point compaction_time,
             const query::partition_slice* slice = nullptr) const;

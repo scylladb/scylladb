@@ -163,12 +163,12 @@ of a table:
 They resolve like ``sstable_data_format``: a table value overrides a keyspace value, which
 overrides a cluster value. A change applies to SSTables written after it.
 
-Compaction and other reads of whole partitions read a small row group whole, through one input
-stream in file order, and read larger row groups page by page. The
-``parquet_max_streamed_row_group_size_in_kb`` option (default ``2048``) sets the largest row group
-that they read whole. It counts the size of the row group in the Data file: its pages, its
-dictionary pages, and its OffsetIndexes. It resolves like the options above, and a change applies
-to reads that start after it.
+Compaction, repair, streaming, view building, and scrub read a small row group whole, through one
+input stream in file order. They read larger row groups page by page, and other reads always
+read pages. The ``parquet_max_streamed_row_group_size_in_kb`` option (default ``2048``) sets the
+largest row group that they read whole. It counts the size of the row group in the Data file:
+its pages, its dictionary pages, and its OffsetIndexes. It resolves like the options above, and
+a change applies to reads that start after it.
 
 * A read of whole row groups holds two or three of them at a time. A table with larger row groups
   can raise the option to keep such reads streamed, at the cost of more memory for each SSTable
@@ -206,8 +206,8 @@ The ``scylla_sstables_parquet_*`` metrics describe the work on Parquet SSTables,
 
 * Reads: ``read_requests``, ``read_bytes``, ``data_pages_read``, ``dictionary_pages_read``,
   ``offset_index_reads`` (the reads of the page locations of a row group), and
-  ``streamed_row_groups`` (the row groups that compaction and other reads of whole partitions
-  read whole, in file order).
+  ``streamed_row_groups`` (the row groups that compaction, repair, streaming, view building,
+  and scrub read whole, in file order).
 * The cache of page locations and dictionaries: ``offset_index_cache_hits``,
   ``offset_index_cache_misses``, ``dictionary_cache_hits``, ``dictionary_cache_misses``, and
   ``metadata_cache_bytes``.

@@ -3637,7 +3637,7 @@ sstable::make_reader(
 
     if (has_parquet_data_file(get_version())) {
         return parquet::make_reader(shared_from_this(), std::move(query_schema), std::move(permit), range, slice,
-                std::move(trace_state), fwd, fwd_mr, mon, integrity, std::move(index_reader), single_partition_read_murmur_hash);
+                std::move(trace_state), fwd, fwd_mr, mon, integrity, std::move(index_reader), index_caching, single_partition_read_murmur_hash);
     }
     if (has_mx_data_file(get_version()) && (!reversed || range.is_singular())) {
         return mx::make_reader(

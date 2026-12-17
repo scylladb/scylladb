@@ -377,6 +377,7 @@ table::make_streaming_reader(schema_ptr s, reader_permit permit,
                            const dht::partition_range_vector& ranges,
                            gc_clock::time_point compaction_time,
                            const query::partition_slice* slice_opt) const {
+    permit.set_bulk_read();
     auto& slice = slice_opt ? *slice_opt : s->full_slice();
 
     if (_logstor) {
@@ -413,6 +414,7 @@ table::make_streaming_reader(schema_ptr s, reader_permit permit,
 
 mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
         const query::partition_slice& slice, mutation_reader::forwarding fwd_mr, gc_clock::time_point compaction_time) const {
+    permit.set_bulk_read();
     auto trace_state = tracing::trace_state_ptr();
     const auto fwd = streamed_mutation::forwarding::no;
 
@@ -440,6 +442,7 @@ mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit pe
 
 mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
         lw_shared_ptr<sstables::sstable_set> sstables, gc_clock::time_point compaction_time) const {
+    permit.set_bulk_read();
     if (_logstor) {
         throw std::runtime_error(fmt::format("Cannot stream sstables into the logstor table {}.{}, because logstor tables do not support sstables",
                 schema->ks_name(), schema->cf_name()));
