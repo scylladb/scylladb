@@ -1225,8 +1225,11 @@ SEASTAR_THREAD_TEST_CASE(test_reverse_read_io_is_bounded) {
         auto pk = ss.make_pkey();
         mutation m(s, pk);
         ss.add_static_row(m, "static");
+        // The values are random, from a fixed seed, so that the file and the
+        // bytes read are the same in every run.
+        std::mt19937 engine(1);
         for (uint32_t i = 0; i < rows; ++i) {
-            ss.add_row(m, ss.make_ckey(i), fmt::format("value {} {}", i, tests::random::get_sstring(64)));
+            ss.add_row(m, ss.make_ckey(i), fmt::format("value {} {}", i, tests::random::get_sstring(64, engine)));
         }
         auto sst = write(env, s, {m}, mu_parquet, [] (sstable_writer_config& cfg) {
             cfg.parquet_page_set_size = 4096;
@@ -1285,7 +1288,9 @@ SEASTAR_THREAD_TEST_CASE(test_reverse_read_io_is_bounded) {
             const auto r = read(ss.make_ckey_range(first, first + 4), true);
             testlog.info("rows [{}, {}]: {} reads and {} bytes", first, first + 4, r.reads, r.bytes);
             BOOST_REQUIRE_EQUAL(r.rows, 5);
-            BOOST_REQUIRE_LT(r.bytes * 10, full.bytes);
+            // The read in the middle reads the most: about a ninth of the
+            // bytes of the full read.
+            BOOST_REQUIRE_LT(r.bytes * 5, full.bytes);
         }
     }).get();
 }
@@ -1953,7 +1958,8 @@ SEASTAR_THREAD_TEST_CASE(test_validate) {
 // clustering slice does not. The consumer stops each partition after a
 // few rows with PER PARTITION LIMIT, and after one row with SELECT
 // DISTINCT. Here the reads stop after the first row, as the compactor
-// would.
+// would. The read-ahead window adapts to the skips, so such a scan reads
+// less than half the bytes of a scan of whole partitions.
 SEASTAR_THREAD_TEST_CASE(test_range_scan_of_partition_heads_does_not_stream) {
     test_env::do_with_async([] (test_env& env) {
         const auto& stats = parquet::local_shard_stats;
@@ -2007,6 +2013,7 @@ SEASTAR_THREAD_TEST_CASE(test_range_scan_of_partition_heads_does_not_stream) {
             testlog.info("{}: {} row groups streamed, {} bytes read", name, r.streamed_row_groups, r.bytes_read);
             BOOST_REQUIRE_EQUAL(r.partitions, muts.size());
             BOOST_REQUIRE_EQUAL(r.streamed_row_groups, 0);
+            BOOST_REQUIRE_LT(r.bytes_read * 2, whole.bytes_read);
         }
     }).get();
 }

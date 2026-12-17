@@ -52,7 +52,7 @@ struct reader_options {
     uint64_t begin = 0;
     uint64_t end = std::numeric_limits<uint64_t>::max();
     read_direction direction = read_direction::forward;
-    read_hint hint = read_hint::scan;
+    read_hint hint = read_hint::random;
     fetch_policy policy;
     /// The permit to charge the read buffers and the memory of decoded
     /// pages to. See reader.

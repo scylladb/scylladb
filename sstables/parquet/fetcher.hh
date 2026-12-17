@@ -55,11 +55,40 @@
 // moves past the end of the range set by set_range(), so it holds only
 // pages with rows in the range.
 //
-// - A scan refills the window when the bytes fetched or in flight and not
-//   yet taken fall below half the budget, and fills it up to the budget.
-// - A single-partition read extends the window only when a cursor asks for
-//   a page outside it. The first extension is one step, and each later one
-//   is twice the previous.
+// - When a cursor asks for a page outside the window, the window restarts
+//   at the cursor's row. It takes one step, which covers the page, and
+//   goes on up to the target.
+// - When the bytes fetched or in flight and not yet taken fall below half
+//   the target, the window refills up to the target. So each refill reads
+//   about half the target, in requests of a useful size, and the next
+//   pages are in flight while the cursors decode the current ones.
+// - A read with read_hint::sequential, which does not skip, has the budget
+//   as its target.
+// - For other reads, the target is the budget, limited by the bytes that
+//   the read wasted recently. The fetcher counts the bytes of the pages
+//   that the cursors take, and of the pages fetched ahead that it drops
+//   untaken: those that set_range() and close() drop, and those behind a
+//   cursor that skipped them. The target is the largest number of bytes
+//   that could all be dropped while at most policy.max_unused_percent of
+//   the counted bytes are unused. The counts cover the last window of
+//   bytes, and the window before. A window is policy.history_window bytes,
+//   or more if the target needs more to reach the budget.
+// - Until the read first drops a page that it fetched ahead, the limit is
+//   policy.ramp_max_unused_percent instead, 50% by default. Then the
+//   target is the bytes taken, where with 25% it is a third of them. Each
+//   refill comes after the cursors take half the target, so the target
+//   grows by half at each refill, where with 25% it grows by a sixth. A
+//   read that stops early wastes at most about half of the bytes it read.
+// - Below the budget, the window takes a step only if the whole step fits
+//   in the target. With many columns, a step is large, and a short read
+//   would otherwise fetch a second step that it does not use.
+// - So a read starts with one step per miss, which is all that a point
+//   read needs: at the first miss, it has taken nothing, so its target is
+//   zero. As the cursors take pages, the target grows up to the budget,
+//   and the cursors stop waiting. The counts last across set_range(), so a
+//   read that skips, such as a range scan with a clustering slice, does not
+//   restart from one step at each skip. Its skips shrink the target until
+//   they waste about policy.max_unused_percent of its bytes.
 // - When the window reaches a row group whose OffsetIndex block the fetcher
 //   has not loaded, the fetcher starts loading it, from the cache or from
 //   the file, and stops the window there. When the block is loaded, the
@@ -81,9 +110,10 @@
 //
 // Measured (test_read_ahead_counters in parquet_sstable_reader_test.cc,
 // dev mode, row groups of 8 MiB, files of 8 to 10 MiB, random int values,
-// so no dictionaries), before full scans and compaction streamed. A
-// streaming full scan makes about 8 to 10 requests per MiB: the stream's
-// buffers of 128 KiB.
+// so no dictionaries), before full scans and compaction streamed, and
+// while every scan, sequential or not, filled the window up to the budget
+// from its first page. A streaming full scan makes about 8 to 10 requests
+// per MiB: the stream's buffers of 128 KiB.
 //
 // | Table | Full scan | Peak memory of a scan | Point read | Compaction of 4 |
 // |---|---|---|---|---|
@@ -91,9 +121,11 @@
 // | 20 int columns (24 leaves) | 20 requests per MiB | 5.0 MB | 23 requests, 223 KB | 20 MB |
 // | 100 int columns (104 leaves) | 30 requests per MiB | 10 MB | 109 requests, 890 KB | 41 MB |
 //
-// - A scan refills half the budget at a time, so a request is about
-//   budget / 2 / columns, at most 128 KiB, and smaller at the cap: there,
-//   the next row group is read half a chunk at a time.
+// - Once its target reaches the budget, which a sequential read's target
+//   does from its first page, a scan refills half the budget at a time.
+//   So a request is about budget / 2 / columns, at most 128 KiB, and
+//   smaller at the cap: there, the next row group is read half a chunk at
+//   a time.
 // - At the cap, a scan holds about one row group.
 // - A point read reads one page per leaf. A page has at least the minimum
 //   page size (8 KiB), so with 100 leaves it reads about 900 KB. Pages of
@@ -134,11 +166,12 @@
 // - When a cursor gets a loaded row group, the fetcher starts loading the
 //   next row group with data in the projection, as read-ahead. If that one
 //   is large, it starts loading its OffsetIndex block instead.
-// - Large row groups are read with requests, as in a scan. The stream
-//   skips them: on a local file, a skip drops the stream's read-ahead and
-//   goes on at the new position. A download stream from object storage
-//   reads the skipped bytes and drops them. The window of a scan stops at
-//   the next small row group, and starts loading it.
+// - Large row groups are read with requests, through the read-ahead
+//   window. The stream skips the large row groups: on a local
+//   file, a skip drops the stream's read-ahead and goes on at the new
+//   position. A download stream from object storage reads the skipped
+//   bytes and drops them. The window stops at the next small row group,
+//   and starts loading it.
 // - One load uses the stream at a time, in the order in which the loads
 //   started. A load that needs bytes before the stream's position, or
 //   after its end, closes the stream and opens a new one. A stream that
@@ -191,15 +224,16 @@ enum class read_direction {
     backward,
 };
 
-/// What the caller expects to read. It selects the read-ahead policy.
+/// What the caller expects to read. A sequential read streams, and its
+/// read-ahead window has the budget as its target. A random read's window
+/// adapts to the read.
 enum class read_hint {
-    /// Many rows: compaction, repair, streaming, range scans.
-    scan,
-    /// A few rows, typically of one partition.
-    single_partition,
+    /// Any rows, with skips: single-partition reads, and range scans with a
+    /// clustering slice or with fast-forwarding.
+    random,
     /// Many rows in file order, with few skips: compaction, and range
     /// scans of whole partitions. A forward read with a stream opener
-    /// streams the small row groups. Otherwise it is a scan.
+    /// streams the small row groups.
     sequential,
 };
 
@@ -214,6 +248,22 @@ struct fetch_policy {
     /// The largest read request. The fetcher rounds it down to a multiple
     /// of the file's alignment, and up to one block.
     uint64_t max_request_size = 128 << 10;
+    /// The read-ahead window of a random read is limited so that, if the
+    /// fetcher dropped all of it, at most this percentage of the bytes that
+    /// the read used or dropped recently would be dropped ones. 100 or more
+    /// lifts the limit, so that the window fills up to the budget from the
+    /// first page.
+    unsigned max_unused_percent = 25;
+    /// The limit that replaces max_unused_percent until the read first drops
+    /// bytes that it fetched ahead. A higher limit lets the window grow
+    /// faster: with no bytes dropped, the target is the bytes taken times
+    /// limit / (100 - limit), so with 50%, the bytes taken.
+    unsigned ramp_max_unused_percent = 50;
+    /// The bytes over which the fetcher counts the bytes used and dropped,
+    /// for max_unused_percent. It keeps the counts of the current window of
+    /// this many bytes, and of the window before. A window is larger if the
+    /// target needs more counted bytes to reach the budget.
+    uint64_t history_window = 4 << 20;
     /// A sequential read streams a row group whose region and OffsetIndex
     /// block span at most this many bytes. The sstable reader takes it from
     /// the table's parquet_max_streamed_row_group_size_in_kb option.
@@ -246,6 +296,12 @@ struct fetch_stats {
     uint64_t dictionary_pages_taken = 0;
     /// Pages that cursors asked for and that were not fetched ahead.
     uint64_t page_misses = 0;
+    /// The bytes of the pages and dictionary pages that cursors took,
+    /// streamed ones included.
+    uint64_t taken_bytes = 0;
+    /// The bytes of the pages fetched ahead that the fetcher dropped
+    /// without a cursor taking them.
+    uint64_t dropped_bytes = 0;
     /// The most bytes that were fetched or in flight and not yet taken,
     /// measured after each extension of the window.
     uint64_t max_pending_bytes = 0;
@@ -370,7 +426,6 @@ class fetcher {
     // The projected columns that are in the file, in increasing order.
     std::vector<leaf_index> _columns;
     read_direction _direction;
-    read_hint _hint;
     fetch_policy _policy;
     // The file's read alignment, a power of two.
     uint64_t _alignment;
@@ -380,7 +435,7 @@ class fetcher {
     // The requests of this reader that exist, by offset. They do not own
     // the requests. A new range reuses a request that holds its first or
     // last block, so that the block is not read twice, for example at the
-    // boundary between two refills of a scan's window. Readers do not share
+    // boundary between two refills of the window. Readers do not share
     // requests: the buffer of a request is charged to its reader's permit.
     live_request_set _live_requests;
     std::map<page_key, pending_page> _pending;
@@ -400,16 +455,30 @@ class fetcher {
     uint32_t _frontier_row_group = 0;
     row_group_index_ptr _frontier_index;
     uint64_t _frontier_budget = 0;
+    // The bytes of the pages of the next step, fetched or not. When the
+    // next step is in another row group, those of the last step, as an
+    // estimate.
+    uint64_t _step_bytes = 0;
     // For each of _columns: the next page of the frontier's row group to
     // add in the read direction, or -1 if none is left.
     std::vector<int64_t> _next_page;
     // For each of _columns: the last page taken, which its cursor holds.
     std::vector<std::pair<uint32_t, uint32_t>> _taken;
-    // The steps of the next extension of a single-partition read.
-    uint64_t _window_steps = 1;
-    // The steps left of an extension that stopped to wait for the
-    // OffsetIndex block of the frontier's row group, or 0.
-    uint64_t _stalled_steps = 0;
+    // Whether an extension stopped to wait for the OffsetIndex block of the
+    // frontier's row group.
+    bool _stalled = false;
+    // The bytes of the pages that the cursors took or that the fetcher
+    // dropped untaken, and those of the dropped ones, over a window of
+    // policy.history_window bytes. They limit the window's target.
+    struct use_window {
+        uint64_t total = 0;
+        uint64_t unused = 0;
+    };
+    use_window _current_use;
+    use_window _previous_use;
+    // Whether the read has dropped nothing that it fetched ahead yet. Then
+    // policy.ramp_max_unused_percent limits the target.
+    bool _ramping = true;
     // Whether advance() runs, so that a load that completes within it does
     // not resume the window.
     bool _advancing = false;
@@ -422,6 +491,9 @@ class fetcher {
     stream_opener _open_stream;
     // Whether this read streams its small row groups.
     bool _sequential = false;
+    // Whether the window's target is the budget from the first page: the
+    // caller declared a sequential read, which does not skip.
+    bool _full_budget = false;
     std::optional<input_stream<char>> _stream;
     // The file offset of the stream's next byte, and of its end.
     uint64_t _stream_pos = 0;
@@ -447,6 +519,12 @@ class fetcher {
     std::optional<size_t> column_position(leaf_index c) const noexcept;
     bool has_data(uint32_t g, leaf_index c) const noexcept;
     uint64_t budget(uint32_t g) const noexcept;
+    void note_use(uint64_t total, uint64_t unused) noexcept;
+    void note_taken(uint64_t bytes) noexcept;
+    void note_dropped(uint64_t bytes) noexcept;
+    uint64_t history_window() const noexcept;
+    uint64_t window_target() const noexcept;
+    bool window_full(uint64_t bytes) const noexcept;
     void want(page_key key, uint64_t offset, uint32_t size, bool now);
     void want_page(uint32_t g, leaf_index c, const row_group_index& idx, uint32_t j, bool now);
     void want_dictionary(uint32_t g, leaf_index c, const row_group_index& idx, bool now);
@@ -468,7 +546,7 @@ class fetcher {
     void reset_window(uint32_t g, row_group_index_ptr idx, uint64_t row);
     step_result step(bool now);
     void extend(bool on_miss);
-    void advance(uint64_t steps, bool on_miss);
+    void advance(bool on_miss);
     void resume_window() noexcept;
     future<std::optional<reader_permit::resource_units>> request_memory(uint64_t size);
     uint64_t stream_memory() const noexcept;
@@ -493,7 +571,8 @@ public:
     ~fetcher();
 
     /// Sets the rows to read, [begin, end). Drops the pages fetched ahead,
-    /// and the streamed row groups outside the range.
+    /// and the streamed row groups outside the range. The read-ahead
+    /// window keeps its counts of the bytes used and dropped.
     void set_range(uint64_t begin, uint64_t end) noexcept;
 
     /// Drops the streamed row groups. Pages taken from them keep their bytes.

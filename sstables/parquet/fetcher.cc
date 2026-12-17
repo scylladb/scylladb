@@ -28,8 +28,6 @@ namespace sstables::parquet {
 static logging::logger fetcher_logger("parquet_fetcher");
 
 static constexpr std::pair<uint32_t, uint32_t> no_page{std::numeric_limits<uint32_t>::max(), std::numeric_limits<uint32_t>::max()};
-// The longest extension of a single-partition read, in steps.
-static constexpr uint64_t max_window_steps = 1 << 20;
 // The most row groups without data in the projection that one extension
 // of the window passes. Each costs a check per projected column. Read-ahead
 // is optional, so the window stops there, and goes on at the next
@@ -58,12 +56,12 @@ fetcher::fetcher(file f, const file_summary& s, metadata_cache& cache, std::vect
     , _permit(std::move(permit))
     , _columns(std::move(columns))
     , _direction(direction)
-    , _hint(hint)
     , _policy(policy)
     , _alignment(std::max<uint64_t>(_file.disk_read_dma_alignment(), 1))
     , _range_end(s.rows())
     , _open_stream(std::move(open_stream))
     , _sequential(hint == read_hint::sequential && direction == read_direction::forward && bool(_open_stream))
+    , _full_budget(hint == read_hint::sequential)
 {
     std::ranges::sort(_columns);
     if (std::ranges::adjacent_find(_columns) != _columns.end()) {
@@ -108,17 +106,69 @@ uint64_t fetcher::budget(uint32_t g) const noexcept {
     return std::min(std::max(n * _policy.budget_per_column, _policy.min_budget), _summary.region_size(g));
 }
 
+void fetcher::note_use(uint64_t total, uint64_t unused) noexcept {
+    _current_use.total += total;
+    _current_use.unused += unused;
+    if (_current_use.total >= history_window()) {
+        _previous_use = _current_use;
+        _current_use = {};
+    }
+}
+
+void fetcher::note_taken(uint64_t bytes) noexcept {
+    _stats.taken_bytes += bytes;
+    note_use(bytes, 0);
+}
+
+void fetcher::note_dropped(uint64_t bytes) noexcept {
+    _stats.dropped_bytes += bytes;
+    note_use(bytes, bytes);
+    _ramping &= bytes == 0;
+}
+
+uint64_t fetcher::history_window() const noexcept {
+    const uint64_t p = _policy.max_unused_percent;
+    if (p == 0 || p >= 100) {
+        return _policy.history_window;
+    }
+    // With h bytes counted and none dropped, the target is h * p / (100 - p).
+    // The counts cover at least one window, so a window of this size lets
+    // the target reach the budget.
+    return std::max(_policy.history_window, (_frontier_budget * (100 - p) + p - 1) / p);
+}
+
+uint64_t fetcher::window_target() const noexcept {
+    const uint64_t p = _ramping ? std::max(_policy.max_unused_percent, _policy.ramp_max_unused_percent) : _policy.max_unused_percent;
+    if (_full_budget || p >= 100) {
+        return _frontier_budget;
+    }
+    // The largest t such that (unused + t) / (total + t) <= p / 100: the
+    // share of dropped bytes if the fetcher dropped t more.
+    const uint64_t total = _current_use.total + _previous_use.total;
+    const uint64_t unused = _current_use.unused + _previous_use.unused;
+    const uint64_t allowed = p * total > 100 * unused ? (p * total - 100 * unused) / (100 - p) : 0;
+    return std::min(allowed, _frontier_budget);
+}
+
+bool fetcher::window_full(uint64_t bytes) const noexcept {
+    const uint64_t target = window_target();
+    // Below the budget, the target is what the read's recent waste allows,
+    // so a step goes in only if all of it fits. At the budget, the last
+    // step may go past it.
+    return target < _frontier_budget ? bytes + _step_bytes >= target : bytes >= target;
+}
+
 void fetcher::set_range(uint64_t begin, uint64_t end) noexcept {
     _range_begin = begin;
     _range_end = end;
+    note_dropped(_pending_bytes);
     _pending.clear();
     _pending_bytes = 0;
     _wanted.clear();
     _wanted_bytes = 0;
     _window_valid = false;
     _frontier_index = nullptr;
-    _window_steps = 1;
-    _stalled_steps = 0;
+    _stalled = false;
     drop_unused_indexes();
     std::erase_if(_streamed, [&] (const auto& kv) {
         const uint32_t g = kv.first;
@@ -352,6 +402,7 @@ future<fragmented_temporary_buffer> fetcher::take(page_key key, bool retry) {
         // that a later range can reuse the request while the buffer exists.
         pieces.push_back(temporary_buffer<char>(r->data.get_write() + (a - r->offset), b - a, make_object_deleter(r)));
     }
+    note_taken(p.size);
     co_return fragmented_temporary_buffer(std::move(pieces), p.size);
 }
 
@@ -359,6 +410,7 @@ void fetcher::drop_behind(page_key key) {
     auto drop = [this] (auto from, auto to) {
         for (auto it = from; it != to; ++it) {
             _pending_bytes -= it->second.size;
+            note_dropped(it->second.size);
         }
         _pending.erase(from, to);
     };
@@ -394,7 +446,7 @@ void fetcher::enter_row_group(uint32_t g, row_group_index_ptr idx, uint64_t row_
 
 void fetcher::reset_window(uint32_t g, row_group_index_ptr idx, uint64_t row) {
     _window_valid = true;
-    _stalled_steps = 0;
+    _stalled = false;
     const uint64_t first = _summary.row_group_first_row(g);
     _frontier = _direction == read_direction::forward ? row : row + 1;
     enter_row_group(g, std::move(idx), _frontier - first, true);
@@ -435,6 +487,7 @@ fetcher::step_result fetcher::step(bool now) {
     const auto& idx = *_frontier_index;
     const uint64_t first = _summary.row_group_first_row(g);
     const uint64_t r = _frontier - first;
+    _step_bytes = 0;
     if (forward) {
         uint64_t boundary = idx.rows();
         for (size_t k = 0; k < _columns.size(); ++k) {
@@ -444,6 +497,7 @@ fetcher::step_result fetcher::step(bool now) {
             }
             const auto c = _columns[k];
             if (idx.page_at(c, j).first_row <= r) {
+                _step_bytes += idx.page_at(c, j).size;
                 want_page(g, c, idx, j, now);
                 j = j + 1 < idx.pages(c) ? j + 1 : -1;
             }
@@ -455,6 +509,15 @@ fetcher::step_result fetcher::step(bool now) {
         if (boundary == idx.rows()) {
             ++_frontier_row_group;
             _frontier_index = nullptr;
+        } else {
+            // The next step adds the pages that start at the frontier.
+            _step_bytes = 0;
+            for (size_t k = 0; k < _columns.size(); ++k) {
+                const int64_t j = _next_page[k];
+                if (j >= 0 && idx.page_at(_columns[k], j).first_row == boundary) {
+                    _step_bytes += idx.page_at(_columns[k], j).size;
+                }
+            }
         }
     } else {
         uint64_t boundary = 0;
@@ -465,6 +528,7 @@ fetcher::step_result fetcher::step(bool now) {
             }
             const auto c = _columns[k];
             if (idx.page_end_row(c, j) >= r) {
+                _step_bytes += idx.page_at(c, j).size;
                 want_page(g, c, idx, j, now);
                 --j;
             }
@@ -476,6 +540,15 @@ fetcher::step_result fetcher::step(bool now) {
         if (boundary == 0) {
             --_frontier_row_group;
             _frontier_index = nullptr;
+        } else {
+            // The next step adds the pages that end at the frontier.
+            _step_bytes = 0;
+            for (size_t k = 0; k < _columns.size(); ++k) {
+                const int64_t j = _next_page[k];
+                if (j >= 0 && idx.page_end_row(_columns[k], j) == boundary) {
+                    _step_bytes += idx.page_at(_columns[k], j).size;
+                }
+            }
         }
     }
     return step_result::stepped;
@@ -485,41 +558,36 @@ void fetcher::extend(bool on_miss) {
     if (!_window_valid) {
         return;
     }
-    uint64_t steps = std::numeric_limits<uint64_t>::max();
-    if (_hint == read_hint::single_partition) {
-        steps = on_miss ? _window_steps : 0;
-        if (on_miss) {
-            _window_steps = std::min(_window_steps * 2, max_window_steps);
-        }
-    }
-    // A scan refills the window only once half of it was taken, so that
-    // each refill makes requests of a useful size.
-    if (!on_miss && _pending_bytes >= _frontier_budget / 2) {
+    // The window refills only once half of it was taken, so that each
+    // refill makes requests of a useful size, and only if the next step
+    // fits.
+    if (!on_miss && (_pending_bytes >= window_target() / 2 || window_full(_pending_bytes))) {
         return;
     }
-    advance(steps, on_miss);
+    advance(on_miss);
 }
 
-void fetcher::advance(uint64_t steps, bool on_miss) {
+void fetcher::advance(bool on_miss) {
     const bool forward = _direction == read_direction::forward;
-    _stalled_steps = 0;
+    _stalled = false;
     _advancing = true;
     auto done = defer([this] () noexcept { _advancing = false; });
     uint64_t skipped = 0;
-    for (bool first = on_miss; steps; first = false, --steps) {
+    for (bool first = on_miss;; first = false) {
         // A miss always takes one step, which covers the page asked for,
         // and the pages of the other cursors at the same row.
         if (!first) {
             if (forward ? _frontier >= _range_end : _frontier <= _range_begin) {
                 break;
             }
-            if (_pending_bytes + _wanted_bytes >= _frontier_budget) {
+            // The target of the frontier's row group, which a step may change.
+            if (window_full(_pending_bytes + _wanted_bytes)) {
                 break;
             }
         }
         const auto r = step(first);
         if (r == step_result::waiting_for_index) {
-            _stalled_steps = steps;
+            _stalled = true;
             break;
         }
         if (r == step_result::end || r == step_result::streamed || (r == step_result::skipped && ++skipped == max_skipped_row_groups)) {
@@ -530,7 +598,7 @@ void fetcher::advance(uint64_t steps, bool on_miss) {
 }
 
 void fetcher::resume_window() noexcept {
-    if (_closing || _advancing || !_stalled_steps || !_window_valid || _frontier_index) {
+    if (_closing || _advancing || !_stalled || !_window_valid || _frontier_index) {
         return;
     }
     // A load that is in progress resumes the window when it completes, and
@@ -543,14 +611,14 @@ void fetcher::resume_window() noexcept {
         }
     }
     try {
-        advance(_stalled_steps, false);
+        advance(false);
     } catch (...) {
         // Read-ahead is optional. The window restarts at the next miss.
         fetcher_logger.debug("Parquet fetcher: read-ahead failed: {}", std::current_exception());
         _wanted.clear();
         _wanted_bytes = 0;
         _window_valid = false;
-        _stalled_steps = 0;
+        _stalled = false;
     }
 }
 
@@ -561,6 +629,7 @@ future<fragmented_temporary_buffer> fetcher::get_page(uint32_t g, leaf_index c, 
     if (streamed(g)) {
         auto s = co_await coroutine::try_future(get_streamed(g));
         const auto p = idx->page_at(c, j);
+        note_taken(p.size);
         co_return slice(s, p.offset, p.size);
     }
     const page_key key{c, g, j + 1};
@@ -589,6 +658,7 @@ future<fragmented_temporary_buffer> fetcher::get_dictionary_page(uint32_t g, lea
     ++_stats.dictionary_pages_taken;
     if (streamed(g)) {
         auto s = co_await coroutine::try_future(get_streamed(g));
+        note_taken(idx.dictionary_size(c));
         co_return slice(s, idx.chunk_start(c), idx.dictionary_size(c));
     }
     const page_key key{c, g, 0};
@@ -1013,12 +1083,13 @@ fragmented_temporary_buffer fetcher::slice(const streamed_row_group_ptr& s, uint
 
 future<> fetcher::close() noexcept {
     _closing = true;
+    note_dropped(_pending_bytes);
     _pending.clear();
     _pending_bytes = 0;
     _wanted.clear();
     _wanted_bytes = 0;
     _window_valid = false;
-    _stalled_steps = 0;
+    _stalled = false;
     _intent.cancel();
     co_await _gate.close();
     _frontier_index = nullptr;
