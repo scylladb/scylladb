@@ -2149,8 +2149,7 @@ future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutati
                     co_return;
                 }
                 auto& cand_desc = _sm.get_segment_descriptor(cand_seg_id);
-                src_segments.remove_segment(cand_desc);
-                target.add_logstor_segment(cand_desc);
+                target.logstor_segments().move_segment_from(src_segments, cand_desc);
             } else {
                 batch.push_back(cand_seg_id);
             }
