@@ -10,7 +10,6 @@
 #include "api/api-doc/system.json.hh"
 #include "api/api-doc/metrics.json.hh"
 
-#include <rapidjson/document.h>
 #include <boost/lexical_cast.hpp>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/metrics_api.hh>
@@ -20,6 +19,7 @@
 #include <seastar/util/short_streams.hh>
 
 #include "utils/log.hh"
+#include "utils/rjson.hh"
 
 extern logging::logger apilog;
 
@@ -58,6 +58,8 @@ void set_system(routes& r) {
             throw bad_param_exception("Expected a json array");
         }
         std::vector<seastar::metrics::relabel_config> relabels;
+        // utils/rjson.hh turns a RapidJSON type mismatch into rjson::error.
+        try {
         relabels.resize(doc.Size());
         for (rapidjson::SizeType i = 0; i < doc.Size(); i++) {
             const auto& element = doc[i];
@@ -85,6 +87,11 @@ void set_system(routes& r) {
             if (element.HasMember("regex")) {
                 relabels[i].expr = element["regex"].GetString();
             }
+        }
+        } catch (const rjson::error&) {
+            throw bad_param_exception("Invalid metrics config: unexpected JSON type");
+        } catch (const std::regex_error& e) {
+            throw bad_param_exception(fmt::format("Invalid metrics config regex: {}", e.what()));
         }
         bool failed = false;
         co_await smp::invoke_on_all([&relabels, &failed] {
