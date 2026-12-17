@@ -120,7 +120,7 @@ utils::chunked_vector<column_id> schema::columns_in_schema_order() const {
     return r;
 }
 
-utils::chunked_vector<schema_element> schema::to_elements(const std::vector<bool>& included) const {
+utils::chunked_vector<schema_element> schema::to_elements(const std::vector<bool>& included, std::span<const node_id> top_level) const {
     // The number of included children of each node. Children are declared
     // after their parent, so a reverse pass sees every child first.
     utils::chunked_vector<int32_t> kept(_nodes.size());
@@ -130,30 +130,51 @@ utils::chunked_vector<schema_element> schema::to_elements(const std::vector<bool
             ++kept[n.parent];
         }
     }
-    utils::chunked_vector<schema_element> r;
-    std::vector<node_id> stack{root};
-    while (!stack.empty()) {
-        const node_id id = stack.back();
-        stack.pop_back();
+    auto is_kept = [&] (node_id id) {
         const auto& n = _nodes[id];
-        schema_element e{
-            .repetition = n.repetition,
-            .name = n.name,
-            .converted = n.converted,
-            .logical = n.logical,
-        };
-        if (n.column) {
-            const auto& c = _columns[*n.column];
-            e.type = c.type;
-            e.type_length = c.type_length;
-        } else {
-            e.num_children = kept[id];
+        return n.column ? bool(included.at(*n.column)) : kept[id] > 0;
+    };
+    int32_t units = 0;
+    for (node_id u : top_level) {
+        if (u == root || u >= _nodes.size() || _nodes[u].parent != root) {
+            on_internal_error(schema_logger, seastar::format("Parquet schema: node {} is not a child of the root", u));
         }
-        r.push_back(std::move(e));
-        for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
-            const auto& child = _nodes[*it];
-            if (child.column ? bool(included.at(*child.column)) : kept[*it] > 0) {
-                stack.push_back(*it);
+        units += is_kept(u);
+    }
+    if (units != kept[root]) {
+        on_internal_error(schema_logger, seastar::format("Parquet schema: {} of the {} top-level fields with included leaves are in the order",
+                units, kept[root]));
+    }
+    utils::chunked_vector<schema_element> r;
+    r.push_back(schema_element{.name = _nodes[root].name, .num_children = kept[root]});
+    std::vector<node_id> stack;
+    for (node_id u : top_level) {
+        if (!is_kept(u)) {
+            continue;
+        }
+        stack.push_back(u);
+        while (!stack.empty()) {
+            const node_id id = stack.back();
+            stack.pop_back();
+            const auto& n = _nodes[id];
+            schema_element e{
+                .repetition = n.repetition,
+                .name = n.name,
+                .converted = n.converted,
+                .logical = n.logical,
+            };
+            if (n.column) {
+                const auto& c = _columns[*n.column];
+                e.type = c.type;
+                e.type_length = c.type_length;
+            } else {
+                e.num_children = kept[id];
+            }
+            r.push_back(std::move(e));
+            for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
+                if (is_kept(*it)) {
+                    stack.push_back(*it);
+                }
             }
         }
     }

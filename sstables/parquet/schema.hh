@@ -33,6 +33,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <seastar/core/sstring.hh>
@@ -170,8 +171,11 @@ public:
 
     /// The schema elements of the file, which hold the columns `c` for which
     /// `included[c]` is true, and their ancestors. A group with no included
-    /// leaf is left out. The root is always there.
-    utils::chunked_vector<schema_element> to_elements(const std::vector<bool>& included) const;
+    /// leaf is left out. The root is always there. The children of the root
+    /// are in the order of `top_level`, which must hold every child of the
+    /// root that has an included leaf, once. Below the root, nodes are in
+    /// declaration order.
+    utils::chunked_vector<schema_element> to_elements(const std::vector<bool>& included, std::span<const node_id> top_level) const;
 };
 
 } // namespace sstables::parquet

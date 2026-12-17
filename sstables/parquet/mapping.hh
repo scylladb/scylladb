@@ -56,7 +56,8 @@
 //    columns, then those of the regular columns, in the orders above. The
 //    fields of one column are in the order in which "Cells" lists them.
 //
-// Inside a unit, the leaves are in depth-first order.
+// Inside a unit, the leaves are in depth-first order. The reader matches
+// every leaf by its path, and does not depend on the order of the units.
 //
 // Names. No two units have the same name:
 //

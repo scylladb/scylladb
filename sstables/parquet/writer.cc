@@ -1002,7 +1002,7 @@ writer_result writer::finish(std::vector<key_value> key_value_metadata) {
     report_memory_usage();
 
     file_metadata md{
-        .schema = _schema.to_elements(included),
+        .schema = _schema.to_elements(included, _schema.get_node(schema::root).children),
         .num_rows = int64_t(rows()),
         .key_value_metadata = std::move(key_value_metadata),
         .created_by = _cfg.created_by,

@@ -67,9 +67,11 @@ struct opened_mapping {
 
 /// Computes the mapping of a file from the serialization header, with the
 /// key names that the file's schema gives to its first top-level fields.
-/// Checks that the file's schema is the one that the mapping implies for
-/// the columns that the file has, and that the file records the layout of
-/// this format. Raises the malformed sstable error otherwise.
+/// Finds each leaf of the file in the mapping by its path. Checks that the
+/// file's schema is the one that the mapping implies for the columns that
+/// the file has, in the file's order of top-level fields, and that the file
+/// records the layout of this format. Raises the malformed sstable error
+/// otherwise.
 opened_mapping open_mapping(const serialization_header& header, const file_summary& summary);
 
 /// What a read of a file needs for one table schema. See the top of this file.

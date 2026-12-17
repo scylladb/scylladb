@@ -505,7 +505,7 @@ layout check_layout(const written_file& f, const model& m, const pq::writer_conf
     for (auto c : cols) {
         included[c] = true;
     }
-    BOOST_REQUIRE(md.schema == m.schema.to_elements(included));
+    BOOST_REQUIRE(md.schema == m.schema.to_elements(included, m.schema.get_node(pq::schema::root).children));
     BOOST_REQUIRE_EQUAL(md.num_rows, int64_t(m.rows));
     BOOST_REQUIRE_EQUAL(md.row_groups.size(), f.result.row_groups);
     BOOST_REQUIRE_EQUAL(md.created_by.value_or(""), cfg.created_by);

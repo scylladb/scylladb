@@ -998,6 +998,145 @@ SEASTAR_THREAD_TEST_CASE(test_corrupt_rows) {
 
 namespace {
 
+// A copy of `s` whose top-level fields are `top_level`, in this order.
+// Returns the copy, and the column id in the copy of each column of `s`.
+std::pair<pq::schema, std::vector<pq::column_id>> reorder(const pq::schema& s, const std::vector<pq::node_id>& top_level) {
+    pq::schema r;
+    std::vector<pq::column_id> ids(s.columns());
+    std::function<void (pq::node_id, pq::node_id)> copy = [&] (pq::node_id from, pq::node_id parent) {
+        const auto& n = s.get_node(from);
+        if (n.column) {
+            const auto& c = s.get_column(*n.column);
+            ids[*n.column] = r.add_column(parent, n.name, *n.repetition, c.type, pq::column_options{.type_length = c.type_length,
+                    .converted = n.converted, .logical = n.logical, .always_present = c.always_present});
+            return;
+        }
+        const auto g = r.add_group(parent, n.name, *n.repetition, n.converted, n.logical);
+        for (auto child : n.children) {
+            copy(child, g);
+        }
+    };
+    for (auto u : top_level) {
+        copy(u, pq::schema::root);
+    }
+    return {std::move(r), std::move(ids)};
+}
+
+} // anonymous namespace
+
+// The reader matches the leaves of a file by their paths. The key columns
+// come first, and the other top-level fields may come in any order, which
+// the writer picks from the row groups in which they first get content.
+SEASTAR_THREAD_TEST_CASE(test_open_mapping_matches_leaves_by_path) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "t")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("v", int32_type)
+            .with_column("w", utf8_type)
+            .build();
+    const auto header = make_serialization_header(*s, encoding_stats{});
+    const auto m = pq::table_mapping::from_header(header, pq::key_parquet_names(*s));
+    const auto& ms = m.get_schema();
+    const auto& units = ms.get_node(pq::schema::root).children;
+    const auto& v = m.regular_columns()[0];
+    const auto& w = m.regular_columns()[1];
+    BOOST_REQUIRE_EQUAL(v.parquet_name, "v");
+
+    // Writes one clustering row with the schema `fs`, and opens the mapping.
+    auto open = [&] (const pq::schema& fs, const std::vector<pq::column_id>& ids, std::function<void (pq::writer&)> extra = {}) {
+        memory_data_sink_buffers bufs;
+        file_writer fw(data_sink(std::make_unique<memory_data_sink>(bufs)));
+        pq::writer wr(fw, fs, pq::writer_config{});
+        wr.append(ids[m.partition_key()[0].value], int32_t(1));
+        wr.append(ids[m.clustering_key()[0].value], int32_t(2));
+        wr.append(ids[m.row().kind], int32_t(pq::fragment_kind::clustering_row));
+        wr.append(ids[m.row().ts], int64_t(10));
+        wr.append(ids[v.value], int32_t(3));
+        wr.append(ids[w.meta.deletion_time], int64_t(20));
+        if (extra) {
+            extra(wr);
+        }
+        wr.end_row();
+        wr.finish(pq::file_key_value_metadata());
+        fw.close();
+        std::string data;
+        for (const auto& b : bufs.buffers()) {
+            data.append(b.get(), b.size());
+        }
+        const uint64_t size = data.size();
+        auto [f, impl] = tests::make_memory_file(std::move(data));
+        auto summary = pq::read_file_summary(f, size, std::nullopt).get();
+        auto opened = pq::open_mapping(header, summary);
+        return std::make_pair(std::move(summary), std::move(opened));
+    };
+
+    // The keys, then the other top-level fields in reverse.
+    std::vector<pq::node_id> order(units.begin(), units.begin() + 2);
+    order.insert(order.end(), units.rbegin(), units.rend() - 2);
+    const auto [fs, ids] = reorder(ms, order);
+    const auto [summary, opened] = open(fs, ids);
+    std::vector<std::string> paths;
+    for (pq::leaf_index l = 0; l < summary.columns().size(); ++l) {
+        paths.push_back(fmt::format("{}", fmt::join(summary.column(l).path, ".")));
+    }
+    BOOST_REQUIRE_EQUAL(fmt::format("{}", fmt::join(paths, " ")), "pk ck _scylla_deletion_time_w _scylla_ts _scylla_kind v");
+    for (const auto c : {m.partition_key()[0].value, m.clustering_key()[0].value, m.row().kind, m.row().ts, v.value, w.meta.deletion_time}) {
+        BOOST_REQUIRE(opened.leaves[c]);
+        BOOST_REQUIRE(summary.column(*opened.leaves[c]).path == ms.path(c));
+    }
+    BOOST_REQUIRE(!opened.leaves[w.value]);
+    BOOST_REQUIRE(!opened.leaves[m.row().ttl]);
+
+    auto require_malformed = [] (std::string_view what, std::function<void ()> f) {
+        testlog.info("{}", what);
+        BOOST_REQUIRE_EXCEPTION(f(), malformed_sstable_exception, [] (const malformed_sstable_exception& e) {
+            testlog.info("error: {}", e.what());
+            return true;
+        });
+    };
+    require_malformed("a key column after another field", [&] {
+        std::vector<pq::node_id> keys_later(units.begin(), units.end());
+        std::swap(keys_later[1], keys_later[2]);
+        const auto [fs, ids] = reorder(ms, keys_later);
+        open(fs, ids);
+    });
+    require_malformed("a field that the header does not have", [&] {
+        auto [fs, ids] = reorder(ms, order);
+        const auto extra = fs.add_column(pq::schema::root, "x", pq::repetition_type::optional, pq::physical_type::int32);
+        open(fs, ids, [&] (pq::writer& wr) { wr.append(extra, int32_t(1)); });
+    });
+    require_malformed("a leaf of a field that the header has, with another type", [&] {
+        auto [fs, ids] = reorder(ms, order);
+        pq::schema other;
+        std::vector<pq::column_id> other_ids(ms.columns());
+        for (const auto u : order) {
+            const auto& n = ms.get_node(u);
+            const auto& c = ms.get_column(*n.column);
+            const auto type = n.name == "v" ? pq::physical_type::int64 : c.type;
+            other_ids[*n.column] = other.add_column(pq::schema::root, n.name, *n.repetition, type, pq::column_options{.type_length = c.type_length,
+                    .converted = n.name == "v" ? std::nullopt : n.converted, .logical = n.name == "v" ? std::nullopt : n.logical,
+                    .always_present = c.always_present});
+        }
+        memory_data_sink_buffers bufs;
+        file_writer fw(data_sink(std::make_unique<memory_data_sink>(bufs)));
+        pq::writer wr(fw, other, pq::writer_config{});
+        wr.append(other_ids[m.partition_key()[0].value], int32_t(1));
+        wr.append(other_ids[v.value], int64_t(3));
+        wr.end_row();
+        wr.finish(pq::file_key_value_metadata());
+        fw.close();
+        std::string data;
+        for (const auto& b : bufs.buffers()) {
+            data.append(b.get(), b.size());
+        }
+        const uint64_t size = data.size();
+        auto [f, impl] = tests::make_memory_file(std::move(data));
+        pq::open_mapping(header, pq::read_file_summary(f, size, std::nullopt).get());
+    });
+}
+
+namespace {
+
 // Wide partitions with many overlapping range deletions, which the writer
 // turns into many range tombstone boundaries, and with a static row in some.
 utils::chunked_vector<mutation> wide_partitions(simple_schema& ss, std::mt19937& engine) {

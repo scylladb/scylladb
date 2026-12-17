@@ -90,25 +90,69 @@ opened_mapping open_mapping(const serialization_header& header, const file_summa
         malformed(e.what());
     }
 
-    // The file's leaves are the mapping's leaves that the file has, in the
-    // same order, so one pass matches them.
+    // The file's leaves are some of the mapping's leaves, found by their
+    // paths. The order of the top-level fields depends on the data, so the
+    // file's schema must equal the mapping's for those leaves, in the file's
+    // order of top-level fields.
     const auto& s = m->get_schema();
+    // The top-level fields of the mapping, by name. A table can have
+    // thousands of them, so they are in a chunked vector.
+    const auto& top_level = s.get_node(schema::root).children;
+    utils::chunked_vector<node_id> units(top_level.begin(), top_level.end());
+    auto name_of = [&] (node_id n) { return std::string_view(s.get_node(n).name); };
+    std::ranges::sort(units, std::less<>(), name_of);
+    auto find_unit = [&] (std::string_view name) -> std::optional<node_id> {
+        const auto it = std::ranges::lower_bound(units, name, std::less<>(), name_of);
+        if (it == units.end() || name_of(*it) != name) {
+            return std::nullopt;
+        }
+        return *it;
+    };
+    auto find_leaf = [&] (const std::vector<sstring>& path) -> std::optional<column_id> {
+        const auto unit = path.empty() ? std::nullopt : find_unit(path[0]);
+        if (!unit) {
+            return std::nullopt;
+        }
+        node_id n = *unit;
+        for (size_t i = 1; i < path.size(); ++i) {
+            const auto& children = s.get_node(n).children;
+            const auto child = std::ranges::find_if(children, [&] (node_id c) { return s.get_node(c).name == path[i]; });
+            if (child == children.end()) {
+                return std::nullopt;
+            }
+            n = *child;
+        }
+        return s.get_node(n).column;
+    };
     std::vector<std::optional<leaf_index>> leaves(s.columns());
     std::vector<bool> included(s.columns(), false);
-    leaf_index next = 0;
-    for (const column_id c : s.columns_in_schema_order()) {
-        if (next == summary.columns().size()) {
-            break;
+    for (leaf_index l = 0; l < summary.columns().size(); ++l) {
+        const auto& path = summary.column(l).path;
+        const auto c = find_leaf(path);
+        if (!c) {
+            malformed(seastar::format("the leaf {} is not a column of the serialization header", fmt::join(path, ".")));
         }
-        if (std::ranges::equal(s.path(c), summary.column(next).path)) {
-            leaves[c] = next++;
-            included[c] = true;
+        if (leaves[*c]) {
+            malformed(seastar::format("the leaf {} appears twice", fmt::join(path, ".")));
         }
+        leaves[*c] = l;
+        included[*c] = true;
     }
-    if (next != summary.columns().size()) {
-        malformed(seastar::format("the leaf {} is not a column of the serialization header", fmt::join(summary.column(next).path, ".")));
+    std::vector<node_id> order;
+    std::vector<bool> seen(s.nodes().size(), false);
+    for (size_t k = 0, e = 1; k < size_t(elements[0].num_children.value_or(0)); ++k) {
+        if (e >= elements.size()) {
+            malformed("the schema ends before its top-level fields");
+        }
+        const auto unit = find_unit(elements[e].name);
+        if (!unit || seen[*unit]) {
+            malformed(seastar::format("the top-level field {} is unknown or repeated", elements[e].name));
+        }
+        seen[*unit] = true;
+        order.push_back(*unit);
+        e = skip_subtree(elements, e);
     }
-    if (s.to_elements(included) != elements) {
+    if (s.to_elements(included, order) != elements) {
         malformed("the schema does not match the serialization header");
     }
     for (const auto* key : {&m->partition_key(), &m->clustering_key()}) {
