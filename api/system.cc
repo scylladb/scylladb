@@ -60,34 +60,34 @@ void set_system(routes& r) {
         std::vector<seastar::metrics::relabel_config> relabels;
         // utils/rjson.hh turns a RapidJSON type mismatch into rjson::error.
         try {
-        relabels.resize(doc.Size());
-        for (rapidjson::SizeType i = 0; i < doc.Size(); i++) {
-            const auto& element = doc[i];
-            if (element.HasMember("source_labels")) {
-                std::vector<std::string> source_labels;
-                source_labels.resize(element["source_labels"].Size());
+            relabels.resize(doc.Size());
+            for (rapidjson::SizeType i = 0; i < doc.Size(); i++) {
+                const auto& element = doc[i];
+                if (element.HasMember("source_labels")) {
+                    std::vector<std::string> source_labels;
+                    source_labels.resize(element["source_labels"].Size());
 
-                for (size_t j = 0; j < element["source_labels"].Size(); j++) {
-                    source_labels[j] = element["source_labels"][j].GetString();
+                    for (size_t j = 0; j < element["source_labels"].Size(); j++) {
+                        source_labels[j] = element["source_labels"][j].GetString();
+                    }
+                    relabels[i].source_labels = source_labels;
                 }
-                relabels[i].source_labels = source_labels;
+                if (element.HasMember("action")) {
+                    relabels[i].action = seastar::metrics::relabel_config_action(element["action"].GetString());
+                }
+                if (element.HasMember("replacement")) {
+                    relabels[i].replacement = element["replacement"].GetString();
+                }
+                if (element.HasMember("separator")) {
+                    relabels[i].separator = element["separator"].GetString();
+                }
+                if (element.HasMember("target_label")) {
+                    relabels[i].target_label = element["target_label"].GetString();
+                }
+                if (element.HasMember("regex")) {
+                    relabels[i].expr = element["regex"].GetString();
+                }
             }
-            if (element.HasMember("action")) {
-                relabels[i].action = seastar::metrics::relabel_config_action(element["action"].GetString());
-            }
-            if (element.HasMember("replacement")) {
-                relabels[i].replacement = element["replacement"].GetString();
-            }
-            if (element.HasMember("separator")) {
-                relabels[i].separator = element["separator"].GetString();
-            }
-            if (element.HasMember("target_label")) {
-                relabels[i].target_label = element["target_label"].GetString();
-            }
-            if (element.HasMember("regex")) {
-                relabels[i].expr = element["regex"].GetString();
-            }
-        }
         } catch (const rjson::error&) {
             throw bad_param_exception("Invalid metrics config: unexpected JSON type");
         } catch (const std::regex_error& e) {
