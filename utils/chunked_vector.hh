@@ -208,6 +208,25 @@ public:
         }
     }
 
+    /// Copy some of the elements of another vector.
+    ///
+    /// Allows copying a vector chunk-by-chunk, avoiding stalls when it is large.
+    /// Appends copies of the elements of `src` that follow the first size()
+    /// elements, up to the end of the chunk they are in, allocating the memory
+    /// they need. So when called on an empty vector, repeatedly, until size()
+    /// reaches src.size(), each call allocates and fills a single chunk,
+    /// and the vector ends up being a copy of `src`.
+    /// Returns true when size() >= src.size(), i.e. when nothing is left to copy,
+    /// so the way to use it is to call it repeatedly until it returns true.
+    /// Does nothing, and returns true, if size() >= src.size() already.
+    ///
+    /// If copying an element throws, the vector is left as it was before the call.
+    ///
+    /// The recommended way to use this method is by calling utils::clone_gently() from stall_free.hh
+    /// instead of looping with this method directly. utils::clone_gently() will repeatedly call this
+    /// method, yielding between calls when necessary.
+    bool clone_partial(const chunked_vector& src);
+
     size_t memory_size() const {
         return _capacity * sizeof(T);
     }
@@ -358,6 +377,21 @@ chunked_vector<T, max_contiguous_allocation>::chunked_vector(const chunked_vecto
         // know how much data to destroy on exception
         _size += now;
     }
+}
+
+template <typename T, size_t max_contiguous_allocation>
+bool
+chunked_vector<T, max_contiguous_allocation>::clone_partial(const chunked_vector& src) {
+    if (_size >= src._size) {
+        return true;
+    }
+    // Makes room up to the end of the chunk that holds
+    // the element at _size, or up to src._size, if lower.
+    reserve_partial(src._size);
+    auto now = std::min(src._size - _size, max_chunk_capacity() - _size % max_chunk_capacity());
+    std::uninitialized_copy_n(src.addr(_size), now, addr(_size));
+    _size += now;
+    return _size >= src._size;
 }
 
 template <typename T, size_t max_contiguous_allocation>
