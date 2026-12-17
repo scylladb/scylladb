@@ -36,6 +36,7 @@
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
 
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/position_range_utils.hh"
@@ -1954,12 +1955,12 @@ SEASTAR_THREAD_TEST_CASE(test_validate) {
 }
 
 // A range scan that reads only the head of each partition skips to the
-// next partition after it, so it does not stream, as a scan with a
-// clustering slice does not. The consumer stops each partition after a
-// few rows with PER PARTITION LIMIT, and after one row with SELECT
-// DISTINCT. Here the reads stop after the first row, as the compactor
-// would. The read-ahead window adapts to the skips, so such a scan reads
-// less than half the bytes of a scan of whole partitions.
+// next partition after it. It is not a bulk read, so it does not stream,
+// and neither does a scan of whole partitions. The consumer stops each
+// partition after a few rows with PER PARTITION LIMIT, and after one row
+// with SELECT DISTINCT. Here the reads stop after the first row, as the
+// compactor would. The read-ahead window adapts to the skips, so such a
+// scan reads less than half the bytes of a scan of whole partitions.
 SEASTAR_THREAD_TEST_CASE(test_range_scan_of_partition_heads_does_not_stream) {
     test_env::do_with_async([] (test_env& env) {
         const auto& stats = parquet::local_shard_stats;
@@ -2005,7 +2006,8 @@ SEASTAR_THREAD_TEST_CASE(test_range_scan_of_partition_heads_does_not_stream) {
         const auto whole = scan(s->full_slice(), false);
         testlog.info("whole partitions: {} row groups streamed, {} bytes read", whole.streamed_row_groups, whole.bytes_read);
         BOOST_REQUIRE_EQUAL(whole.partitions, muts.size());
-        BOOST_REQUIRE_GT(whole.streamed_row_groups, 0);
+        BOOST_REQUIRE_EQUAL(whole.streamed_row_groups, 0);
+        BOOST_REQUIRE_GE(whole.bytes_read, sst->ondisk_data_size());
         const auto limited = partition_slice_builder(*s).with_partition_row_limit(1).build();
         const auto distinct = partition_slice_builder(*s).with_option<query::partition_slice::option::distinct>().build();
         for (const auto& [name, slice] : {std::pair("per partition limit", &limited), std::pair("distinct", &distinct)}) {
@@ -2037,7 +2039,6 @@ SEASTAR_THREAD_TEST_CASE(test_range_scan_of_small_partition_heads_reads_the_file
             muts.push_back(std::move(m));
         }
         auto sst = write(env, s, muts, mu_parquet);
-        // The slice makes the reads random ones, which do not stream.
         const auto slice = partition_slice_builder(*s).with_partition_row_limit(1).build();
         // Scans the sstable. With `heads`, skips to the next partition after
         // the first clustering row of each.
@@ -2062,6 +2063,72 @@ SEASTAR_THREAD_TEST_CASE(test_range_scan_of_small_partition_heads_reads_the_file
         const uint64_t all = scan(false);
         const uint64_t heads = scan(true);
         BOOST_REQUIRE_LE(heads, all * 21 / 20);
+    }).get();
+}
+
+// Only the reads of a whole sstable, or of a large part of it, stream: full
+// scans, and the bulk reads of compaction, repair, and streaming
+// (reader_permit::set_bulk_read()). A range read over the full range with
+// the full slice reads with requests: a user's range scan that bypasses the
+// cache reads so, and it often reads a small part of the sstable. A
+// compaction reads with such a reader too, so only the flag tells them
+// apart.
+SEASTAR_THREAD_TEST_CASE(test_only_bulk_reads_stream) {
+    test_env::do_with_async([] (test_env& env) {
+        const auto& stats = parquet::local_shard_stats;
+        simple_schema ss;
+        auto s = ss.schema();
+        utils::chunked_vector<mutation> muts;
+        for (const auto& pk : ss.make_pkeys(8)) {
+            mutation m(s, pk);
+            for (int i = 0; i < 200; ++i) {
+                ss.add_row(m, ss.make_ckey(i), fmt::format("value {}", i));
+            }
+            muts.push_back(std::move(m));
+        }
+        auto sst = write(env, s, muts, mu_parquet, [] (sstable_writer_config& cfg) {
+            cfg.parquet_page_set_size = 1024;
+            cfg.parquet_min_page_size = 256;
+            cfg.parquet_row_group_size = 4096;
+        });
+        const std::vector<mutation> expected(muts.begin(), muts.end());
+        const auto row_groups = sst->get_parquet_file_summary().row_groups();
+        BOOST_REQUIRE_GT(row_groups, 4);
+        // Runs `read` and returns the row groups that it streamed.
+        auto streamed = [&] (std::string_view name, std::function<void ()> read) {
+            const auto before = stats.streamed_row_groups;
+            read();
+            const auto n = stats.streamed_row_groups - before;
+            testlog.info("{}: {} of {} row groups streamed", name, n, row_groups);
+            return n;
+        };
+        auto range_read = [&] (reader_permit permit) {
+            return [&, permit] {
+                check_equal(read_all(sst->make_reader(s, permit, query::full_partition_range, s->full_slice())), expected);
+            };
+        };
+
+        BOOST_REQUIRE_EQUAL(streamed("range read", range_read(env.make_reader_permit())), 0);
+        auto bulk = env.make_reader_permit();
+        bulk.set_bulk_read();
+        BOOST_REQUIRE_EQUAL(streamed("bulk range read", range_read(bulk)), row_groups);
+        // A bulk read of a single partition does not stream.
+        BOOST_REQUIRE_EQUAL(streamed("bulk single-partition read", [&] {
+            auto pr = dht::partition_range::make_singular(muts.front().decorated_key());
+            check_equal(read_all(sst->make_reader(s, bulk, pr, s->full_slice())), {muts.front()});
+        }), 0);
+
+        auto table = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(table);
+        BOOST_REQUIRE_EQUAL(streamed("streaming", [&] {
+            auto set = make_lw_shared<sstable_set>(make_partitioned_sstable_set(s));
+            set->insert(sst);
+            check_equal(read_all(table->make_streaming_reader(s, env.make_reader_permit(), query::full_partition_range, set, gc_clock::now())),
+                    expected);
+        }), row_groups);
+        BOOST_REQUIRE_EQUAL(streamed("compaction", [&] {
+            compact_sstables(env, compaction::compaction_descriptor({sst}), table, [&] { return env.make_sstable(s); }).get();
+        }), row_groups);
     }).get();
 }
 
@@ -2095,12 +2162,10 @@ SEASTAR_THREAD_TEST_CASE(test_shard_stats) {
         BOOST_REQUIRE_GT(stats.dictionary_pages_written, before.dictionary_pages_written);
         BOOST_REQUIRE_EQUAL(stats.footer_summary_bytes - before.footer_summary_bytes, summary.memory_usage());
 
-        // A read with a clustering slice reads with requests. It reads
-        // every row here.
+        // A range read that is not a bulk read reads with requests.
         const auto before_read = stats;
         {
-            const auto slice = partition_slice_builder(*s).with_range(query::clustering_range::make_starting_with(ss.make_ckey(0))).build();
-            auto rd = sst->make_reader(s, env.make_reader_permit(), query::full_partition_range, slice);
+            auto rd = sst->make_reader(s, env.make_reader_permit(), query::full_partition_range, s->full_slice());
             auto close = deferred_close(rd);
             while (rd().get()) {}
         }
@@ -2223,8 +2288,7 @@ SEASTAR_THREAD_TEST_CASE(test_metadata_cache_eviction) {
         BOOST_REQUIRE_EQUAL(cache.size(), 0);
         BOOST_REQUIRE_EQUAL(tracker_stats.used_bytes, 0);
         BOOST_REQUIRE_EQUAL(stats.metadata_cache_evictions - evictions, entries);
-        // The read streams the row groups, so it decodes the OffsetIndex
-        // blocks from the streamed bytes.
+        // The read misses every OffsetIndex block again.
         const auto misses_after_eviction = stats.offset_index_cache_misses;
         read();
         BOOST_REQUIRE_GE(stats.offset_index_cache_misses - misses_after_eviction, row_groups);
@@ -2316,6 +2380,82 @@ SEASTAR_THREAD_TEST_CASE(test_metadata_cache_holds_no_permit) {
         BOOST_REQUIRE_EQUAL(cache.memory_usage(), bytes);
         BOOST_REQUIRE(semaphore.available_resources() == initial);
         BOOST_REQUIRE_EQUAL(semaphore.get_stats().current_permits, 0);
+    }).get();
+}
+
+// Full scans, bulk reads, BYPASS CACHE reads, and reads with
+// cache_index_pages off do not add OffsetIndex blocks or dictionaries to the
+// metadata cache. A compaction would otherwise fill it with the metadata of
+// its inputs, which no read uses again, and evict the entries of user reads.
+// Such reads still find the entries that other reads added.
+SEASTAR_THREAD_TEST_CASE(test_metadata_cache_not_populated_by_bulk_reads) {
+    test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        utils::chunked_vector<mutation> muts;
+        for (const auto& pk : ss.make_pkeys(4)) {
+            mutation m(s, pk);
+            for (uint32_t i = 0; i < 500; ++i) {
+                // Few distinct values, so that the chunks have dictionaries.
+                ss.add_row(m, ss.make_ckey(i), fmt::format("value {}", i % 7));
+            }
+            muts.push_back(std::move(m));
+        }
+        auto sst = write(env, s, muts, mu_parquet, [] (sstable_writer_config& cfg) {
+            cfg.parquet_page_set_size = 1024;
+            cfg.parquet_min_page_size = 256;
+            cfg.parquet_row_group_size = 4096;
+        });
+        const auto row_groups = sst->get_parquet_file_summary().row_groups();
+        BOOST_REQUIRE_GT(row_groups, 4);
+        const auto& cache = sst->get_parquet_read_state().cache();
+        const auto& stats = parquet::local_shard_stats;
+        const std::vector<mutation> expected(muts.begin(), muts.end());
+        auto range_read = [&] (reader_permit permit, const query::partition_slice& slice) {
+            check_equal(read_all(sst->make_reader(s, std::move(permit), query::full_partition_range, slice)), expected);
+        };
+        auto bulk_permit = [&] {
+            auto permit = env.make_reader_permit();
+            permit.set_bulk_read();
+            return permit;
+        };
+        const auto bypass_cache = partition_slice_builder(*s).with_option<query::partition_slice::option::bypass_cache>().build();
+
+        const auto dictionary_misses = stats.dictionary_cache_misses;
+        check_equal(read_all(sst->make_full_scan_reader(s, env.make_reader_permit())), expected);
+        BOOST_REQUIRE_GT(stats.dictionary_cache_misses, dictionary_misses);
+        BOOST_REQUIRE_EQUAL(cache.size(), 0);
+        range_read(bulk_permit(), s->full_slice());
+        BOOST_REQUIRE_EQUAL(cache.size(), 0);
+        range_read(env.make_reader_permit(), bypass_cache);
+        BOOST_REQUIRE_EQUAL(cache.size(), 0);
+        {
+            const auto saved = sstables::global_cache_index_pages;
+            auto restore = defer([&] () noexcept { sstables::global_cache_index_pages = saved; });
+            sstables::global_cache_index_pages = utils::updateable_value<bool>(false);
+            range_read(env.make_reader_permit(), s->full_slice());
+            BOOST_REQUIRE_EQUAL(cache.size(), 0);
+        }
+
+        // A random read populates the cache. A bulk read then finds every
+        // OffsetIndex block in it, and adds nothing.
+        range_read(env.make_reader_permit(), s->full_slice());
+        BOOST_REQUIRE_GT(cache.size(), row_groups);
+        const auto entries = cache.size();
+        const auto index_reads = stats.offset_index_reads;
+        const auto dictionary_hits = stats.dictionary_cache_hits;
+        range_read(bulk_permit(), s->full_slice());
+        BOOST_REQUIRE_EQUAL(stats.offset_index_reads, index_reads);
+        BOOST_REQUIRE_GT(stats.dictionary_cache_hits, dictionary_hits);
+        BOOST_REQUIRE_EQUAL(cache.size(), entries);
+
+        // A compaction reads its input as a bulk read.
+        env.manager().get_cache_tracker().clear();
+        BOOST_REQUIRE_EQUAL(cache.size(), 0);
+        auto table = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(table);
+        compact_sstables(env, compaction::compaction_descriptor({sst}), table, [&] { return env.make_sstable(s); }).get();
+        BOOST_REQUIRE_EQUAL(cache.size(), 0);
     }).get();
 }
 
@@ -2643,11 +2783,11 @@ SEASTAR_THREAD_TEST_CASE(test_read_ahead_stops_at_the_end_of_the_range) {
 // pages and its streamed row groups at the end of a range, because the next
 // range often starts in them. Cleanup compaction and vnode streaming read
 // so, through make_multi_range_reader(). Here one reader is fast-forwarded
-// over 40 token ranges with a gap of one partition between them, with a
-// full slice (a sequential read, which streams) and with a clustering slice
-// (a random read). When the reader dropped its pages at the end of each
-// range, it read the file 8 times. A fast-forward to a range far away
-// drops the pages of the row groups before it.
+// over 40 token ranges with a gap of one partition between them, as a bulk
+// read with the full slice (a sequential read, which streams), and as a
+// read with a clustering slice (a random read). When the reader dropped its
+// pages at the end of each range, it read the file 8 times. A fast-forward
+// to a range far away drops the pages of the row groups before it.
 SEASTAR_THREAD_TEST_CASE(test_fast_forwarded_reader_reads_the_file_once) {
     test_env::do_with_async([] (test_env& env) {
         auto s = int_columns_table(5);
@@ -2681,7 +2821,11 @@ SEASTAR_THREAD_TEST_CASE(test_fast_forwarded_reader_reads_the_file_once) {
             auto counting = make_shared<counting_file_impl>(sstables::test(fresh).data_file());
             auto original = sstables::test(fresh).data_file();
             sstables::test(fresh).data_file() = file(counting);
-            auto rd = fresh->make_reader(s, env.make_reader_permit(), ranges.front(), *slice, nullptr,
+            auto permit = env.make_reader_permit();
+            if (slice == &s->full_slice()) {
+                permit.set_bulk_read();
+            }
+            auto rd = fresh->make_reader(s, permit, ranges.front(), *slice, nullptr,
                     streamed_mutation::forwarding::no, mutation_reader::forwarding::yes);
             auto close = deferred_close(rd);
             for (size_t i = 0; i < ranges.size(); ++i) {
@@ -2706,7 +2850,9 @@ SEASTAR_THREAD_TEST_CASE(test_fast_forwarded_reader_reads_the_file_once) {
         auto& sem = env.semaphore();
         const auto base = sem.consumed_resources().memory;
         auto fresh = env.reusable_sst(s, sst).get();
-        auto rd = fresh->make_reader(s, env.make_reader_permit(), ranges.front(), s->full_slice(), nullptr,
+        auto permit = env.make_reader_permit();
+        permit.set_bulk_read();
+        auto rd = fresh->make_reader(s, permit, ranges.front(), s->full_slice(), nullptr,
                 streamed_mutation::forwarding::no, mutation_reader::forwarding::yes);
         auto close = deferred_close(rd);
         check_equal(read_partitions(rd), expected.front());

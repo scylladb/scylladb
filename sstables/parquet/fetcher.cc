@@ -49,7 +49,7 @@ static std::exception_ptr error_of(const shared_promise<>& p) noexcept {
 
 fetcher::fetcher(file f, const file_summary& s, metadata_cache& cache, std::vector<leaf_index> columns,
         read_direction direction, read_hint hint, fetch_policy policy, std::optional<reader_permit> permit,
-        stream_opener open_stream)
+        stream_opener open_stream, bool populate_cache)
     : _file(std::move(f))
     , _summary(s)
     , _cache(cache)
@@ -62,6 +62,7 @@ fetcher::fetcher(file f, const file_summary& s, metadata_cache& cache, std::vect
     , _open_stream(std::move(open_stream))
     , _sequential(hint == read_hint::sequential && direction == read_direction::forward && bool(_open_stream))
     , _full_budget(hint == read_hint::sequential)
+    , _populate_cache(populate_cache)
 {
     std::ranges::sort(_columns);
     if (std::ranges::adjacent_find(_columns) != _columns.end()) {
@@ -750,8 +751,8 @@ future<> fetcher::load_index(uint32_t g, lw_shared_ptr<index_load> load, gate::h
 //
 // A hit asks for the memory of its copy, which holds the projected columns
 // only. A miss asks for a bound on the memory of the decoder, reads the
-// block, decodes it into the compact form, adds that to the cache, and
-// copies the projected columns out of it.
+// block, decodes it into the compact form, adds that to the cache if the
+// fetcher populates it, and copies the projected columns out of it.
 future<row_group_index_ptr> fetcher::read_index(uint32_t g) {
     const auto& rg = _summary.row_group(g);
     // Taken before any suspension, while the cursor that asks for the index
@@ -826,7 +827,9 @@ future<row_group_index_ptr> fetcher::read_index(uint32_t g) {
     check_open();
     auto compact = co_await coroutine::try_future(decode_offset_index_block(_summary, g, std::move(block)));
     check_open();
-    _cache.insert(metadata_cache::index_key(g), byte_array_view(compact));
+    if (_populate_cache) {
+        _cache.insert(metadata_cache::index_key(g), byte_array_view(compact));
+    }
     auto idx = co_await coroutine::try_future(make_row_group_index(_summary, g, _columns, compact));
     compact = {};
     check_open();

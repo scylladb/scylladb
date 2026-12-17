@@ -24,7 +24,9 @@
 //   position of each entry.
 //
 // The reader decodes and checks a page or block that it fetches, and
-// inserts the result.
+// inserts the result, unless its options say that it does not populate the
+// cache (reader_options::populate_cache). Bulk reads, BYPASS CACHE reads,
+// and reads with cache_index_pages off only look entries up.
 //
 // Memory. The bytes of an entry live in an LSA region, in fragments of at
 // most logalloc::max_managed_object_size, and each entry is an index entry

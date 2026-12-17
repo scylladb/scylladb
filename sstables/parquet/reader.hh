@@ -60,6 +60,12 @@ struct reader_options {
     /// Opens the stream of a sequential read (see fetcher.hh). Its buffers
     /// must not be charged to the permit.
     stream_opener open_stream;
+    /// Whether the OffsetIndex blocks and the dictionaries that the read
+    /// decodes are added to the cache. A read that does not populate the
+    /// cache still finds entries in it. A read that is not repeated, such
+    /// as a compaction, should not populate it, so that it does not evict
+    /// the entries of other reads.
+    bool populate_cache = true;
 };
 
 class reader;

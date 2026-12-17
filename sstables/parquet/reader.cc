@@ -36,7 +36,7 @@ reader::reader(file f, const file_summary& summary, metadata_cache& cache, const
     , _cache(cache)
     , _options(options)
     , _fetcher(std::move(f), summary, cache, present_columns(projection), options.direction, options.hint, options.policy, options.permit,
-            options.open_stream)
+            options.open_stream, options.populate_cache)
     , _fixed_memory(std::move(fixed_memory))
 {
     if (_options.permit && !_fixed_memory) {
@@ -288,7 +288,9 @@ future<> column_cursor::load_dictionary(uint32_t g, dictionary_page_bytes page) 
         memory = co_await coroutine::try_future(permit->request_memory(checked.decode_memory()));
     }
     auto dictionary = co_await coroutine::try_future(decode_dictionary_page(col, c, checked, *_compressor));
-    _reader._cache.insert(metadata_cache::dictionary_key(g, c), byte_array_view(compact_dictionary(dictionary)));
+    if (_reader._options.populate_cache) {
+        _reader._cache.insert(metadata_cache::dictionary_key(g, c), byte_array_view(compact_dictionary(dictionary)));
+    }
     if (memory) {
         // The request covers the decompressed body too, which is gone. So
         // the dictionary is charged at its size. This lowers the charge, so

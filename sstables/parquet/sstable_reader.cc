@@ -165,6 +165,8 @@ class sstable_mutation_reader final : public mutation_reader::impl {
     read_monitor& _monitor;
     std::unique_ptr<abstract_index_reader> _index_reader;
     const bool _single_partition_read;
+    // Whether random reads add the metadata that they decode to the cache.
+    const use_caching _caching;
     std::reference_wrapper<const dht::partition_range> _pr;
     std::optional<utils::hashed_key> _single_partition_read_murmur_hash;
 
@@ -413,6 +415,7 @@ class sstable_mutation_reader final : public mutation_reader::impl {
                 return sst->get_storage().make_data_or_index_source(*sst, component_type::Data, data_file, offset, len, std::move(options))
                         .then([] (data_source src) { return input_stream<char>(std::move(src)); });
             },
+            .populate_cache = populates_cache(),
         }, std::move(fixed_memory));
         _rows.emplace(*_schema, *_plan, *_codec, reversed() ? read_direction::backward : read_direction::forward);
         _data_size = _sst->data_size();
@@ -922,31 +925,35 @@ class sstable_mutation_reader final : public mutation_reader::impl {
         co_await coroutine::try_future(consume_rows());
     }
 
-    // A read reads its range in file order, with few skips, unless it reads
-    // one partition, reads backward, or skips within partitions: with a
-    // clustering slice, when the consumer may fast-forward within a
-    // partition, or when it reads only the head of each partition. A full
-    // scan never skips. Compaction reads so.
+    // A read is sequential if it reads the whole sstable, or a large part of
+    // it, in file order: a full scan, or a bulk read of a partition range
+    // (reader_permit::set_bulk_read()), which compaction, repair,
+    // streaming, and view building make. The reader cannot tell them from its arguments: a
+    // compaction reads with an ordinary range reader over the full range,
+    // as a user's range scan that bypasses the cache does. Such a scan
+    // often reads a small part of the sstable, or is recreated at each
+    // page, and streaming would load whole row groups that it barely uses.
+    // So every other read is random, and so is a bulk read of one
+    // partition.
     read_hint read_hint_of_this_read() const {
-        if (!_single_partition_read && (full_scan()
-                || (!reversed() && !_fwd && !will_likely_slice(_slice) && !reads_partition_heads(_slice)))) {
+        if (full_scan() || (_permit.bulk_read() && !_single_partition_read)) {
             return read_hint::sequential;
         }
         return read_hint::random;
     }
 
+    // A bulk read or a full scan reads each row group once, and its inputs
+    // are often deleted soon after, as in a compaction. If it added the
+    // metadata that it decodes to the cache, it would evict the entries of
+    // other reads, and the index pages and rows that the cache_tracker
+    // holds, for entries that are not used again.
+    bool populates_cache() const {
+        return _caching && !full_scan() && !_permit.bulk_read();
+    }
+
     static bool will_likely_slice(const query::partition_slice& slice) {
         return (!slice.default_row_ranges().empty() && !slice.default_row_ranges()[0].is_full())
                || slice.get_specific_ranges();
-    }
-
-    // Whether the consumer stops each partition after some rows and skips
-    // to the next one: with a per-partition row limit (PER PARTITION LIMIT),
-    // or with SELECT DISTINCT, for which the compactor stops after one row
-    // (mutation_compactor.hh).
-    static bool reads_partition_heads(const query::partition_slice& slice) {
-        return slice.partition_row_limit() != query::partition_max_rows
-                || slice.options.contains<query::partition_slice::option::distinct>();
     }
 
     // Starts the partition at _next_row with the key and the tombstone that
@@ -1164,6 +1171,7 @@ public:
             mutation_reader::forwarding fwd_mr,
             read_monitor& monitor,
             std::unique_ptr<abstract_index_reader> ir,
+            use_caching caching,
             const utils::hashed_key* single_partition_read_murmur_hash,
             std::vector<consumed_row>* consumed = nullptr)
         : impl(std::move(schema), std::move(permit))
@@ -1176,6 +1184,7 @@ public:
         , _monitor(monitor)
         , _index_reader(std::move(ir))
         , _single_partition_read(_index_reader && pr.is_singular())
+        , _caching(caching)
         , _pr(pr)
         , _single_partition_read_murmur_hash(single_partition_read_murmur_hash
                 ? std::optional<utils::hashed_key>(*single_partition_read_murmur_hash) : std::nullopt)
@@ -1338,9 +1347,10 @@ mutation_reader make_sstable_mutation_reader(
         mutation_reader::forwarding fwd_mr,
         read_monitor& monitor,
         std::unique_ptr<abstract_index_reader> ir,
+        use_caching caching,
         const utils::hashed_key* single_partition_read_murmur_hash) {
     return make_mutation_reader<sstable_mutation_reader>(std::move(sstable), std::move(schema), std::move(permit), range,
-            std::move(slice), std::move(trace_state), fwd, fwd_mr, monitor, std::move(ir), single_partition_read_murmur_hash);
+            std::move(slice), std::move(trace_state), fwd, fwd_mr, monitor, std::move(ir), caching, single_partition_read_murmur_hash);
 }
 
 // Cross-checks the rows of a full scan against the trie index, for
@@ -1495,9 +1505,10 @@ mutation_reader make_reader(
         read_monitor& monitor,
         integrity_check,
         std::unique_ptr<abstract_index_reader> ir,
+        use_caching caching,
         const utils::hashed_key* single_partition_read_murmur_hash) {
     return make_sstable_mutation_reader(std::move(sstable), std::move(schema), std::move(permit), range, value_or_reference(slice),
-            std::move(trace_state), fwd, fwd_mr, monitor, std::move(ir), single_partition_read_murmur_hash);
+            std::move(trace_state), fwd, fwd_mr, monitor, std::move(ir), caching, single_partition_read_murmur_hash);
 }
 
 mutation_reader make_full_scan_reader(
@@ -1510,7 +1521,7 @@ mutation_reader make_full_scan_reader(
     const auto& slice = schema->full_slice();
     return make_sstable_mutation_reader(std::move(sstable), std::move(schema), std::move(permit), query::full_partition_range,
             value_or_reference(slice), std::move(trace_state), streamed_mutation::forwarding::no, mutation_reader::forwarding::no,
-            monitor, nullptr, nullptr);
+            monitor, nullptr, use_caching::no, nullptr);
 }
 
 future<uint64_t> validate(shared_sstable sst, reader_permit permit, abort_source& abort, std::function<void(sstring)> error_handler,
@@ -1563,7 +1574,7 @@ future<uint64_t> validate(shared_sstable sst, reader_permit permit, abort_source
     const auto& slice = schema->full_slice();
     auto reader = make_mutation_reader<sstable_mutation_reader>(sst, schema, permit, query::full_partition_range,
             value_or_reference(slice), tracing::trace_state_ptr(), streamed_mutation::forwarding::no, mutation_reader::forwarding::no,
-            monitor, nullptr, nullptr, &consumed);
+            monitor, nullptr, use_caching::no, nullptr, &consumed);
     index_checker index(sst, *schema, permit, report);
     mutation_fragment_stream_validator validator(*schema);
     // The memory of the rows that the reader recorded since the previous
