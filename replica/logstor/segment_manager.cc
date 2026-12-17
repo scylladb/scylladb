@@ -2136,10 +2136,19 @@ future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutati
                 // Remove from src and add to the correct child group.
                 logstor_logger.trace("Fast path split segment {} with token range [{}, {}]", cand_seg_id, cand_seg_info.first_token, cand_seg_info.last_token);
                 auto& target = target_group(cand_seg_id, cand_seg_info.first_token, cand_seg_info.last_token);
-                // A target that is the group being split would take the segment straight back, and
-                // the loop would keep handing it the same segment forever.
+                // The table places a segment in the main group of the storage group in two cases, and
+                // neither case is an error:
+                // - When the classifier was made with no split decision, the classifier puts every token
+                //   of the tablet on one side, and the table places a segment that crosses the midpoint
+                //   of the tablet in the main group.
+                // - When the storage group is not in split mode, the table places every segment in the
+                //   main group.
+                // If `src` is a merging group, the segment moves to the main group.
+                // If `src` is the main group, the split ends and leaves the segments in `src`.
                 if (&target == &src) {
-                    on_internal_error(logstor_logger, format("Split compaction of segment {} targets the group it is split out of", cand_seg_id));
+                    logstor_logger.debug("Split compaction ends at segment {}, which the table places in the group being split, and leaves {} segments in the group",
+                                         cand_seg_id, src_segments.segment_count());
+                    co_return;
                 }
                 auto& cand_desc = _sm.get_segment_descriptor(cand_seg_id);
                 src_segments.remove_segment(cand_desc);
