@@ -49,6 +49,8 @@ async def start_cluster(manager: ScyllaClusterManager, nodes: int, tablets: bool
     if tablets:
         # A failed tablet repair is rescheduled on the next load stats refresh, every 60s by default.
         cfg["tablet_load_stats_refresh_interval_in_seconds"] = 1
+    # Repairs give up waiting for hints after a few seconds instead of minutes.
+    manager.initial_cluster_config = {"repair_hints_batchlog_flush_timeout_in_seconds": 3}
     # set_option waits for the refresh of the cluster config cache, logged at debug level.
     servers = await manager.servers_add(nodes, config=cfg, cmdline=["--smp", "1", "--logger-log-level", "cluster_config_manager=debug"],
                                         auto_rack_dc="dc1")
@@ -95,11 +97,6 @@ async def reject_hints(manager: ScyllaClusterManager, node: ServerInfo, reject: 
         # Removed from the config too, or the node's next start would reject the hints again.
         await manager.server_update_config(node.server_id, "error_injections_at_startup", [FAST_HINT_FLUSH])
         await manager.api.disable_injection(node.ip_addr, REJECT_HINTS)
-
-
-async def short_flush_timeout(manager: ScyllaClusterManager, cql, servers: list[ServerInfo], hosts) -> None:
-    """Makes repairs give up waiting for hints after a few seconds instead of minutes."""
-    await set_cluster_config(manager, cql, servers, hosts, "repair_hints_batchlog_flush_timeout_in_seconds", "3")
 
 
 async def metric_sum(manager: ScyllaClusterManager, servers: list[ServerInfo], name: str) -> float:
@@ -243,7 +240,6 @@ async def test_repair_discards_hints_it_cannot_wait_for(manager: ScyllaClusterMa
     else:
         live, ignore_nodes = [n1], n2.ip_addr
     live_hosts = [host_of(hosts, n) for n in live]
-    await short_flush_timeout(manager, cql, live, live_hosts)
 
     # Option off: the repair goes on without a repair time and the hints stay.
     await set_option(manager, cql, live, live_hosts, False)
@@ -305,7 +301,6 @@ async def test_tablet_repair_discards_hints_it_cannot_wait_for(manager: ScyllaCl
     await reject_hints(manager, n2, True)
     await manager.server_start(n2.server_id)
     await manager.servers_see_each_other([n1, n2])
-    await short_flush_timeout(manager, cql, [n1, n2], hosts)
     log1 = await manager.server_open_log(n1.server_id)
     mark = await log1.mark()
 
@@ -362,7 +357,6 @@ async def test_repair_discards_hints_only_once_view_hints_are_sent(manager: Scyl
 
     # Set while n3 is up: the statements are audited, and a hint for the audit rows would not be rejected.
     await set_option(manager, cql, [n1, n2, n3], hosts, True)
-    await short_flush_timeout(manager, cql, [n1, n2, n3], hosts)
     await write_hinted(manager, cql, n3, keys, both_replicas_live=frozenset(keys) - base_on_n3,
                        coordinator=host_of(hosts, hinting))
     await wait_for_hints_stored(manager, live, "hints_manager", len(base_on_n3))

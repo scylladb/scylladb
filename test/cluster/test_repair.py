@@ -240,11 +240,9 @@ async def test_repair_flush_gives_up_on_silent_replica(manager):
     # and a stuck flush fails fast.
     config = {'tablets_mode_for_new_keyspaces': 'disabled',
               'repair_hints_batchlog_flush_cache_time_in_ms': 0}
-    cmdline = ["--logger-log-level", "cluster_config_manager=debug"]
-    node1, node2 = await manager.servers_add(2, config=config, cmdline=cmdline, auto_rack_dc="dc1")
+    manager.initial_cluster_config = {"repair_hints_batchlog_flush_timeout_in_seconds": 1}
+    node1, node2 = await manager.servers_add(2, config=config, auto_rack_dc="dc1")
     cql = manager.get_cql()
-    hosts = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
-    await set_cluster_config(manager, cql, [node1, node2], hosts, "repair_hints_batchlog_flush_timeout_in_seconds", "1")
     cql.execute("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}")
     cql.execute("CREATE TABLE ks.tbl (pk int PRIMARY KEY) WITH tombstone_gc = {'mode': 'repair'}")
 
@@ -329,7 +327,8 @@ async def test_repair_batchlog_flush_bounded_when_replay_is_stuck(manager):
     # Disable the batchlog flush cache: otherwise the periodic replay loop's
     # own near-boot run can satisfy the default 60s cache window, so issue_flush
     # ends up false and the replay is never reached.
-    cmdline = ["--repair-hints-batchlog-flush-cache-time-in-ms", "0", "--logger-log-level", "cluster_config_manager=debug"]
+    cmdline = ["--repair-hints-batchlog-flush-cache-time-in-ms", "0"]
+    manager.initial_cluster_config = {"repair_hints_batchlog_flush_timeout_in_seconds": 2}
     node1, node2 = await manager.servers_add(2, config=cfg, cmdline=cmdline, auto_rack_dc="dc1")
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
@@ -338,7 +337,6 @@ async def test_repair_batchlog_flush_bounded_when_replay_is_stuck(manager):
     # A timeout that cannot bound a wait is rejected at the statement.
     with pytest.raises(InvalidRequest, match="expected an integer between 1 and"):
         await cql.run_async("ALTER CLUSTER WITH repair_hints_batchlog_flush_timeout_in_seconds = 0")
-    await set_cluster_config(manager, cql, [node1, node2], hosts, "repair_hints_batchlog_flush_timeout_in_seconds", "2")
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
         # A batch is replayed once older than the smaller of twice write_request_timeout_in_ms
