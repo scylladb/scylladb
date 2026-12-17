@@ -15,14 +15,13 @@ These tests need neither a cluster nor the checker.
 
 from __future__ import annotations
 
-from cassandra import WriteTimeout
+from cassandra import WriteFailure, WriteTimeout
 from cassandra.cluster import NoHostAvailable
 from cassandra.connection import ConnectionShutdown
 from cassandra.policies import FallthroughRetryPolicy
 from cassandra.protocol import ServerError
 
 from test.cluster.strong_consistency.outcomes import (
-    OUTCOME_UNKNOWN,
     FailureContext,
     Outcome,
     tolerate_reboot,
@@ -52,8 +51,7 @@ def test_what_a_reboot_error_means():
     assert tolerate_reboot(_server_error("unknown verb"), write) is Outcome.FAIL
     assert tolerate_reboot(ConnectionShutdown("connection died"), write) is Outcome.UNKNOWN
     assert tolerate_reboot(ConnectionShutdown("connection died"), read) is Outcome.FAIL
-    assert tolerate_reboot(_server_error(OUTCOME_UNKNOWN), write) is Outcome.UNKNOWN
-    assert tolerate_reboot(_server_error(OUTCOME_UNKNOWN), read) is Outcome.FAIL
+    assert tolerate_reboot(WriteFailure("Raft could not tell whether it committed"), write) is Outcome.UNKNOWN
     assert tolerate_reboot(WriteTimeout("timed out", write_type=0), write) is Outcome.UNKNOWN  # 0: SIMPLE
     assert tolerate_reboot(_server_error("some other server error"), write) is None
     assert tolerate_reboot(ValueError("not a driver error"), write) is None

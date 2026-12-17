@@ -39,11 +39,6 @@ static logging::logger logger("sc_coordinator");
 
 // Timeouts carry the request's consistency level: drivers read it back from the
 // error and hand it to their retry policy.
-//
-// FIXME: a write timeout is safe to retry only if it happened before the Raft
-// append, which the driver can't tell from this error. Once drivers support a
-// dedicated error code for strongly consistent writes (SCYLLADB-5717), use it
-// instead of mutation_write_timeout_exception.
 struct write_timeout : public exceptions::mutation_write_timeout_exception {
     write_timeout(std::string_view ks, std::string_view cf, db::consistency_level cl, int32_t required_replicas)
         : exceptions::mutation_write_timeout_exception(
@@ -637,10 +632,7 @@ auto coordinator::mutate(schema_ptr schema,
                 ex, schema->ks_name(), schema->cf_name(), state_fmt);
 
             count_error([] (auto& s) { ++s.write_errors_status_unknown; });
-            // FIXME: use a dedicated ERROR_CODE instead of SERVER_ERROR
-            return std::make_exception_ptr(exceptions::server_exception(
-                "The outcome of this statement is unknown. It may or may not have been applied. "
-                "Retrying the statement may be necessary."));
+            return outcome_unknown_error("Raft could not tell whether it committed");
         } else if (try_catch<exceptions::unavailable_exception>(ex)) {
             logger.trace("mutate(): no live replica, table {}.{}, token {}", schema->ks_name(), schema->cf_name(), token);
             ++get_stats().write_errors_unavailable;
@@ -792,6 +784,10 @@ auto coordinator::mutate(schema_ptr schema,
             server->server().add_entry(std::move(raft_cmd),
                 raft::wait_type::committed,
                 &aoe.abort_source()));
+
+        if (!add_entry_result.failed() && utils::get_local_injector().enter("sc_coordinator_commit_status_unknown")) {
+            add_entry_result = make_exception_future<>(raft::commit_status_unknown());
+        }
 
         if (!add_entry_result.failed()) {
             logger.trace("The raft entry for table {}.{} was committed, {}.",
