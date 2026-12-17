@@ -2707,6 +2707,9 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DSeastar_IO_URING=ON',
         '-DSeastar_OPENSSL=OFF',
         '-DSeastar_LTTNG=OFF', # https://scylladb.atlassian.net/browse/SCYLLADB-3797, https://bugs.lttng.org/issues/1438
+        # Keep the generated HTTP parser headers, and so the seastar module's
+        # BMI, independent of the checkout directory.
+        '-DSeastar_RELATIVE_RAGEL_LINE_DIRECTIVES=ON',
     ]
 
     # Point Seastar's Find<package>.cmake at each package that Conan installed
