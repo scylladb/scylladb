@@ -154,6 +154,8 @@ jobs:
           #   /trigger-failed  - re-run only what the last full CI did not pass
           #   /help            - list the available commands
           #   /trigger-ci      - full CI
+          # /review-check is listed in the /help reply but answered by the
+          # scylladb-releng-agent app, not by this workflow.
           # None of them clashes with GitHub's built-in slash commands
           # (/code, /details, /table, /template, /saved-replies).
           # The old '@scylladbbot <cmd>' form is still accepted during the
@@ -240,6 +242,7 @@ jobs:
           | `/trigger-ci` | Trigger a full CI run for this PR. |
           | `/trigger-thin-ci` | Trigger a thin CI run (dev-mode build + unit tests, no dtest or artifact tests) for a **draft** PR. Runs once per comment; comment again after pushing new changes. |
           | `/trigger-failed` | Re-run only what the PR's last full CI run did not pass: its failed stages and the ones that never ran after them. Runs full CI instead when the code changed since that run or its failure may be caused by the PR. |
+          | `/review-check` | Have scylladb-releng-agent check its open review comments against the latest commit: it resolves the fixed ones (citing the commit), says why the others still apply, and approves when none is left. |
           | `/help` | Show this message. |
 
           The old `@scylladbbot <command>` form still works for now, but is deprecated.
