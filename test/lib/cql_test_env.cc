@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <random>
 #include <seastar/core/thread.hh>
@@ -56,6 +58,8 @@
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
+#include "cql3/statements/alter_cluster_config_statement.hh"
+#include "cql3/util.hh"
 #include "schema/schema_builder.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
@@ -145,6 +149,55 @@ cql_test_config::cql_test_config(const cql_test_config&) = default;
 cql_test_config::~cql_test_config() = default;
 
 static const sstring testing_superuser = "tester";
+
+// The options of conf/initial-cluster-config.cql, read relative to the current directory, in
+// file order. Empty, with a warning, when the file is not there.
+static std::vector<std::pair<sstring, std::optional<sstring>>> read_conf_initial_cluster_config() {
+    using statement = cql3::statements::alter_cluster_config_statement;
+    const std::string conf_path = "conf/initial-cluster-config.cql";
+    std::vector<std::pair<sstring, std::optional<sstring>>> options;
+    if (std::ifstream conf{conf_path}) {
+        const std::string text{std::istreambuf_iterator<char>(conf), {}};
+        for (auto& raw : cql3::query_processor::parse_statements(text, cql3::dialect{}, cql3::query_processor::allow_empty::yes)) {
+            auto* st = dynamic_cast<statement*>(raw.get());
+            if (!st || st->get_scope() != statement::scope::cluster) {
+                throw std::invalid_argument(fmt::format("{}: only ALTER CLUSTER statements are supported", conf_path));
+            }
+            options.emplace_back(st->config_name(), st->value());
+        }
+    } else {
+        testlog.warn("{} not found in {}, creating the cluster without it", conf_path, std::filesystem::current_path().string());
+    }
+    return options;
+}
+
+cql_test_config without_conf_initial_cluster_config(cql_test_config cfg) {
+    for (auto& [name, value] : read_conf_initial_cluster_config()) {
+        cfg.initial_cluster_config[name] = std::nullopt;
+    }
+    return cfg;
+}
+
+// Returns conf/initial-cluster-config.cql with `overrides` applied, one ALTER CLUSTER
+// statement per option.
+static sstring make_initial_cluster_config(const std::map<sstring, std::optional<sstring>>& overrides) {
+    auto options = read_conf_initial_cluster_config();
+    for (const auto& [name, value] : overrides) {
+        auto it = std::ranges::find(options, name, &decltype(options)::value_type::first);
+        if (it != options.end()) {
+            it->second = value;
+        } else {
+            options.emplace_back(name, value);
+        }
+    }
+    sstring result;
+    for (const auto& [name, value] : options) {
+        if (value) {
+            result += seastar::format("ALTER CLUSTER WITH {} = {};\n", cql3::util::maybe_quote(name), cql3::util::single_quote(*value));
+        }
+    }
+    return result;
+}
 
 // END TODO
 
@@ -617,6 +670,16 @@ private:
             cfg->hints_directory.set(data_dir_path + "/hints.dir");
             cfg->view_hints_directory.set(data_dir_path + "/view_hints.dir");
             cfg->logstor_directory.set(data_dir_path + "/logstor.dir");
+            if (!cfg->initial_cluster_config_file.is_set()) {
+                // Without statements, this clears the path set by an earlier env with the same db::config.
+                std::string path;
+                if (auto statements = make_initial_cluster_config(cfg_in.initial_cluster_config); !statements.empty()) {
+                    create_directories(data_dir_path.c_str());
+                    path = data_dir_path + "/initial-cluster-config.cql";
+                    std::ofstream(path) << statements;
+                }
+                cfg->initial_cluster_config_file.set(std::move(path));
+            }
             cfg->num_tokens.set(256);
             cfg->ring_delay_ms.set(500);
             cfg->shutdown_announce_in_ms.set(0);
