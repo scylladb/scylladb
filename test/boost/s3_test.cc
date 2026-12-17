@@ -351,8 +351,7 @@ void do_test_client_multipart_upload(const client_maker_function& client_maker, 
 
     testlog.info("Upload object (with copy = {})\n", with_copy_upload);
     auto out = output_stream<char>(
-        // Make it 3 parts per piece, so that the data below
-        // is split into 15Mb pieces
+        // 3 parts per piece: the first 15 MiB go in directly, the rest in 15 MiB pieces
         with_copy_upload ? cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 3) : cln->make_upload_sink(name)
     );
     auto close = seastar::deferred_close(out);
@@ -408,7 +407,7 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_proxy) {
     do_test_client_multipart_upload(make_proxy_client, true);
 }
 
-// About 16 MB: a 15 MiB piece and a 640 KiB piece, both copied with UploadPartCopy.
+// About 16 MB: 15 MiB of direct parts, then a 640 KiB piece copied with UploadPartCopy.
 SEASTAR_THREAD_TEST_CASE(test_client_copy_upload_object_with_special_characters_s3) {
     do_test_client_multipart_upload(make_s3_client, true, special_characters_object_name, 16 * 1024);
 }
@@ -440,8 +439,8 @@ void do_test_client_multipart_upload_abort(const client_maker_function& client_m
 
     seastar::abort_source as;
     auto out = output_stream<char>(
-        // One part per piece, so that every completed part makes the jumbo sink
-        // hand a piece over to the parent upload -- and thus start it.
+        // One part per piece, so the first part goes in directly and starts the upload,
+        // and every later part goes into a piece.
         with_copy_upload ? cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 1, std::nullopt, &as)
                          : cln->make_upload_sink(name, s3::object_metadata{}, &as)
     );
@@ -474,14 +473,8 @@ void do_test_client_multipart_upload_abort(const client_maker_function& client_m
     as.request_abort_ex(upload_cancelled_marker{});
 
     if (with_copy_upload) {
-        // The part above filled a piece, so the jumbo sink has handed that piece
-        // over to the parent upload and opened a fresh piece sink, which has not
-        // initiated a multipart upload of its own yet. Writing another part is
-        // what makes it initiate one, and that request is the one the abort
-        // source now handed down to the piece sinks has to cancel -- so this
-        // write has to fail rather than upload more data. Without the abort
-        // source reaching the piece sink the piece uploads happily and only the
-        // finalization below ever notices that the upload was cancelled.
+        // The part above was the only direct one, so this write makes a fresh piece sink
+        // initiate its upload: the abort handed down to piece sinks must fail it.
         testlog.info("Write into the aborted upload\n");
         BOOST_REQUIRE_EXCEPTION(write_part(), std::exception, reports_the_abort);
     } else {
@@ -614,7 +607,7 @@ void do_test_client_upload_jumbo_sink_etag(const client_maker_function& client_m
     BOOST_REQUIRE_EQUAL(etag, cln->get_object_info(name).get().etag);
 }
 
-// 1000 bytes make the sink complete a multipart upload.
+// 1000 bytes make the sink create the object with a single PUT.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_etag_s3) {
     do_test_client_upload_jumbo_sink_etag(make_s3_client, 1000);
 }
@@ -673,25 +666,22 @@ void do_test_client_upload_jumbo_sink_ranged_copy(const client_maker_function& c
     }
 }
 
-// A single piece of 40 MiB, copied in 4 ranges of 10 MiB.
-SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_s3) {
-    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 40_MiB, std::nullopt, 4);
+// With the default number of parts in a piece, 40 MiB go in directly as 8 parts of 5 MiB.
+SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_direct_only_s3) {
+    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 40_MiB, std::nullopt, 8);
 }
 
-// A piece of exactly the limit is copied whole.
+// 3 direct parts of 5 MiB come first, then a piece of exactly the limit is copied whole,
+// and one just above it in 2 ranges.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_at_limit_s3) {
-    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, jumbo_test_copy_part_size, std::nullopt, 1);
+    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 15_MiB + jumbo_test_copy_part_size, 3, 4);
+    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 15_MiB + jumbo_test_copy_part_size + 512_KiB, 3, 5);
 }
 
-// A piece just above the limit is copied in 2 ranges.
-SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_above_s3) {
-    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, jumbo_test_copy_part_size + 512_KiB, std::nullopt, 2);
-}
-
-// Three parts of 5 MiB per piece make pieces of 15, 15 and 10 MiB. The first two are
-// copied in 2 ranges each, the last one whole.
+// 3 direct parts of 5 MiB, then pieces of 3 parts of 5 MiB, 15 and 10 MiB: the first is
+// copied in 2 ranges while the next piece is being written, and the last one whole.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_pieces_s3) {
-    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 40_MiB, 3, 5);
+    do_test_client_upload_jumbo_sink_ranged_copy(make_s3_client, 40_MiB, 3, 6);
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
@@ -724,14 +714,15 @@ static void put_three_parts(data_sink& sink) {
 }
 #endif
 
-// A single piece copied in 4 ranges, where the copy of the second range fails. Its part
-// then has no ETag, so the flush fails with that failure nested in its error and no
-// object is produced. The piece object is still removed.
+// 3 direct parts (0-2), then one piece copied in 2 ranges (parts 3-4); the copy of part 4 fails:
+// it has no ETag, so the flush fails with that failure nested in its error, no object is
+// produced, and the piece is still removed.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_failure_s3) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a copy");
 #else
-    utils::get_local_injector().enable("s3_copy_part_fail", false, {{"value", "1"}});
+    auto& injector = utils::get_local_injector();
+    injector.enable("s3_copy_part_fail", false, {{"value", "4"}});
     auto disable_injection = defer([] () noexcept { utils::get_local_injector().disable("s3_copy_part_fail"); });
 
     s3_test_fixture guard(make_s3_client);
@@ -739,14 +730,14 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_ranged_copy_failure_s3) {
     const auto name = guard.object_path("testjumborangedcopyfailureobject");
     const auto piece_name = name + "_0";
 
-    auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, std::nullopt, jumbo_test_copy_part_size);
+    auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, 3, jumbo_test_copy_part_size);
     auto close = seastar::deferred_close(sink);
-    for (size_t offset = 0; offset < 40_MiB; offset += 512_KiB) {
+    for (size_t offset = 0; offset < 30_MiB; offset += 512_KiB) {
         temporary_buffer<char> buf(512_KiB);
         std::fill_n(buf.get_write(), buf.size(), 'x');
         sink.put(std::move(buf)).get();
     }
-    const auto is_second_range_failure = part_failure(2, name, "injected failure of the copy of part 1");
+    const auto is_second_range_failure = part_failure(5, name, "injected failure of the copy of part 4");
     BOOST_REQUIRE_EXCEPTION(sink.flush().get(), std::runtime_error, is_second_range_failure);
     close.close_now();
     BOOST_REQUIRE_EXCEPTION(etag_f.get(), std::runtime_error, is_second_range_failure);
@@ -779,8 +770,8 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_part_failure_s3) {
 #endif
 }
 
-// A jumbo sink writes a single piece of 3 parts, which takes part 1 of the object, and
-// the upload of the second part of the piece fails. The flush and the ETag future must
+// A jumbo sink writes 3 direct parts, then a piece of 2 parts, which takes part 4 of the
+// object, and the upload of the second part of the piece fails. The flush and the ETag future must
 // fail with the error of the piece nested in their error, and the failure of the part
 // nested in the error of the piece. Neither the object nor the piece must exist.
 // Reproduces SCYLLADB-5550.
@@ -788,17 +779,21 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_piece_failure_s3) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     testlog.info("Skipping, the test needs SCYLLA_ENABLE_ERROR_INJECTION to fail a part upload");
 #else
-    auto disable_injection = fail_upload_of_part_1();
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
     const auto name = guard.object_path("testjumbopiecefailureobject");
     const auto piece_name = name + "_0";
+    // Only the piece: the direct parts of the object have the same indexes.
+    utils::get_local_injector().enable("s3_upload_part_fail", false, {{"value", "1"}, {"object", piece_name}});
+    auto disable_injection = defer([] () noexcept { utils::get_local_injector().disable("s3_upload_part_fail"); });
 
-    auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, std::nullopt);
+    auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, 3);
     auto close = seastar::deferred_close(sink);
+    // 24 MiB: direct parts of 5, 5 and 5 MiB, then a piece of 5 and 4 MiB.
     put_three_parts(sink);
-    const auto is_piece_failure = [is_piece_part = part_failure(1, name, fmt::format("Failed to upload part 2 of {}", piece_name)),
-                                   is_injected = part_failure(1, name, "injected failure of the upload of part 1")] (const std::runtime_error& e) {
+    put_three_parts(sink);
+    const auto is_piece_failure = [is_piece_part = part_failure(4, name, fmt::format("Failed to upload part 2 of {}", piece_name)),
+                                   is_injected = part_failure(4, name, "injected failure of the upload of part 1")] (const std::runtime_error& e) {
         return is_piece_part(e) && is_injected(e);
     };
     BOOST_REQUIRE_EXCEPTION(sink.flush().get(), std::runtime_error, is_piece_failure);
@@ -1228,8 +1223,7 @@ SEASTAR_THREAD_TEST_CASE(test_object_reupload) {
         for (auto i : {1, 2}) {
             testlog.info("Upload object {}, iteration {} (with copy = {})", name, i, jumbo);
             auto out = output_stream<char>(
-                // Make it 3 parts per piece, so that 128Mb buffer below
-                // would be split into several 15Mb pieces
+                // 3 parts per piece: 15 MiB go in directly, the rest of the 128Mb in 15 MiB pieces
                 jumbo ? cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 3) : cln->make_upload_sink(name));
 
             constexpr unsigned chunk_size = 1000;
@@ -1878,20 +1872,16 @@ SEASTAR_THREAD_TEST_CASE(test_client_list_objects_round_trips_s3) {
     client_list_objects_round_trips(make_s3_client);
 }
 
-// The jumbo sink starts its own multipart upload only when it hands the first
-// piece over. If the abort comes before that, the start fails, and the piece,
-// which already has a multipart upload of its own, must still be closed: close()
-// is what drains the piece's part uploads in flight and aborts its upload.
-// Dropping the piece without it left the upload in the bucket, or, with a part
-// upload still holding the piece's gate, failed the gate's assertion.
-SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_abort_before_first_piece_s3) {
+// An abort while the direct upload is started fails the flush; close() must drain the
+// in-flight parts and abort the upload.
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_abort_direct_upload_s3) {
     s3_test_fixture guard(make_s3_client);
     auto cln = guard.client();
-    const auto name = guard.object_path("testabortedfirstpieceobject");
+    const auto name = guard.object_path("testaborteddirectobject");
 
     seastar::abort_source as;
-    // Two parts per piece, so that the part written below starts the piece's
-    // multipart upload but does not fill the piece.
+    // Two direct parts, so that the part written below starts the multipart upload
+    // but does not use them up.
     auto out = output_stream<char>(cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 2, std::nullopt, &as));
 
     static constexpr size_t chunk_size = 1_MiB;
@@ -1903,18 +1893,137 @@ SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_abort_before_first_piece_s3) {
     const auto deletes_before = s3_delete_requests();
     as.request_abort_ex(upload_cancelled_marker{});
 
-    // The flush hands the piece over, and the jumbo sink cannot start its own
-    // upload with the aborted abort source.
+    // The flush uploads the rest of the data as the last part, which the aborted
+    // abort source refuses.
     BOOST_REQUIRE_EXCEPTION(out.flush().get(), std::exception, [](const std::exception& ex) {
         return std::string_view(ex.what()).find("upload_cancelled_marker") != std::string_view::npos;
     });
-    // The only DELETE is the abort of the piece's multipart upload: the jumbo
-    // sink has no upload to abort, and no piece object was created to remove.
-    BOOST_REQUIRE_EQUAL(s3_delete_requests() - deletes_before, 1);
 
     // Closing flushes the sink once more, and that flush fails with the
     // aborted abort source too.
     out.close().handle_exception([] (std::exception_ptr) {}).get();
+    // The only DELETE is the abort of the sink's own multipart upload: no piece
+    // object was created to remove.
+    BOOST_REQUIRE_EQUAL(s3_delete_requests() - deletes_before, 1);
+}
+
+struct s3_request_counts {
+    double put, post, del;
+
+    static s3_request_counts now() {
+        return {
+            .put = sum_s3_metric("s3_total_put_requests").value_or(0),
+            .post = sum_s3_metric("s3_total_post_requests").value_or(0),
+            .del = sum_s3_metric("s3_total_delete_requests").value_or(0),
+        };
+    }
+    s3_request_counts operator-(const s3_request_counts& o) const {
+        return {put - o.put, post - o.post, del - o.del};
+    }
+};
+
+// Writes object_size bytes through a jumbo sink with the default piece size and
+// returns the requests the upload took.
+static s3_request_counts jumbo_sink_upload_requests(s3_test_fixture& guard, const sstring& name, size_t object_size) {
+    auto cln = guard.client();
+    const auto before = s3_request_counts::now();
+    auto out = output_stream<char>(cln->make_upload_jumbo_sink(name));
+    const auto content = sstring(object_size, 'x');
+    out.write(content.data(), content.size()).get();
+    out.flush().get();
+    out.close().get();
+    const auto used = s3_request_counts::now() - before;
+    BOOST_REQUIRE_EQUAL(to_sstring(cln->get_object_contiguous(name).get()), content);
+    return used;
+}
+
+// An object smaller than a part is a single plain PUT, as with the plain sink.
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_sink_small_object_requests_s3) {
+    s3_test_fixture guard(make_s3_client);
+    auto used = jumbo_sink_upload_requests(guard, guard.object_path("testjumbosmall"), 1000);
+    BOOST_REQUIRE_EQUAL(used.put, 1);
+    BOOST_REQUIRE_EQUAL(used.post, 0);
+    BOOST_REQUIRE_EQUAL(used.del, 0);
+}
+
+// Two parts go straight into one multipart upload of the target: create, two parts,
+// complete -- no piece object to copy and remove.
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_sink_direct_multipart_requests_s3) {
+    s3_test_fixture guard(make_s3_client);
+    auto used = jumbo_sink_upload_requests(guard, guard.object_path("testjumbodirectmultipart"), s3::minimum_part_size + 1000);
+    BOOST_REQUIRE_EQUAL(used.put, 2);
+    BOOST_REQUIRE_EQUAL(used.post, 2);
+    BOOST_REQUIRE_EQUAL(used.del, 0);
+}
+
+// A copy-uploaded object would carry a multipart entity tag ("<md5>-<parts>").
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_sink_small_object_plain_etag_s3) {
+    s3_test_fixture guard(make_s3_client);
+    const auto name = guard.object_path("testjumbosmalletag");
+    jumbo_sink_upload_requests(guard, name, 1000);
+    const auto etag = guard.client()->get_object_info(name).get().etag;
+    BOOST_REQUIRE_MESSAGE(etag.find('-') == sstring::npos, fmt::format("etag {}", etag));
+}
+
+// A part of the direct upload, then three pieces copied into the target. Nothing is under
+// the target key until the upload completes, and only the three pieces are deleted.
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_sink_several_pieces_content_s3) {
+    s3_test_fixture guard(make_s3_client);
+    auto cln = guard.client();
+    const auto name = guard.object_path("testjumboseveralpieces");
+    const auto chunk = tests::random::get_sstring(s3::minimum_part_size);
+    auto [sink, etag_f] = cln->make_upload_jumbo_sink_and_get_etag(name, s3::object_metadata{}, 1);
+    auto close_sink = deferred_close(sink);
+    const auto deletes_before = s3_delete_requests();
+    for (int i = 0; i < 3; i++) {
+        sink.put(temporary_buffer<char>(chunk.data(), chunk.size())).get();
+        BOOST_REQUIRE(!cln->object_exists(name).get());
+    }
+    sink.put(temporary_buffer<char>("tail", 4)).get();
+    sink.flush().get();
+    close_sink.close_now();
+    BOOST_REQUIRE_EQUAL(to_sstring(cln->get_object_contiguous(name).get()), chunk + chunk + chunk + "tail");
+    BOOST_REQUIRE_EQUAL(s3_delete_requests() - deletes_before, 3);
+    BOOST_REQUIRE_EQUAL(etag_f.get(), cln->get_object_info(name).get().etag);
+    s3::client::bucket_lister lister(cln, guard.bucket());
+    auto close_lister = deferred_close(lister);
+    std::vector<sstring> objects;
+    while (auto de = lister.get().get()) {
+        objects.push_back(de->name);
+    }
+    BOOST_REQUIRE_EQUAL(objects, std::vector<sstring>{"testjumboseveralpieces"});
+}
+
+// An upload aborted after it moved to pieces leaves nothing behind: no object under the
+// target key, which only the completed upload may create, and no piece.
+SEASTAR_THREAD_TEST_CASE(test_client_jumbo_sink_abort_after_pieces_leaves_nothing_s3) {
+    s3_test_fixture guard(make_s3_client);
+    auto cln = guard.client();
+    const auto name = guard.object_path("testjumboabortedpieces");
+    const auto chunk = tests::random::get_sstring(s3::minimum_part_size);
+    seastar::abort_source as;
+    auto sink = cln->make_upload_jumbo_sink(name, s3::object_metadata{}, 1, std::nullopt, &as);
+    auto close_sink = deferred_close(sink);
+    for (int i = 0; i < 2; i++) {
+        sink.put(temporary_buffer<char>(chunk.data(), chunk.size())).get();
+    }
+    as.request_abort_ex(upload_cancelled_marker{});
+    BOOST_REQUIRE_THROW(sink.put(temporary_buffer<char>(chunk.data(), chunk.size())).get(), std::exception);
+    close_sink.close_now();
+
+    BOOST_REQUIRE(!cln->object_exists(name).get());
+    s3::client::bucket_lister lister(cln, guard.bucket());
+    auto close_lister = deferred_close(lister);
+    std::vector<sstring> objects;
+    while (auto de = lister.get().get()) {
+        objects.push_back(de->name);
+    }
+    BOOST_REQUIRE_EQUAL(objects, std::vector<sstring>{});
+}
+
+// The entity tag the sink reports is the object's, also when it was uploaded in several parts.
+SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_etag_multipart_s3) {
+    do_test_client_upload_jumbo_sink_etag(make_s3_client, s3::minimum_part_size + 1000);
 }
 
 // An exception leaving the reply handler makes seastar's http client drop the
