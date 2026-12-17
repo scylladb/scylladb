@@ -20,7 +20,7 @@
 //
 // - A node that is optional or repeated adds one definition level.
 //   A required node adds none. A group that is always there, such as the
-//   reserved `_scylla` group or a non-frozen UDT, is a required group.
+//   value group of a non-frozen UDT, is a required group.
 // - A repeated node adds one repetition level.
 // - The definition level of an entry is the number of optional or repeated
 //   nodes on the path from the root that are present. A leaf value is
@@ -115,9 +115,10 @@ public:
     static constexpr node_id root = 0;
 
     /// Adds a group as the last child of `parent`, which must be a group.
-    /// Sibling names must differ. A name longer than max_name_size is
-    /// rejected with std::invalid_argument, here and in the other add_*()
-    /// methods.
+    /// Sibling names must differ. The writer checks this once, because a
+    /// check here would cost time quadratic in the number of top-level
+    /// fields. A name longer than max_name_size is rejected with
+    /// std::invalid_argument, here and in the other add_*() methods.
     node_id add_group(node_id parent, sstring name, repetition_type rep,
             std::optional<converted_type> converted = std::nullopt, std::optional<logical_type> logical = std::nullopt);
 

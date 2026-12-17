@@ -467,7 +467,7 @@ void mapping_writer::write_collection(const cell_columns& c, collection_mutation
             e.value = cell.value();
         }
         e.empty = e.value && e.value->empty() && c.meta.empty;
-        e.key_empty = path.empty() && c.key_empty;
+        e.key_empty = path.empty() && c.keys_empty;
         return e;
     };
 
@@ -507,7 +507,7 @@ void mapping_writer::write_collection(const cell_columns& c, collection_mutation
             append_value(_writer, *c.map_key, levels{.rep = rep, .def = schema.get_column(*c.map_key).max_def}, c.keys, path);
         }
         if (c.list_key) {
-            // An empty key stores the placeholder, and its marker goes to c.key_empty.
+            // An empty key stores the placeholder, and its marker goes to c.keys_empty.
             append_value(_writer, *c.list_key, levels{.rep = rep, .def = schema.get_column(*c.list_key).max_def}, value_type::uuid, path);
         }
         if (e.value) {
@@ -531,7 +531,7 @@ void mapping_writer::write_collection(const cell_columns& c, collection_mutation
             entry(*c.meta.empty, e.empty ? std::optional<bool>(true) : std::nullopt);
         }
         if (any_key_empty) {
-            entry(*c.key_empty, e.key_empty ? std::optional<bool>(true) : std::nullopt);
+            entry(*c.keys_empty, e.key_empty ? std::optional<bool>(true) : std::nullopt);
         }
         rep = 1;
     }

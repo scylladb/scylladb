@@ -80,7 +80,7 @@ using tweak_config = std::function<void (sstable_writer_config&)>;
 
 // Small page sets, so that partitions span several of them. A minimum
 // page size of 1 byte makes every column take every page set cut, so the
-// pages of `_scylla.kind` show the page set boundaries.
+// pages of `_scylla_kind` show the page set boundaries.
 tweak_config small_page_sets(uint64_t page_set_size) {
     return [page_set_size] (sstable_writer_config& cfg) {
         cfg.parquet_page_set_size = page_set_size;
@@ -139,7 +139,7 @@ metadata read_metadata(test_env& env, schema_ptr s, const shared_sstable& writte
 
 // A row of the Data file, as the fragments determine it.
 struct model_row {
-    // The value of `_scylla.kind`, from the fragment, without the marker bit.
+    // The value of `_scylla_kind`, from the fragment, without the marker bit.
     enum class kind { none, static_row, clustering_row, bound };
     kind k;
     // Engaged for clustering rows and bounds.
@@ -301,17 +301,17 @@ public:
 
     std::vector<int32_t> kinds() {
         std::vector<int32_t> r;
-        scan<::parquet::Int32Type>(column("_scylla.kind"), [&] (int16_t def, uint64_t, const void* v) {
+        scan<::parquet::Int32Type>(column("_scylla_kind"), [&] (int16_t def, uint64_t, const void* v) {
             BOOST_REQUIRE(v);
             r.push_back(*static_cast<const int32_t*>(v));
         });
         return r;
     }
 
-    // The first row of each page of `_scylla.kind`, and of each row group.
+    // The first row of each page of `_scylla_kind`, and of each row group.
     std::set<uint64_t> page_starts() {
         std::set<uint64_t> r;
-        const int col = column("_scylla.kind");
+        const int col = column("_scylla_kind");
         auto page_index = _reader->GetPageIndexReader();
         BOOST_REQUIRE(page_index);
         uint64_t base = 0;
@@ -434,7 +434,7 @@ int32_t kind_value(const model_row& r, int32_t actual) {
 }
 
 // Checks the rows of the Data file and the trie index against the model.
-// If `page_sets_known`, the pages of `_scylla.kind` start exactly at the
+// If `page_sets_known`, the pages of `_scylla_kind` start exactly at the
 // page set boundaries (see small_page_sets()), and the row index blocks are
 // checked exactly. Otherwise only the partition positions are.
 void check_rows_and_index(schema_ptr s, const shared_sstable& sst, const std::string& data, const model& m, bool page_sets_known) {

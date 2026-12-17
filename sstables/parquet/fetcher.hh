@@ -151,7 +151,7 @@
 //
 // About 2 reads per op are the trie index, as for mt. A point read then
 // needs 8 pages in three places of the file: the key column's chunk, the
-// value columns with `_scylla.kind`, and `_scylla.ts`, whose chunk is
+// value columns with `_scylla_kind`, and `_scylla_ts`, whose chunk is
 // larger. They are 3 to 40 KiB apart, so the read makes 2 or 3 requests.
 // Reading the gaps costs more than the requests it saves. With blocks of
 // 4 KiB, the current rule merges every gap of less than 4 KiB too, and

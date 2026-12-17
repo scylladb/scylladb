@@ -8,7 +8,9 @@
 
 #include "sstables/parquet/mapping.hh"
 
+#include <algorithm>
 #include <bit>
+#include <ranges>
 #include <stdexcept>
 
 #include <seastar/core/byteorder.hh>
@@ -47,18 +49,31 @@ sstring parquet_name(bytes_view cql_name) {
     return sstring(reinterpret_cast<const char*>(cql_name.data()), cql_name.size());
 }
 
+// The name of the metadata field `leaf` of the column with Parquet name `column`.
+static sstring metadata_name(std::string_view leaf, std::string_view column) {
+    return seastar::format("{}_{}_{}", reserved_name, leaf, column);
+}
+
+static sstring row_level_name(std::string_view leaf) {
+    return seastar::format("{}_{}", reserved_name, leaf);
+}
+
+// The longest prefix that metadata_name() adds.
+static constexpr size_t max_metadata_prefix_size = reserved_name.size() + 2
+        + std::ranges::max(metadata_leaf_names | std::views::transform(&std::string_view::size));
+
 bool parquet_names_fit(const ::schema& s) noexcept {
-    auto fits = [] (bytes_view name) {
+    auto fits = [] (bytes_view name, size_t prefix) {
         const size_t size = needs_escape(name) ? escaped_name_prefix.size() + 2 * name.size() : name.size();
-        return size <= max_name_size;
+        return prefix + size <= max_name_size;
     };
     for (const auto& c : s.all_columns()) {
-        if (!fits(c.name())) {
+        if (!fits(c.name(), max_metadata_prefix_size)) {
             return false;
         }
         if (c.type->is_user_type() && c.type->is_multi_cell()) {
             for (const auto& f : static_cast<const user_type_impl&>(*c.type).field_names()) {
-                if (!fits(f)) {
+                if (!fits(f, 0)) {
                     return false;
                 }
             }
@@ -302,8 +317,7 @@ key_columns table_mapping::add_key_value(const sstring& name, data_type type, bo
 
 void table_mapping::add_key_metadata(key_columns& k) {
     if (has_empty_marker(k.values)) {
-        const node_id g = _schema.add_group(_cells, k.parquet_name, required_rep);
-        k.empty = _schema.add_column(g, "empty", optional_rep, physical_type::boolean);
+        k.empty = _schema.add_column(schema::root, metadata_name("empty", k.parquet_name), optional_rep, physical_type::boolean);
     }
 }
 
@@ -374,23 +388,12 @@ void table_mapping::add_value(cell_columns& c) {
 }
 
 void table_mapping::add_metadata(cell_columns& c) {
-    const node_id g = _schema.add_group(_cells, c.parquet_name, required_rep);
-    auto scalar = [&] (node_id parent, const char* leaf, physical_type t, column_options opts = {}) {
-        return _schema.add_column(parent, leaf, optional_rep, t, std::move(opts));
+    // Each metadata leaf is a top-level field, except those of a UDT.
+    auto scalar = [&] (std::string_view leaf, physical_type t, column_options opts = {}) {
+        return _schema.add_column(schema::root, metadata_name(leaf, c.parquet_name), optional_rep, t, std::move(opts));
     };
-    auto list = [&] (const char* leaf, physical_type t, column_options opts = {}, repetition_type element = optional_rep) {
-        return _schema.add_list(g, leaf, t, std::move(opts), element);
-    };
-    auto scalar_metadata = [&] (node_id parent, value_type vt) {
-        cell_metadata_columns m{};
-        m.ts = scalar(parent, "ts", physical_type::int64);
-        m.ttl = scalar(parent, "ttl", physical_type::int32);
-        m.expiry = scalar(parent, "expiry", physical_type::int64);
-        m.deletion_time = scalar(parent, "deletion_time", physical_type::int64);
-        if (has_empty_marker(vt)) {
-            m.empty = scalar(parent, "empty", physical_type::boolean);
-        }
-        return m;
+    auto list = [&] (std::string_view leaf, physical_type t, column_options opts = {}, repetition_type element = optional_rep) {
+        return _schema.add_list(schema::root, metadata_name(leaf, c.parquet_name), t, std::move(opts), element);
     };
     // List keys and counter shard ids are UUIDs, but they get no UUID
     // annotation: Spark rejects every file that has a UUID leaf, and no
@@ -400,19 +403,41 @@ void table_mapping::add_metadata(cell_columns& c) {
     };
     switch (c.shape) {
     case column_shape::atomic:
-        c.meta = scalar_metadata(g, c.values);
+        c.meta.ts = scalar("ts", physical_type::int64);
+        c.meta.ttl = scalar("ttl", physical_type::int32);
+        c.meta.expiry = scalar("expiry", physical_type::int64);
+        c.meta.deletion_time = scalar("deletion_time", physical_type::int64);
+        if (has_empty_marker(c.values)) {
+            c.meta.empty = scalar("empty", physical_type::boolean);
+        }
         return;
     case column_shape::counter:
-        c.meta.ts = scalar(g, "ts", physical_type::int64);
-        c.meta.deletion_time = scalar(g, "deletion_time", physical_type::int64);
+        c.meta.ts = scalar("ts", physical_type::int64);
+        c.meta.deletion_time = scalar("deletion_time", physical_type::int64);
         c.shard_id = list("shard_id", physical_type::fixed_len_byte_array, uuid_opts(), required_rep);
         c.clock = list("clock", physical_type::int64, {}, required_rep);
         return;
     case column_shape::udt: {
-        const node_id fields = _schema.add_group(g, "fields", required_rep);
-        for (auto& f : c.fields) {
-            f.meta = scalar_metadata(_schema.add_group(fields, f.parquet_name, required_rep), f.type);
-        }
+        // One group per metadata leaf, with one leaf per field. The group is
+        // always there, so it adds no definition level.
+        auto group = [&] (std::string_view leaf, physical_type t, auto member, auto has_leaf) {
+            std::optional<node_id> g;
+            for (auto& f : c.fields) {
+                if (!has_leaf(f)) {
+                    continue;
+                }
+                if (!g) {
+                    g = _schema.add_group(schema::root, metadata_name(leaf, c.parquet_name), required_rep);
+                }
+                f.meta.*member = _schema.add_column(*g, f.parquet_name, optional_rep, t);
+            }
+        };
+        auto all = [] (const field_columns&) { return true; };
+        group("ts", physical_type::int64, &cell_metadata_columns::ts, all);
+        group("ttl", physical_type::int32, &cell_metadata_columns::ttl, all);
+        group("expiry", physical_type::int64, &cell_metadata_columns::expiry, all);
+        group("deletion_time", physical_type::int64, &cell_metadata_columns::deletion_time, all);
+        group("empty", physical_type::boolean, &cell_metadata_columns::empty, [] (const field_columns& f) { return has_empty_marker(f.type); });
         break;
     }
     case column_shape::map:
@@ -426,17 +451,17 @@ void table_mapping::add_metadata(cell_columns& c) {
             c.meta.empty = list("empty", physical_type::boolean);
         }
         if (c.shape == column_shape::map && has_empty_marker(c.keys)) {
-            c.key_empty = list("key_empty", physical_type::boolean);
+            c.keys_empty = list("keys_empty", physical_type::boolean);
         }
         if (c.shape == column_shape::list) {
             c.list_key = list("key", physical_type::fixed_len_byte_array, uuid_opts(), required_rep);
             // A list key is a timeuuid, which can be empty.
-            c.key_empty = list("key_empty", physical_type::boolean);
+            c.keys_empty = list("keys_empty", physical_type::boolean);
         }
         break;
     }
-    c.tomb_ts = scalar(g, "tomb_ts", physical_type::int64);
-    c.tomb_deletion_time = scalar(g, "tomb_deletion_time", physical_type::int64);
+    c.tomb_ts = scalar("tomb_ts", physical_type::int64);
+    c.tomb_deletion_time = scalar("tomb_deletion_time", physical_type::int64);
 }
 
 static data_type parse_type(bytes_view name) {
@@ -495,10 +520,9 @@ table_mapping table_mapping::from_header(const serialization_header& h, std::spa
         m.add_value(m._regular.back());
     }
 
-    // Then the reserved group.
-    m._reserved = m._schema.add_group(schema::root, sstring(reserved_name), required_rep);
-    auto row_leaf = [&] (const char* name, physical_type t) {
-        return m._schema.add_column(m._reserved, name, optional_rep, t);
+    // Then the row-level fields, in the order of row_leaf_names.
+    auto row_leaf = [&] (std::string_view name, physical_type t) {
+        return m._schema.add_column(schema::root, row_level_name(name), optional_rep, t);
     };
     m._row = row_columns{
         .kind = row_leaf("kind", physical_type::int32),
@@ -513,7 +537,8 @@ table_mapping table_mapping::from_header(const serialization_header& h, std::spa
         .shadowable_tomb_ts = row_leaf("shadowable_tomb_ts", physical_type::int64),
         .shadowable_tomb_deletion_time = row_leaf("shadowable_tomb_deletion_time", physical_type::int64),
     };
-    m._cells = m._schema.add_group(m._reserved, "cells", required_rep);
+
+    // Then the metadata fields of the key, static, and regular columns.
     for (auto* keys : {&m._partition_key, &m._clustering_key}) {
         for (auto& k : *keys) {
             m.add_key_metadata(k);
