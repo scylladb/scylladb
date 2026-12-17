@@ -104,8 +104,16 @@ public:
     // Raised by any function running under run_with_compaction_disabled();
     long compaction_disabled_counter = 0;
 
-    // Signaled whenever a compaction task completes.
+    // Broadcast by notify_compaction_done() whenever a compaction task completes
+    // or compactions are stopped. A waiter waits until compactions_done changes
+    // from its value before it checked whether to wait, so it doesn't miss a
+    // notification while it checked.
     condition_variable compaction_done;
+
+    void notify_compaction_done() noexcept {
+        ++compactions_done;
+        compaction_done.broadcast();
+    }
 
     // Cleanup tracking is used only with vnodes (never with tablets) and only
     // while a cleanup is in progress. To avoid paying for it on every
