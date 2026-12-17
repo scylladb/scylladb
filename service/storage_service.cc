@@ -566,9 +566,12 @@ future<storage_service::nodes_to_notify_after_sync> storage_service::sync_raft_t
             auto existing_ip = _address_map.find(locator::host_id{replaced_id.uuid()});
             const auto replaced_host_id = locator::host_id(replaced_id.uuid());
             tmptr->update_topology(replaced_host_id, std::nullopt, locator::node::state::being_replaced);
-            tmptr->add_replacing_endpoint(replaced_host_id, host_id);
+            // The pair makes the replacing node a pending replica in vnode
+            // replication maps, which requires the node to be in the topology.
+            // It gets there only once it has its tokens.
             if (rs.ring.has_value()) {
                 update_topology(host_id, rs);
+                tmptr->add_replacing_endpoint(replaced_host_id, host_id);
                 co_await update_topology_change_info(tmptr, ::format("replacing {}/{} by {}/{}", replaced_id, existing_ip.value_or(gms::inet_address{}), id, ip));
             }
         }
