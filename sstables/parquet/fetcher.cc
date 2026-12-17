@@ -161,15 +161,19 @@ bool fetcher::window_full(uint64_t bytes) const noexcept {
 void fetcher::set_range(uint64_t begin, uint64_t end) noexcept {
     _range_begin = begin;
     _range_end = end;
-    note_dropped(_pending_bytes);
-    _pending.clear();
-    _pending_bytes = 0;
-    _wanted.clear();
-    _wanted_bytes = 0;
-    _window_valid = false;
-    _frontier_index = nullptr;
-    _stalled = false;
-    drop_unused_indexes();
+    // A skip often lands among the pages fetched ahead, so those of the row
+    // groups in the range are kept. Those before the cursors' new rows go
+    // when the cursors take later pages (drop_behind()).
+    std::erase_if(_pending, [&] (const auto& kv) {
+        const uint32_t g = kv.first.row_group;
+        if (_summary.row_group_end_row(g) > begin && _summary.row_group_first_row(g) < end) {
+            return false;
+        }
+        _pending_bytes -= kv.second.size;
+        note_dropped(kv.second.size);
+        return true;
+    });
+    stop_window();
     std::erase_if(_streamed, [&] (const auto& kv) {
         const uint32_t g = kv.first;
         return _summary.row_group_end_row(g) <= begin || _summary.row_group_first_row(g) >= end;
@@ -177,6 +181,22 @@ void fetcher::set_range(uint64_t begin, uint64_t end) noexcept {
     // The new range may go on past the row group that the stream loaded
     // ahead of. The next cursor that gets a row group loads the next one.
     _streamed_ahead_of.reset();
+}
+
+void fetcher::drop_pending() noexcept {
+    note_dropped(_pending_bytes);
+    _pending.clear();
+    _pending_bytes = 0;
+    stop_window();
+}
+
+void fetcher::stop_window() noexcept {
+    _wanted.clear();
+    _wanted_bytes = 0;
+    _window_valid = false;
+    _frontier_index = nullptr;
+    _stalled = false;
+    drop_unused_indexes();
 }
 
 void fetcher::drop_streamed() noexcept {
@@ -646,6 +666,10 @@ future<fragmented_temporary_buffer> fetcher::get_page(uint32_t g, leaf_index c, 
     const bool miss = !_pending.contains(key);
     if (miss) {
         ++_stats.page_misses;
+    }
+    if (miss || !_window_valid) {
+        // After set_range(), the window restarts at the first page taken,
+        // and steps over the pages that set_range() kept.
         reset_window(g, idx, row);
     }
     extend(miss);
