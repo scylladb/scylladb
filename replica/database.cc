@@ -16,6 +16,7 @@
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
 #include "locator/token_metadata_fwd.hh"
+#include "replica/logstor/cluster_options.hh"
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/segment_manager.hh"
@@ -475,6 +476,7 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
             "view_update")
     , _row_cache_tracker(_cfg.index_cache_fraction.operator utils::updateable_value<double>(), cache_tracker::register_metrics::yes)
     , _apply_stage("db_apply", &database::do_apply)
+    , _logstor_cluster_options(std::make_unique<logstor::cluster_options>())
     , _version(empty_version)
     , _compaction_manager(cm)
     , _enable_incremental_backups(cfg.incremental_backups())
@@ -1174,9 +1176,9 @@ database::init_logstor() {
             .max_record_stream_sinks = _cfg.tablet_streaming_write_concurrency_per_shard,
         },
         .flush_sg = _dbcfg.commitlog_scheduling_group,
-        .critical_disk_utilization_level = _cfg.logstor_critical_disk_utilization_level,
+        .critical_disk_utilization_level = utils::updateable_value<double>(_logstor_cluster_options->critical_disk_utilization_level),
         .available_memory = _dbcfg.available_memory,
-        .critical_memory_utilization_level = _cfg.logstor_critical_memory_utilization_level,
+        .critical_memory_utilization_level = utils::updateable_value<double>(_logstor_cluster_options->critical_memory_utilization_level),
     };
     _logstor_catalog = std::make_unique<database_logstor_catalog>(*this);
     _logstor = std::make_unique<logstor::logstor>(std::move(cfg), _row_cache_tracker, *_logstor_catalog);

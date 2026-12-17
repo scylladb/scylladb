@@ -2088,7 +2088,7 @@ async def test_full_shard_rejects_writes(manager: ScyllaClusterManager):
 
     async def set_level(level: float) -> None:
         mark = await full_log.mark()
-        await manager.server_update_config(full.server_id, 'logstor_critical_disk_utilization_level', level)
+        await cql.run_async(f"ALTER NODE {full_host_id} WITH logstor_critical_disk_utilization_level = {level}")
         await full_log.wait_for(f"Updating the critical disk utilization level to {level}", from_mark=mark, timeout=60)
 
     async def full_node_metric(name: str) -> float:
@@ -2166,7 +2166,7 @@ async def test_shard_over_memory_level_rejects_new_keys(manager: ScyllaClusterMa
 
     async def set_level(level: float) -> None:
         mark = await log.mark()
-        await manager.server_update_config(server.server_id, 'logstor_critical_memory_utilization_level', level)
+        await cql.run_async(f"ALTER NODE {host_id} WITH logstor_critical_memory_utilization_level = {level}")
         await log.wait_for("Updating the critical memory utilization level to", from_mark=mark, timeout=60)
 
     async def metric(name: str) -> float:
