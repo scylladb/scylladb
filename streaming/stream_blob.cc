@@ -139,9 +139,14 @@ static utils::pretty_printed_throughput get_bw(size_t total_size, std::chrono::s
 }
 
 // For tablet stream checks
+// A stream operation ends, in mark_tablet_stream_done(), only after the handlers of its requests
+// are done, so that nothing of it runs past tablet_stream_files(). A request which comes later
+// doesn't find the operation and fails.
 class tablet_stream_status {
 public:
     bool finished = false;
+    // Held by the handlers of the requests of the stream operation, on the shard they run on.
+    seastar::gate handlers;
     void check_valid_stream();
 };
 
@@ -161,21 +166,23 @@ future<> mark_tablet_stream_start(file_stream_id ops_id) {
 }
 
 future<> mark_tablet_stream_done(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
+    return seastar::smp::invoke_on_all([ops_id] () -> future<> {
         auto it = tablet_streams.find(ops_id);
         if (it == tablet_streams.end()) {
-            return;
+            co_return;
         }
         auto status = it->second;
+        tablet_streams.erase(it);
         if (status) {
             status->finished = true;
+            co_await status->handlers.close();
         }
-        tablet_streams.erase(ops_id);
     });
 }
 
 lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
-    auto status = tablet_streams[ops_id];
+    auto it = tablet_streams.find(ops_id);
+    auto status = it != tablet_streams.end() ? it->second : nullptr;
     if (!status) {
         auto msg = format("stream_sstables[{}] Could not find ops_id={}", ops_id, ops_id);
         blogger.warn("{}", msg);
@@ -292,6 +299,8 @@ future<> stream_blob_handler(replica::database& db,
     std::optional<output_stream<char>> fstream;
     std::exception_ptr error;
     stream_blob_finish_fn finish;
+    // Keeps the stream operation from ending before this handler does.
+    gate::holder stream_op;
 
     // Will log a message when streaming is done. Used to synchronize tests.
     lw_shared_ptr<std::any> log_done;
@@ -303,6 +312,7 @@ future<> stream_blob_handler(replica::database& db,
             })));
         }
         auto status = get_tablet_stream(meta.ops_id);
+        stream_op = status->handlers.hold();
         auto guard = service::topology_guard(meta.topo_guard);
 
         // Reject any file_ops that is not support by this node
@@ -333,10 +343,12 @@ future<> stream_blob_handler(replica::database& db,
                 break;
             }
 
-            co_await utils::get_local_injector().inject("stream_mutation_fragments", [&guard] (auto& handler) -> future<> {
+            co_await utils::get_local_injector().inject("stream_mutation_fragments", [&guard, &status] (auto& handler) -> future<> {
                 blogger.info("stream_mutation_fragments: waiting (tablets)");
                 while (!handler.poll_for_message()) {
                     guard.check();
+                    // The stream operation waits for this handler when it ends.
+                    status->check_valid_stream();
                     co_await sleep(std::chrono::milliseconds(5));
                 }
                 blogger.info("stream_mutation_fragments: released (tablets)");
@@ -959,6 +971,9 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
 
 future<stream_files_response> clone_sstable_handler(replica::database& db, db::view::view_building_worker& vbw, const gms::feature_service& features, streaming::clone_sstable_request req) {
     stream_files_response resp;
+    // Keeps the stream operation from ending before this handler does.
+    auto status = get_tablet_stream(req.ops_id);
+    auto stream_op = status->handlers.hold();
 
     // Reuse the "stream_mutation_fragments" injection point so all existing
     // tablet-migration tests work for object-storage tables without
@@ -973,10 +988,12 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     }
 
     auto guard = service::topology_guard(req.topo_guard);
-    co_await utils::get_local_injector().inject("stream_mutation_fragments", [&guard] (auto& handler) -> future<> {
+    co_await utils::get_local_injector().inject("stream_mutation_fragments", [&guard, &status] (auto& handler) -> future<> {
         blogger.info("stream_mutation_fragments: waiting (clone)");
         while (!handler.poll_for_message()) {
             guard.check();
+            // The stream operation waits for this handler when it ends.
+            status->check_valid_stream();
             co_await sleep(std::chrono::milliseconds(5));
         }
         blogger.info("stream_mutation_fragments: released (clone)");
