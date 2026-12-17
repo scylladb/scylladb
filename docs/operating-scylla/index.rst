@@ -8,6 +8,7 @@ ScyllaDB for Administrators
    admin
    Procedures <procedures/index>
    security/index
+   Nodetool Reference </operating-scylla/nodetool>
    admin-tools/index
    ScyllaDB Monitoring Stack <https://monitoring.docs.scylladb.com/>
    ScyllaDB Operator <https://operator.docs.scylladb.com/>
@@ -33,6 +34,7 @@ ScyllaDB for Administrators
   :id: "getting-started"
   :class: my-panel
     
+  * :doc:`Nodetool Reference </operating-scylla/nodetool>` - ScyllaDB commands for managing ScyllaDB node or cluster using the command-line nodetool utility
   * :doc:`ScyllaDB Tools </operating-scylla/admin-tools/index>` - Tools for Administrating and integrating with ScyllaDB
   * `ScyllaDB Monitoring Stack <https://monitoring.docs.scylladb.com/stable/>`_ - Tool for cluster monitoring and alerting
   * `ScyllaDB Operator <https://operator.docs.scylladb.com>`_ - Tool to run ScyllaDB on Kubernetes
