@@ -2696,30 +2696,30 @@ _syslog = functools.partial(AuditBackendSyslog, socket_path=syslog_socket_path)
 _composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path)
 
 
-@pytest.mark.parametrize("helper_class,config_changer", [
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditSighupConfigChanger, id="table-sighup"),
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditCqlConfigChanger, id="table-cql"),
-    pytest.param(_syslog, CQLAuditTester.AuditSighupConfigChanger, id="syslog-sighup"),
-    pytest.param(_syslog, CQLAuditTester.AuditCqlConfigChanger, id="syslog-cql"),
-    pytest.param(_composite, CQLAuditTester.AuditSighupConfigChanger, id="composite-sighup"),
-    pytest.param(_composite, CQLAuditTester.AuditCqlConfigChanger, id="composite-cql"),
+@pytest.mark.parametrize("helper_class", [
+    pytest.param(AuditBackendTable, id="table"),
+    pytest.param(_syslog, id="syslog"),
+    pytest.param(_composite, id="composite"),
 ])
-async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
+async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class):
     """Non-live audit config params (audit, audit_unix_socket_path) must be unmodifiable."""
-    await CQLAuditTester(manager)._test_config_no_liveupdate(helper_class, config_changer)
+    t = CQLAuditTester(manager)
+    await t._test_config_no_liveupdate(helper_class, CQLAuditTester.AuditCqlConfigChanger)
+    # The SIGHUP run goes last: it leaves the rejected values in the config file,
+    # and a run after it would restart the node to drop them.
+    await t._test_config_no_liveupdate(helper_class, CQLAuditTester.AuditSighupConfigChanger)
 
 
-@pytest.mark.parametrize("helper_class,config_changer", [
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditSighupConfigChanger, id="table-sighup"),
-    pytest.param(AuditBackendTable, CQLAuditTester.AuditCqlConfigChanger, id="table-cql"),
-    pytest.param(_syslog, CQLAuditTester.AuditSighupConfigChanger, id="syslog-sighup"),
-    pytest.param(_syslog, CQLAuditTester.AuditCqlConfigChanger, id="syslog-cql"),
-    pytest.param(_composite, CQLAuditTester.AuditSighupConfigChanger, id="composite-sighup"),
-    pytest.param(_composite, CQLAuditTester.AuditCqlConfigChanger, id="composite-cql"),
+@pytest.mark.parametrize("helper_class", [
+    pytest.param(AuditBackendTable, id="table"),
+    pytest.param(_syslog, id="syslog"),
+    pytest.param(_composite, id="composite"),
 ])
-async def test_config_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
+async def test_config_liveupdate(manager: ScyllaClusterManager, helper_class):
     """Live-updatable audit config params (categories, keyspaces, tables) must be modifiable at runtime."""
-    await CQLAuditTester(manager)._test_config_liveupdate(helper_class, config_changer)
+    t = CQLAuditTester(manager)
+    await t._test_config_liveupdate(helper_class, CQLAuditTester.AuditSighupConfigChanger)
+    await t._test_config_liveupdate(helper_class, CQLAuditTester.AuditCqlConfigChanger)
 
 
 @pytest.mark.parametrize("helper_class", [
