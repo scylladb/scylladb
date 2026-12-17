@@ -1341,3 +1341,112 @@ SEASTAR_THREAD_TEST_CASE(test_reserve_gently_with_chunked_vector) {
         BOOST_REQUIRE_EQUAL(v.capacity(), size);
     }
 }
+
+namespace {
+
+// A non-trivially copyable element that counts its live instances
+// and can be told to throw on the n-th copy from now.
+struct clone_tracker {
+    static inline size_t live = 0;
+    static inline std::optional<size_t> copies_until_throw;
+
+    size_t value;
+
+    explicit clone_tracker(size_t v) noexcept : value(v) {
+        ++live;
+    }
+    clone_tracker(const clone_tracker& x) : value(x.value) {
+        if (copies_until_throw) {
+            if (*copies_until_throw == 0) {
+                copies_until_throw.reset();
+                throw std::runtime_error("clone_tracker: injected copy failure");
+            }
+            --*copies_until_throw;
+        }
+        ++live;
+    }
+    clone_tracker(clone_tracker&& x) noexcept : value(x.value) {
+        ++live;
+    }
+    ~clone_tracker() {
+        --live;
+    }
+    bool operator==(const clone_tracker& x) const noexcept {
+        return value == x.value;
+    }
+};
+
+template <typename Vector>
+std::vector<size_t> clone_gently_test_sizes() {
+    const size_t c = Vector::max_chunk_capacity();
+    return {0, 1, c - 1, c, c + 1, 2 * c, 3 * c + c / 2};
+}
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_vector_clone_gently_trivially_copyable) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    static_assert(std::is_trivially_copyable_v<vector_type::value_type>);
+
+    for (auto size : clone_gently_test_sizes<vector_type>()) {
+        vector_type src;
+        for (size_t i = 0; i < size; ++i) {
+            src.push_back(i);
+        }
+        auto copy = utils::clone_gently(src).get();
+        BOOST_REQUIRE_EQUAL(copy.size(), size);
+        BOOST_REQUIRE_EQUAL(copy.capacity(), size);
+        BOOST_REQUIRE(copy == src);
+        // The copy must not share storage with the source
+        if (size) {
+            BOOST_REQUIRE_NE(&copy.front(), &src.front());
+            BOOST_REQUIRE_NE(&copy.back(), &src.back());
+        }
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_vector_clone_gently_non_trivially_copyable) {
+    using vector_type = utils::chunked_vector<clone_tracker, 512>;
+    static_assert(!std::is_trivially_copyable_v<vector_type::value_type>);
+
+    for (auto size : clone_gently_test_sizes<vector_type>()) {
+        {
+            vector_type src;
+            for (size_t i = 0; i < size; ++i) {
+                src.emplace_back(i);
+            }
+            auto copy = utils::clone_gently(src).get();
+            BOOST_REQUIRE_EQUAL(copy.size(), size);
+            BOOST_REQUIRE_EQUAL(copy.capacity(), size);
+            BOOST_REQUIRE(copy == src);
+            BOOST_REQUIRE_EQUAL(clone_tracker::live, 2 * size);
+        }
+        BOOST_REQUIRE_EQUAL(clone_tracker::live, 0);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_chunked_vector_clone_gently_exception_safety) {
+    using vector_type = utils::chunked_vector<clone_tracker, 512>;
+    const size_t c = vector_type::max_chunk_capacity();
+    const size_t size = 3 * c + c / 2;
+
+    {
+        vector_type src;
+        for (size_t i = 0; i < size; ++i) {
+            src.emplace_back(i);
+        }
+        // Fail on the first element, in the middle of a chunk, on chunk
+        // boundaries, and on the last element.
+        for (size_t fail_at : {size_t(0), c / 2, c - 1, c, c + 1, 2 * c, size - 1}) {
+            clone_tracker::copies_until_throw = fail_at;
+            BOOST_REQUIRE_THROW(utils::clone_gently(src).get(), std::runtime_error);
+            BOOST_REQUIRE(!clone_tracker::copies_until_throw);
+            // All the elements copied before the failure must be destroyed
+            BOOST_REQUIRE_EQUAL(clone_tracker::live, size);
+        }
+        // The source is intact and can still be cloned
+        auto copy = utils::clone_gently(src).get();
+        BOOST_REQUIRE(copy == src);
+    }
+    BOOST_REQUIRE_EQUAL(clone_tracker::live, 0);
+}

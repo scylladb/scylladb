@@ -736,3 +736,109 @@ BOOST_AUTO_TEST_CASE(tests_resize_exception_safety) {
     BOOST_REQUIRE(checker.ok());
     resize_checker = nullptr;
 }
+
+BOOST_AUTO_TEST_CASE(test_clone_partial) {
+    constexpr size_t chunk_size = 512;
+    using chunked_vector = utils::chunked_vector<uint64_t, chunk_size>;
+    constexpr size_t c = chunked_vector::max_chunk_capacity();
+
+    for (size_t size : {size_t(0), size_t(1), c - 1, c, c + 1, 2 * c, 3 * c + c / 2}) {
+        chunked_vector src;
+        for (size_t i = 0; i < size; ++i) {
+            src.push_back(i);
+        }
+
+        chunked_vector v;
+        size_t steps = 0;
+        while (v.size() < src.size()) {
+            auto prev_size = v.size();
+            v.clone_partial(src);
+            ++steps;
+            // Each step fills a single chunk, up to the end of src
+            BOOST_REQUIRE_EQUAL(v.size(), std::min(prev_size + c, size));
+            // and allocates only that chunk
+            BOOST_REQUIRE_EQUAL(v.capacity(), v.size());
+            BOOST_REQUIRE(std::equal(v.begin(), v.end(), src.begin()));
+        }
+        BOOST_REQUIRE_EQUAL(steps, (size + c - 1) / c);
+        BOOST_REQUIRE(v == src);
+
+        // Nothing to do when there is nothing more to copy
+        v.clone_partial(src);
+        BOOST_REQUIRE(v == src);
+        BOOST_REQUIRE_EQUAL(v.capacity(), size);
+        v.push_back(size);
+        v.clone_partial(src);
+        BOOST_REQUIRE_EQUAL(v.size(), size + 1);
+        BOOST_REQUIRE_EQUAL(v.back(), size);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_clone_partial_into_non_empty_vector) {
+    constexpr size_t chunk_size = 512;
+    using chunked_vector = utils::chunked_vector<uint64_t, chunk_size>;
+    constexpr size_t c = chunked_vector::max_chunk_capacity();
+    constexpr size_t size = 3 * c + c / 2;
+
+    chunked_vector src;
+    for (size_t i = 0; i < size; ++i) {
+        src.push_back(i);
+    }
+
+    // Start in the middle of a chunk, without and with spare capacity,
+    // and on a chunk boundary.
+    for (size_t prefix : {size_t(1), c / 2, c - 1, c, c + 1, size - 1}) {
+        for (bool reserve : {false, true}) {
+            chunked_vector v(src.begin(), src.begin() + prefix);
+            if (reserve) {
+                v.reserve(size + c);
+            }
+            v.clone_partial(src);
+            // Copies up to the end of the chunk
+            BOOST_REQUIRE_EQUAL(v.size(), std::min((prefix / c + 1) * c, size));
+            while (v.size() < src.size()) {
+                v.clone_partial(src);
+            }
+            BOOST_REQUIRE(v == src);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(tests_clone_partial_exception_safety) {
+    constexpr size_t chunk_size = 512;
+    using chunked_vector = utils::chunked_vector<exception_safe_class, chunk_size>;
+    constexpr size_t c = chunked_vector::max_chunk_capacity();
+    constexpr size_t size = 3 * c + c / 2;
+
+    auto checker = exception_safety_checker();
+    {
+        chunked_vector src(size, exception_safe_class(checker));
+        BOOST_REQUIRE_EQUAL(size_t(checker.live_objects()), size);
+
+        // Fail on the first element, in the middle of a chunk,
+        // on chunk boundaries, and on the last element.
+        for (size_t fail_at : {size_t(0), c / 2, c - 1, c, c + 1, 2 * c, size - 1}) {
+            chunked_vector v;
+            checker.set_countdown(fail_at);
+            try {
+                while (v.size() < src.size()) {
+                    v.clone_partial(src);
+                }
+                BOOST_REQUIRE(false);
+            } catch (...) {
+            }
+            // The failed step is rolled back, so the vector holds
+            // the whole chunks that were copied before it.
+            BOOST_REQUIRE_EQUAL(v.size(), fail_at / c * c);
+            BOOST_REQUIRE_EQUAL(size_t(checker.live_objects()), size + v.size());
+
+            // The copy can be resumed
+            while (v.size() < src.size()) {
+                v.clone_partial(src);
+            }
+            BOOST_REQUIRE_EQUAL(size_t(checker.live_objects()), 2 * size);
+        }
+        BOOST_REQUIRE_EQUAL(size_t(checker.live_objects()), size);
+    }
+    BOOST_REQUIRE(checker.ok());
+}
