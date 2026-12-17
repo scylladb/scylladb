@@ -915,13 +915,11 @@ class sstable_mutation_reader final : public mutation_reader::impl {
     // partition, or when it reads only the head of each partition. A full
     // scan never skips. Compaction reads so.
     read_hint read_hint_of_this_read() const {
-        if (_single_partition_read) {
-            return read_hint::single_partition;
-        }
-        if (full_scan() || (!reversed() && !_fwd && !will_likely_slice(_slice) && !reads_partition_heads(_slice))) {
+        if (!_single_partition_read && (full_scan()
+                || (!reversed() && !_fwd && !will_likely_slice(_slice) && !reads_partition_heads(_slice)))) {
             return read_hint::sequential;
         }
-        return read_hint::scan;
+        return read_hint::random;
     }
 
     static bool will_likely_slice(const query::partition_slice& slice) {

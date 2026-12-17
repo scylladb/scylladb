@@ -67,6 +67,17 @@ using sstables::malformed_sstable_exception;
 
 namespace {
 
+// The default fetch policy, whose read-ahead window starts at one step per
+// miss and grows as the cursors take pages, or one whose window fills up
+// to the budget from the first page.
+pq::fetch_policy policy_of(bool eager) {
+    pq::fetch_policy policy;
+    if (eager) {
+        policy.max_unused_percent = 100;
+    }
+    return policy;
+}
+
 // An entry of a leaf column. Values are kept as their bytes in PLAIN
 // order (one byte for a boolean), so that every type compares the same way.
 struct entry {
@@ -389,14 +400,14 @@ void read_and_check(const written_file& f, const model& m) {
     BOOST_REQUIRE_EQUAL(o->summary.key_value_metadata().size(), 1);
     auto [projection, info] = projection_of(m, o->summary, all_columns(m));
     for (bool forward : {true, false}) {
-        for (auto hint : {pq::read_hint::scan, pq::read_hint::single_partition}) {
+        for (bool eager : {false, true}) {
             local_metadata_cache cache;
             pq::reader r(o->f, o->summary, cache, projection, pq::reader_options{
                 .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
-                .hint = hint,
+                .policy = policy_of(eager),
             });
             scan(r, m, info, forward);
-            if (hint == pq::read_hint::scan) {
+            if (eager) {
                 scan_parked(r, m, info, forward);
             }
             r.close().get();
@@ -727,9 +738,9 @@ SEASTAR_THREAD_TEST_CASE(test_page_memory_is_charged_to_the_permit) {
 
     local_metadata_cache cache;
     const auto [projection, info] = projection_of(m, o->summary, {big});
-    pq::reader r(o->f, o->summary, cache, projection, pq::reader_options{.permit = permit});
+    pq::reader r(o->f, o->summary, cache, projection, pq::reader_options{.policy = policy_of(true), .permit = permit});
     auto& c = r.cursor(0);
-    // The scan's read-ahead fetches the whole file with the first page.
+    // The eager read-ahead fetches the whole file with the first page.
     c.seek(0).get();
     const auto reads = r.stats().reads;
     BOOST_REQUIRE_LT(semaphore.consumed_resources().memory, memory);
@@ -1111,7 +1122,7 @@ SEASTAR_THREAD_TEST_CASE(test_read_many_small_pages_allocations) {
     auto [projection, info] = projection_of(m, o->summary, {v});
     auto read = [&] {
         local_metadata_cache cache;
-        pq::reader r(o->f, o->summary, cache, projection);
+        pq::reader r(o->f, o->summary, cache, projection, pq::reader_options{.policy = policy_of(true)});
         auto& c = r.cursor(0);
         c.seek(0).get();
         for (size_t row = 0; row < m.rows; ++row) {
@@ -1411,11 +1422,11 @@ SEASTAR_THREAD_TEST_CASE(test_fast_forward) {
     auto o = open_file(f.data, f.result.footer.crc32);
     auto [projection, info] = projection_of(m, o->summary, all_columns(m));
     for (bool forward : {true, false}) {
-        for (auto hint : {pq::read_hint::scan, pq::read_hint::single_partition}) {
+        for (bool eager : {false, true}) {
             local_metadata_cache cache;
             pq::reader r(o->f, o->summary, cache, projection, pq::reader_options{
                 .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
-                .hint = hint,
+                .policy = policy_of(eager),
             });
             for (int i = 0; i < 30; ++i) {
                 uint64_t begin = rng() % m.rows;
@@ -1596,12 +1607,12 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_only_what_is_needed) {
     for (unsigned alignment : {512, 4096}) {
         o.impl->set_read_alignment(alignment);
         for (bool forward : {true, false}) {
-            for (auto hint : {pq::read_hint::scan, pq::read_hint::single_partition}) {
+            for (bool eager : {false, true}) {
                 o.impl->clear_reads();
                 local_metadata_cache cache;
                 pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
                     .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
-                    .hint = hint,
+                    .policy = policy_of(eager),
                 });
                 scan(r, ff.m, info, forward);
                 r.close().get();
@@ -1609,13 +1620,13 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_only_what_is_needed) {
                 check_reads(*o.impl, 0, alignment, needed);
                 const auto& st = r.stats();
                 const size_t again = blocks_read_again(*o.impl, alignment);
-                BOOST_TEST_MESSAGE(fmt::format("alignment {} forward {} hint {}: {} reads, {} bytes, {} pages, {} misses, at most {} bytes pending, "
+                BOOST_TEST_MESSAGE(fmt::format("alignment {} forward {} eager {}: {} reads, {} bytes, {} pages, {} misses, at most {} bytes pending, "
                         "{} blocks read again",
-                        alignment, forward, int(hint), st.reads, st.bytes_read, st.pages_taken, st.page_misses, st.max_pending_bytes, again));
+                        alignment, forward, eager, st.reads, st.bytes_read, st.pages_taken, st.page_misses, st.max_pending_bytes, again));
                 BOOST_REQUIRE_EQUAL(st.reads, o.impl->reads().size());
                 // An OffsetIndex block that lies in the read of a page needs no read of its own.
                 BOOST_REQUIRE_LE(st.index_reads, md.row_groups.size());
-                if (hint == pq::read_hint::scan) {
+                if (eager) {
                     // Read-ahead merges the pages of a column into larger requests.
                     BOOST_REQUIRE_LT(st.reads - st.index_reads, st.pages_taken / 4);
                     BOOST_REQUIRE_LE(st.page_misses, md.row_groups.size());
@@ -1628,7 +1639,10 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_only_what_is_needed) {
 
 // A scan refills its window many times. The pages of a refill start in
 // the block where the pages of the previous refill end, and the fetcher
-// reuses the request that read the block instead of reading it again.
+// reuses the request that read the block instead of reading it again. The
+// window fills up to the budget from the first page: while a window grows
+// from one step, the cursors may release a request before the next refill
+// reads its last block.
 SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_no_block_twice_in_a_scan) {
     pq::writer_config cfg;
     cfg.row_group_size = 16 << 20;
@@ -1647,7 +1661,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_no_block_twice_in_a_scan) {
             local_metadata_cache cache;
             pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
                 .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
-                .policy = pq::fetch_policy{.budget_per_column = 16 << 10, .min_budget = 32 << 10},
+                .policy = pq::fetch_policy{.budget_per_column = 16 << 10, .min_budget = 32 << 10, .max_unused_percent = 100},
             });
             scan(r, ff.m, info, forward);
             r.close().get();
@@ -1689,14 +1703,14 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_merges_reads_within_blocks) {
     auto [projection, info] = projection_of(ff.m, o.summary, {0, 2});
     for (unsigned alignment : {512, 4096}) {
         o.impl->set_read_alignment(alignment);
-        for (auto hint : {pq::read_hint::scan, pq::read_hint::single_partition}) {
+        for (bool eager : {false, true}) {
             o.impl->clear_reads();
             local_metadata_cache cache;
-            pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{.hint = hint});
+            pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{.policy = policy_of(eager)});
             scan(r, ff.m, info, true);
             r.close().get();
             const auto merged = check_reads(*o.impl, 0, alignment, needed);
-            BOOST_TEST_MESSAGE(fmt::format("alignment {} hint {}: {} reads, {} of them merged", alignment, int(hint), o.impl->reads().size(), merged));
+            BOOST_TEST_MESSAGE(fmt::format("alignment {} eager {}: {} reads, {} of them merged", alignment, eager, o.impl->reads().size(), merged));
             if (alignment == 4096) {
                 BOOST_REQUIRE_GT(merged, 0);
             }
@@ -1718,7 +1732,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_an_offset_index_block_at_once) {
         BOOST_REQUIRE_LE(rg.offset_index_length, 120 << 10);
         o.impl->clear_reads();
         local_metadata_cache cache;
-        pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{.hint = pq::read_hint::single_partition});
+        pq::reader r(o.f, o.summary, cache, projection);
         r.seek_all(o.summary.row_group_first_row(g) + 3).get();
         r.close().get();
         const byte_range block{rg.offset_index_offset, rg.offset_index_offset + rg.offset_index_length};
@@ -1727,8 +1741,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_an_offset_index_block_at_once) {
             return rd.offset <= block.start && rd.offset + rd.size >= block.end;
         }));
 
-        // A single-partition read starts with one page per column, and
-        // reads nothing else.
+        // A read starts with one page per column, and reads nothing else.
         const auto idx = read_index(o, g);
         BOOST_REQUIRE(idx);
         std::vector<byte_range> needed{block};
@@ -1750,7 +1763,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_reads_an_offset_index_block_at_once) {
     }
 }
 
-// When the window of a scan without a permit reaches a row group whose
+// When the read-ahead window of a read without a permit reaches a row group whose
 // OffsetIndex block is loading, it goes on once the block is loaded,
 // without waiting for the next page request.
 SEASTAR_THREAD_TEST_CASE(test_fetcher_window_resumes_after_an_index_load) {
@@ -1777,7 +1790,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_window_resumes_after_an_index_load) {
     o.impl->set_yield(true);
     o.impl->clear_reads();
     local_metadata_cache cache;
-    pq::fetcher f(o.f, o.summary, cache, {2}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{});
+    pq::fetcher f(o.f, o.summary, cache, {2}, pq::read_direction::forward, pq::read_hint::random, policy_of(true));
     auto idx = f.get_index(0).get();
     auto page = f.get_page(0, 2, idx, 0, 0).get();
     for (int i = 0; i < 100 && !reads_c1(); ++i) {
@@ -1807,8 +1820,8 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_charges_reads_to_the_permit) {
             auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
             const auto base = permit.consumed_resources().memory;
             local_metadata_cache cache;
-            // The first extension of a single-partition read is one page.
-            pq::fetcher f(o.f, o.summary, cache, {2}, pq::read_direction::forward, pq::read_hint::single_partition, pq::fetch_policy{}, permit);
+            // The first extension of a read is one page.
+            pq::fetcher f(o.f, o.summary, cache, {2}, pq::read_direction::forward, pq::read_hint::random, pq::fetch_policy{}, permit);
             auto idx = f.get_index(0).get();
             // The index is charged, and the buffers of the block are gone.
             BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory - base, ssize_t(idx->memory_usage()));
@@ -1849,9 +1862,9 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_close_with_reads_in_flight) {
     auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
     const auto base = permit.consumed_resources().memory;
     local_metadata_cache cache;
-    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{}, permit);
-    // The budget of a scan is the first row group, which is smaller than
-    // the default budget. Once half of it was taken, the window goes on to
+    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::random, policy_of(true), permit);
+    // The budget is the first row group, which is smaller than the default
+    // budget. Once half of it was taken, the window goes on to
     // the next row group.
     o.impl->hold_reads(o.summary.region_start(1));
     auto idx = f.get_index(0).get();
@@ -1900,8 +1913,8 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_close_with_reads_waiting_for_memory) {
     auto sponge = semaphore.obtain_permit(nullptr, "sponge", 0, db::no_timeout, {}).get();
     const auto base = permit.consumed_resources().memory;
     local_metadata_cache cache;
-    const pq::fetch_policy policy{.budget_per_column = 16 << 10, .min_budget = 16 << 10};
-    pq::fetcher f(o.f, o.summary, cache, {0}, pq::read_direction::forward, pq::read_hint::scan, policy, permit);
+    const pq::fetch_policy policy{.budget_per_column = 16 << 10, .min_budget = 16 << 10, .max_unused_percent = 100};
+    pq::fetcher f(o.f, o.summary, cache, {0}, pq::read_direction::forward, pq::read_hint::random, policy, permit);
     auto idx = f.get_index(0).get();
     BOOST_REQUIRE_GT(idx->pages(0), 20);
     f.get_page(0, 0, idx, 0, 0).get();
@@ -1985,7 +1998,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_index_load_completes_while_the_read_is_ina
     auto sponge = semaphore.obtain_permit(nullptr, "sponge", 0, db::no_timeout, {}).get();
     const auto base = permit.consumed_resources().memory;
     local_metadata_cache cache;
-    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{}, permit);
+    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::random, policy_of(true), permit);
     // As in test_fetcher_close_with_reads_in_flight, the window reaches
     // row group 1 and starts loading its OffsetIndex block, whose read is
     // held.
@@ -2054,8 +2067,8 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_fails_for_memory_while_the_read
     auto sponge = semaphore.obtain_permit(nullptr, "sponge", 0, db::no_timeout, {}).get();
     const auto base = permit.consumed_resources().memory;
     local_metadata_cache cache;
-    const pq::fetch_policy policy{.budget_per_column = 16 << 10, .min_budget = 16 << 10};
-    pq::fetcher f(o.f, o.summary, cache, {0}, pq::read_direction::forward, pq::read_hint::scan, policy, permit);
+    const pq::fetch_policy policy{.budget_per_column = 16 << 10, .min_budget = 16 << 10, .max_unused_percent = 100};
+    pq::fetcher f(o.f, o.summary, cache, {0}, pq::read_direction::forward, pq::read_hint::random, policy, permit);
     auto idx = f.get_index(0).get();
     BOOST_REQUIRE_GT(idx->pages(0), 20);
     // The pages are kept, so that the read releases no memory.
@@ -2107,7 +2120,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_drops_an_index_load_whose_cache_entry_is_e
     BOOST_REQUIRE_GE(o.summary.row_groups(), 3);
     local_metadata_cache cache;
     {
-        pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::single_partition, pq::fetch_policy{});
+        pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::random, pq::fetch_policy{});
         f.get_index(1).get();
         f.close().get();
     }
@@ -2119,7 +2132,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_drops_an_index_load_whose_cache_entry_is_e
     auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
     auto sponge = semaphore.obtain_permit(nullptr, "sponge", 0, db::no_timeout, {}).get();
     const auto base = permit.consumed_resources().memory;
-    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{}, permit);
+    pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::random, policy_of(true), permit);
     auto idx = f.get_index(0).get();
     // The window holds row group 0, and refills once half of it was taken.
     auto page = f.get_page(0, 2, idx, 0, 0).get();
@@ -2162,41 +2175,45 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_allocation_failures) {
     reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, "test", 100, 100 << 20, 100);
     auto stop = deferred_stop(semaphore);
     auto& injector = memory::local_failure_injector();
-    uint64_t failures = 0;
-    for (uint64_t i = 0;; ++i) {
-        auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
-        const auto base = permit.consumed_resources().memory;
-        {
-            local_metadata_cache cache;
-            pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{}, permit);
-            injector.fail_after(i);
-            try {
-                for (uint32_t g = 0; g < o.summary.row_groups(); ++g) {
-                    auto idx = f.get_index(g).get();
-                    for (pq::leaf_index c = 0; c < 3; ++c) {
-                        for (uint32_t j = 0; j < idx->pages(c); ++j) {
-                            const auto p = idx->page_at(c, j);
-                            auto page = f.get_page(g, c, idx, j, o.summary.row_group_first_row(g) + p.first_row).get();
-                            BOOST_REQUIRE(string_of(page) == data.substr(p.offset, p.size));
+    for (bool eager : {false, true}) {
+        uint64_t failures = 0;
+        for (uint64_t i = 0;; ++i) {
+            auto permit = semaphore.obtain_permit(nullptr, "read", 0, db::no_timeout, {}).get();
+            const auto base = permit.consumed_resources().memory;
+            {
+                local_metadata_cache cache;
+                pq::fetcher f(o.f, o.summary, cache, {0, 1, 2}, pq::read_direction::forward, pq::read_hint::random, policy_of(eager), permit);
+                injector.fail_after(i);
+                try {
+                    for (uint32_t g = 0; g < o.summary.row_groups(); ++g) {
+                        auto idx = f.get_index(g).get();
+                        for (pq::leaf_index c = 0; c < 3; ++c) {
+                            for (uint32_t j = 0; j < idx->pages(c); ++j) {
+                                const auto p = idx->page_at(c, j);
+                                auto page = f.get_page(g, c, idx, j, o.summary.row_group_first_row(g) + p.first_row).get();
+                                BOOST_REQUIRE(string_of(page) == data.substr(p.offset, p.size));
+                            }
                         }
                     }
+                } catch (const std::bad_alloc&) {
+                    ++failures;
                 }
-            } catch (const std::bad_alloc&) {
-                ++failures;
+                injector.cancel();
+                f.close().get();
             }
-            injector.cancel();
-            f.close().get();
-        }
-        BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, base);
-        if (!injector.failed()) {
-            BOOST_TEST_MESSAGE(fmt::format("{} allocation points, {} failures reached the caller", i, failures));
-            break;
+            BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, base);
+            if (!injector.failed()) {
+                BOOST_TEST_MESSAGE(fmt::format("eager {}: {} allocation points, {} failures reached the caller", eager, i, failures));
+                break;
+            }
         }
     }
 }
 
 // The bytes that a scan fetches ahead stay within the budget, plus at most
-// one page per column, which the last step of the window adds.
+// one page per column, which the last step of the window adds. A read with
+// read_hint::sequential fills the window up to the budget from the first
+// page. Without a stream opener, it does not stream.
 SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_budget) {
     pq::schema s;
     std::vector<column_id> cols;
@@ -2223,6 +2240,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_budget) {
             local_metadata_cache cache;
             pq::reader r(o->f, o->summary, cache, projection, pq::reader_options{
                 .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
+                .hint = pq::read_hint::sequential,
                 .policy = policy,
             });
             scan(r, m, info, forward);
@@ -2245,6 +2263,241 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_budget) {
             BOOST_REQUIRE_LE(st.largest_request, 128 << 10);
         }
     }
+}
+
+namespace {
+
+// A file of one row group of about 7 MiB, with pages of a few KiB.
+fetch_file make_read_ahead_file() {
+    pq::writer_config cfg;
+    cfg.row_group_size = 16 << 20;
+    cfg.page_set_size = 8 << 10;
+    cfg.min_page_size = 0;
+    cfg.max_page_set_rows = 512;
+    cfg.dictionary_page_limit = 0;
+    return make_fetch_file(100000, cfg);
+}
+
+// The bytes of the largest step of the window: the largest page of each
+// column.
+uint64_t largest_step(const opened_file& o, uint32_t g, const std::vector<pq::leaf_index>& columns) {
+    const auto idx = read_index(o, g);
+    uint64_t step = 0;
+    for (auto c : columns) {
+        uint64_t largest = 0;
+        for (uint32_t j = 0; j < idx->pages(c); ++j) {
+            largest = std::max<uint64_t>(largest, idx->page_at(c, j).size);
+        }
+        step += largest;
+    }
+    return step;
+}
+
+} // anonymous namespace
+
+// A read starts with one step per miss, and its window grows as the
+// cursors take pages, until it reaches the budget. Then the cursors stop
+// waiting. The pages fetched ahead and dropped at the end are a small
+// share of the bytes. The window reaches the budget also when the history
+// window is too short for it, as it is with many columns: there, the
+// fetcher counts the bytes over a longer window.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_grows_with_the_read) {
+    auto ff = make_read_ahead_file();
+    auto& o = *ff.o;
+    BOOST_REQUIRE_EQUAL(o.summary.row_groups(), 1);
+    const std::vector<pq::leaf_index> columns{0, 1, 2};
+    auto [projection, info] = projection_of(ff.m, o.summary, columns);
+    const uint64_t step_bytes = largest_step(o, 0, columns);
+    for (auto [forward, history_window] : {std::pair(true, pq::fetch_policy{}.history_window), std::pair(false, pq::fetch_policy{}.history_window),
+            std::pair<bool, uint64_t>(true, 64 << 10)}) {
+        const pq::fetch_policy policy{.history_window = history_window};
+        const uint64_t budget = std::max(policy.budget_per_column * columns.size(), policy.min_budget);
+        BOOST_REQUIRE_LT(4 * budget, o.summary.region_size(0));
+        local_metadata_cache cache;
+        pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
+            .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
+            .policy = policy,
+        });
+        scan(r, ff.m, info, forward);
+        r.close().get();
+        const auto& st = r.stats();
+        BOOST_TEST_MESSAGE(fmt::format("forward {}, history window {}: {} reads, {} pages, {} misses, at most {} bytes pending, "
+                "{} bytes taken, {} dropped, steps of at most {} bytes", forward, history_window, st.reads, st.pages_taken, st.page_misses,
+                st.max_pending_bytes, st.taken_bytes, st.dropped_bytes, step_bytes));
+        BOOST_REQUIRE_GT(st.pages_taken, 500);
+        // The misses come at the start of the read, while the target is
+        // too small for the window to hold the next step before the
+        // cursors ask for it. Until the first drop, the target grows by
+        // half at each refill, so there are few of them.
+        BOOST_REQUIRE_LE(st.page_misses, 5);
+        // The window reaches the budget.
+        BOOST_REQUIRE_GE(st.max_pending_bytes, budget / 2);
+        BOOST_REQUIRE_LE(st.max_pending_bytes, budget + step_bytes);
+        // Dropping the window keeps the dropped bytes within 25% of all,
+        // apart from the last step, which may pass the target.
+        BOOST_REQUIRE_LE(st.dropped_bytes, (st.taken_bytes + st.dropped_bytes) / 4 + step_bytes);
+    }
+}
+
+// A read that skips keeps its window across the skips, and shrinks it
+// until the skips drop about 25% of the bytes. A window that fills up to
+// the budget at each skip drops most of them.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_read_ahead_shrinks_when_the_read_skips) {
+    auto ff = make_read_ahead_file();
+    auto& o = *ff.o;
+    BOOST_REQUIRE_EQUAL(o.summary.row_groups(), 1);
+    const std::vector<pq::leaf_index> columns{0, 1, 2};
+    auto [projection, info] = projection_of(ff.m, o.summary, columns);
+    const uint64_t step_bytes = largest_step(o, 0, columns);
+    const uint64_t rows = ff.m.rows;
+    const uint64_t warm_rows = rows / 2;
+    const int skips = 100;
+    // The first skip starts a stride after the warm-up, so that the
+    // cursors do not hold its pages.
+    const uint64_t stride = (rows - warm_rows) / (skips + 1);
+    uint64_t dropped_by_skips[2] = {};
+    for (bool eager : {false, true}) {
+        local_metadata_cache cache;
+        pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{.policy = policy_of(eager)});
+        // The first half of the file, as a long read.
+        r.fast_forward_to(0, warm_rows);
+        r.seek_all(0).get();
+        for (uint64_t row = 1; row < warm_rows; ++row) {
+            for (size_t k = 0; k < r.columns(); ++k) {
+                step(r.cursor(k), true);
+            }
+        }
+        const auto warm = r.stats();
+        // Then one row out of every `stride`. As in the sstable reader,
+        // which skips to the next partition or into a partition, each
+        // range runs to the end of the read.
+        uint64_t first_skip_bytes = 0;
+        for (int i = 0; i < skips; ++i) {
+            const uint64_t row = warm_rows + (i + 1) * stride;
+            const auto before = r.stats().bytes_read;
+            r.fast_forward_to(row, rows);
+            r.seek_all(row).get();
+            for (size_t k = 0; k < r.columns(); ++k) {
+                check_row(r.cursor(k), ff.m, info[k]);
+            }
+            if (i == 0) {
+                first_skip_bytes = r.stats().bytes_read - before;
+            }
+        }
+        r.close().get();
+        const auto& st = r.stats();
+        const uint64_t taken = st.taken_bytes - warm.taken_bytes;
+        const uint64_t dropped = st.dropped_bytes - warm.dropped_bytes;
+        dropped_by_skips[eager] = dropped;
+        BOOST_TEST_MESSAGE(fmt::format("eager {}: warm-up: {} bytes taken, {} dropped; skips: {} bytes taken, {} dropped, "
+                "{} bytes read at the first skip; steps of at most {} bytes",
+                eager, warm.taken_bytes, warm.dropped_bytes, taken, dropped, first_skip_bytes, step_bytes));
+        // The window lasts across the skips, so the first skip reads ahead
+        // more than the step that it needs.
+        BOOST_REQUIRE_GT(first_skip_bytes, 4 * step_bytes);
+        if (!eager) {
+            // Each skip drops the window. The window is limited so that, if
+            // it were dropped, at most 25% of the counted bytes would be
+            // dropped ones. The counts cover two history windows, which hold
+            // the whole read, so the bound holds for the whole read. At the
+            // budget, the window may pass the target by a step. The warm-up
+            // drops nothing, so the faster growth before the first drop
+            // ends at the first skip.
+            const uint64_t counted = st.taken_bytes + st.dropped_bytes;
+            BOOST_REQUIRE_LT(counted, 2 * pq::fetch_policy{}.history_window);
+            BOOST_REQUIRE_LE(st.dropped_bytes, counted / 4 + step_bytes);
+        }
+    }
+    BOOST_REQUIRE_GT(dropped_by_skips[true], 4 * dropped_by_skips[false]);
+}
+
+namespace {
+
+// A file of one row group of 16 byte_array columns of random values of
+// 40 bytes, with pages of about 8 KiB: a step is about 128 KiB.
+fetch_file make_wide_file() {
+    pq::schema s;
+    for (int i = 0; i < 16; ++i) {
+        s.add_column(pq::schema::root, fmt::format("c{}", i), repetition_type::optional, physical_type::byte_array);
+    }
+    model m(std::move(s));
+    m.add_rows(8000);
+    std::mt19937_64 rng(7);
+    for (size_t r = 0; r < m.rows; ++r) {
+        for (auto& col : m.columns) {
+            col[r].push_back(entry{.def = 1, .value = random_bytes(rng, 40, rng())});
+        }
+    }
+    auto cfg = pq::writer_config{.row_group_size = 16 << 20, .page_set_size = 8 << 10};
+    cfg.dictionary_page_limit = 0;
+    fetch_file ff{std::move(m)};
+    ff.f = write_model(ff.m, cfg);
+    ff.o = open_file(ff.f.data, ff.f.result.footer.crc32);
+    return ff;
+}
+
+} // anonymous namespace
+
+// A read of one row fetches the page of the row in each column, and
+// nothing ahead. While the cursors take those pages, the target grows by
+// less than a step, and a step is added only if all of it fits. With many
+// columns, the window would otherwise refill before the cursors finish the
+// first step, and fetch a second one.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_point_read_fetches_one_step) {
+    auto ff = make_wide_file();
+    auto& o = *ff.o;
+    BOOST_REQUIRE_EQUAL(o.summary.row_groups(), 1);
+    const auto columns = all_columns(ff.m);
+    auto [projection, info] = projection_of(ff.m, o.summary, columns);
+    for (bool forward : {true, false}) {
+        local_metadata_cache cache;
+        pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{
+            .direction = forward ? pq::read_direction::forward : pq::read_direction::backward,
+        });
+        r.seek_all(ff.m.rows / 2).get();
+        for (size_t k = 0; k < r.columns(); ++k) {
+            check_row(r.cursor(k), ff.m, info[k]);
+        }
+        r.close().get();
+        const auto& st = r.stats();
+        BOOST_TEST_MESSAGE(fmt::format("forward {}: {} reads, {} pages, {} bytes taken, {} dropped", forward, st.reads, st.pages_taken,
+                st.taken_bytes, st.dropped_bytes));
+        BOOST_REQUIRE_EQUAL(st.pages_taken, columns.size());
+        BOOST_REQUIRE_EQUAL(st.dropped_bytes, 0);
+    }
+}
+
+// A cursor that moves past pages that the window fetched ahead drops them,
+// and they count as dropped. The first drop ends the faster growth of the
+// window's target.
+SEASTAR_THREAD_TEST_CASE(test_fetcher_counts_the_pages_that_a_cursor_skips) {
+    auto ff = make_wide_file();
+    auto& o = *ff.o;
+    const auto columns = all_columns(ff.m);
+    auto [projection, info] = projection_of(ff.m, o.summary, columns);
+    local_metadata_cache cache;
+    pq::reader r(o.f, o.summary, cache, projection, pq::reader_options{});
+    const uint64_t rows = ff.m.rows / 2;
+    r.seek_all(0).get();
+    for (uint64_t row = 1; row < rows; ++row) {
+        for (size_t k = 0; k < r.columns(); ++k) {
+            step(r.cursor(k), true);
+        }
+    }
+    const auto before = r.stats();
+    BOOST_REQUIRE_EQUAL(before.dropped_bytes, 0);
+    // Pages hold about 200 rows, so the cursors skip a few pages of each
+    // column, which the window holds.
+    r.seek_all(rows + 1000).get();
+    for (size_t k = 0; k < r.columns(); ++k) {
+        check_row(r.cursor(k), ff.m, info[k]);
+    }
+    const auto after = r.stats();
+    BOOST_TEST_MESSAGE(fmt::format("before the skip: {} bytes taken, {} misses, at most {} bytes pending; after: {} dropped, {} misses",
+            before.taken_bytes, before.page_misses, before.max_pending_bytes, after.dropped_bytes, after.page_misses));
+    BOOST_REQUIRE_EQUAL(after.page_misses, before.page_misses);
+    BOOST_REQUIRE_GT(after.dropped_bytes, 0);
+    r.close().get();
 }
 
 // Sequential reads
@@ -2513,7 +2766,7 @@ SEASTAR_THREAD_TEST_CASE(test_fetcher_stream_load_fails_for_memory_while_the_rea
     // The OffsetIndexes, from a fetcher without a permit, so that taking
     // pages needs no memory of `permit` apart from the loads.
     local_metadata_cache other_cache;
-    pq::fetcher other(o.f, o.summary, other_cache, {0}, pq::read_direction::forward, pq::read_hint::scan, pq::fetch_policy{});
+    pq::fetcher other(o.f, o.summary, other_cache, {0}, pq::read_direction::forward, pq::read_hint::random, pq::fetch_policy{});
     std::vector<pq::row_group_index_ptr> indexes;
     for (uint32_t g = 0; g < groups; ++g) {
         indexes.push_back(other.get_index(g).get());
