@@ -111,8 +111,6 @@ Nonroot install
 
     ./install.sh --upgrade --nonroot
 
-.. note:: The installation script does not upgrade scylla-tools. You will have to upgrade them separately. 
-
 Uninstall
 ===========
 
