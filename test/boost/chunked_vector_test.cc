@@ -842,3 +842,50 @@ BOOST_AUTO_TEST_CASE(tests_clone_partial_exception_safety) {
     }
     BOOST_REQUIRE(checker.ok());
 }
+
+BOOST_AUTO_TEST_CASE(test_clear_partial) {
+    constexpr size_t chunk_size = 512;
+    using chunked_vector = utils::chunked_vector<exception_safe_class, chunk_size>;
+    constexpr size_t c = chunked_vector::max_chunk_capacity();
+
+    auto checker = exception_safety_checker();
+    for (size_t size : {size_t(0), size_t(1), c - 1, c, c + 1, 3 * c + c / 2}) {
+        // Without and with chunks that are reserved beyond the vector size
+        for (size_t reserved_chunks : {size_t(0), size_t(3)}) {
+            chunked_vector v;
+            v.reserve(size + reserved_chunks * c);
+            for (size_t i = 0; i < size; ++i) {
+                v.emplace_back(checker);
+            }
+            const auto capacity = v.capacity();
+            size_t steps = 0;
+            while (v.capacity()) {
+                const auto prev_capacity = v.capacity();
+                v.clear_partial();
+                ++steps;
+                // Each step frees a single chunk, the last one
+                const auto expected_capacity = (prev_capacity - 1) / c * c;
+                BOOST_REQUIRE_EQUAL(v.capacity(), expected_capacity);
+                // and destroys only the elements that were in it
+                BOOST_REQUIRE_EQUAL(v.size(), std::min(size, expected_capacity));
+                BOOST_REQUIRE_EQUAL(size_t(checker.live_objects()), v.size());
+            }
+            BOOST_REQUIRE_EQUAL(steps, (capacity + c - 1) / c);
+            BOOST_REQUIRE(v.empty());
+            BOOST_REQUIRE_EQUAL(v.external_memory_usage(), 0);
+
+            // Nothing to do when there is no capacity
+            v.clear_partial();
+            BOOST_REQUIRE(v.empty());
+            BOOST_REQUIRE_EQUAL(v.capacity(), 0);
+
+            // The vector can be reused
+            for (size_t i = 0; i < size; ++i) {
+                v.emplace_back(checker);
+            }
+            BOOST_REQUIRE_EQUAL(v.size(), size);
+            BOOST_REQUIRE_EQUAL(size_t(checker.live_objects()), size);
+        }
+        BOOST_REQUIRE(checker.ok());
+    }
+}
