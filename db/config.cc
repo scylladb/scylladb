@@ -2438,8 +2438,9 @@ future<> configure_tls_creds_builder(seastar::tls::credentials_builder& creds, d
     creds.set_dh_level(seastar::tls::dh_params::level::HIGH);
     creds.set_priority_string(db::config::default_tls_priority);
 
-    if (options.contains("priority_string")) {
-        creds.set_priority_string(options.at("priority_string"));
+    // An empty priority_string means the default, as for the key providers.
+    if (auto prio = get_or_default(options, "priority_string"); !prio.empty()) {
+        creds.set_priority_string(prio);
     }
     auto require_client_auth_val = get_or_default(options, "require_client_auth", "false");
     std::transform(require_client_auth_val.begin(), require_client_auth_val.end(), require_client_auth_val.begin(), ::tolower);
