@@ -235,9 +235,10 @@ size_t msg_addr::hash::operator()(const msg_addr& id) const noexcept {
     return std::hash<bytes_view>()(id.addr.bytes());
 }
 
-messaging_service::shard_info::shard_info(shared_ptr<rpc_protocol_client_wrapper>&& client, bool topo_ignored)
+messaging_service::shard_info::shard_info(shared_ptr<rpc_protocol_client_wrapper>&& client, bool topo_ignored, inet_address ip)
     : rpc_client(std::move(client))
     , topology_ignored(topo_ignored)
+    , endpoint(ip)
 {
 }
 
@@ -1137,17 +1138,17 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
         on_internal_error(mlogger, "This node is in maintenance mode, it shouldn't contact other nodes");
     }
     auto idx = get_rpc_client_idx(verb);
-    auto find_existing = [idx, this] (auto& clients, auto hid) -> shared_ptr<rpc_protocol_client_wrapper> {
+    auto find_existing = [idx, id, this] (auto& clients, auto hid) -> shared_ptr<rpc_protocol_client_wrapper> {
         auto it = clients[idx].find(hid);
 
         if (it != clients[idx].end()) {
             auto c = it->second.rpc_client;
-            if (!c->error()) {
+            // A client found by host_id may point at the node's previous IP. The CLIENT_ID
+            // handler misses it when gossip delivers the new IP first. Replace such a client.
+            if (!c->error() && it->second.endpoint == id.addr) {
                 return c;
             }
-            // The 'dead_only' it should be true, because we're interested in
-            // dropping the errored socket, but since it's errored anyway (the
-            // above if) it's false to save unneeded second c->error() call
+            // Errored or stale: drop it without checking c->error() again.
             find_and_remove_client(clients[idx], hid, [] (const auto&) { return true; });
         }
         return nullptr;
@@ -1271,12 +1272,12 @@ shared_ptr<messaging_service::rpc_protocol_client_wrapper> messaging_service::ge
     // the topology (so we always set `topology_ignored` to `false` in that case).
     bool topology_ignored = idx != TOPOLOGY_INDEPENDENT_IDX && topology_status.has_value() && *topology_status == false;
     if (host_id) {
-        auto res = _clients_with_host_id[idx].emplace(*host_id, shard_info(std::move(client), topology_ignored));
+        auto res = _clients_with_host_id[idx].emplace(*host_id, shard_info(std::move(client), topology_ignored, id.addr));
         SCYLLA_ASSERT(res.second);
         auto it = res.first;
         client = it->second.rpc_client;
     } else {
-        auto res = _clients[idx].emplace(id, shard_info(std::move(client), topology_ignored));
+        auto res = _clients[idx].emplace(id, shard_info(std::move(client), topology_ignored, id.addr));
         SCYLLA_ASSERT(res.second);
         auto it = res.first;
         client = it->second.rpc_client;
