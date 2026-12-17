@@ -169,7 +169,12 @@ async def test_tombstone_gc_insert_flush(manager: ScyllaClusterManager):
             flushes = await log.grep(rf'.*Flush pending repair time for tombstone gc: table={table_id}.*')
             logging.info(f'{inserts=} {flushes=}');
             logging.info(f'{len(inserts)=} {len(flushes)=}');
-            ok = len(inserts) == len(flushes) and len(inserts) > 0
+            # A tablet row is loaded, and its repair time inserted, more than once,
+            # but a repair time is flushed only when it is new to the shard. So
+            # the range of each insert must be flushed, not each insert.
+            def ranges(lines):
+                return {re.search(r'range=(.*) repair_time=', line).group(1) for line, _ in lines}
+            ok = ranges(inserts) == ranges(flushes) and len(inserts) > 0
             if not ok:
                 done = False
         if done:

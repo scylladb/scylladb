@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <boost/icl/interval.hpp>
+#include <boost/icl/interval_set.hpp>
 #include "schema/schema.hh"
 #include "gc_clock.hh"
 #include "tombstone_gc.hh"
@@ -284,6 +285,31 @@ void shared_tombstone_gc_state::insert_pending_repair_time_update(table_id id,
     _pending_updates[id].push_back(range_repair_time{range, repair_time, shard});
 }
 
+struct known_repair_time {
+    // The history covers the whole range with repair times not older than the given one,
+    // so adding the given one for the range would not change them.
+    bool known = false;
+    // Each of its entries with the given repair time has a replay position.
+    bool has_position = false;
+};
+
+static known_repair_time find_repair_time(const repair_history_map& history, const dht::token_range& range, gc_clock::time_point repair_time) {
+    const auto interval = locator::token_metadata::range_to_interval(range);
+    boost::icl::interval_set<dht::token> missing;
+    missing += interval;
+    bool has_position = true;
+    for (const auto& [i, e] = history.equal_range(interval); const auto& x : std::ranges::subrange(i, e)) {
+        if (x.second.timestamp < repair_time) {
+            return {};
+        }
+        if (x.second.timestamp == repair_time && !x.second.replay_position.valid()) {
+            has_position = false;
+        }
+        missing -= x.first;
+    }
+    return {missing.empty(), has_position};
+}
+
 future<> shared_tombstone_gc_state::flush_pending_repair_time_update(sharded<replica::database>& db, sharded<db::system_keyspace>& sys_ks) {
     auto pending_updates = std::exchange(_pending_updates, {});
 
@@ -301,17 +327,33 @@ future<> shared_tombstone_gc_state::flush_pending_repair_time_update(sharded<rep
         for (auto& x : pending_updates) {
             auto& table = x.first;
             auto t = localdb.get_tables_metadata().get_table_if_exists(table);
+            repair_history_map_ptr history;
+            if (auto it = shared_gc_state.get_reconcile_history_maps().find(table); it != shared_gc_state.get_reconcile_history_maps().end()) {
+                history = it->second;
+            }
             for (auto& update : x.second) {
                 co_await coroutine::maybe_yield();
                 if (update.shard == this_shard_id()) {
-                    // The position must cover the repaired range only: the pending
-                    // updates are flushed again whenever the tablet metadata is reloaded,
-                    // and a table-wide position would then move the record of this
-                    // range past its unflushed writes once another range of the table
-                    // flushes on this shard, losing them on commitlog replay.
+                    // The position must cover the repaired range only: a table-wide
+                    // position can be past unflushed writes of this range, when another
+                    // range of the table flushed on this shard, and the record would
+                    // lose them on commitlog replay.
                     db::replay_position high_rp;
                     if (t) {
                         high_rp = t->highest_flushed_replay_position(update.range);
+                    }
+                    // A reload of the tablet metadata queues an update for each local
+                    // tablet which has a repair time, repaired since the last reload or
+                    // not. Only a repair time the history does not have yet needs a
+                    // record and an update. The entry of a known repair time keeps its
+                    // older position, which is safe: gc ignores fewer commitlog segments.
+                    // An entry without a position gets one once the range has it, e.g.
+                    // after the first flush of the range since boot.
+                    if (history) {
+                        const auto found = find_repair_time(*history, update.range, update.time);
+                        if (found.known && (found.has_position || !high_rp.valid())) {
+                            continue;
+                        }
                     }
                     if (high_rp.valid()) {
                         records.push_back({table, update.range, high_rp});
