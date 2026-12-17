@@ -160,7 +160,16 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // may be an older incarnation's: the deletion destroys the server and
     // resets `server` without yielding in between.
     struct raft_group_state : public boost::intrusive::list_base_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>> {
-        bool has_tablet = false;
+        // Attaches the group to the table's storage group which holds its data: the storage group
+        // of its own tablet, or, for a child of a split in progress, its half of the storage group
+        // of the tablet being split.
+        // Set by update() from the same tablet map as the tables' storage groups:
+        // storage_service::commit_token_metadata_change() hands it to both without yielding.
+        // Unset once the group has no storage group on this shard: its tablet left, its table was
+        // dropped, or a resize replaced it and the new map gives its tablet id to another tablet.
+        // update() then schedules the group's deletion. Also unset by the first update() after
+        // the manager started to stop, which ignores the tablet map from then on.
+        std::optional<locator::tablet_range_id> storage_group_id;
         lw_shared_ptr<gate> gate = nullptr;
         raft::server* server = nullptr;
         // Of the table of this tablet; expires when the table is dropped.
@@ -254,11 +263,12 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // has left this shard, or the sum over the shards would go backwards.
     void drop_dropped_tables_metrics();
 
-    // Marks the group as hosted by this shard and sets its priority members. Queues the start of
-    // its raft::server behind the previous control operation, unless the server is started or
-    // starting already and not being deleted.
+    // Attaches the group to its storage group on this shard, which `range_kind` picks relative to
+    // `tablet`, and sets its priority members. Queues the start of its raft::server behind the previous
+    // control operation, unless the server is started or starting already and not being deleted.
     const raft_group_state& update_raft_group(locator::global_tablet_id tablet, raft::group_id group_id,
-        std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm, const schema& s);
+        locator::tablet_range_id::kind range_kind, std::vector<raft::server_id> priority_members,
+        const locator::token_metadata_ptr& tm, const schema& s);
 
     // Waits until a just started server knows a leader, so that it is ready to serve
     // requests once wait_for_groups_to_start() reports it.

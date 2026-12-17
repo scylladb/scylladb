@@ -654,7 +654,7 @@ void groups_manager::schedule_raft_groups_deletion(group_deletion_reason reason)
     for (auto it = _raft_groups.begin(); it != _raft_groups.end(); ) {
         const auto next = std::next(it);
         auto& [group_id, group_state] = *it;
-        if (shutdown || !group_state.has_tablet) {
+        if (shutdown || !group_state.storage_group_id) {
             if (!group_state.gate->is_closed()) {
                 logger.debug("Deleting raft group {} because {}.", group_id,
                         shutdown ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
@@ -1301,9 +1301,10 @@ future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raf
 }
 
 const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, raft::group_id id,
-        std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, const schema& s) {
+        locator::tablet_range_id::kind range_kind, std::vector<raft::server_id> priority_members,
+        const token_metadata_ptr& tm, const schema& s) {
     auto& state = _raft_groups[id];
-    state.has_tablet = true;
+    state.storage_group_id = locator::tablet_range_id{tablet.tablet, range_kind};
     // A server which is not started yet gets the priority members on its start.
     set_priority_members(state, id, std::move(priority_members));
     if (state.gate && !state.gate->is_closed()) {
@@ -1378,6 +1379,12 @@ void groups_manager::update(token_metadata_ptr new_tm) {
     if (!_features.strongly_consistent_tables) {
         return;
     }
+    // Before the checks below: once the manager is stopping, update() no longer follows the tablet
+    // map while the tables still do, so an id kept from an older map could name the storage group
+    // of another tablet.
+    for (auto& [id, state]: _raft_groups) {
+        state.storage_group_id = std::nullopt;
+    }
     if (_as.abort_requested()) {
         logger.debug("update(): ignoring token metadata version {}, the manager is stopping", new_tm->get_version());
         return;
@@ -1388,9 +1395,6 @@ void groups_manager::update(token_metadata_ptr new_tm) {
         return;
     }
 
-    for (auto& [id, state]: _raft_groups) {
-        state.has_tablet = false;
-    }
     drop_dropped_tables_metrics();
 
     const auto this_replica = locator::tablet_replica {
@@ -1424,7 +1428,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             if (!table || !hosts_raft_group(tinfo, trinfo, this_replica)) {
                 // Either the table no longer exists, the tablet has no replica on
                 // this node, or a migration has ended this node's membership in the
-                // group. Leaving has_tablet false schedules the deletion of the raft
+                // group. Leaving storage_group_id unset schedules the deletion of the raft
                 // server below.
                 continue;
             }
@@ -1453,18 +1457,28 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
                 priority_members = {raft::server_id(utils::UUID(*host))};
             }
-            const auto& state = update_raft_group(tablet, id, std::move(priority_members), new_tm, *table->schema());
+            const auto& state = update_raft_group(tablet, id, locator::tablet_range_id::kind::whole,
+                    std::move(priority_members), new_tm, *table->schema());
 
             if (resize_info) {
                 // A new child elects its first leader on its priority member, so we give it the
                 // leader of its parent before it starts. A parent without a server yet sets it
                 // from its leader_info_updater() once it starts.
                 const auto parent_leader = state.server ? state.server->current_leader() : raft::server_id{};
-                for (const auto new_gid : resize_info->new_gids) {
-                    update_raft_group(tablet, new_gid,
-                            parent_leader ? std::vector{parent_leader} : std::vector<raft::server_id>{},
-                            new_tm, *table->schema());
+                const auto child_priority_members = parent_leader ? std::vector{parent_leader} : std::vector<raft::server_id>{};
+                // The indexing below needs the two children of a split. Nothing records another
+                // resize for a strongly consistent table.
+                if (!tablet_map.resize_decision().is_split()) {
+                    on_internal_error(logger, format("update(): tablet {} is being resized by a {}, only a split is supported",
+                            tablet, tablet_map.resize_decision().type_name()));
                 }
+                // Until the split is finalized, a child's data is its half of the parent's tablet.
+                // Once it is, the new tablet map names the child as a tablet of its own, and the
+                // child takes the branch above.
+                update_raft_group(tablet, resize_info->new_gids[0], locator::tablet_range_id::kind::split_left,
+                        child_priority_members, new_tm, *table->schema());
+                update_raft_group(tablet, resize_info->new_gids[1], locator::tablet_range_id::kind::split_right,
+                        child_priority_members, new_tm, *table->schema());
             }
         }
     }
