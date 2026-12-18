@@ -32,7 +32,6 @@ protected:
 
 private:
     sstring _meta_server_url;
-    exponential_backoff_retry _gce_api_retry = exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560));
     future<sstring> gce_api_call_once(sstring addr, const sstring cmd);
 };
 

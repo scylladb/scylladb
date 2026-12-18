@@ -72,12 +72,13 @@ future<> gce_snitch::start() {
 }
 
 future<sstring> gce_snitch::gce_api_call(sstring addr, sstring cmd) {
-    return do_with(int(0), [this, addr, cmd] (int& i) {
-        return repeat_until_value([this, addr, cmd, &i]() -> future<std::optional<sstring>> {
+    return do_with(int(0), exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560)),
+            [this, addr, cmd] (int& i, exponential_backoff_retry& backoff) {
+        return repeat_until_value([this, addr, cmd, &i, &backoff]() -> future<std::optional<sstring>> {
             ++i;
             return gce_api_call_once(addr, cmd).then([] (auto res) {
                 return make_ready_future<std::optional<sstring>>(std::move(res));
-            }).handle_exception([this, &i] (auto ep) {
+            }).handle_exception([&i, &backoff] (auto ep) {
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
@@ -85,10 +86,10 @@ future<sstring> gce_snitch::gce_api_call(sstring addr, sstring cmd) {
                         logger().error("GCE API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        logger().error("GCE API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(_gce_api_retry.sleep_time()).count());
+                        logger().error("GCE API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
-                return _gce_api_retry.retry().then([] {
+                return backoff.retry().then([] {
                     return make_ready_future<std::optional<sstring>>(std::nullopt);
                 });
             });

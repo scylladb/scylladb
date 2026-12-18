@@ -57,12 +57,13 @@ future<> azure_snitch::start() {
 }
 
 future<sstring> azure_snitch::azure_api_call(sstring path) {
-    return do_with(int(0), [this, path] (int& i) {
-        return repeat_until_value([this, path, &i]() -> future<std::optional<sstring>> {
+    return do_with(int(0), exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560)),
+            [this, path] (int& i, exponential_backoff_retry& backoff) {
+        return repeat_until_value([this, path, &i, &backoff]() -> future<std::optional<sstring>> {
             ++i;
             return azure_api_call_once(path).then([] (auto res) {
                 return make_ready_future<std::optional<sstring>>(std::move(res));
-            }).handle_exception([this, &i] (auto ep) {
+            }).handle_exception([&i, &backoff] (auto ep) {
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
@@ -70,10 +71,10 @@ future<sstring> azure_snitch::azure_api_call(sstring path) {
                         logger().error("Azure API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        logger().error("Azure API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(_azure_api_retry.sleep_time()).count());
+                        logger().error("Azure API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
-                return _azure_api_retry.retry().then([] {
+                return backoff.retry().then([] {
                     return make_ready_future<std::optional<sstring>>(std::nullopt);
                 });
             });

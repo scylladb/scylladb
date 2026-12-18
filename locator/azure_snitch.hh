@@ -32,7 +32,6 @@ protected:
     future<sstring> azure_api_call(sstring path);
     future<sstring> read_property_file();
 private:
-    exponential_backoff_retry _azure_api_retry = exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560));
     future<sstring> azure_api_call_once(sstring path);
 };
 

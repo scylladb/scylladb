@@ -56,12 +56,13 @@ future<> ec2_snitch::start() {
 }
 
 future<sstring> ec2_snitch::aws_api_call(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token) {
-    return do_with(int(0), [this, addr, port, cmd, token] (int& i) {
-        return repeat_until_value([this, addr, port, cmd, token, &i]() -> future<std::optional<sstring>> {
+    return do_with(int(0), exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560)),
+            [this, addr, port, cmd, token] (int& i, exponential_backoff_retry& backoff) {
+        return repeat_until_value([this, addr, port, cmd, token, &i, &backoff]() -> future<std::optional<sstring>> {
             ++i;
             return aws_api_call_once(addr, port, cmd, token).then([] (auto res) {
                 return make_ready_future<std::optional<sstring>>(std::move(res));
-            }).handle_exception([this, &i] (auto ep) {
+            }).handle_exception([&i, &backoff] (auto ep) {
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
@@ -69,10 +70,10 @@ future<sstring> ec2_snitch::aws_api_call(sstring addr, uint16_t port, sstring cm
                         logger().error("EC2 API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        logger().error("EC2 API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(_ec2_api_retry.sleep_time()).count());
+                        logger().error("EC2 API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
-                return _ec2_api_retry.retry().then([] {
+                return backoff.retry().then([] {
                     return make_ready_future<std::optional<sstring>>(std::nullopt);
                 });
             });
