@@ -13,9 +13,9 @@
 # supports only patterns of the form "abc%", "%abc", "%abc%" or "abc" -
 # with a "%" in the middle of the pattern, or with "_", it silently matches
 # nothing, and it rejects the pattern "%" - and doesn't support escapes.
-# Most tests in this file check Scylla's more general patterns, so they are
-# scylla_only. test_like_common_patterns checks the patterns supported by
-# both.
+# Many tests in this file check Scylla's more general patterns, so they are
+# scylla_only. test_like_common_patterns, and a few other tests, check
+# patterns supported by both.
 #
 # Except test_like_common_patterns, and the test_like_operator* tests at the
 # end of the file, which were ported from test/boost/cql_query_like_test.cc,
@@ -562,10 +562,11 @@ def test_like_local_index(cql, test_keyspace, scylla_only):
         check_like_on_indexed_city(cql, table)
 
 #############################################################################
-# The following tests were ported from test/boost/cql_query_like_test.cc.
-# Tests which depend on a difference between Scylla's and Cassandra's LIKE
-# are scylla_only, and each explains why; the others need Cassandra 6, the
-# first version to support LIKE with ALLOW FILTERING (CASSANDRA-17198).
+# The following tests were ported from test/boost/cql_query_like_test.cc,
+# except a few Cassandra-compatible counterparts of ported tests, which say
+# so. Tests which depend on a difference between Scylla's and Cassandra's
+# LIKE are scylla_only, and each explains why; most others need Cassandra 6,
+# the first version to support LIKE with ALLOW FILTERING (CASSANDRA-17198).
 #############################################################################
 
 # Result rows sorted, since results spanning several partitions come back
@@ -591,10 +592,24 @@ def test_like_operator_underscore_wildcard(cql, test_keyspace, scylla_only):
         cql.execute(f"insert into {t} (p, s) values (2, 'abb')")
         assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'ab_' allow filtering")) == [["abb"], ["abc"]]
 
-# LIKE on the whole partition key.
+# LIKE on the whole partition key, with a pattern Cassandra 6 supports too.
+# Not ported from cql_query_like_test.cc: this is a Cassandra-compatible
+# counterpart of the ported
+# test_like_operator_on_single_column_partition_key_underscore_wildcard.
+def test_like_operator_on_single_column_partition_key(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, 's text primary key') as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        cql.execute(f"insert into {t} (s) values ('bac')")
+        # Check that only the value starting with 'a' matches.
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a%' allow filtering")) == [['abc']]
+        cql.execute(f"insert into {t} (s) values ('acc')")
+        # Check that a newly inserted matching value is found too.
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a%' allow filtering")) == [['abc'], ['acc']]
+
+# LIKE on the whole partition key, with '_' wildcards.
 # Scylla-only because Cassandra does not treat '_' as a wildcard in LIKE
 # patterns (only '%'), so the '_' patterns below match nothing there.
-def test_like_operator_on_single_column_partition_key(cql, test_keyspace, scylla_only):
+def test_like_operator_on_single_column_partition_key_underscore_wildcard(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "s text primary key") as t:
         cql.execute(f"insert into {t} (s) values ('abc')")
         assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a__' allow filtering")) == [["abc"]]
