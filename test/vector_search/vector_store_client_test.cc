@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <ranges>
 #include <filesystem>
+#include <fstream>
 
 namespace {
 
@@ -84,6 +85,17 @@ timeout_config make_query_timeout(std::chrono::seconds timeout) {
     cfg.cas_timeout = timeout;
     cfg.other_timeout = timeout;
     return cfg;
+}
+
+/// The size a TCP socket's send buffer can grow to on its own: the last of the three numbers in
+/// net.ipv4.tcp_wmem.
+std::size_t max_send_buffer_size() {
+    // Read in one go: a sysctl file gives nothing to a read that does not start at its beginning.
+    auto sizes = std::ifstream("/proc/sys/net/ipv4/tcp_wmem");
+    std::size_t min = 0, initial = 0, max = 0;
+    sizes >> min >> initial >> max;
+    BOOST_REQUIRE(sizes && max > 0);
+    return max;
 }
 
 } // namespace
@@ -1484,6 +1496,227 @@ SEASTAR_TEST_CASE(vector_store_client_test_highlight_request) {
 
     co_await vs.stop();
     co_await server->stop();
+}
+
+// SCYLLADB-4871: the documents of one call are spread over requests that each keep within a budget of
+// text, so that they can go to different Vector Store nodes.
+SEASTAR_TEST_CASE(vector_store_client_test_highlight_split_into_requests) {
+    auto server = co_await make_vs_mock_server(vs_mock_server::mode::highlight);
+    server->echo_highlight_documents();
+    auto cfg = config();
+    cfg.vector_store_primary_uri.set(format("http://good.authority.here:{}", server->port()));
+    auto vs = vector_store_client{cfg};
+    auto as = abort_source_timeout();
+    // The budget counts the documents' text: two documents of 10 bytes fit, three don't.
+    constexpr std::size_t budget = 25;
+    configure(vs).with_dns_refresh_interval(seconds(1)).with_dns({{"good.authority.here", "127.0.0.1"}}).with_highlight_request_budget(budget);
+
+    vs.start_background_tasks();
+
+    // The requests of one call may be in flight together, so they are compared in no particular order.
+    auto bodies_since = [&](std::size_t first) {
+        auto bodies = server->search_requests() | std::views::drop(first) | std::views::transform(&vs_mock_server::request::body) |
+                      std::ranges::to<std::vector<sstring>>();
+        std::ranges::sort(bodies);
+        return bodies;
+    };
+    auto as_fragments = [](std::vector<sstring> const& docs) {
+        return docs | std::ranges::to<vector_store_client::highlights>();
+    };
+
+    // documents that fit together go in one request
+    auto docs = std::vector<sstring>{"a", "b", "c"};
+    auto first = server->search_requests().size();
+    auto fragments = co_await vs.highlight("ks", "idx", "fox", docs, as.reset());
+    BOOST_REQUIRE(fragments);
+    BOOST_CHECK(*fragments == as_fragments(docs));
+    BOOST_CHECK(bodies_since(first) == std::vector<sstring>{R"({"query":"fox","documents":["a","b","c"]})"});
+
+    // documents that don't are split into runs of neighbours whose text is within the budget, and
+    // the fragments come back in the order of the documents
+    docs = {"aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc", "dddddddddd", "eeeeeeeeee"};
+    first = server->search_requests().size();
+    fragments = co_await vs.highlight("ks", "idx", "fox", docs, as.reset());
+    BOOST_REQUIRE(fragments);
+    BOOST_CHECK(*fragments == as_fragments(docs));
+    BOOST_CHECK(bodies_since(first) == (std::vector<sstring>{
+            R"({"query":"fox","documents":["aaaaaaaaaa","bbbbbbbbbb"]})",
+            R"({"query":"fox","documents":["cccccccccc","dddddddddd"]})",
+            R"({"query":"fox","documents":["eeeeeeeeee"]})",
+    }));
+
+    // the budget counts the documents' text, not their escaped form: the two take 12 bytes each, so
+    // they go together, although escaping their quotes takes them to 16 bytes each
+    docs = {R"(a"b"c"d"efgh)", R"(i"j"k"l"mnop)"};
+    first = server->search_requests().size();
+    fragments = co_await vs.highlight("ks", "idx", "fox", docs, as.reset());
+    BOOST_REQUIRE(fragments);
+    BOOST_CHECK(*fragments == as_fragments(docs));
+    BOOST_CHECK(bodies_since(first) == std::vector<sstring>{R"({"query":"fox","documents":["a\"b\"c\"d\"efgh","i\"j\"k\"l\"mnop"]})"});
+
+    // a document over the budget on its own is sent alone, for the Vector Store to accept or reject,
+    // and doesn't take its neighbours with it
+    auto oversized = sstring(40, 'x');
+    docs = {"a", oversized, "b"};
+    first = server->search_requests().size();
+    fragments = co_await vs.highlight("ks", "idx", "fox", docs, as.reset());
+    BOOST_REQUIRE(fragments);
+    BOOST_CHECK(*fragments == as_fragments(docs));
+    BOOST_CHECK(bodies_since(first) == (std::vector<sstring>{
+            R"({"query":"fox","documents":["a"]})",
+            R"({"query":"fox","documents":["b"]})",
+            seastar::format(R"({{"query":"fox","documents":["{}"]}})", oversized),
+    }));
+
+    co_await vs.stop();
+    co_await server->stop();
+}
+
+/// The Vector Store rejecting one of a call's requests fails the whole call with its error.
+SEASTAR_TEST_CASE(vector_store_client_test_highlight_rejected_request_fails_the_call) {
+    auto server = co_await make_vs_mock_server(vs_mock_server::mode::highlight);
+    // Only the request with the oversized document is rejected; the other two succeed.
+    auto oversized = sstring(40, 'x');
+    server->echo_highlight_documents();
+    server->respond_to_requests_containing(oversized, {status_type::payload_too_large, "payload too large"});
+    auto cfg = config();
+    cfg.vector_store_primary_uri.set(format("http://good.authority.here:{}", server->port()));
+    auto vs = vector_store_client{cfg};
+    auto as = abort_source_timeout();
+    configure(vs).with_dns_refresh_interval(seconds(1)).with_dns({{"good.authority.here", "127.0.0.1"}}).with_highlight_request_budget(25);
+
+    vs.start_background_tasks();
+
+    auto fragments = co_await vs.highlight("ks", "idx", "fox", {"a", oversized, "b"}, as.reset());
+
+    BOOST_REQUIRE(!fragments);
+    auto* err = std::get_if<vector_store_client::service_error>(&fragments.error());
+    BOOST_REQUIRE(err != nullptr);
+    BOOST_CHECK_EQUAL(err->status, status_type::payload_too_large);
+
+    co_await vs.stop();
+    co_await server->stop();
+}
+
+/// Once a request has failed, the runs not started yet never reach the server.
+SEASTAR_TEST_CASE(vector_store_client_test_highlight_failure_sends_no_further_requests) {
+    auto server = co_await make_vs_mock_server(vs_mock_server::mode::highlight);
+    server->next_search_response({status_type::payload_too_large, "payload too large"});
+    auto cfg = config();
+    cfg.vector_store_primary_uri.set(format("http://good.authority.here:{}", server->port()));
+    auto vs = vector_store_client{cfg};
+    auto as = abort_source_timeout();
+    constexpr std::size_t requests_in_flight = 2;
+    configure(vs)
+            .with_dns_refresh_interval(seconds(1))
+            .with_dns({{"good.authority.here", "127.0.0.1"}})
+            .with_highlight_request_budget(25)
+            .with_highlight_request_concurrency(requests_in_flight);
+
+    vs.start_background_tasks();
+
+    // Documents of 10 bytes go two to a run under the budget of 25, so twelve of them make six runs. The
+    // first two are in flight at once, and the first rejection aborts the call before any other is sent, so
+    // the server sees at most two.
+    constexpr std::size_t documents = 12;
+    constexpr std::size_t runs = documents / 2;
+    static_assert(requests_in_flight < runs);
+    auto fragments = co_await vs.highlight("ks", "idx", "fox", std::vector<sstring>(documents, sstring(10, 'z')), as.reset());
+
+    BOOST_REQUIRE(!fragments);
+    BOOST_CHECK(std::holds_alternative<vector_store_client::service_error>(fragments.error()));
+    BOOST_CHECK_LE(server->search_requests().size(), requests_in_flight);
+
+    co_await vs.stop();
+    co_await server->stop();
+}
+
+/// A reply of the wrong length to any one request fails the whole call.
+SEASTAR_TEST_CASE(vector_store_client_test_highlight_reply_of_wrong_length_fails_the_call) {
+    auto server = co_await make_vs_mock_server(vs_mock_server::mode::highlight);
+    // Every reply carries two fragments, and the runs hold two, two and one documents.
+    server->next_search_response({status_type::ok, R"({"highlights":["x","y"]})"});
+    auto cfg = config();
+    cfg.vector_store_primary_uri.set(format("http://good.authority.here:{}", server->port()));
+    auto vs = vector_store_client{cfg};
+    auto as = abort_source_timeout();
+    configure(vs).with_dns_refresh_interval(seconds(1)).with_dns({{"good.authority.here", "127.0.0.1"}}).with_highlight_request_budget(25);
+
+    vs.start_background_tasks();
+
+    auto fragments = co_await vs.highlight("ks", "idx", "fox", {"aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc", "dddddddddd", "eeeeeeeeee"}, as.reset());
+
+    BOOST_REQUIRE(!fragments);
+    BOOST_CHECK(std::holds_alternative<vector_store_client::service_reply_format_error>(fragments.error()));
+
+    co_await vs.stop();
+    co_await server->stop();
+}
+
+/// A failed request fails the call at once: the requests still in flight are aborted, also one whose
+/// body is still being written.
+SEASTAR_TEST_CASE(vector_store_client_test_highlight_failure_aborts_requests_in_flight) {
+    // The large body has to outgrow the buffers on its way to the server, or the client could write it whole
+    // before the rejection comes back and leave nothing to abort. The server's receive buffer is kept small,
+    // and the client's send buffer grows on its own up to the system's limit, 4 MiB by default. 1 MiB more
+    // covers the rest: the receive buffer, the slice being escaped, and what the server reads.
+    constexpr std::size_t expected_large = 8 * 1024 * 1024;
+    auto const large = std::max(expected_large, max_send_buffer_size() + 1024 * 1024);
+    if (large > expected_large) {
+        testlog.warn("net.ipv4.tcp_wmem lets the send buffer grow past what this test expects: the large body grows "
+                     "from {} to {} bytes",
+                expected_large, large);
+    }
+    auto opts = listen_options{};
+    opts.set_fixed_cpu(this_shard_id());
+    opts.so_rcvbuf = 64 * 1024;
+    auto server = std::make_unique<vs_mock_server>(vs_mock_server::mode::highlight);
+    co_await server->start(seastar::listen(socket_address(inet_address("127.0.0.1"), 0), opts));
+    // The rejection comes back only once the large request has reached the server too.
+    constexpr std::size_t requests_started = 2;
+    server->respond_to_requests_containing("rejected", {status_type::bad_request, "bad request"}, requests_started);
+    auto cfg = config();
+    cfg.vector_store_primary_uri.set(format("http://good.authority.here:{}", server->port()));
+    auto vs = vector_store_client{cfg};
+    auto as = abort_source_timeout();
+    // The small and the large request have to be in flight at once.
+    configure(vs)
+            .with_dns_refresh_interval(seconds(1))
+            .with_dns({{"good.authority.here", "127.0.0.1"}})
+            .with_highlight_request_budget(25)
+            .with_highlight_request_concurrency(2);
+
+    // Read in 8000 pieces 2 ms apart: reading the large body whole would take about 16 s, longer than the call's
+    // timeout, so it is still being written when the rejection comes back. The server echoes the documents
+    // too, which has to cope with the large body being cut short.
+    server->read_search_bodies_slowly(large / 8000, std::chrono::milliseconds(2));
+    server->echo_highlight_documents();
+
+    vs.start_background_tasks();
+
+    // Two requests: a small one that the server rejects, and a large one still being written then.
+    auto fragments = co_await vs.highlight("ks", "idx", "fox", {"rejected", sstring(large, 'x')}, as.reset());
+    BOOST_REQUIRE(!fragments);
+    auto* err = std::get_if<vector_store_client::service_error>(&fragments.error());
+    BOOST_REQUIRE(err != nullptr);
+    BOOST_CHECK_EQUAL(err->status, status_type::bad_request);
+    // The rejection stopped the large body, not the call's timeout.
+    BOOST_CHECK(!as.get().abort_requested());
+
+    // The call returns only once the large body is no longer being written, so the server can read the rest
+    // of it at full speed. It reads on to the end of what the client sent before it records a request, so
+    // that the check below sees the whole of the large body if the client wrote all of it.
+    server->read_search_bodies_at_full_speed();
+    co_await vs.stop();
+    BOOST_REQUIRE(co_await repeat_until([&] {
+        return make_ready_future<bool>(server->search_requests().size() == 2);
+    }));
+    co_await server->stop();
+
+    // The large body was cut short, so the server never read it whole.
+    for (auto const& request : server->search_requests()) {
+        BOOST_CHECK_LT(request.body.size(), large);
+    }
 }
 
 // get_index_status_per_node() reports every configured node with its role and
