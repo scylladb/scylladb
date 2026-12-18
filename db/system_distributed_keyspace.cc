@@ -296,7 +296,8 @@ schema_ptr snapshot_remote_locations() {
     return schema;
 }
 
-// Note: this table has no default TTL on purpose - it will be set by the writer using cql WITH TTL syntax.
+// 2026.4 created this table, but nothing wrote it. The exports keep their state in group0
+// (system.alternator_exports). An upgraded cluster still has the table.
 schema_ptr alternator_export_to_s3_exports() {
     static thread_local auto schema = [] {
         auto id = generate_legacy_id(system_distributed_keyspace::NAME, system_distributed_keyspace::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
@@ -471,8 +472,6 @@ static std::vector<schema_ptr> ensured_tables() {
         snapshot_sstables(),
         snapshot_attempts(),
         snapshot_remote_locations(),
-        alternator_export_to_s3_exports(),
-        alternator_export_to_s3_client_tokens(),
         alternator_import_from_s3_imports(),
         alternator_import_from_s3_client_tokens(),
     };
@@ -488,6 +487,8 @@ std::vector<schema_ptr> system_distributed_keyspace::all_distributed_tables() {
         snapshot_nodes(),
         snapshot_sstables(),
         snapshot_attempts(),
+        // Created by 2026.4, which never wrote them. An upgraded cluster still has them, so their
+        // schemas stay known.
         alternator_export_to_s3_exports(),
         alternator_export_to_s3_client_tokens(),
         alternator_import_from_s3_imports(),
