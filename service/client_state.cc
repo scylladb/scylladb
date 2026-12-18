@@ -429,6 +429,8 @@ service::client_state::client_state(const client_state* cs,
         , _user_connection(cs->_user_connection)
         , _is_internal(cs->_is_internal)
         , _bypass_auth_checks(cs->_bypass_auth_checks)
+        , _remote_port(cs->_remote_port)
+        , _original_shard(cs->_original_shard)
         , _remote_address(cs->_remote_address)
         , _auth_service(auth_service ? &auth_service->local() : nullptr)
         , _sl_controller(sl_controller ? &sl_controller->local() : nullptr)
@@ -436,7 +438,6 @@ service::client_state::client_state(const client_state* cs,
         , _timeout_config(cs->_timeout_config)
         , _as(as)
         , _enabled_protocol_extensions(cs->_enabled_protocol_extensions)
-        , _original_shard(cs->_original_shard)
 {}
 
 service::client_state::client_state(service::client_state::external_tag,
@@ -448,6 +449,7 @@ service::client_state::client_state(service::client_state::external_tag,
         abort_source* as)
         : _is_internal(false)
         , _bypass_auth_checks(bypass_auth_checks)
+        , _remote_port(remote_address.port())
         , _remote_address(remote_address)
         , _auth_service(&auth_service)
         , _sl_controller(sl_controller)
