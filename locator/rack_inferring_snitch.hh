@@ -26,18 +26,9 @@ struct rack_inferring_snitch : public snitch_base {
     rack_inferring_snitch(const snitch_config& cfg)
         : snitch_base(cfg)
     {
-        _my_dc = get_datacenter();
-        _my_rack = get_rack();
-    }
-
-    virtual sstring get_rack() const override {
         auto& endpoint = _cfg.broadcast_address;
-        return std::to_string(uint8_t(endpoint.bytes()[2]));
-    }
-
-    virtual sstring get_datacenter() const override {
-        auto& endpoint = _cfg.broadcast_address;
-        return std::to_string(uint8_t(endpoint.bytes()[1]));
+        _my_dc = std::to_string(uint8_t(endpoint.bytes()[1]));
+        _my_rack = std::to_string(uint8_t(endpoint.bytes()[2]));
     }
 
     virtual sstring get_name() const override {

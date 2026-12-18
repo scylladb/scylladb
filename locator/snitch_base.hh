@@ -196,11 +196,13 @@ class snitch_base : public i_endpoint_snitch {
 public:
     snitch_base(const snitch_config& cfg) : _cfg(cfg) {}
 
-    //
-    // Sons have to implement:
-    // virtual sstring get_rack()        = 0;
-    // virtual sstring get_datacenter()  = 0;
-    //
+    virtual sstring get_rack() const override final {
+        return _my_rack;
+    }
+
+    virtual sstring get_datacenter() const override final {
+        return _my_dc;
+    }
 
     virtual gms::application_state_map get_app_states() const override;
 

@@ -22,16 +22,8 @@ struct simple_snitch : public snitch_base {
     simple_snitch(const snitch_config& cfg)
         : snitch_base(cfg)
     {
-        _my_dc = get_datacenter();
-        _my_rack = get_rack();
-    }
-
-    virtual sstring get_rack() const override {
-        return "rack1";
-    }
-
-    virtual sstring get_datacenter() const override {
-        return "datacenter1";
+        _my_dc = "datacenter1";
+        _my_rack = "rack1";
     }
 
     virtual sstring get_name() const override {
