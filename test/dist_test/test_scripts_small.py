@@ -5,6 +5,8 @@
 #
 import logging
 import os
+import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +14,7 @@ from subprocess import CalledProcessError
 from types import SimpleNamespace
 
 import pytest
+from pyfakefs import helpers
 
 import scylla_blocktune
 import scylla_util
@@ -202,6 +205,85 @@ def test_excepthook(scripts, monkeypatch, capsys):
     log = f'/var/tmp/scylla/scylla_setup-{os.getpid()}-debug.log'
     assert f'Debug log created: {log}' in capsys.readouterr().out
     assert 'boom' in scripts.read(log)
+    # The log holds the traceback's local variables.
+    assert stat.S_IMODE(os.stat(log).st_mode) == 0o600
+
+
+def test_excepthook_existing_log_made_private(tmp_path, monkeypatch, capsys):
+    """A log left 0644 by an older version, reused after PID reuse, is made private too.
+    Uses the real filesystem: pyfakefs applies os.open's mode to existing files, the kernel does not."""
+    monkeypatch.setattr(scylla_util, 'DEBUG_LOG_DIR', str(tmp_path / 'scylla'))
+    os.mkdir(tmp_path / 'scylla', 0o755)
+    log = tmp_path / 'scylla' / f'scylla_setup-{os.getpid()}-debug.log'
+    log.write_text('old\n')
+    os.chmod(log, 0o644)
+    monkeypatch.setattr(logging.getLogger('scylla_util'), 'handlers', [])
+    monkeypatch.setattr('sys.argv', ['/opt/scylladb/scripts/scylla_setup'])
+    try:
+        raise ValueError('boom')
+    except ValueError as e:
+        scylla_util.scylla_excepthook(type(e), e, e.__traceback__)
+    assert stat.S_IMODE(os.stat(log).st_mode) == 0o600
+    assert log.read_text().startswith('old\n')
+
+
+def test_excepthook_twice_logs_once(scripts, monkeypatch, capsys):
+    """scylla_prepare calls the hook and keeps going; a second exception must not repeat the first one's lines."""
+    monkeypatch.setattr(logging.getLogger('scylla_util'), 'handlers', [])
+    monkeypatch.setattr('sys.argv', ['/opt/scylladb/scripts/scylla_prepare'])
+    for msg in ('first', 'second'):
+        try:
+            raise ValueError(msg)
+        except ValueError as e:
+            scylla_util.scylla_excepthook(type(e), e, e.__traceback__)
+    assert logging.getLogger('scylla_util').handlers == []
+    content = scripts.read(f'/var/tmp/scylla/scylla_prepare-{os.getpid()}-debug.log')
+    assert content.count('ValueError: second') == 1
+
+
+@pytest.fixture
+def as_root():
+    """Make the fake filesystem treat us as root, as it treats scylla_prepare."""
+    helpers.set_uid(0)
+    yield
+    helpers.reset_ids()
+
+
+def excepthook_log(monkeypatch, capsys):
+    """Run the excepthook as scylla_prepare and return the debug log path it reports."""
+    monkeypatch.setattr(logging.getLogger('scylla_util'), 'handlers', [])
+    monkeypatch.setattr('sys.argv', ['/opt/scylladb/scripts/scylla_prepare'])
+    try:
+        raise ValueError('boom')
+    except ValueError as e:
+        scylla_util.scylla_excepthook(type(e), e, e.__traceback__)
+    out = capsys.readouterr().out
+    return re.search(r'Debug log created: (\S+)', out)[1], out
+
+
+@pytest.mark.parametrize('owner, mode', [(4242, 0o755), (0, 0o777), (0, 0o775)], ids=['other-user', 'world-writable', 'group-writable'])
+def test_excepthook_untrusted_log_dir(scripts, as_root, monkeypatch, capsys, owner, mode):
+    """A local user who creates /var/tmp/scylla first, or can write to it, can put a symlink at the
+    log's predictable name. scylla_prepare runs as root, so the traceback must not follow it."""
+    scripts.file('/etc/shadow', 'root:*:1::::::\n')
+    scripts.fs.create_dir('/var/tmp/scylla').st_uid = owner
+    os.chmod('/var/tmp/scylla', mode)  # create_dir applies the umask
+    scripts.fs.create_symlink(f'/var/tmp/scylla/scylla_prepare-{os.getpid()}-debug.log', '/etc/shadow')
+    log, out = excepthook_log(monkeypatch, capsys)
+    assert '/var/tmp/scylla is not a private directory' in out
+    assert scripts.read('/etc/shadow') == 'root:*:1::::::\n'
+    assert os.path.dirname(log) != '/var/tmp/scylla'
+    assert stat.S_IMODE(os.stat(os.path.dirname(log)).st_mode) == 0o700
+    assert 'boom' in scripts.read(log)
+
+
+def test_excepthook_symlinked_log_dir(scripts, as_root, monkeypatch, capsys):
+    """/var/tmp/scylla as a symlink to a root-owned directory is not used: the link itself is someone else's."""
+    scripts.fs.create_dir('/etc/scylla.d', perm_bits=0o755).st_uid = 0
+    scripts.fs.create_symlink('/var/tmp/scylla', '/etc/scylla.d')
+    log, _ = excepthook_log(monkeypatch, capsys)
+    assert not os.path.realpath(log).startswith('/etc/scylla.d/')
+    assert os.listdir('/etc/scylla.d') == []
 
 
 def test_out(scripts, capsys):
