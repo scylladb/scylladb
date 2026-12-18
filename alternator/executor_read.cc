@@ -832,6 +832,11 @@ static future<executor::request_return_type> do_query(service::storage_proxy& pr
             rs->get_metadata().set_paging_state(std::move(state));
         }
     }
+    // Test hook: hold the request after the read until the client closes the connection.
+    co_await test_hook_client_gone("alternator_client_gone_before_reply", client_state);
+    if (auto error = cancelled_before(client_state, stats, trace_state, "the reply")) {
+        co_return std::move(*error);
+    }
     auto paging_state = rs->get_metadata().paging_state();
     bool has_filter = filter;
     auto [items_descr, opt_items, size] = co_await describe_items(*selection, std::move(rs), std::move(attrs_to_get), std::move(filter));
@@ -2931,6 +2936,11 @@ future<executor::request_return_type> executor::get_item(client_state& client_st
         co_return create_api_error_from_coordinators_exception(std::move(rqr).assume_error());
     }
     auto qr = std::move(rqr).assume_value();
+    // Test hook: hold the request after the read until the client closes the connection.
+    co_await test_hook_client_gone("alternator_client_gone_before_reply", client_state);
+    if (auto error = cancelled_before(client_state, _stats, trace_state, "the reply")) {
+        co_return std::move(*error);
+    }
     per_table_stats->api_operations.get_item_latency.mark(std::chrono::steady_clock::now() - start_time);
     _stats.api_operations.get_item_latency.mark(std::chrono::steady_clock::now() - start_time);
     uint64_t rcu_half_units = 0;
@@ -3056,9 +3066,15 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
             future<batch_get_item_result> f = 
                     _proxy.query_result(rs.schema, std::move(command), std::move(partition_ranges), rs.cl,
                         service::storage_proxy::coordinator_query_options(executor::request_timeout(client_state), permit, client_state, trace_state)).then(
-                    [schema = rs.schema, partition_slice = std::move(partition_slice), selection = std::move(selection), attrs_to_get = rs.attrs_to_get, item_callback = std::move(item_callback)] (service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr) mutable -> future<batch_get_item_result> {
+                    [schema = rs.schema, partition_slice = std::move(partition_slice), selection = std::move(selection), attrs_to_get = rs.attrs_to_get, item_callback = std::move(item_callback), &client_state] (service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr) mutable -> future<batch_get_item_result> {
                 if (!rqr) {
                     return make_ready_future<batch_get_item_result>(std::move(rqr).as_failure());
+                }
+                // Skip the build of the items. The check after all reads counts the
+                // request and replaces the reply. The request waits for all reads,
+                // so client_state outlives them.
+                if (client_state.client_gone()) {
+                    return make_ready_future<batch_get_item_result>(std::vector<rjson::value>{});
                 }
                 auto qr = std::move(rqr).assume_value();
                 utils::get_local_injector().inject("alternator_batch_get_item", [] { throw std::runtime_error("batch_get_item injection"); });
@@ -3155,6 +3171,13 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
         }
     }
 
+    // Test hook: hold the request after the reads until the client closes the connection.
+    co_await test_hook_client_gone("alternator_client_gone_before_reply", client_state);
+    // Only the client check: past the X-Scylla-Timeout deadline, the reads
+    // that completed are still returned, with the others in UnprocessedKeys.
+    if (client_gone_before(client_state, _stats, trace_state, "the reply")) {
+        co_return api_error::client_gone();
+    }
     if (should_add_rcu) {
         rjson::add(response, "ConsumedCapacity", std::move(consumed_capacity));
     }

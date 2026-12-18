@@ -101,3 +101,43 @@ def test_timeout_before_lwt_write(scylla_only, dynamodb, rest_api):
                 with pytest.raises(ClientError, match='InternalServerError.*timed out before the write'):
                     table.put_item(Item={'p': key, 'n': 1})
         assert table.get_item(Key={'p': key}, ConsistentRead=True)['Item'] == {'p': key, 'n': 0}
+
+
+# When the client closes the connection during a read, the reply to it is not
+# built.
+@pytest.mark.parametrize('op', ['GetItem', 'BatchGetItem', 'Query', 'Scan'])
+def test_client_gone_before_reply(scylla_only, dynamodb, rest_api, metrics, test_table_s, op):
+    key = {'p': {'S': 'client_gone_before_reply'}}
+    test_table_s.put_item(Item={'p': 'client_gone_before_reply'})
+    requests = {
+        'GetItem': {'TableName': test_table_s.name, 'Key': key},
+        'BatchGetItem': {'RequestItems': {test_table_s.name: {'Keys': [key]}}},
+        'Query': {'TableName': test_table_s.name, 'KeyConditionExpression': 'p = :p',
+                  'ExpressionAttributeValues': {':p': key['p']}},
+        'Scan': {'TableName': test_table_s.name, 'Limit': 1},
+    }
+    check_cancelled_when_client_gone(dynamodb, rest_api, metrics, op, requests[op], 'alternator_client_gone_before_reply')
+
+
+# After a read, the check before the reply also stops a request whose
+# X-Scylla-Timeout deadline passed, but BatchGetItem still returns the reads
+# that completed. The test hook holds the request until just after the deadline.
+@pytest.mark.parametrize('op', ['GetItem', 'BatchGetItem', 'Query', 'Scan'])
+def test_timeout_before_reply(scylla_only, rest_api, test_table_s, op):
+    key = {'p': 'timeout_before_reply'}
+    test_table_s.put_item(Item=key)
+    client = test_table_s.meta.client
+    operations = {
+        'GetItem': lambda: client.get_item(TableName=test_table_s.name, Key=key),
+        'BatchGetItem': lambda: client.batch_get_item(RequestItems={test_table_s.name: {'Keys': [key]}}),
+        'Query': lambda: client.query(TableName=test_table_s.name, KeyConditionExpression='p = :p',
+                                      ExpressionAttributeValues={':p': key['p']}),
+        'Scan': lambda: client.scan(TableName=test_table_s.name, Limit=1),
+    }
+    with scylla_inject_error(rest_api, 'alternator_client_gone_before_reply'):
+        with client_headers(client, {'X-Scylla-Timeout': '1s'}):
+            if op == 'BatchGetItem':
+                assert operations[op]()['Responses'] == {test_table_s.name: [key]}
+            else:
+                with pytest.raises(ClientError, match='InternalServerError.*timed out before the reply'):
+                    operations[op]()

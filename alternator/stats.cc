@@ -123,7 +123,7 @@ static void register_metrics_with_optional_table(seastar::metrics::metric_groups
             seastar::metrics::make_counter("requests_blocked_memory", stats.requests_blocked_memory,
                     seastar::metrics::description("Counts a number of requests blocked due to memory pressure."), labels).aggregate(aggregate_labels).set_skip_when_empty(),
             seastar::metrics::make_counter("requests_timed_out_before_execution", stats.requests_timed_out_before_execution,
-                    seastar::metrics::description("number of requests whose deadline expired before execution or before their write started"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
+                    seastar::metrics::description("number of requests whose deadline expired before execution, before their write started, or before their reply was built"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
             seastar::metrics::make_counter("requests_cancelled_client_gone", stats.requests_cancelled_client_gone,
                     seastar::metrics::description("number of requests cancelled because the client closed the connection"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
             seastar::metrics::make_counter("requests_shed", stats.requests_shed,
