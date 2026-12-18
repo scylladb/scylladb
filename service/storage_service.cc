@@ -761,8 +761,31 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
 
         auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
 
+        if (!nodes_to_notify.joined.empty()) {
+            // Lets a test change the gossip state of a new member before it is published.
+            co_await utils::get_local_injector().inject("topology_state_load_before_replicate_joined",
+                    utils::wait_for_message(std::chrono::minutes(5)));
+        }
+
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
         co_await replicate_to_all_cores(std::move(tmptr));
+        // on_change() skipped the gossip changes that arrived before the new members were
+        // published above, so copy them to system.peers now. The joined list has no local node.
+        std::vector<future<>> peers_futures;
+        for (const auto& [ip, host_id] : nodes_to_notify.joined) {
+            auto ep_state = _gossiper.get_endpoint_state_ptr(host_id);
+            if (!ep_state || _address_map.find(host_id) != ip) {
+                continue;
+            }
+            if (auto info = get_peer_info_for_update(host_id, ep_state->get_application_state_map())) {
+                // Do not fail the load: the new token metadata is already published.
+                peers_futures.push_back(_sys_ks.local().update_peer_info(ip, host_id, *info)
+                        .handle_exception([ip = ip, host_id = host_id] (std::exception_ptr ep) {
+                    rtlogger.warn("topology_state_load: failed to update system.peers for {}/{}: {}", host_id, ip, ep);
+                }));
+            }
+        }
+        co_await when_all_succeed(peers_futures.begin(), peers_futures.end()).discard_result();
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
         co_await notify_nodes_after_sync(std::move(nodes_to_notify));
         rtlogger.debug("topology_state_load: token metadata replication to all cores finished");

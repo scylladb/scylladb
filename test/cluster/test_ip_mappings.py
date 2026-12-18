@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 import asyncio
+import time
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 import pytest
@@ -11,7 +12,7 @@ from uuid import UUID
 
 from test.pylib.rest_client import inject_error_one_shot, read_barrier
 from test.pylib.scylla_cluster import ReplaceConfig
-from test.pylib.util import gather_safely
+from test.pylib.util import gather_safely, unique_name, wait_for
 from test.cluster.util import disable_schema_agreement_wait, new_test_keyspace, reconnect_driver
 
 from cassandra.cluster import ConsistencyLevel, SimpleStatement
@@ -153,3 +154,75 @@ async def test_full_shutdown_during_replace(manager: ScyllaClusterManager, reuse
                 peers = {(row.peer, row.host_id) for row in result}
                 expected = {(other.ip_addr, UUID(id)) for other, id in zip(live_servers, host_ids) if other != srv}
                 assert peers == expected
+
+
+class StalePeersSchemaVersion(AssertionError):
+    pass
+
+
+async def get_gossip_schema_versions(manager: ScyllaClusterManager, node_ip: str) -> dict[str, str]:
+    """Return the SCHEMA gossip state of each endpoint as node_ip sees it, by the IP of the endpoint."""
+    SCHEMA = 2  # gms::application_state::SCHEMA
+    versions = {}
+    for endpoint in await manager.api.get_endpoint_states(node_ip):
+        for state in endpoint["application_state"]:
+            if state["application_state"] == SCHEMA:
+                versions[endpoint["addrs"]] = state["value"]
+    return versions
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_peers_schema_version_of_joining_node(manager: ScyllaClusterManager):
+    """
+    Reproduces SCYLLADB-4037. An existing node writes the gossip state of a node that becomes normal
+    to system.peers, and publishes the new token metadata only later. The test changes the SCHEMA
+    gossip state of the new node between these two steps, and checks that system.peers of the
+    existing node gets the new schema version.
+    """
+    injection = "topology_state_load_before_replicate_joined"
+    s1, s2 = await manager.servers_add(2)
+    cql2 = await manager.get_cql_exclusive(s2)
+
+    await manager.api.enable_injection(s1.ip_addr, injection, one_shot=True)
+    log1 = await manager.server_open_log(s1.server_id)
+    mark = await log1.mark()
+    s3_task = asyncio.create_task(manager.server_add())
+    try:
+        await log1.wait_for(f"{injection}: waiting for message", from_mark=mark)
+
+        # s1 cannot apply group 0 commands during the pause, so send the schema change to s2 only.
+        with disable_schema_agreement_wait(cql2):
+            await cql2.run_async(f"CREATE KEYSPACE {unique_name()} "
+                                 "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+        rows = await cql2.run_async("SELECT schema_version FROM system.local WHERE key = 'local'")
+        new_version = str(rows[0].schema_version)
+
+        async def s1_sees_new_version_of_s3():
+            versions = await get_gossip_schema_versions(manager, s1.ip_addr)
+            joining = {ip: version for ip, version in versions.items() if ip not in (s1.ip_addr, s2.ip_addr)}
+            if list(joining.values()) == [new_version]:
+                return True
+            return None
+        await wait_for(s1_sees_new_version_of_s3, time.time() + 60)
+    finally:
+        # Release s1 also when a step above fails, so that s3 can finish its join.
+        await manager.api.message_injection(s1.ip_addr, injection)
+        await manager.api.disable_injection(s1.ip_addr, injection)
+        s3 = await s3_task
+
+    cql1 = await manager.get_cql_exclusive(s1)
+    last = {}
+
+    async def s1_peers_matches_gossip():
+        gossip_version = (await get_gossip_schema_versions(manager, s1.ip_addr)).get(s3.ip_addr)
+        rows = await cql1.run_async(f"SELECT schema_version FROM system.peers WHERE peer = '{s3.ip_addr}'")
+        peers_version = str(rows[0].schema_version) if rows else None
+        last.update(peers=peers_version, gossip=gossip_version)
+        if gossip_version is not None and peers_version == gossip_version:
+            return True
+        return None
+    try:
+        await wait_for(s1_peers_matches_gossip, time.time() + 30)
+    except AssertionError as e:
+        raise StalePeersSchemaVersion(f"system.peers of {s1.ip_addr} keeps schema_version {last.get('peers')} "
+                                      f"for {s3.ip_addr}, gossip has {last.get('gossip')}") from e
