@@ -5,6 +5,7 @@
 # Tests for stream operations: ListStreams, DescribeStream, GetShardIterator,
 # GetRecords.
 
+import json
 import time
 import urllib.request
 import uuid
@@ -15,7 +16,7 @@ import pytest
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
-from test.alternator.util import is_aws, scylla_config_temporary, unique_table_name, create_test_table, new_test_table, random_string, full_scan, freeze, get_table_arn, list_tables, get_region, manual_request
+from test.alternator.util import is_aws, scylla_config_temporary, unique_table_name, create_test_table, new_test_table, random_string, full_scan, freeze, get_table_arn, list_tables, get_region, manual_request, ManualRequestError
 from test.pylib.skip_types import skip_env
 
 TAGS = []
@@ -2671,3 +2672,46 @@ def test_streams_reenable(dynamodb, dynamodbstreams):
 
         # The old stream data should still be readable via the old ARN.
         assert _count_stream_records(dynamodbstreams, arn1) > 0
+
+# Test that an UpdateTable which re-enables a disabled stream, but is
+# refused, keeps the disabled stream and its records. The request is
+# invalid because GlobalSecondaryIndexUpdates is not an array. Alternator
+# checks this only after it handles StreamSpecification. Reproduces
+# SCYLLADB-7173 with a validation error instead of a permission error (see
+# test_cql_rbac.py::test_rbac_updatetable_reenable_stream_unauthorized):
+# Alternator dropped the old CDC log before this check too. boto3 refuses
+# a non-array GlobalSecondaryIndexUpdates before it sends the request, so
+# we use manual_request(). For a wrong JSON type in other parameters,
+# DynamoDB returns SerializationException (see test_vector.py), and
+# Alternator returns ValidationException. So the test accepts both.
+def test_streams_reenable_refused_keeps_disabled_stream(dynamodb, dynamodbstreams):
+    with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY') as table:
+        (arn, _) = wait_for_active_stream(dynamodbstreams, table)
+        table.put_item(Item={'p': random_string(), 'c': random_string()})
+        _wait_for_stream_records(dynamodbstreams, arn)
+        disable_stream(dynamodbstreams, table)
+
+        with pytest.raises(ManualRequestError, match='SerializationException|ValidationException'):
+            manual_request(dynamodb, 'UpdateTable', json.dumps({
+                'TableName': table.name,
+                'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'},
+                'GlobalSecondaryIndexUpdates': 'x'}))
+
+        assert dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']['StreamStatus'] == 'DISABLED'
+        assert _count_stream_records(dynamodbstreams, arn) > 0
+
+# Test that a re-enabled stream has no records from before it was
+# re-enabled. test_streams_reenable has this check too, but it is xfail
+# (SCYLLADB-1873): on Scylla it fails earlier, at the StreamArn check.
+# Alternator keeps the CDC log of a disabled stream (#7239), and only the
+# drop of that log on re-enable keeps the new stream empty.
+def test_streams_reenable_new_stream_is_empty(dynamodb, dynamodbstreams):
+    with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY') as table:
+        (arn1, _) = wait_for_active_stream(dynamodbstreams, table)
+        table.put_item(Item={'p': random_string(), 'c': random_string()})
+        _wait_for_stream_records(dynamodbstreams, arn1)
+        disable_stream(dynamodbstreams, table)
+
+        table.update(StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+        (arn2, _) = wait_for_active_stream(dynamodbstreams, table)
+        assert _count_stream_records(dynamodbstreams, arn2) == 0

@@ -374,7 +374,7 @@ static void authorization_error(stats& stats, bool enforce_authorization, bool w
     }
 }
 
-future<> verify_permission(
+future<bool> verify_permission(
     bool enforce_authorization,
     bool warn_authorization,
     const service::client_state& client_state,
@@ -382,7 +382,7 @@ future<> verify_permission(
     auth::permission permission_to_check,
     stats& stats) {
     if (!enforce_authorization && !warn_authorization) {
-        co_return;
+        co_return true;
     }
     // Unfortunately, the fix for issue #23218 did not modify the function
     // that we use here - check_has_permissions(). So if we want to allow
@@ -399,7 +399,7 @@ future<> verify_permission(
                 authorization_error(stats, enforce_authorization, warn_authorization, fmt::format(
                     "Write access denied on internal table {}.{} to role {} because it is not a superuser",
                     schema->ks_name(), schema->cf_name(), username));
-                co_return;
+                co_return false;
         }
     }
     auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
@@ -415,7 +415,9 @@ future<> verify_permission(
             "{} access on table {}.{} is denied to role {}, client address {}",
             auth::permissions::to_string(permission_to_check),
             schema->ks_name(), schema->cf_name(), username, client_state.get_client_address()));
+        co_return false;
     }
+    co_return true;
 }
 
 // Similar to verify_permission() above, but for operations which do not
