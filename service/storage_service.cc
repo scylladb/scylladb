@@ -772,12 +772,17 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
 
     // As soon as a node joins token_metadata.topology we
     // need to drop all its rpc connections with ignored_topology flag.
+    // on_change() skips INTERNAL_IP of a node outside topology, so it is applied here.
     {
         std::vector<future<>> futures;
         get_token_metadata_ptr()->get_topology().for_each_node([&](const locator::node& n) {
             const auto ep = n.host_id();
             if (auto ip_opt = _address_map.find(ep); ip_opt && !saved_tmpr->get_topology().has_node(ep)) {
                 futures.push_back(remove_rpc_client_with_ignored_topology(*ip_opt, n.host_id()));
+                auto internal_ip = _gossiper.get_application_state_ptr(ep, application_state::INTERNAL_IP);
+                if (internal_ip && !n.is_this_node()) {
+                    futures.push_back(maybe_reconnect_to_preferred_ip(*ip_opt, internal_ip->value().linearize(), ep));
+                }
             }
         });
         co_await when_all_succeed(futures.begin(), futures.end()).discard_result();
@@ -1955,14 +1960,26 @@ future<> storage_service::on_change(gms::inet_address endpoint, locator::host_id
             slogger.debug("Got application_state::RPC_READY for node {}, is_cql_ready={}", endpoint, ep_state->is_cql_ready());
             co_await notify_cql_change(endpoint, host_id, ep_state->is_cql_ready());
         }
-        if (auto it = states.find(application_state::INTERNAL_IP); it != states.end()) {
-            co_await maybe_reconnect_to_preferred_ip(endpoint, inet_address(it->second.value().linearize()), host_id);
-        }
+    }
+    // Not only members: INTERNAL_IP may arrive while the node is bootstrapping. A node outside
+    // topology is handled by topology_state_load(). The address map check skips an old IP.
+    if (auto it = states.find(application_state::INTERNAL_IP); it != states.end() && !is_me(host_id)
+            && get_token_metadata().get_topology().find_node(host_id) && _address_map.find(host_id) == endpoint) {
+        co_await maybe_reconnect_to_preferred_ip(endpoint, it->second.value().linearize(), host_id);
     }
 }
 
-future<> storage_service::maybe_reconnect_to_preferred_ip(inet_address ep, inet_address local_ip, locator::host_id host_id) {
+future<> storage_service::maybe_reconnect_to_preferred_ip(inet_address ep, sstring internal_ip, locator::host_id host_id) {
     if (!_snitch.local()->prefer_local()) {
+        co_return;
+    }
+
+    inet_address local_ip;
+    try {
+        local_ip = inet_address(internal_ip);
+    } catch (...) {
+        // Called for bootstrapping nodes too: a bad value must not fail topology_state_load() or the gossip listener.
+        slogger.warn("Ignoring malformed INTERNAL_IP {} of {}/{}: {}", internal_ip, ep, host_id, std::current_exception());
         co_return;
     }
 

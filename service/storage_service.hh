@@ -708,7 +708,7 @@ private:
     // needs to be modified to accept either a keyspace or ARS.
     future<std::unordered_multimap<dht::token_range, locator::host_id>> get_changed_ranges_for_leaving(const locator::vnode_effective_replication_map* erm, locator::host_id endpoint);
 
-    future<> maybe_reconnect_to_preferred_ip(inet_address ep, inet_address local_ip, locator::host_id host_id);
+    future<> maybe_reconnect_to_preferred_ip(inet_address ep, sstring internal_ip, locator::host_id host_id);
 
 public:
 
