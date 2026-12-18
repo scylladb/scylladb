@@ -2928,10 +2928,15 @@ future<executor::request_return_type> executor::get_item(client_state& client_st
     verify_all_are_used(expression_attribute_names, used_attribute_names, "ExpressionAttributeNames", "GetItem");
     rcu_consumed_capacity_counter add_capacity(request, cl == db::consistency_level::LOCAL_QUORUM);
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, schema, auth::permission::SELECT, _stats);
+    service::storage_proxy::coordinator_query_options query_options(executor::request_timeout(client_state), std::move(permit), client_state, trace_state);
+    query_options.permit_abort = client_state.client_gone_source();
     service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr =
             co_await _proxy.query_result(
-                schema, std::move(command), std::move(partition_ranges), cl,
-                service::storage_proxy::coordinator_query_options(executor::request_timeout(client_state), std::move(permit), client_state, trace_state));
+                schema, std::move(command), std::move(partition_ranges), cl, std::move(query_options));
+    // The client's departure can also stop the read in its permit wait.
+    if (!rqr && client_gone_before(client_state, _stats, trace_state, "the reply")) {
+        co_return api_error::client_gone();
+    }
     if (!rqr) {
         co_return create_api_error_from_coordinators_exception(std::move(rqr).assume_error());
     }
@@ -3063,9 +3068,10 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
                     per_table_stats->operation_sizes.batch_get_item_op_size_kb.add(bytes_to_kb_ceil(size));
                 }
             };
+            service::storage_proxy::coordinator_query_options query_options(executor::request_timeout(client_state), permit, client_state, trace_state);
+            query_options.permit_abort = client_state.client_gone_source();
             future<batch_get_item_result> f = 
-                    _proxy.query_result(rs.schema, std::move(command), std::move(partition_ranges), rs.cl,
-                        service::storage_proxy::coordinator_query_options(executor::request_timeout(client_state), permit, client_state, trace_state)).then(
+                    _proxy.query_result(rs.schema, std::move(command), std::move(partition_ranges), rs.cl, std::move(query_options)).then(
                     [schema = rs.schema, partition_slice = std::move(partition_slice), selection = std::move(selection), attrs_to_get = rs.attrs_to_get, item_callback = std::move(item_callback), &client_state] (service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr) mutable -> future<batch_get_item_result> {
                 if (!rqr) {
                     return make_ready_future<batch_get_item_result>(std::move(rqr).as_failure());

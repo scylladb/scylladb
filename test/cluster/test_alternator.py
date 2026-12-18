@@ -2718,3 +2718,60 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+
+async def test_alternator_client_gone_leaves_permit_queue(manager: ScyllaClusterManager):
+    """A read that waits for its reader permit on the coordinator's shard leaves
+    the queue when its client closes the connection."""
+    # One shard, so that the replica's shard is the coordinator's shard. One
+    # read at a time may use the CPU, so a held read makes the next one queue.
+    # A long timeout, so that only the abort takes the read out of the queue.
+    server = await manager.server_add(config={**alternator_config, 'reader_concurrency_semaphore_cpu_concurrency': 1,
+            'alternator_timeout_in_ms': 300000},
+        cmdline=['--smp', '1'])
+    resource = get_alternator(server.ip_addr)
+    table = resource.create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    held = None
+    try:
+        table.put_item(Item={'p': 'client_gone'})
+
+        async def wait_for_queued_reads(count):
+            async def reached():
+                queued = (await manager.metrics.query(server.ip_addr)).get('scylla_database_queued_reads') or 0
+                return True if queued == count else None
+            await wait_for(reached, time.time() + 30)
+
+        # The enter count of replica_query_wait_table_match counts only the
+        # reads of this table, while replica_query_wait counts the reads of
+        # all tables.
+        async with inject_error(manager.api, server.ip_addr, 'replica_query_wait_table_match'), \
+                inject_error(manager.api, server.ip_addr, 'replica_query_wait', {'table': table.name}) as hold:
+            held = asyncio.create_task(asyncio.to_thread(table.get_item, Key={'p': 'client_gone'}))
+            await manager.api.wait_for_injection_enter(server.ip_addr, 'replica_query_wait_table_match',
+                deadline=time.time() + 30)
+
+            cancelled = 'scylla_alternator_requests_cancelled_client_gone'
+            cancelled_before = (await manager.metrics.query(server.ip_addr)).get(cancelled) or 0
+            payload = json.dumps({'TableName': table.name, 'Key': {'p': {'S': 'client_gone'}}})
+            req = get_signed_request(resource, 'GetItem', payload)
+            connection = http.client.HTTPConnection(server.ip_addr, alternator_config['alternator_port'], timeout=10)
+            try:
+                connection.request('POST', '/', body=req.body, headers=req.headers)
+                await wait_for_queued_reads(1)
+            finally:
+                connection.close()
+            # The first read is still held, so only the abort empties the queue.
+            await wait_for_queued_reads(0)
+            async def counted():
+                count = (await manager.metrics.query(server.ip_addr)).get(cancelled) or 0
+                return True if count == cancelled_before + 1 else None
+            await wait_for(counted, time.time() + 10)
+            await hold.message()
+            await held
+    finally:
+        if held is not None:
+            await asyncio.gather(held, return_exceptions=True)
+        table.delete()
+        resource.meta.client.close()

@@ -4145,10 +4145,16 @@ static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previo
         auto selection = cql3::selection::selection::wildcard(schema);
         auto command = previous_item_read_command(proxy, schema, ck, selection);
         command->allow_limit = db::allow_per_partition_rate_limit::yes;
+        service::storage_proxy::coordinator_query_options query_options(executor::request_timeout(client_state), std::move(permit), client_state);
+        query_options.permit_abort = client_state.client_gone_source();
         service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr = 
                 co_await proxy.query_result(
-                    schema, command, to_partition_ranges(*schema, pk), cl,
-                    service::storage_proxy::coordinator_query_options(executor::request_timeout(client_state), std::move(permit), client_state));
+                    schema, command, to_partition_ranges(*schema, pk), cl, std::move(query_options));
+        // The client's departure can also stop the read in its permit wait. The
+        // caller counts the cancellation once for the request.
+        if (!rqr && client_state.client_gone()) {
+            co_return api_error::client_gone();
+        }
         if (!rqr) {
             co_return create_api_error_from_coordinators_exception(std::move(rqr).assume_error());
         }
@@ -4219,6 +4225,9 @@ future<executor::request_return_type> rmw_operation::execute(service::storage_pr
                             trace_state, permit = std::move(permit), cdc_opts = std::move(cdc_opts)]
                     (std::variant<std::unique_ptr<rjson::value>, api_error> previous_item_result) mutable {
                 if (auto error = std::get_if<api_error>(&previous_item_result)) {
+                    if (error->is_client_gone()) {
+                        client_gone_before(client_state, global_stats, trace_state, "the write");
+                    }
                     return make_ready_future<executor::request_return_type>(std::move(*error));
                 }
                 auto previous_item = std::move(std::get<std::unique_ptr<rjson::value>>(previous_item_result));
@@ -4880,6 +4889,9 @@ future<executor::request_return_type> executor::batch_write_item(client_state& c
         size_t pos = 0;
         for (auto&& res_result : results) {
             if (auto error = std::get_if<api_error>(&res_result)) {
+                if (error->is_client_gone()) {
+                    client_gone_before(client_state, _stats, trace_state, "the write");
+                }
                 co_return std::move(*error);
             }
             auto res = std::get<uint64_t>(res_result);

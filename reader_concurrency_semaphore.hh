@@ -11,6 +11,7 @@
 #include <deque>
 #include <functional>
 #include <boost/intrusive/list.hpp>
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/condition-variable.hh>
@@ -609,8 +610,13 @@ public:
     ///
     /// Some permits cannot be associated with any table, so passing nullptr as
     /// the schema parameter is allowed.
+    ///
+    /// If \p as is aborted while the permit waits for admission or for its
+    /// turn to execute func, the permit leaves the queue, and the returned
+    /// future fails with named_semaphore_aborted. A read that executes is not
+    /// stopped. \p as must outlive the wait.
     future<> with_permit(schema_ptr schema, const char* const op_name, size_t memory, db::timeout_clock::time_point timeout,
-            tracing::trace_state_ptr trace_ptr, reader_permit_opt& permit_holder, read_func func);
+            tracing::trace_state_ptr trace_ptr, reader_permit_opt& permit_holder, read_func func, abort_source* as = nullptr);
 
     /// Run the function through the semaphore's execution stage with a pre-admitted permit
     ///
