@@ -146,8 +146,8 @@ ninja build/<mode>/scylla
   text makes human review harder and contributes to review fatigue.
 - In a pull request description, do not include a commit list; the pull request already shows
   one. Do not list the tests you ran locally either; CI runs them. Mention only what CI does
-  not run, and its results: manual perf runs (`perf_*`), or the stability run of a new test
-  (`--repeat 100 --max-failures 1`).
+  not run, and its results, such as manual perf runs (`perf_*`). For a new test, state how
+  long it takes to run.
 - In an issue report, do reference the commits that matter, such as the one that introduced
   the problem or a related fix, by URL.
 - Do not add sections the reader does not need.
