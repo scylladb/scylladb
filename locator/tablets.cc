@@ -1594,9 +1594,7 @@ lw_shared_ptr<load_stats> load_stats::reconcile_tablets_resize(const std::unorde
     return reconciled_stats;
 }
 
-// Moves the size of a tablet from the leaving to the pending host.
-// The caller checks that the size is on the leaving host and not on the pending host.
-static void migrate_table_tablet_size(load_stats& stats, host_id leaving, host_id pending, const range_based_tablet_id& rb_tid) {
+void migrate_table_tablet_size(load_stats& stats, host_id leaving, host_id pending, const range_based_tablet_id& rb_tid) {
     auto& leaving_ts = stats.tablet_stats.at(leaving);
     auto& pending_ts = stats.tablet_stats.at(pending);
     auto map_node = leaving_ts.tablet_sizes.at(rb_tid.table).extract(rb_tid.range);
