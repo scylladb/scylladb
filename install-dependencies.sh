@@ -60,8 +60,6 @@ debian_base_packages=(
     curl
     jq
     git-lfs
-    e2fsprogs
-    fuse3
     libev-dev # for python driver
 )
 
@@ -118,8 +116,6 @@ fedora_packages=(
     wabt
     binaryen
     lcov
-    e2fsprogs
-    fuse3
 
     lld
     llvm-bolt
