@@ -44,7 +44,6 @@ target_link_libraries(test-perf
     idl
     test-lib
     Seastar::seastar_perf_testing
-    JsonCpp::JsonCpp
     xxHash::xxhash
     wasmtime_bindings)
 
@@ -54,6 +53,7 @@ target_include_directories(perf-lib
     ${CMAKE_SOURCE_DIR})
 target_link_libraries(perf-lib
   PUBLIC
+    utils
     Seastar::seastar
   PRIVATE
     xxHash::xxhash)
@@ -71,9 +71,7 @@ add_perf_test(perf_canonical_mutation
     mutation
     schema)
 add_perf_test(perf_checksum)
-add_perf_test(perf_commitlog
-  LIBRARIES
-    JsonCpp::JsonCpp)
+add_perf_test(perf_commitlog)
 add_perf_test(perf_collection)
 add_perf_test(perf_cql_parser
   LIBRARIES
@@ -86,7 +84,6 @@ add_perf_test(perf_logstor
   LIBRARIES
     dht
     idl
-    JsonCpp::JsonCpp
     mutation
     replica
     schema
@@ -112,9 +109,7 @@ add_perf_test(perf_repair_rows
     repair)
 add_perf_test(perf_row_cache_reads)
 add_perf_test(perf_generic_server)
-add_perf_test(perf_s3_client
-  LIBRARIES
-    JsonCpp::JsonCpp)
+add_perf_test(perf_s3_client)
 add_perf_test(perf_sort_by_proximity)
 add_perf_test(perf_bytes_hash)
 add_perf_test(perf_bti_key_translation

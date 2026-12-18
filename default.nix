@@ -126,7 +126,6 @@ in derive ({
     gnutls
     hwloc
     icu
-    jsoncpp
     libdeflate
     libidn2
     libp11
