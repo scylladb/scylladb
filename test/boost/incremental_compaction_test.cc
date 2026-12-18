@@ -20,6 +20,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include "sstables/sstables.hh"
 #include "compaction/incremental_compaction_strategy.hh"
+#include "compaction/time_window_compaction_strategy.hh"
 #include "schema/schema.hh"
 #include "replica/database.hh"
 #include "compaction/compaction_manager.hh"
@@ -1109,12 +1110,15 @@ static schema_ptr make_ics_schema(const char* name, int min_threshold) {
 // Makes a run of fake sstables of the given size each, two keys per fragment, covering
 // keys[first] to keys[last - 1].
 static frozen_sstable_run make_fake_run(test_env& env, schema_ptr s, const std::vector<dht::decorated_key>& keys,
-        unsigned first, unsigned last, uint64_t fragment_size) {
+        unsigned first, unsigned last, uint64_t fragment_size, api::timestamp_type min_timestamp = 0, api::timestamp_type max_timestamp = 0) {
     sstable_run run;
     auto id = run_id::create_random_id();
     for (unsigned i = first; i < last; i += 2) {
         auto sst = env.make_sstable(s);
-        sstables::test(sst).set_values_for_leveled_strategy(fragment_size, 0, 0, keys[i].key(), keys[i + 1].key());
+        stats_metadata stats = {};
+        stats.min_timestamp = min_timestamp;
+        stats.max_timestamp = max_timestamp;
+        sstables::test(sst).set_values(keys[i].key(), keys[i + 1].key(), std::move(stats), fragment_size);
         sstables::test(sst).set_run_identifier(id);
         BOOST_REQUIRE(run.insert(std::move(sst)));
     }
@@ -1412,5 +1416,140 @@ SEASTAR_TEST_CASE(ics_splice_requiring_cleanup_test) {
         BOOST_REQUIRE_EQUAL(main_runs(cf).size(), 1);
         BOOST_REQUIRE_EQUAL(cm.sstables_requiring_cleanup(view).size(), left->all().size());
         BOOST_REQUIRE_EQUAL(count_partitions(env, cf), keys.size());
+    });
+}
+
+static schema_ptr make_twcs_schema_for_splicing(const char* name) {
+    auto builder = schema_builder(this_smp_shard_count(), "tests", name)
+            .with_column("id", utf8_type, column_kind::partition_key)
+            .with_column("value", bytes_type);
+    builder.set_compaction_strategy(compaction::compaction_strategy_type::time_window);
+    builder.set_compaction_strategy_options({{compaction::incremental_compaction_strategy_options::MIN_SSTABLE_SIZE_KEY, "0"}});
+    builder.set_min_compaction_threshold(2);
+    return builder.build();
+}
+
+// Disjoint runs of a window, such as the halves of a merged tablet, are spliced rather than
+// rewritten, in the active window and in a past one. The final compaction of a window still compacts.
+SEASTAR_TEST_CASE(twcs_splice_job_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using namespace std::chrono;
+        auto s = make_twcs_schema_for_splicing("twcs_splice_job_test");
+        auto cf = env.make_table_for_tests(s);
+        auto close_cf = deferred_stop(cf);
+        auto control = make_strategy_control_for_test(false);
+        auto keys = tests::generate_partition_keys(16, s);
+        constexpr uint64_t gb = 1024 * 1024 * 1024;
+        std::map<sstring, sstring> options = {
+                { compaction::time_window_compaction_strategy_options::COMPACTION_WINDOW_UNIT_KEY, "HOURS" },
+                { compaction::time_window_compaction_strategy_options::COMPACTION_WINDOW_SIZE_KEY, "1" },
+        };
+        compaction::time_window_compaction_strategy twcs(options);
+        const auto window_size = duration_cast<seconds>(hours(1));
+        // Fixed windows, so that the test doesn't depend on the clock.
+        const api::timestamp_type now = duration_cast<microseconds>(hours(1000)).count();
+        const api::timestamp_type past = now - duration_cast<microseconds>(hours(2)).count();
+        const auto past_window = compaction::time_window_compaction_strategy::get_window_lower_bound(window_size, past);
+
+        auto make_run = [&] (unsigned first, unsigned last, uint64_t fragment_size, api::timestamp_type ts) {
+            return make_fake_run(env, s, keys, first, last, fragment_size, ts, ts);
+        };
+        auto to_set = [] (const std::vector<shared_sstable>& sstables) {
+            return sstables | std::ranges::to<std::unordered_set>();
+        };
+        // Returns the job for the runs of a single window, which may need its final compaction.
+        auto job_for = [&] (api::timestamp_type ts, std::vector<frozen_sstable_run> runs, bool final_compaction = false) {
+            auto state = cf.as_compaction_group_view().get_compaction_strategy_state().get<compaction::time_window_compaction_strategy_state_ptr>();
+            if (final_compaction) {
+                state->recent_active_windows.insert(past_window);
+            } else {
+                state->recent_active_windows.erase(past_window);
+            }
+            compaction::time_window_compaction_strategy::buckets_t buckets;
+            buckets[compaction::time_window_compaction_strategy::get_window_lower_bound(window_size, ts)] = std::move(runs);
+            return twcs.newest_bucket(cf.as_compaction_group_view(), *control, std::move(buckets), 2, 32,
+                    compaction::time_window_compaction_strategy::get_window_lower_bound(window_size, now), *state);
+        };
+
+        for (auto ts : {past, now}) {
+            // The halves of a merged tablet are spliced into a new run.
+            auto left = make_run(0, 8, gb, ts);
+            auto right = make_run(8, 16, gb + 1, ts);
+            auto job = job_for(ts, {left, right});
+            BOOST_REQUIRE(job.splice);
+            BOOST_REQUIRE(job.run_identifier != left->run_identifier());
+            BOOST_REQUIRE(job.run_identifier != right->run_identifier());
+            BOOST_REQUIRE(to_set(job.sstables) == sstables_of({left, right}));
+
+            // Runs which overlap one another are compacted.
+            auto a = make_run(0, 8, gb, ts);
+            auto b = make_run(4, 12, gb, ts);
+            job = job_for(ts, {a, b});
+            BOOST_REQUIRE(!job.splice);
+            BOOST_REQUIRE(to_set(job.sstables) == sstables_of({a, b}));
+
+            // Disjoint runs below min_sstable_size are compacted, so that the window doesn't keep
+            // their small sstables for good.
+            auto small_left = make_run(0, 8, 1024 * 1024, ts);
+            auto small_right = make_run(8, 16, 1024 * 1024, ts);
+            job = job_for(ts, {small_left, small_right});
+            BOOST_REQUIRE(!job.splice);
+            BOOST_REQUIRE(to_set(job.sstables) == sstables_of({small_left, small_right}));
+
+            // Disjoint runs with data of an earlier window too are compacted, which segregates
+            // that data into its own window.
+            auto old_left = make_fake_run(env, s, keys, 0, 8, gb, ts - duration_cast<microseconds>(hours(1)).count(), ts);
+            auto old_right = make_run(8, 16, gb + 1, ts);
+            job = job_for(ts, {old_left, old_right});
+            BOOST_REQUIRE(!job.splice);
+            BOOST_REQUIRE(to_set(job.sstables) == sstables_of({old_left, old_right}));
+
+            // Runs which aren't all disjoint are compacted, as a partial splice could leave the
+            // rest below the threshold.
+            auto left2 = make_run(0, 8, gb + 2, ts);
+            job = job_for(ts, {left, right, left2});
+            BOOST_REQUIRE(!job.splice);
+            BOOST_REQUIRE(to_set(job.sstables) == sstables_of({left, right, left2}));
+        }
+
+        // The final compaction of a past window compacts its disjoint runs, so it leaves one run on disk.
+        auto left = make_run(0, 8, gb, past);
+        auto right = make_run(8, 16, gb + 1, past);
+        auto job = job_for(past, {left, right}, true);
+        BOOST_REQUIRE(!job.splice);
+        BOOST_REQUIRE(to_set(job.sstables) == sstables_of({left, right}));
+    });
+}
+
+// Regular compaction splices the halves of a merged tablet in the active window: nothing is
+// written, and the window is left with a single run of the same sstables.
+SEASTAR_TEST_CASE(twcs_splice_compaction_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = make_twcs_schema_for_splicing("twcs_splice_compaction_test");
+        auto cf = env.make_table_for_tests(s);
+        auto close_cf = deferred_stop(cf);
+        auto keys = tests::generate_partition_keys(16, s);
+        auto [left, right] = add_merged_halves(env, cf, keys);
+        BOOST_REQUIRE_EQUAL(main_runs(cf).size(), 2);
+        auto sstables_before = *cf->get_sstables();
+        auto dir = fs::path(fmt::to_string((*left->all().begin())->get_filename())).parent_path();
+        auto count_files = [&] {
+            return std::ranges::distance(fs::directory_iterator(dir), fs::directory_iterator());
+        };
+        auto files_before = count_files();
+
+        run_regular_compaction(cf);
+
+        auto runs = main_runs(cf);
+        BOOST_REQUIRE_EQUAL(runs.size(), 1);
+        BOOST_REQUIRE((runs.front()->all() | std::ranges::to<std::unordered_set>()) == sstables_of({left, right}));
+        BOOST_REQUIRE(*cf->get_sstables() == sstables_before);
+        BOOST_REQUIRE_EQUAL(count_files(), files_before);
+        BOOST_REQUIRE_EQUAL(count_partitions(env, cf), keys.size());
+
+        // Nothing is left to compact.
+        auto control = make_strategy_control_for_test(false);
+        BOOST_REQUIRE(cf->get_compaction_strategy().get_sstables_for_compaction(cf.as_compaction_group_view(), *control).get().sstables.empty());
+        BOOST_REQUIRE_EQUAL(cf->estimate_pending_compactions().get(), 0);
     });
 }
