@@ -11,6 +11,7 @@
 
 #include "utils/assert.hh"
 #include <filesystem>
+#include <unordered_map>
 #include <fmt/format.h>
 
 #include <seastar/core/file.hh>
@@ -35,7 +36,7 @@ namespace data_dictionary {
 class storage_options;
 }
 
-namespace db { class config; }
+namespace db { class config; enum class with_snapshot_times; }
 
 namespace sstables {
 
@@ -212,9 +213,17 @@ public:
     // Returns true if this storage backend uses object storage (S3/GCS).
     // Used to decide per-SSTable whether to clone or byte-stream during tablet migration.
     virtual bool is_object_storage() const = 0;
+
+    // Whether the table has a snapshot with the given tag.
+    virtual future<bool> snapshot_exists(sstring tag) const = 0;
+    // The sizes and times of all the table's snapshots, by tag.
+    virtual future<std::unordered_map<sstring, snapshot_details>> get_snapshot_details(db::with_snapshot_times wst) const = 0;
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
+// Returns nullptr if the options don't describe a storage, e.g. the keyspace-level
+// local options of a table whose storage is not initialized.
+std::unique_ptr<sstables::storage> try_make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
 future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid);
 
 // The bucket prefix the given location resolves to.
@@ -276,5 +285,8 @@ future<> init_table_directories(const std::vector<std::filesystem::path>& dirs);
 future<> init_keyspace_storage(const sstables_manager&, const data_dictionary::storage_options& so, sstring ks_name);
 
 std::vector<std::filesystem::path> get_local_directories(const std::vector<sstring>& data_file_directories, const data_dictionary::storage_options::local& so);
+
+// The sizes and times of the snapshot in snapshot_dir of the table stored in datadir.
+future<snapshot_details> get_snapshot_dir_details(std::filesystem::path snapshot_dir, std::filesystem::path datadir, db::with_snapshot_times wst);
 
 } // namespace sstables
