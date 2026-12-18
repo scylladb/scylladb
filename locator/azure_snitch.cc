@@ -24,6 +24,8 @@
 
 namespace locator {
 
+static future<sstring> azure_api_call(sstring path);
+
 const std::string azure_snitch::REGION_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "location");
 const std::string azure_snitch::ZONE_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "zone");
 
@@ -56,10 +58,12 @@ future<> azure_snitch::start() {
     return load_config();
 }
 
-future<sstring> azure_snitch::azure_api_call(sstring path) {
+static future<sstring> azure_api_call_once(sstring path);
+
+static future<sstring> azure_api_call(sstring path) {
     return do_with(int(0), exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560)),
-            [this, path] (int& i, exponential_backoff_retry& backoff) {
-        return repeat_until_value([this, path, &i, &backoff]() -> future<std::optional<sstring>> {
+            [path] (int& i, exponential_backoff_retry& backoff) {
+        return repeat_until_value([path, &i, &backoff]() -> future<std::optional<sstring>> {
             ++i;
             return azure_api_call_once(path).then([] (auto res) {
                 return make_ready_future<std::optional<sstring>>(std::move(res));
@@ -67,11 +71,11 @@ future<sstring> azure_snitch::azure_api_call(sstring path) {
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
-                    if (i >= AZURE_API_CALL_RETRIES - 1) {
-                        logger().error("Azure API call failed: {}. Maximum number of retries exceeded", e.what());
+                    if (i >= azure_snitch::AZURE_API_CALL_RETRIES - 1) {
+                        snitch_base::logger().error("Azure API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        logger().error("Azure API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
+                        snitch_base::logger().error("Azure API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
                 return backoff.retry().then([] {
@@ -82,17 +86,17 @@ future<sstring> azure_snitch::azure_api_call(sstring path) {
     });
 }
 
-future<sstring> azure_snitch::azure_api_call_once(sstring path) {
+static future<sstring> azure_api_call_once(sstring path) {
     return seastar::async([path = std::move(path)] () -> sstring {
         using namespace boost::algorithm;
 
-        net::inet_address a = seastar::net::dns::resolve_name(AZURE_SERVER_ADDR, net::inet_address::family::INET).get();
+        net::inet_address a = seastar::net::dns::resolve_name(azure_snitch::AZURE_SERVER_ADDR, net::inet_address::family::INET).get();
         connected_socket sd(connect(socket_address(a, 80)).get());
         input_stream<char> in(sd.input());
         output_stream<char> out(sd.output());
         auto close_in = deferred_close(in);
         auto close_out = deferred_close(out);
-        sstring request(seastar::format("GET {} HTTP/1.1\r\nHost: {}\r\nMetadata: True\r\n\r\n", path, AZURE_SERVER_ADDR));
+        sstring request(seastar::format("GET {} HTTP/1.1\r\nHost: {}\r\nMetadata: True\r\n\r\n", path, azure_snitch::AZURE_SERVER_ADDR));
 
         out.write(request).get();
         out.flush().get();

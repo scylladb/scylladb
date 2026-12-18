@@ -55,10 +55,12 @@ future<> ec2_snitch::start() {
     return load_config(false);
 }
 
-future<sstring> ec2_snitch::aws_api_call(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token) {
+static future<sstring> aws_api_call_once(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token);
+
+future<sstring> aws_api_call(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token) {
     return do_with(int(0), exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560)),
-            [this, addr, port, cmd, token] (int& i, exponential_backoff_retry& backoff) {
-        return repeat_until_value([this, addr, port, cmd, token, &i, &backoff]() -> future<std::optional<sstring>> {
+            [addr, port, cmd, token] (int& i, exponential_backoff_retry& backoff) {
+        return repeat_until_value([addr, port, cmd, token, &i, &backoff]() -> future<std::optional<sstring>> {
             ++i;
             return aws_api_call_once(addr, port, cmd, token).then([] (auto res) {
                 return make_ready_future<std::optional<sstring>>(std::move(res));
@@ -66,11 +68,11 @@ future<sstring> ec2_snitch::aws_api_call(sstring addr, uint16_t port, sstring cm
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
-                    if (i >= AWS_API_CALL_RETRIES - 1) {
-                        logger().error("EC2 API call failed: {}. Maximum number of retries exceeded", e.what());
+                    if (i >= ec2_snitch::AWS_API_CALL_RETRIES - 1) {
+                        snitch_base::logger().error("EC2 API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        logger().error("EC2 API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
+                        snitch_base::logger().error("EC2 API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
                 return backoff.retry().then([] {
@@ -81,34 +83,36 @@ future<sstring> ec2_snitch::aws_api_call(sstring addr, uint16_t port, sstring cm
     });
 }
 
-future<sstring> ec2_snitch::aws_api_call_once(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token) {
+static future<sstring> aws_api_call_once(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token) {
     connected_socket fd = co_await connect(socket_address(inet_address{addr}, port));
     auto in = fd.input();
     auto out = fd.output();
 
+    sstring req;
     if (token) {
-        _req = sstring("GET ") + cmd +
+        req = sstring("GET ") + cmd +
                sstring(" HTTP/1.1\r\nHost: ") +addr +
                sstring("\r\nX-aws-ec2-metadata-token: ") + *token +
                sstring("\r\n\r\n");
     } else {
-        _req = sstring("PUT ") + cmd +
+        req = sstring("PUT ") + cmd +
                sstring(" HTTP/1.1\r\nHost: ") + addr +
                sstring("\r\nX-aws-ec2-metadata-token-ttl-seconds: 60") +
                sstring("\r\n\r\n");
     }
 
-    co_await out.write(_req.c_str());
+    co_await out.write(req.c_str());
     co_await out.flush();
 
-    _parser.init();
-    co_await in.consume(_parser);
-    if (_parser.eof()) {
+    http_response_parser parser;
+    parser.init();
+    co_await in.consume(parser);
+    if (parser.eof()) {
         co_await coroutine::return_exception(std::runtime_error("Bad HTTP response"));
     }
 
     // Read HTTP response header first
-    auto _rsp = _parser.get_parsed_response();
+    auto _rsp = parser.get_parsed_response();
     auto rc = _rsp->_status;
     // Verify EC2 instance metadata access
     if (rc == http::reply::status_type(403)) {

@@ -20,6 +20,8 @@
 
 namespace locator {
 
+static future<sstring> gce_api_call(sstring addr, sstring cmd);
+
 gce_snitch::gce_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
     _meta_server_url = cfg.gce_meta_server_url;
 }
@@ -71,10 +73,12 @@ future<> gce_snitch::start() {
     return load_config();
 }
 
-future<sstring> gce_snitch::gce_api_call(sstring addr, sstring cmd) {
+static future<sstring> gce_api_call_once(sstring addr, sstring cmd);
+
+static future<sstring> gce_api_call(sstring addr, sstring cmd) {
     return do_with(int(0), exponential_backoff_retry(std::chrono::seconds(5), std::chrono::seconds(2560)),
-            [this, addr, cmd] (int& i, exponential_backoff_retry& backoff) {
-        return repeat_until_value([this, addr, cmd, &i, &backoff]() -> future<std::optional<sstring>> {
+            [addr, cmd] (int& i, exponential_backoff_retry& backoff) {
+        return repeat_until_value([addr, cmd, &i, &backoff]() -> future<std::optional<sstring>> {
             ++i;
             return gce_api_call_once(addr, cmd).then([] (auto res) {
                 return make_ready_future<std::optional<sstring>>(std::move(res));
@@ -82,11 +86,11 @@ future<sstring> gce_snitch::gce_api_call(sstring addr, sstring cmd) {
                 try {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
-                    if (i >= GCE_API_CALL_RETRIES - 1) {
-                        logger().error("GCE API call failed: {}. Maximum number of retries exceeded", e.what());
+                    if (i >= gce_snitch::GCE_API_CALL_RETRIES - 1) {
+                        snitch_base::logger().error("GCE API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        logger().error("GCE API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
+                        snitch_base::logger().error("GCE API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
                 return backoff.retry().then([] {
@@ -97,7 +101,7 @@ future<sstring> gce_snitch::gce_api_call(sstring addr, sstring cmd) {
     });
 }
 
-future<sstring> gce_snitch::gce_api_call_once(sstring addr, sstring cmd) {
+static future<sstring> gce_api_call_once(sstring addr, sstring cmd) {
     return seastar::async([addr = std::move(addr), cmd = std::move(cmd)] () -> sstring {
         using namespace boost::algorithm;
 

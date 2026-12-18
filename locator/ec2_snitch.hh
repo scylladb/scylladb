@@ -27,11 +27,10 @@ public:
     }
 protected:
     future<> load_config(bool prefer_local);
-    future<sstring> aws_api_call(sstring addr, uint16_t port, const sstring cmd, std::optional<sstring> token);
     future<sstring> read_property_file();
-private:
-    http_response_parser _parser;
-    sstring _req;
-    future<sstring> aws_api_call_once(sstring addr, uint16_t port, const sstring cmd, std::optional<sstring> token);
 };
+
+// Queries the EC2 instance metadata service.
+future<sstring> aws_api_call(sstring addr, uint16_t port, const sstring cmd, std::optional<sstring> token);
+
 } // namespace locator

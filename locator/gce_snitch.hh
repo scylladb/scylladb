@@ -27,12 +27,10 @@ public:
     }
 protected:
     future<> load_config();
-    future<sstring> gce_api_call(sstring addr, const sstring cmd);
     future<sstring> read_property_file();
 
 private:
     sstring _meta_server_url;
-    future<sstring> gce_api_call_once(sstring addr, const sstring cmd);
 };
 
 } // namespace locator

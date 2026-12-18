@@ -29,10 +29,7 @@ public:
     }
 protected:
     future<> load_config();
-    future<sstring> azure_api_call(sstring path);
     future<sstring> read_property_file();
-private:
-    future<sstring> azure_api_call_once(sstring path);
 };
 
 } // namespace locator
