@@ -672,6 +672,72 @@ future<> groups_manager::wait_for_groups_to_start(lowres_clock::time_point timeo
     }
 }
 
+future<> groups_manager::catch_up_with_leaders(abort_source& as) {
+    size_t failed = 0;
+    co_await coroutine::parallel_for_each(_raft_groups, [&] (auto& entry) -> future<> {
+        auto& [id, state] = entry;
+        // The holder also pins the entry: its erase waits for the gate.
+        auto h = state.gate->try_hold();
+        if (!h) {
+            // Being deleted.
+            co_return;
+        }
+        // Boot may have stopped waiting for the group's start. Wait for it here, so that
+        // the group catches up too. Holder and future are taken atomically, so the future
+        // completes with the start that created this gate, see acquire_server().
+        auto started = co_await coroutine::as_future(state.server_control_op.get_future(as));
+        if (started.failed()) {
+            logger.debug("catch_up_with_leaders(): the raft group of group id {} didn't start in time: {:t}",
+                    id, started.get_exception());
+            ++failed;
+            co_return;
+        }
+        if (!co_await catch_up_with_leader(id, raft_server(state, std::move(*h)), as)) {
+            ++failed;
+        }
+    });
+    if (failed) {
+        logger.info("catch_up_with_leaders(): {} raft groups failed to catch up with their leaders", failed);
+    }
+}
+
+future<bool> groups_manager::catch_up_with_leader(raft::group_id id, const raft_server& srv, abort_source& as) {
+    auto& server = srv.server();
+    // A non-voter doesn't count for a commit. A pending replica is one. Its migration waits
+    // for it to catch up at a later stage, sc_snapshot_transfer. Raft elects only a replica
+    // which holds all committed entries, so a leader has nothing to catch up.
+    if (!server.get_configuration().can_vote(server.id()) || server.is_leader()) {
+        co_return true;
+    }
+    if (const auto leader = server.current_leader()) {
+        logger.debug("catch_up_with_leaders(): the raft group of group id {} catches up with its leader {}", id, leader);
+    } else {
+        logger.debug("catch_up_with_leaders(): the raft group of group id {} catches up with its leader, "
+                "no leader is known yet", id);
+    }
+    auto f = co_await coroutine::as_future(server.read_barrier(&as));
+    if (!f.failed()) {
+        logger.debug("catch_up_with_leaders(): the raft group of group id {} caught up with its leader", id);
+        co_return true;
+    }
+    auto ex = f.get_exception();
+    if (try_catch<raft::stopped_error>(ex)) {
+        logger.debug("catch_up_with_leaders(): the raft group of group id {} stopped catching up with its leader: {:t}",
+                id, ex);
+        co_return true;
+    }
+    // When the caller gives up, all the remaining groups fail at once. The caller's count
+    // reports them, so don't warn about each one.
+    if (as.abort_requested()) {
+        logger.debug("catch_up_with_leaders(): the raft group of group id {} didn't catch up with its leader in time: {:t}",
+                id, ex);
+    } else {
+        logger.warn("catch_up_with_leaders(): the raft group of group id {} failed to catch up with its leader: {:t}",
+                id, ex);
+    }
+    co_return false;
+}
+
 future<> groups_manager::wait_for_group_deletion(raft::group_id group_id) {
     const auto it = _raft_groups.find(group_id);
     if (it == _raft_groups.end()) {
