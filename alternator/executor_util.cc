@@ -291,11 +291,7 @@ std::string get_vector_index_target_column(std::string_view target) {
     return rjson::to_string(*tc);
 }
 
-// Check if the given string has valid characters for a table name, i.e. only
-// a-z, A-Z, 0-9, _ (underscore), - (dash), . (dot). Note that this function
-// does not check the length of the name - instead, use validate_table_name()
-// to validate both the characters and the length.
-static bool valid_table_name_chars(std::string_view name) {
+bool valid_table_name_chars(std::string_view name) {
     for (auto c : name) {
         if ((c < 'a' || c > 'z') &&
             (c < 'A' || c > 'Z') &&
@@ -344,6 +340,9 @@ void verify_all_are_used(const rjson::value* field,
         const std::unordered_set<std::string>& used, const char* field_name, const char* operation) {
     if (!field) {
         return;
+    }
+    if (field->MemberCount() == 0) {
+        throw api_error::validation(fmt::format("{} cannot be empty in {}", field_name, operation));
     }
     for (auto it = field->MemberBegin(); it != field->MemberEnd(); ++it) {
         if (!used.contains(rjson::to_string(it->name))) {

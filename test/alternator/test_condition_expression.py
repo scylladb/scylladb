@@ -954,6 +954,30 @@ def test_update_condition_attribute_exists(test_table_s):
                 ConditionExpression='attribute_exists (:val)',
                 ExpressionAttributeValues={':val': 3})
 
+# Test that the error message for a syntax error tells the user where the
+# error is: either its position (counting from 0), or that the expression
+# ended too early. This is a Scylla-only test because DynamoDB's message is
+# different: It shows the unexpected token and the text near it.
+def test_condition_expression_syntax_error_position(test_table_s, scylla_only):
+    p = random_string()
+    def check(expression, values, message):
+        with pytest.raises(ClientError, match='ValidationException.*ConditionExpression.*syntax error' + message):
+            test_table_s.put_item(Item={'p': p}, ConditionExpression=expression, **values)
+    v = {'ExpressionAttributeValues': {':v': 1}}
+    # Check an unexpected token
+    check('a = = :v', v, ' at char 4$')
+    check('a = :v :v', v, ' at char 7$')
+    check('(a = :v :v)', v, ' at char 8$')
+    # Check a character which can't begin any token
+    check('a $ :v', v, ' at char 2$')
+    check('attribute_exists(_x)', {}, ' at char 17$')
+    # Check an expression which ended too early
+    check('(a = :v', v, ': unexpected end of expression$')
+    check('a =', {}, ': unexpected end of expression$')
+    check('attribute_exists(a', {}, ': unexpected end of expression$')
+    # Check an expression which ended in the middle of a token
+    check('a = :', {}, ': unexpected end of expression$')
+
 # Primitive conditions usually look like an operator between two (<, <=,
 # etc.), three (BETWEEN) or more (IN) values. Can just a single value be
 # a condition? The special case of a single function call *can* be - we saw

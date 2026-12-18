@@ -2992,6 +2992,8 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
     };
     std::vector<table_requests> requests;
     uint batch_size = 0;
+    bool has_attributes_to_get = false;
+    bool has_projection_expression = false;
     for (auto it = request_items.MemberBegin(); it != request_items.MemberEnd(); ++it) {
         table_requests rs(get_table_from_batch_request(_proxy, it));
         lw_shared_ptr<stats> per_table_stats = get_stats_from_schema(_proxy, *rs.schema);
@@ -3002,10 +3004,21 @@ future<executor::request_return_type> executor::batch_get_item(client_state& cli
         rs.attrs_to_get = ::make_shared<const std::optional<attrs_to_get>>(calculate_attrs_to_get(it->value, *_parsed_expression_cache, used_attribute_names));
         const rjson::value* expression_attribute_names = rjson::find(it->value, "ExpressionAttributeNames");
         verify_all_are_used(expression_attribute_names, used_attribute_names,"ExpressionAttributeNames", "GetItem");
+        // calculate_attrs_to_get() above refused AttributesToGet together with
+        // ProjectionExpression for one table. DynamoDB doesn't allow mixing
+        // them in different tables of the same request either.
+        has_attributes_to_get |= rjson::find(it->value, "AttributesToGet") != nullptr;
+        has_projection_expression |= rjson::find(it->value, "ProjectionExpression") != nullptr;
+        if (has_attributes_to_get && has_projection_expression) {
+            throw api_error::validation("BatchGetItem does not allow both AttributesToGet and ProjectionExpression in the same request");
+        }
         auto& keys = (it->value)["Keys"];
         for (rjson::value& key : keys.GetArray()) {
             rs.add(key);
             check_key(key, rs.schema);
+        }
+        if (rs.item_count == 0) {
+            throw api_error::validation(fmt::format("BatchGetItem requires at least one key in Keys for table {}", rs.schema->cf_name()));
         }
         batch_size += rs.item_count;
         requests.emplace_back(std::move(rs));

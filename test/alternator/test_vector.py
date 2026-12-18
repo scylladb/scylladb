@@ -250,7 +250,7 @@ def test_createtable_vectorindexes_distancefunction(dynamodb):
 # Check that we are not allowed to create two VectorIndexes with the same
 # name.
 def test_createtable_vectorindexes_same_name(dynamodb):
-    with pytest.raises(ClientError, match='ValidationException.*Duplicate.*hello'):
+    with pytest.raises(ClientError, match="ValidationException.*Duplicate.*hello'?$"):
         with new_test_table(dynamodb,
             KeySchema=[ { 'AttributeName': 'p', 'KeyType': 'HASH' }],
             AttributeDefinitions=[{ 'AttributeName': 'p', 'AttributeType': 'S' }],
@@ -4359,6 +4359,7 @@ def test_vectorindexes_searchschema_empty_string_value(dynamodb):
                 {'AttributeName': 'p', 'AttributeType': 'S'},
                 {'AttributeName': 'x', 'AttributeType': 'S'},
                 {'AttributeName': 'y', 'AttributeType': 'S'},
+                {'AttributeName': 'b', 'AttributeType': 'B'},
             ],
             VectorIndexes=[{
                 'IndexName': 'vind',
@@ -4370,6 +4371,15 @@ def test_vectorindexes_searchschema_empty_string_value(dynamodb):
                     {'AttributeName': 'x', 'SearchSchemaElementType': 'HASH'},
                     {'AttributeName': 'y', 'SearchSchemaElementType': 'INLINE_FILTER'},
                 ],
+            }, {
+                'IndexName': 'vind_b',
+                'VectorAttribute': {'AttributeName': 'v'},
+                'Dimensions': 3,
+                'DistanceFunction': 'COSINE',
+                'Projection': {'ProjectionType': 'KEYS_ONLY'},
+                'SearchSchema': [
+                    {'AttributeName': 'b', 'SearchSchemaElementType': 'HASH'},
+                ],
             }]) as table:
         p = random_string()
         # Writing an empty string into 'x' - the HASH (partition key)
@@ -4377,6 +4387,11 @@ def test_vectorindexes_searchschema_empty_string_value(dynamodb):
         # LSI key attribute (see test_item.py::test_key_empty_string_value):
         with pytest.raises(ClientError, match='ValidationException.*empty string'):
             table.put_item(Item={'p': p, 'x': ''})
+        assert 'Item' not in table.get_item(Key={'p': p}, ConsistentRead=True)
+        # Check that an empty binary value for a HASH attribute is also
+        # rejected, and that the error message doesn't call it a string:
+        with pytest.raises(ClientError, match='ValidationException.*empty binary'):
+            table.put_item(Item={'p': p, 'b': b''})
         assert 'Item' not in table.get_item(Key={'p': p}, ConsistentRead=True)
         # But an empty string *is* allowed for 'y' - the INLINE_FILTER
         # attribute - since it isn't a key column:
