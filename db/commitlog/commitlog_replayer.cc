@@ -30,9 +30,11 @@
 #include "mutation/mutation_partition_view.hh"
 #include <seastar/core/on_internal_error.hh>
 #include "locator/tablet_replication_strategy.hh"
-#include "raft_commitlog_replay_buffer.hh"
+#include "service/strong_consistency/raft_commitlog.hh"
 
 static logging::logger rlogger("commitlog_replayer");
+
+using raft_replay_consumer = service::strong_consistency::raft_replay_consumer;
 
 // Thrown when a raft batch cannot be replayed. Unlike a bad mutation entry, a
 // raft batch must not be skipped: see the catch in impl::process().
@@ -57,8 +59,8 @@ class db::commitlog_replayer::impl {
     friend class db::commitlog_replayer;
 public:
     impl(seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-            seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-            commitlog_replayer::table_filter filter, sstring context);
+            seastar::sharded<raft_replay_consumer>* replay_consumer, commitlog_replayer::table_filter filter,
+            sstring context);
 
     future<> init();
 
@@ -126,8 +128,7 @@ public:
 
     seastar::sharded<replica::database>& _db;
     seastar::sharded<db::system_keyspace>& _sys_ks;
-    seastar::sharded<raft_commitlog_replay_buffer>* _raft_buffer;
-    seastar::sharded<cql3::query_processor>* _qp;
+    seastar::sharded<raft_replay_consumer>* _raft_replay_consumer;
     commitlog_replayer::table_filter _table_filter;
     sstring _context;
     shard_rpm_map _rpm;
@@ -137,12 +138,11 @@ public:
 
 db::commitlog_replayer::impl::impl(
         seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-        commitlog_replayer::table_filter filter, sstring context)
+        seastar::sharded<raft_replay_consumer>* replay_consumer, commitlog_replayer::table_filter filter,
+        sstring context)
     : _db(db)
     , _sys_ks(sys_ks)
-    , _raft_buffer(raft_buffer)
-    , _qp(qp)
+    , _raft_replay_consumer(replay_consumer)
     , _table_filter(std::move(filter))
     , _context(std::move(context))
 {}
@@ -234,11 +234,11 @@ db::commitlog_replayer::impl::recover(const commitlog::descriptor& d, const comm
         } catch (...) {
             throw;
         }
-        if (unreadable && _raft_buffer) {
+        if (unreadable && _raft_replay_consumer) {
             // What the unread part held is unknowable, so the raft side decides,
             // where it knows whether this shard hosts a group at all: it throws to
             // refuse the boot.
-            _raft_buffer->local().on_unreadable_segment(_db.local(), id);
+            _raft_replay_consumer->local().on_unreadable_segment(id);
         }
         return make_ready_future<stats>(*s);
     });
@@ -263,24 +263,24 @@ future<> db::commitlog_replayer::impl::process(
 
         if (std::holds_alternative<raft_commitlog_batch>(read_entry)) {
             if (_table_filter) {
-                // A restricted pass does not own the raft replay buffer; the
+                // A restricted pass does not own the raft replay consumer; the
                 // full replay that follows it processes the raft batches.
                 co_return;
             }
             // One raft batch: its entries, and how far the group had committed
             // when it was written.
-            const auto& batch = std::get<raft_commitlog_batch>(read_entry);
-            SCYLLA_ASSERT(_raft_buffer);
-            rlogger.debug("Adding raft batch for group {} at {} to replay buffer: {} entries, commit_idx {}",
-                    batch.group_id, rp, batch.entries.size(), batch.commit_idx);
-            SCYLLA_ASSERT(_qp);
+            auto batch = std::get<raft_commitlog_batch>(std::move(cer).entry().item);
+            const auto group_id = batch.group_id;
+            SCYLLA_ASSERT(_raft_replay_consumer);
+            rlogger.debug("Adding raft batch for group {} at {} to the raft replay consumer: {} entries, commit_idx {}",
+                    group_id, rp, batch.entries.size(), batch.commit_idx);
             // Everything for this batch is decided as it arrives: see
-            // raft_commitlog_replay_buffer.
+            // raft_replay_consumer.
             try {
-                auto& raft_buffer = _raft_buffer->local();
-                const auto* hosted = raft_buffer.find_hosted_group(_db.local(), batch.group_id);
+                auto& consumer = _raft_replay_consumer->local();
+                const auto* hosted = consumer.find_hosted_group(group_id);
                 if (!hosted) {
-                    rlogger.debug("raft batch at {}: group {} is not hosted by this shard. skipping", rp, batch.group_id);
+                    rlogger.debug("raft batch at {}: group {} is not hosted by this shard. skipping", rp, group_id);
                     co_return;
                 }
                 // The tablet's commitlog cleanup record, as for a mutation below: a
@@ -289,14 +289,13 @@ future<> db::commitlog_replayer::impl::process(
                 // only writer of such a record for a strongly consistent table.
                 if (rp <= token_min_pos(hosted->tablet.table, rp.shard_id(), hosted->last_token)) {
                     rlogger.debug("raft batch at {}: group {} wrote it before tablet {} was last cleaned up. skipping",
-                            rp, batch.group_id, hosted->tablet);
+                            rp, group_id, hosted->tablet);
                     co_return;
                 }
-                co_await raft_buffer.add_batch(_db.local(), _qp->local(), _sys_ks.local(),
-                        batch.group_id, *hosted, rp.id, batch.commit_idx, batch.entries);
+                co_await consumer.add_batch(std::move(batch), *hosted);
             } catch (...) {
                 std::throw_with_nested(raft_replay_error(fmt::format(
-                        "failed to replay raft batch for group {} at {}", batch.group_id, rp)));
+                        "failed to replay raft batch for group {} at {}", group_id, rp)));
             }
             co_return;
         } else if (std::holds_alternative<mutation_entry>(read_entry)) {
@@ -413,7 +412,7 @@ future<> db::commitlog_replayer::impl::process(
         throw;
     } catch (raft_replay_error&) {
         // Skipping one raft batch takes its state transitions with it. The rest
-        // of the pass then runs against a floor and truncation cursors that never
+        // of the pass then runs against a commit index and a buffer that never
         // saw it, which can hole a group's log. Startup deletes the old segments,
         // so the skipped copy goes with them. Fail the replay instead.
         throw;
@@ -426,9 +425,8 @@ future<> db::commitlog_replayer::impl::process(
 
 db::commitlog_replayer::commitlog_replayer(
         seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-        table_filter filter, sstring context)
-    : _impl(std::make_unique<impl>(db, sys_ks, raft_buffer, qp, std::move(filter), std::move(context)))
+        seastar::sharded<raft_replay_consumer>* replay_consumer, table_filter filter, sstring context)
+    : _impl(std::make_unique<impl>(db, sys_ks, replay_consumer, std::move(filter), std::move(context)))
 {}
 
 db::commitlog_replayer::commitlog_replayer(commitlog_replayer&& r) noexcept
@@ -440,9 +438,8 @@ db::commitlog_replayer::~commitlog_replayer()
 
 future<db::commitlog_replayer> db::commitlog_replayer::create_replayer(
         seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-        table_filter filter, sstring context) {
-    return do_with(commitlog_replayer(db, sys_ks, raft_buffer, qp, std::move(filter), std::move(context)), [](auto&& rp) {
+        seastar::sharded<raft_replay_consumer>* replay_consumer, table_filter filter, sstring context) {
+    return do_with(commitlog_replayer(db, sys_ks, replay_consumer, std::move(filter), std::move(context)), [](auto&& rp) {
         auto f = rp._impl->init();
         return f.then([rp = std::move(rp)]() mutable {
             return make_ready_future<commitlog_replayer>(std::move(rp));

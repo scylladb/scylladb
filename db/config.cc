@@ -1019,8 +1019,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "Whether or not to use O_DSYNC mode for commitlog segments IO. Can improve commitlog latency on some file systems.\n")
     , commitlog_use_hard_size_limit(this, "commitlog_use_hard_size_limit", value_status::Deprecated, true,
         "Whether or not to use a hard size limit for commitlog disk usage. Default is true. Enabling this can cause latency spikes, whereas disabling this can lead to occasional disk usage peaks.\n")
-    , commitlog_use_fragmented_entries(this, "commitlog_use_fragmented_entries", value_status::Used, true,
-        "Whether or not to allow commitlog entries to fragment across segments, allowing for larger entry sizes.\n")
+    , commitlog_use_fragmented_entries(this, "commitlog_use_fragmented_entries", value_status::Deprecated, true,
+        "Ignored. Commitlog entries can always fragment across segments, which allows entries larger than half a segment.\n")
     , strongly_consistent_tables_start_on_damaged_commitlog(this, "strongly_consistent_tables_start_on_damaged_commitlog", value_status::Used, false,
         "Whether or not to start when commitlog replay could not read a segment in full while this shard hosts strongly consistent raft groups. "
         "The unread bytes may have held raft batches the node already acknowledged, so starting can drop committed entries and diverge the replica from the quorum. "
@@ -1550,9 +1550,9 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , alternator_force_read_before_write(this, "alternator_force_read_before_write", liveness::LiveUpdate, value_status::Used, false, "Forces Alternator to perform Read Before Write. Used for better DynamoDB compatibility in WCU calculation")
     , ssl_storage_port(this, "ssl_storage_port", value_status::Used, 7001,
         "The SSL port for encrypted communication. Unused unless enabled in encryption_options.")
-    , enable_in_memory_data_store(this, "enable_in_memory_data_store", value_status::Used, false, "Enable in memory mode (system tables are always persisted).")
+    , enable_in_memory_data_store(this, "enable_in_memory_data_store", value_status::Used, false, "Enable in memory mode (system tables and strongly consistent keyspaces are always persisted).")
     , enable_cache(this, "enable_cache", value_status::Used, true, "Enable cache.")
-    , enable_commitlog(this, "enable_commitlog", value_status::Used, true, "Enable commitlog.")
+    , enable_commitlog(this, "enable_commitlog", value_status::Used, true, "Enable commitlog. Strongly consistent keyspaces always use the commitlog.")
     , volatile_system_keyspace_for_testing(this, "volatile_system_keyspace_for_testing", value_status::Used, false, "Don't persist system keyspace - testing only!")
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
     , test_clocks_offset_seconds(this, "test_clocks_offset_seconds", liveness::LiveUpdate, value_status::Used, 0, "Number of seconds to add to this node's clocks - db_clock, gc_clock, and the timestamps generated for writes. For tests only! It lets a test make a TTL expire, or data become expired or collectable, without really waiting for that long. Because it is live-updatable, a test can set it and then reset it back to 0 when it is done. This option only exists in builds which enable error injection (dev, debug, sanitize), not in release builds - so a test which needs it should check whether it exists, and skip itself if it doesn't.")

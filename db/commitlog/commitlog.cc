@@ -301,6 +301,10 @@ public:
     using request_controller_type = basic_semaphore<timeout_exception_factory, db::timeout_clock>;
     using request_controller_units = semaphore_units<timeout_exception_factory, db::timeout_clock>;
     request_controller_type _request_controller;
+    // The number of oversized entries waiting for all units of _request_controller.
+    // While it is not zero, segment::allocate() writes out the buffer of every
+    // entry it adds, so that no unit waits for the sync timer.
+    uint64_t _oversized_waiting = 0;
 
     class named_file : public seastar::file {
         sstring _name;
@@ -475,6 +479,7 @@ public:
         // size allocated on disk - i.e. files created (new, reserve, recycled)
         uint64_t total_size_on_disk = 0;
         uint64_t requests_blocked_memory = 0;
+        uint64_t oversized_allocations = 0;
         uint64_t blocked_on_new_segment = 0;
         uint64_t active_allocations = 0;
     };
@@ -601,10 +606,6 @@ public:
 
     void flush_segments(uint64_t size_to_remove);
     void check_no_data_older_than_allowed();
-
-    replay_position flush_position() const {
-        return _flush_position;
-    }
 
     // whitebox testing
     std::function<future<>()> _oversized_pre_wait_memory_func;
@@ -1579,8 +1580,9 @@ public:
         } else {
             // If this buffer alone is too big, potentially bigger than the maximum allowed size,
             // then no other request will be allowed in to force the cycle()ing of this buffer. We
-            // have to do it ourselves.
-            if ((npos >= (db::commitlog::segment::default_size))) {
+            // have to do it ourselves. An oversized entry needs all units, so while one
+            // waits for them, a buffer of any size is too big.
+            if (npos >= db::commitlog::segment::default_size || _segment_manager->_oversized_waiting != 0) {
                 background_cycle();
             }
         }
@@ -1767,6 +1769,7 @@ future<R> db::commitlog::segment_manager::allocate_when_possible(T writer, db::t
 
 future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writer, db::timeout_clock::time_point timeout) {
     clogger.debug("Attempting oversized alloc of {} entry writer", writer.num_entries);
+    ++totals.oversized_allocations;
 
     auto size = writer.size();
 
@@ -1798,13 +1801,29 @@ future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writ
 
     scope_increment_counter allocating(totals.active_allocations);
 
-    // #27992 - whitebox testing. signal we are trying to lock out 
-    // all allocators
-    if (_oversized_pre_wait_memory_func) {
-        co_await _oversized_pre_wait_memory_func();
-    }
+    request_controller_units permit;
+    {
+        // A unit comes back once the buffer holding its entry is written. In periodic
+        // mode a buffer below default_size waits for a later entry or for the sync
+        // timer. That never blocks a regular entry: the controller has default_size
+        // units more than the largest one takes. This entry takes every unit, and all
+        // later entries queue behind it, so only the timer would write such a buffer,
+        // up to commitlog_sync_period_in_ms away. Write out the buffers there are, and
+        // have segment::allocate() write out the buffer of every entry that is added
+        // while we wait: an entry queued before this one reaches its buffer only now.
+        scope_increment_counter waiting(_oversized_waiting);
+        if (!fut.available()) {
+            sync();
+        }
 
-    auto permit = co_await std::move(fut);
+        // #27992 - whitebox testing. signal we are trying to lock out
+        // all allocators
+        if (_oversized_pre_wait_memory_func) {
+            co_await _oversized_pre_wait_memory_func();
+        }
+
+        permit = co_await std::move(fut);
+    }
     // #27992 - task reordering _can_ force the available units to negative. this is ok.
     SCYLLA_ASSERT(_request_controller.available_units() <= 0);
 
@@ -2363,6 +2382,10 @@ void db::commitlog::segment_manager::create_counters(const sstring& metrics_cate
         sm::make_counter("requests_blocked_memory", totals.requests_blocked_memory,
                        sm::description("Counts number of requests blocked due to memory pressure. "
                                        "A non-zero value indicates that the commitlog memory quota is not enough to serve the required amount of requests."))(basic_level),
+
+        sm::make_counter("oversized_allocations", totals.oversized_allocations,
+                       sm::description("Counts entries larger than half a segment, which are written in fragments. "
+                                       "Every other write to this commitlog waits while such an entry is written.")),
 
         sm::make_counter("flush_limit_exceeded", totals.flush_limit_exceeded,
                        sm::description(
@@ -4450,10 +4473,6 @@ db::replay_position db::commitlog::min_position() const {
 
 db::replay_position db::commitlog::current_position() const {
     return _segment_manager->current_position();
-}
-
-db::replay_position db::commitlog::flush_position() const {
-    return _segment_manager->flush_position();
 }
 
 db::replay_position db::commitlog::last_written_position() const {

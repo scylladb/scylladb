@@ -101,9 +101,6 @@ std::set<sstring> get_disabled_features_from_db_config(const db::config& cfg, st
     if (!cfg.table_digest_insensitive_to_expiry()) {
         disabled.insert("TABLE_DIGEST_INSENSITIVE_TO_EXPIRY"s);
     }
-    if (!cfg.commitlog_use_fragmented_entries()) {
-        disabled.insert("FRAGMENTED_COMMITLOG_ENTRIES"s);
-    }
 
     if (!gms::is_test_only_feature_enabled()) {
         disabled.insert("TEST_ONLY_FEATURE"s);
