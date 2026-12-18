@@ -302,3 +302,29 @@ SEASTAR_TEST_CASE(verify_static_row_can_be_contiguous_with_a_clustering_range_ne
     BOOST_REQUIRE_NE(cc, walker.lower_bound_change_counter());
     return make_ready_future<>();
 }
+
+// Reproducer for SCYLLADB-6972.
+SEASTAR_TEST_CASE(test_trim_front_to_start_of_entered_range) {
+    simple_schema s;
+    auto keys = s.make_ckeys(10);
+    auto ranges = query::clustering_row_ranges({
+        query::clustering_range::make({keys[1], true}, {keys[5], false}),
+        query::clustering_range::make_singular(keys[5]),
+    });
+    const auto t = s.new_tombstone();
+    const auto touch = position_in_partition::before_key(keys[5]);
+
+    clustering_ranges_walker walker(*s.schema(), ranges);
+    BOOST_REQUIRE(walker.advance_to(position_in_partition::before_key(keys[0]), t).rts.empty());
+    BOOST_REQUIRE_EQUAL(walker.advance_to(touch, t).rts.size(), 3);
+
+    walker.trim_front(touch);
+    BOOST_REQUIRE(!walker.out_of_range());
+    BOOST_REQUIRE(position_in_partition::equal_compare(*s.schema())(walker.lower_bound(), touch));
+
+    auto rts = walker.advance_to(walker.lower_bound(), t).rts;
+    BOOST_REQUIRE_EQUAL(rts.size(), 1);
+    BOOST_REQUIRE(rts[0].equal(*s.schema(), range_tombstone_change(touch, t)));
+
+    return make_ready_future<>();
+}
