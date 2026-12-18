@@ -9,6 +9,7 @@
 use anyhow::Context;
 use anyhow::{anyhow, Result};
 use core::task::Poll;
+use std::sync::Arc;
 use futures::future::{BoxFuture, Future};
 mod memory_creator;
 use memory_creator::ScyllaMemoryCreator;
@@ -41,6 +42,7 @@ mod ffi {
         type Module;
         fn create_module(engine: &mut Engine, script: &str) -> Result<Box<Module>>;
         fn raw_size(self: &Module) -> usize;
+        fn share_precompiled(self: &Module) -> Box<Module>;
         fn is_compiled(self: &Module) -> bool;
         fn compile(self: &mut Module, engine: &mut Engine) -> Result<()>;
         fn release(self: &mut Module);
@@ -162,7 +164,9 @@ fn create_instance_impl(engine: &Engine, module: &Module, store: &mut Store) -> 
 }
 
 pub struct Module {
-    serialized_module: Vec<u8>,
+    // Immutable, so it can be shared by the modules of all shards - see
+    // share_precompiled().
+    serialized_module: Arc<Vec<u8>>,
     wasmtime_module: Option<wasmtime::Module>,
     references: usize,
 }
@@ -177,7 +181,7 @@ fn create_module_impl(engine: &mut Engine, script: &str) -> Result<Box<Module>> 
         .precompile_module((&script).as_bytes())
         .map_err(|e| anyhow!("Compilation failed: {:?}", e))?;
     let module = Box::new(Module {
-        serialized_module: module_bytes,
+        serialized_module: Arc::new(module_bytes),
         wasmtime_module: None,
         references: 0,
     });
@@ -187,6 +191,17 @@ fn create_module_impl(engine: &mut Engine, script: &str) -> Result<Box<Module>> 
 impl Module {
     fn raw_size(&self) -> usize {
         self.serialized_module.len()
+    }
+    // A new module sharing this module's precompiled code (which isn't
+    // copied), so the code can be compiled once and then used by all shards.
+    // The new module isn't compiled (loaded) yet, and has no users. The
+    // shared code is freed when the last module using it is destroyed.
+    fn share_precompiled(&self) -> Box<Module> {
+        Box::new(Module {
+            serialized_module: Arc::clone(&self.serialized_module),
+            wasmtime_module: None,
+            references: 0,
+        })
     }
     fn is_compiled(&self) -> bool {
         self.wasmtime_module.is_some()
@@ -200,7 +215,7 @@ impl Module {
         }
         // `deserialize` is safe because we put the result of `precompile_module` as input.
         let module = unsafe {
-            wasmtime::Module::deserialize(&engine.wasmtime_engine, &self.serialized_module)
+            wasmtime::Module::deserialize(&engine.wasmtime_engine, self.serialized_module.as_slice())
                 .map_err(|e| anyhow!("Deserialization failed: {:?}", e))?
         };
         self.wasmtime_module = Some(module);

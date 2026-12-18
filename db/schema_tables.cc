@@ -1104,7 +1104,8 @@ std::vector<data_type> read_arg_types(const query::result_set_row& row, const ss
     return arg_types;
 }
 
-future<shared_ptr<cql3::functions::user_function>> create_func(replica::database& db, const query::result_set_row& row, const data_dictionary::user_types_storage& user_types) {
+future<shared_ptr<cql3::functions::user_function>> create_func(replica::database& db, const query::result_set_row& row, const data_dictionary::user_types_storage& user_types,
+        const lang::precompiled_modules* precompiled) {
     cql3::functions::function_name name{
             row.get_nonnull<sstring>("keyspace_name"), row.get_nonnull<sstring>("function_name")};
     auto arg_types = read_arg_types(row, name.keyspace, user_types);
@@ -1115,8 +1116,9 @@ future<shared_ptr<cql3::functions::user_function>> create_func(replica::database
     // here. In this point in the code we only get what was saved in
     // system_schema.functions, and we don't want to store the bitcode
     // If this was not the replica that the client connected to we do
-    // have to produce bitcode in at least one shard. Right now this
-    // gets run in each shard.
+    // have to produce bitcode in at least one shard. Both a schema
+    // change and loading the schema at startup compile a Wasm function
+    // once and pass the result in "precompiled".
 
     auto arg_names = get_list<sstring>(row, "argument_names");
     auto body = row.get_nonnull<sstring>("body");
@@ -1129,7 +1131,7 @@ future<shared_ptr<cql3::functions::user_function>> create_func(replica::database
     // while it can still be dropped or replaced.
     std::optional<cql3::functions::user_function::context> ctx;
     try {
-        auto created_ctx = co_await db.lang().create(language, name.name, arg_names, body);
+        auto created_ctx = co_await db.lang().create(language, name.name, arg_names, body, precompiled);
         if (!created_ctx) {
             throw std::runtime_error(format("Unsupported language for UDF: {}", language));
         }
@@ -1490,10 +1492,10 @@ future<std::vector<user_type>> create_types_from_schema_partition(
 }
 
 seastar::future<std::vector<shared_ptr<cql3::functions::user_function>>> create_functions_from_schema_partition(
-        replica::database& db, lw_shared_ptr<query::result_set> result) {
+        replica::database& db, lw_shared_ptr<query::result_set> result, const lang::precompiled_modules* precompiled) {
     std::vector<shared_ptr<cql3::functions::user_function>> ret;
     for (const auto& row : result->rows()) {
-        ret.emplace_back(co_await create_func(db, row, db.user_types()));
+        ret.emplace_back(co_await create_func(db, row, db.user_types(), precompiled));
     }
     co_return ret;
 }

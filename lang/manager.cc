@@ -44,7 +44,32 @@ future<> manager::stop() {
     }
 }
 
-future<manager::context> manager::create(sstring language, sstring name, const std::vector<sstring>& arg_names, std::string script) {
+future<precompiled_modules> manager::precompile(std::vector<std::string> wasm_sources) {
+    precompiled_modules ret;
+    if (!_engine) {
+        co_return ret;
+    }
+    for (auto& script : wasm_sources) {
+        if (ret._modules.contains(script)) {
+            continue;
+        }
+        seastar::promise<rust::Box<wasmtime::Module>> done;
+        try {
+            _alien_runner->submit(done, [&engine = **_engine, &script] {
+                return wasmtime::create_module(engine, rust::Str(script.data(), script.size()));
+            });
+            auto module = co_await done.get_future();
+            ret._modules.emplace(std::move(script), std::move(module));
+        } catch (...) {
+            // create() will compile the script again and report the error,
+            // so don't fail the caller (e.g., the schema change).
+        }
+    }
+    co_return ret;
+}
+
+future<manager::context> manager::create(sstring language, sstring name, const std::vector<sstring>& arg_names, std::string script,
+        const precompiled_modules* precompiled) {
     manager::context ctx;
     if (language == "lua") {
         utils::updateable_value<unsigned> max_bytes(lua_max_bytes);
@@ -60,8 +85,14 @@ future<manager::context> manager::create(sstring language, sstring name, const s
     } else if (language == "wasm") {
        // FIXME: need better way to test wasm compilation without real_database()
        auto wasm_ctx = wasm::context(**_engine, std::move(name), *_instance_cache, wasm_yield_fuel, wasm_total_fuel);
+       const wasmtime::Module* compiled = nullptr;
+       if (precompiled) {
+           if (auto it = precompiled->_modules.find(script); it != precompiled->_modules.end()) {
+               compiled = &*it->second;
+           }
+       }
        try {
-            co_await ::wasm::precompile(*_alien_runner, wasm_ctx, arg_names, std::move(script));
+            co_await ::wasm::precompile(*_alien_runner, wasm_ctx, arg_names, std::move(script), compiled);
        } catch (const wasm::exception& we) {
            throw exceptions::invalid_request_exception(we.what());
        }

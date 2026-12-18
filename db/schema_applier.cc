@@ -778,11 +778,23 @@ static void drop_cached_func(replica::database& db, const query::result_set_row&
 
 future<> schema_applier::merge_functions() {
     auto diff = diff_rows(_before.functions, _after.functions);
+    // Every shard creates its own copy of each new function. Compile the
+    // Wasm functions once here, for all the shards to use, instead of
+    // compiling each one again on every shard.
+    std::vector<std::string> wasm_sources;
+    for (const auto* rows : {&diff.created, &diff.altered}) {
+        for (const auto& val : *rows) {
+            if (val->get_nonnull<sstring>("language") == "wasm") {
+                wasm_sources.push_back(val->get_nonnull<sstring>("body"));
+            }
+        }
+    }
+    auto precompiled = co_await _proxy.local().get_db().local().lang().precompile(std::move(wasm_sources));
     co_await _functions_batch.start();
     co_await _functions_batch.invoke_on_all(coroutine::lambda([&] (cql3::functions::change_batch& batch) -> future<> {
         auto& db = _proxy.local().get_db().local();
         for (const auto& val : diff.created) {
-            batch.add_function(co_await create_func(db, *val, _types_storage.local()));
+            batch.add_function(co_await create_func(db, *val, _types_storage.local(), &precompiled));
         }
         for (const auto& val : diff.dropped) {
             cql3::functions::function_name name{
@@ -796,7 +808,7 @@ future<> schema_applier::merge_functions() {
         }
         for (const auto& val : diff.altered) {
             drop_cached_func(db, *val);
-            batch.replace_function(co_await create_func(db, *val, _types_storage.local()));
+            batch.replace_function(co_await create_func(db, *val, _types_storage.local(), &precompiled));
         }
     }));
 }
