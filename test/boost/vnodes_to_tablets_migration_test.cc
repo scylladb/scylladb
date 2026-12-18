@@ -1038,6 +1038,28 @@ SEASTAR_TEST_CASE(test_block_keyspace_replication_change_during_migration) {
     });
 }
 
+// The tablet maps of a migrating keyspace must keep mirroring its vnodes, so the
+// tablet replicas cannot be moved, added or removed until the migration is
+// finalized.
+SEASTAR_TEST_CASE(test_block_tablet_replica_changes_during_migration) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        auto& ss = e.get_storage_service().local();
+        ss.prepare_for_tablets_migration(ks).get();
+
+        const auto table = e.local_db().find_schema(ks, "t")->id();
+        const auto& tmap = e.local_db().get_token_metadata().tablets().get_tablet_map(table);
+        const auto token = tmap.get_last_token(tmap.first_tablet());
+        const auto replica = tmap.get_tablet_info(tmap.first_tablet()).replicas.front();
+
+        const auto rejected = exception_predicate::message_contains("undergoing vnodes-to-tablets migration");
+        BOOST_REQUIRE_EXCEPTION(ss.move_tablet(table, token, replica, replica).get(), std::invalid_argument, rejected);
+        BOOST_REQUIRE_EXCEPTION(ss.add_tablet_replica(table, token, replica).get(), std::invalid_argument, rejected);
+        BOOST_REQUIRE_EXCEPTION(ss.del_tablet_replica(table, token, replica).get(), std::invalid_argument, rejected);
+    });
+}
+
 namespace {
 
 using migration_status = service::storage_service::migration_status;

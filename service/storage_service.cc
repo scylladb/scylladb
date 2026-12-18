@@ -6664,6 +6664,15 @@ future<bool> storage_service::try_transit_tablet(table_id table, dht::token toke
             guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
         }
 
+        auto table_schema = _db.local().find_schema(table);
+        auto ksm = _db.local().find_keyspace(table_schema->ks_name()).metadata();
+        if (locator::is_keyspace_undergoing_tablets_migration(get_token_metadata().tablets(), *ksm)) {
+            throw std::invalid_argument(::format(
+                "Cannot change the tablet replicas of table '{}'.'{}': the table is undergoing vnodes-to-tablets migration. "
+                "Finish the migration and retry.",
+                table_schema->ks_name(), table_schema->cf_name()));
+        }
+
         auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
         auto tid = tmap.get_tablet_id(token);
         if (tmap.get_tablet_transition_info(tid)) {
