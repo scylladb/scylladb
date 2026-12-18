@@ -2,7 +2,7 @@ Maintenance socket
 ==================
 
 It enables interaction with the node through CQL protocol without authentication. It gives full-permission access.
-The maintenance socket is available by Unix domain socket with file permissions `755`, thus it is not accessible from outside of the node and from other POSIX groups on the node.
+The maintenance socket is available by Unix domain socket with file permissions `660` (read and write for the owning user and group), thus it is not accessible from outside of the node and from other POSIX groups on the node.
 It is created before the node joins the cluster.
 
 To set up the maintenance socket, use the `maintenance-socket` option when starting the node.
