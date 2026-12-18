@@ -160,6 +160,12 @@ public:
         set_flag(flag::draining, draining);
     }
 
+    // Excluded nodes cannot receive data, and draining nodes would only have
+    // to move new replicas away again.
+    bool is_eligible_for_new_replicas() const {
+        return is_normal() && !is_excluded() && !is_draining();
+    }
+
     const flag_set& flags() const noexcept {
         return _flags;
     }
