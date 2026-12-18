@@ -21,6 +21,7 @@
 #include <seastar/util/log.hh>
 
 #include <functional>
+#include <ranges>
 #include <unordered_map>
 
 namespace alternator {
@@ -120,6 +121,49 @@ void condition_expression::append(condition_expression&& a, char op) {
         [&] (primitive_condition& x) {
             // Shouldn't happen unless we have a bug in the parser
             throw std::logic_error("condition_expression::append called on primitive_condition");
+        }
+    }, _expression);
+}
+
+void condition_expression::apply_parentheses() {
+    // A condition which isn't really a list may still be wrapped in
+    // condition_lists with just one condition.
+    const condition_expression* e = this;
+    while (!e->_parenthesized && !e->_negated && std::holds_alternative<condition_list>(e->_expression) &&
+            std::get<condition_list>(e->_expression).conditions.size() == 1) {
+        e = &std::get<condition_list>(e->_expression).conditions.front();
+    }
+    if (e->_parenthesized) {
+        throw expressions_syntax_error("The expression has redundant parentheses");
+    }
+    _parenthesized = true;
+}
+
+void condition_expression::keep_single_value() {
+    condition_expression* e = this;
+    while (!e->_has_not && std::holds_alternative<condition_list>(e->_expression) &&
+            std::get<condition_list>(e->_expression).conditions.size() == 1) {
+        e = &std::get<condition_list>(e->_expression).conditions.front();
+    }
+    auto* p = std::get_if<primitive_condition>(&e->_expression);
+    if (e->_has_not || !p || p->_op != primitive_condition::type::VALUE) {
+        throw expressions_syntax_error("An operand of a comparison must be a value, not a condition");
+    }
+    _expression = primitive_condition(std::move(*p));
+    _parenthesized = false;
+}
+
+void condition_expression::check_single_values() const {
+    std::visit(overloaded_functor {
+        [&] (const condition_list& x) {
+            for (const condition_expression& e : x.conditions) {
+                e.check_single_values();
+            }
+        },
+        [&] (const primitive_condition& x) {
+            if (x._op == primitive_condition::type::VALUE && !x._values.front().is_func()) {
+                throw expressions_syntax_error("Single value must be a function");
+            }
         }
     }, _expression);
 }
@@ -282,6 +326,21 @@ void resolve_update_expression(parsed::update_expression& ue,
     }
 }
 
+// Comparing an attribute to itself is not allowed. Only the first operand is
+// compared to the others, so "a IN (b, b)" is fine but "a IN (b, a)" is not.
+static void check_distinct_first_operand(const std::vector<parsed::value>& operands) {
+    if (operands.empty() || !operands.front().is_path()) {
+        return;
+    }
+    const auto& first = std::get<parsed::path>(operands.front()._value);
+    for (const parsed::value& v : operands | std::views::drop(1)) {
+        if (v.is_path() && std::get<parsed::path>(v._value) == first) {
+            throw api_error::validation(fmt::format(
+                    "The first operand must be distinct from the remaining operands for this operator or function: {}", first));
+        }
+    }
+}
+
 static void resolve_primitive_condition(parsed::primitive_condition& pc,
         const rjson::value* expression_attribute_names,
         const rjson::value* expression_attribute_values,
@@ -291,6 +350,17 @@ static void resolve_primitive_condition(parsed::primitive_condition& pc,
         resolve_value(value,
                 expression_attribute_names, expression_attribute_values,
                 used_attribute_names, used_attribute_values);
+        // Other functions either take just one parameter or aren't allowed in
+        // a condition, and using them wrongly is reported when they are called.
+        if (auto* f = std::get_if<parsed::value::function_call>(&value._value);
+                f && (f->_function_name == "contains" || f->_function_name == "begins_with" || f->_function_name == "attribute_type")) {
+            check_distinct_first_operand(f->_parameters);
+        }
+    }
+    check_distinct_first_operand(pc._values);
+    if (pc._op == parsed::primitive_condition::type::BETWEEN && pc._values[1].is_constant() && pc._values[2].is_constant()) {
+        validate_between_bounds(*std::get<parsed::constant::literal>(std::get<parsed::constant>(pc._values[1]._value)._value),
+                *std::get<parsed::constant::literal>(std::get<parsed::constant>(pc._values[2]._value)._value));
     }
 }
 

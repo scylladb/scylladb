@@ -273,6 +273,16 @@ def test_filter_expression_num_between_reverse(test_table_sn_with_data):
         full_query(table, KeyConditionExpression='p=:p', FilterExpression='i BetWEeN :i1 AnD :i2',
             ExpressionAttributeValues={':p': p, ':i1': i1, ':i2': i2})
 
+# Wrong bounds in BETWEEN are an error even if no item needs to be compared to
+# them - because the items don't have this attribute, or there are no items.
+# Reproduces SCYLLADB-7476.
+def test_filter_expression_between_reverse_no_value(test_table_sn_with_data):
+    table, p, items = test_table_sn_with_data
+    for key, attribute in [(p, 'nonexistent'), (random_string(), 'i')]:
+        with pytest.raises(ClientError, match='ValidationException.* BETWEEN'):
+            full_query(table, KeyConditionExpression='p=:p', FilterExpression=attribute + ' BETWEEN :i1 AND :i2',
+                ExpressionAttributeValues={':p': key, ':i1': 2, ':i2': 1})
+
 # Test the "IN" operator on a numeric, string or bytes attribute.
 def test_filter_expression_in(test_table_sn_with_data):
     table, p, items = test_table_sn_with_data

@@ -559,6 +559,14 @@ def test_key_condition_expression_unsigned_bytes(test_table_sb):
     expected_items = [item for item in items if item['c'] >= bytearray([127]) and item['c'] <= bytearray([128])]
     assert(got_items == expected_items)
 
+# Any operand may be enclosed in a pair of parentheses.
+# Reproduces SCYLLADB-7475.
+def test_key_condition_expression_parentheses_around_operand(test_table_sn_with_sorted_partition):
+    table, p, items = test_table_sn_with_sorted_partition
+    got_items = full_query(table, KeyConditionExpression='(p) = (:p) AND (c) BETWEEN (:c1) AND (:c2)',
+        ExpressionAttributeValues={':p': p, ':c1': items[2]['c'], ':c2': items[4]['c']})
+    assert got_items == items[2:5]
+
 # The following is an older test we had, which test one arbitrary use case
 # for KeyConditionExpression. It uses filled_test_table (the one we also
 # use in test_scan.py) instead of the fixtures defined in this file.

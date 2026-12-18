@@ -66,6 +66,7 @@ public:
     std::vector<std::variant<std::string, unsigned>>& operators() {
         return _operators;
     }
+    bool operator==(const path&) const = default;
 };
 
 // When an expression is first parsed, all constants are references, like
@@ -231,6 +232,8 @@ public:
 class condition_expression {
 public:
     bool _negated = false; // If true, the entire condition is negated
+    bool _has_not = false; // If true, the entire condition had a NOT, even if a second NOT canceled it
+    bool _parenthesized = false; // If true, the entire condition was enclosed in parentheses
     struct condition_list {
         char op = '|'; // '&' or '|'
         std::vector<condition_expression> conditions;
@@ -243,7 +246,22 @@ public:
     void append(condition_expression&& c, char op);
     void apply_not() {
         _negated = !_negated;
+        _has_not = true;
+        _parenthesized = false;
     }
+    // Throws expressions_syntax_error if the entire condition was already
+    // enclosed in parentheses, so another pair is redundant.
+    void apply_parentheses();
+    // The following two functions are needed because a single value, such as
+    // "a", isn't a condition, but may be parsed as one inside parentheses
+    // because it may turn out to be the first operand in "(a) = :v".
+    // keep_single_value() replaces a condition which has just a single value,
+    // perhaps wrapped in condition_lists, by a primitive_condition with this
+    // value. It throws expressions_syntax_error for any other condition.
+    void keep_single_value();
+    // check_single_values() throws expressions_syntax_error if a value which
+    // isn't a function is used anywhere as a condition.
+    void check_single_values() const;
     bool empty() const {
         return std::holds_alternative<condition_list>(_expression) &&
                std::get<condition_list>(_expression).conditions.empty();
