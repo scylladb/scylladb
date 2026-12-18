@@ -58,6 +58,12 @@ guidelines:
   the cover-letter, for single patch ones in the patch
   description.
 
+## Release notes
+
+Changes that users or operators can observe should add a release notes
+entry in the same commit, see
+[docs/release-notes/README.md](../release-notes/README.md).
+
 ## Naming
 
 Names should avoid abbreviations (industry-standard abbreviations
