@@ -13,6 +13,7 @@ from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxExc
 from test.cluster.util import reconnect_driver, wait_for_config_map_value, wait_for_config_map_value_on_hosts, \
     CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.internal_types import ServerUpState
 from test.pylib.rest_client import read_barrier
 from test.pylib.scylla_server import EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS, ScyllaVersionDescription, \
     get_current_version_description
@@ -696,6 +697,103 @@ async def test_db_config_option_survives_restart_and_reaches_joining_node(manage
 
     await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = null")
     await wait_for_config_entry(cql, {servers[0]: ("config", "50"), new_server: ("config", "60")}, name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restarted_node_starts_with_config_changed_while_it_was_down(manager: ScyllaClusterManager) -> None:
+    """Regression test for https://scylladb.atlassian.net/browse/SCYLLADB-6349.
+
+    A node that restarts catches up with group 0 before it starts serving, so it serves with
+    the cluster config changes made while it was down. The override is changed while the node
+    is down, and the node is started with group 0 apply blocked: it must wait for the apply
+    rather than start with the value it had stored.
+    """
+    servers = await manager.servers_add(3)
+    down = servers[2]
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql(servers)
+    name = "tablets_per_shard_goal"
+
+    await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = 200")
+    await wait_for_config_entry(cql, {srv: ("cluster_config", "200") for srv in servers}, name)
+
+    await manager.server_stop_gracefully(down.server_id)
+    await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = 300")
+    await wait_for_config_entry(cql, {srv: ("cluster_config", "300") for srv in servers[:2]}, name)
+
+    # Pause the node before other nodes can reach it, and block group 0 apply from there on,
+    # so that the changes it missed stay unapplied while it starts.
+    pause = "pause_before_messaging_start_listen"
+    block_apply = "group0_state_machine::block_apply"
+    await manager.server_update_config(down.server_id, "error_injections_at_startup", [{"name": pause, "one_shot": True}])
+    log = await manager.server_open_log(down.server_id)
+    mark = await log.mark()
+    start_task = asyncio.create_task(manager.server_start(down.server_id))
+    await manager.api.wait_for_injection_enter(down.ip_addr, pause)
+    await manager.api.enable_injection(down.ip_addr, block_apply, one_shot=False)
+    await manager.api.message_injection(down.ip_addr, pause)
+
+    await log.wait_for("Catching up with group 0 before applying the cluster config", from_mark=mark)
+    await manager.api.wait_for_injection_enter(down.ip_addr, block_apply)
+    # The node must start serving only after the blocked apply is released.
+    released = await log.mark()
+    await manager.api.disable_injection(down.ip_addr, block_apply)
+    await start_task
+    assert await log.grep("Starting listening for CQL clients", from_mark=released), \
+        "the node started serving before it caught up with group 0"
+
+    cql, _ = await manager.get_ready_cql(servers)
+    assert await get_config_entry(cql, down, name) == ("cluster_config", "300")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_restarted_node_starts_without_group0_quorum(manager: ScyllaClusterManager) -> None:
+    """A node that restarts without a group 0 quorum gives up catching up with group 0 and
+    starts with the cluster config it has stored. The 30 second wait is shortened by an
+    error injection."""
+    servers = await manager.servers_add(3)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql(servers)
+    name = "tablets_per_shard_goal"
+
+    await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = 200")
+    await wait_for_config_entry(cql, {srv: ("cluster_config", "200") for srv in servers}, name)
+
+    for srv in servers:
+        await manager.server_stop_gracefully(srv.server_id)
+    first = servers[0]
+    await manager.server_update_config(first.server_id, "error_injections_at_startup",
+                                       [{"name": "cluster_config_startup_sync_timeout_in_ms", "value": "1000"}])
+    log = await manager.server_open_log(first.server_id)
+    mark = await log.mark()
+    await manager.server_start(first.server_id)
+    await log.wait_for("Could not catch up with group 0", from_mark=mark)
+
+    cql, _ = await manager.get_ready_cql([first])
+    assert await get_config_entry(cql, first, name) == ("cluster_config", "200")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_node_stopped_while_catching_up_with_group0_exits_cleanly(manager: ScyllaClusterManager) -> None:
+    """A node that gets SIGTERM while it catches up with group 0 at startup exits with status 0.
+    The node is restarted without a group 0 quorum and stopped during the wait."""
+    servers = await manager.servers_add(3)
+    for srv in servers:
+        await manager.server_stop_gracefully(srv.server_id)
+    first = servers[0]
+    await manager.server_update_config(first.server_id, "error_injections_at_startup",
+                                       [{"name": "cluster_config_startup_sync_timeout_in_ms", "value": "300000"}])
+    log = await manager.server_open_log(first.server_id)
+    mark = await log.mark()
+    await manager.server_start(first.server_id, expected_server_up_state=ServerUpState.HOST_ID_QUERIED, connect_driver=False)
+    await log.wait_for("Catching up with group 0 before applying the cluster config", from_mark=mark)
+
+    # Raises if the node exits with a non-zero status.
+    await manager.server_stop_gracefully(first.server_id)
+    assert await log.grep("Startup interrupted", from_mark=mark)
 
 
 def initial_cluster_config_file(path: Path, statements: str) -> dict[str, str]:
