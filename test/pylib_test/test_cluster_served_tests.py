@@ -164,3 +164,18 @@ async def test_history_of_the_tests_served(cluster, spec, tmp_path: pathlib.Path
         f"test_c: running (server 1: {2 * markers + line}, server 2: {2 * markers})",
     ]
 
+
+async def test_log_patterns_a_test_ignores_are_its_own(cluster, spec) -> None:
+    """The log patterns a test adds to those to ignore are dropped after it: the check between two tests, and the next test, ignore only the cluster's own."""
+
+    cluster, _, _ = cluster
+    cluster.ignore_log_patterns.append("since the setup")
+    cluster.ignore_cores_log_patterns.append("cores since the setup")
+
+    await spec.mark_test_start(cluster, "test_a", gather_io=True)
+    cluster.ignore_log_patterns.append("in test_a")
+    cluster.ignore_cores_log_patterns.append("cores in test_a")
+    await end_test(spec, cluster, success=True)
+
+    assert cluster.ignore_log_patterns == ["since the setup"]
+    assert cluster.ignore_cores_log_patterns == ["cores since the setup"]

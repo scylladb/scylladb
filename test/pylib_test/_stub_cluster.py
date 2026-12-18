@@ -44,8 +44,11 @@ class StubCluster:
         self.port = 9042
         self.use_ssl = False
         self.auth_provider: Any = None
+        self.ignore_log_patterns: list[str] = []
+        self.ignore_cores_log_patterns: list[str] = []
 
         # What a test sets to script the answers.
+        self.dead: set[int] = set()
         self.found_errors: dict[ServerInfo, dict[str, list[str] | str]] = {}
         self.leak = ""
         self.driver_close_error: Exception | None = None
@@ -88,6 +91,18 @@ class StubCluster:
         return [self.server_info(server_id) for server_id in self.servers]
 
     all_servers = running_servers
+
+    async def server_is_alive(self, server_id: ServerNum) -> bool:
+        return server_id not in self.dead
+
+    def take_log_savepoint(self) -> None:
+        pass
+
+    async def log_savepoints(self) -> dict[ServerNum, int]:
+        return {}
+
+    async def write_log_marker(self, marker: str) -> None:
+        pass
 
     async def server_open_log(self, server_id: ServerNum) -> SimpleNamespace:
         self.record(f"server_open_log({server_id})")

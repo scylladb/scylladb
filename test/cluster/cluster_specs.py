@@ -6,8 +6,8 @@
 
 """The ClusterSpecs of test/cluster, and what they do with a cluster around each test that uses it.
 
-Before the test, the driver connection; after it, the check of the server logs, the drain of what the test left running
-and the report of both.
+Before the test, the check of a cluster that served a test before and the driver connection; after it, the check of
+the server logs, the drain of what the test left running and the report of both.
 """
 
 import asyncio
@@ -40,16 +40,60 @@ class EmptyCluster(ClusterSpec):
     # The tests stop and crash servers on purpose.
     fail_on_server_exit = False
 
+    # recycle() follows each test that ended clean.
+    recycle_after = "function"
+
+    # Whether the last test ended clean, as finish_test() found.
+    ended_clean: bool = False
+
     # The cluster's IO totals when the current test started, if mark_test_start() took them.
     io_baseline: dict[str, int] | None = None
+
+    # The cluster's log patterns to ignore when the current test started, which mark_test_end() puts back.
+    ignore_patterns_at_start: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
 
     async def setup(self, cluster: ScyllaCluster) -> None:
         pass
 
-    async def start_test(self, request: pytest.FixtureRequest, cluster: ScyllaCluster) -> None:
-        """Connect the driver."""
+    async def reusable_after_test(self, cluster: ScyllaCluster, *, failed: bool) -> bool:
+        """Return True if the test ended clean.
 
+        A test that failed, in its setup or in the checks after it too, or failed as expected,
+        may have left the cluster as no test should get it.  The cluster stops then, with what
+        the test left running, and the next test gets a new one.
+        """
+        return self.ended_clean and not failed
+
+    async def recycle(self, cluster: ScyllaCluster) -> None:
+        """Put back what the last test changed in a cluster that outlives it, or raise.
+
+        Called after each test that ended clean: cluster.history[-1] is that test.  The driver
+        is closed by then.  By default the next test gets the cluster as the last one left it.
+        If recycle() raises, the last test fails in its teardown and the cluster stops.
+        """
+
+    async def start_test(self, request: pytest.FixtureRequest, cluster: ScyllaCluster) -> None:
+        """Check a cluster that served a test before, and connect the driver."""
+
+        # Until finish_test() finds that the test ended clean: it does not run after a failed setup.
+        self.ended_clean = False
+        if self.scope != "function":
+            await self.start_test_on_shared_cluster(request, cluster)
         await connect_driver(cluster)
+
+    async def start_test_on_shared_cluster(self, request: pytest.FixtureRequest, cluster: ScyllaCluster) -> None:
+        """Add the test to the history of a cluster that outlives it.
+
+        Fails the test in its setup if the cluster crashed after the last test ended: neither
+        that test nor this one answers for it.
+        """
+        if cluster.history:
+            last = cluster.history[-1].name.split("::")[-1]
+            if crashes := await crashes_since_the_last_test(cluster):
+                pytest.fail(f"cluster {cluster.name} crashed or logged errors after {last} ended: {', '.join(crashes)}", pytrace=False)
+            cluster.logger.info("Reusing cluster %s for test %s (test %d on it, after %s)", cluster.name, request.node.name, len(cluster.history) + 1, last)
+        test_name = f"{request.getfixturevalue('testpy_uname')}::{request.node.name}"
+        await self.mark_test_start(cluster, test_name, gather_io=bool(request.config.getoption("--gather-metrics")))
 
     async def mark_test_start(self, cluster: ScyllaCluster, test_name: str, gather_io: bool) -> None:
         """Add the test to the history of a cluster that serves several tests, one after another, and mark its start in the server logs.
@@ -58,6 +102,7 @@ class EmptyCluster(ClusterSpec):
         first answers for the cluster's setup as well.
         """
         cluster.test_name = test_name
+        self.ignore_patterns_at_start = (tuple(cluster.ignore_log_patterns), tuple(cluster.ignore_cores_log_patterns))
         if cluster.history:
             cluster.take_log_savepoint()
         self.io_baseline = await cluster.seastar_io() if gather_io and cluster.history else None
@@ -65,11 +110,14 @@ class EmptyCluster(ClusterSpec):
         cluster.history.append(ServedTest(name=test_name, log_savepoints=await cluster.log_savepoints()))
 
     async def mark_test_end(self, cluster: ScyllaCluster, success: bool) -> None:
-        """Record the outcome of the test that mark_test_start() marked, if any, and mark its end in the server logs."""
+        """Record the outcome of the test that mark_test_start() marked, if any, and mark its end in the server logs.
 
+        The log patterns that the test added to those to ignore are dropped.
+        """
         if not cluster.history:
             return
         cluster.history[-1].outcome = "succeeded" if success else "failed"
+        cluster.ignore_log_patterns[:], cluster.ignore_cores_log_patterns[:] = self.ignore_patterns_at_start
         await cluster.write_log_marker(f"------ Ending test {cluster.test_name} ------\n")
 
         # So that check_all_errors() before the next test sees only what was logged between the two tests.
@@ -176,6 +224,11 @@ class EmptyCluster(ClusterSpec):
                 f.write("\n".join(full_message))
             teardown_failures.extend(full_message)
 
+        # A test that failed, in its setup or in the checks above too, or failed as expected.
+        unclean = bool(teardown_failures) or any(report.failed or hasattr(report, "wasxfail") for report in reports.values())
+        if cluster.history and unclean:
+            cluster.history[-1].outcome = "failed"
+
         if teardown_failures:
             if failed_test_dir_path is None:
                 # A leaked-tasks-only failure surfaces here, after the gather
@@ -187,6 +240,7 @@ class EmptyCluster(ClusterSpec):
                     logger.warning("Failed to gather logs for failed test %s", test_case_name, exc_info=True)
             if not failed:
                 pytest.fail(f"\n{'\n'.join(teardown_failures)}")
+        self.ended_clean = not unclean
 
 
 class ThreeNodes(EmptyCluster):
@@ -215,6 +269,16 @@ async def decode_backtrace(build_mode: str, input: str):
     )
     stdout, stderr = await proc.communicate(input=input.encode())
     return f"{stdout.decode()}\n{stderr.decode()}"
+
+
+async def crashes_since_the_last_test(cluster: ScyllaCluster) -> list[str]:
+    """Return the servers that died, logged critical errors or left cores since the last test ended."""
+
+    crashes = [f"server {server.server_id} died" for server in await cluster.running_servers() if not await cluster.server_is_alive(server.server_id)]
+    for server, found in (await cluster.check_all_errors()).items():
+        lines = [line.strip() for line in [*found.get("critical", []), *found.get("cores", [])]]
+        crashes.append(f"server {server.server_id} logged {'; '.join(lines)} (log: {found['log']})")
+    return crashes
 
 
 async def connect_driver(cluster: ScyllaCluster) -> None:
