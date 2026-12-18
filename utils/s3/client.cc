@@ -1240,7 +1240,7 @@ sstring parse_multipart_copy_upload_etag(sstring& body) {
 // The upload is already complete when this is called, so a response that doesn't carry the
 // tag must not fail it - it returns "" instead, and the user of
 // make_upload_sink_and_get_etag() is the one expected to check for the empty tag and handle
-// it the way it prefers. finalize_upload(), the immediate caller, just passes it on.
+// it the way it prefers. complete_upload(), the immediate caller, just passes it on.
 static sstring parse_multipart_upload_etag(sstring& body) {
     auto doc = std::make_unique<rapidxml::xml_document<>>();
     try {
@@ -1305,6 +1305,7 @@ protected:
     }
 
     future<> start_upload();
+    // Completes the upload. If that fails, aborts the upload and reports the failure.
     future<> finalize_upload();
     future<> upload_part(memory_data_sink_buffers bufs);
     future<> upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
@@ -1339,6 +1340,12 @@ protected:
         , _as(as)
     {
     }
+
+private:
+    // Waits for the parts to be uploaded and sends CompleteMultipartUpload.
+    // Only finalize_upload() calls it, as it is the one to abort the upload
+    // if this fails.
+    future<> complete_upload();
 
 public:
     unsigned parts_count() const noexcept { return _part_etags.size(); }
@@ -1400,20 +1407,15 @@ private:
                                                  auto actual_part_size = std::min(source_size - part_offset, part_size);
                                                  co_await copy_part(_source_object, s3::range(part_offset, actual_part_size), part_num);
                                              });
-            // Here we are going to finalize the upload and close the _bg_flushes, in case an exception is thrown the
-            // gate will be closed and the upload will be aborted. See below.
-            co_await finalize_upload();
         } catch (...) {
             ex = std::current_exception();
         }
 
         if (ex) {
-            if (!_bg_flushes.is_closed()) {
-                co_await _bg_flushes.close();
-            }
             co_await abort_upload();
             std::rethrow_exception(ex);
         }
+        co_await finalize_upload();
     }
 
     static constexpr size_t _default_copy_part_size = 5_GiB;
@@ -1649,6 +1651,11 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
 }
 
 future<> client::multipart_upload::abort_upload() {
+    // Part uploads still running in the background refer to this object, so wait
+    // for them. complete_upload() may have closed the gate already.
+    if (!_bg_flushes.is_closed()) {
+        co_await _bg_flushes.close();
+    }
     s3l.trace("DELETE upload {}", _upload_id);
     auto req = http::request::make("DELETE", _client->_host, _object_name);
     req.set_query_param("uploadId", std::exchange(_upload_id, "")); // now upload_started() returns false
@@ -1661,7 +1668,7 @@ future<> client::multipart_upload::abort_upload() {
         });
 }
 
-future<> client::multipart_upload::finalize_upload() {
+future<> client::multipart_upload::complete_upload() {
     // Set before the request rather than after it: on failure the caller aborts the
     // upload, which clears _upload_id, and a later flush must not then mistake this
     // sink for one that never wrote anything and PUT an empty object over it.
@@ -1699,8 +1706,8 @@ future<> client::multipart_upload::finalize_upload() {
     req.write_body("xml", parts_xml_len, [this] (output_stream<char>&& out) -> future<> {
         return dump_multipart_upload_parts(std::move(out), _part_etags);
     });
-    // If this request fails, finalize_upload() throws, the upload should then
-    // be aborted in .close() method
+    // If this request fails, complete_upload() throws, and finalize_upload()
+    // aborts the upload
     co_await _client->make_request(std::move(req), [this](const http::reply& rep, input_stream<char>&& in) -> future<> {
         auto payload = std::move(in);
         auto status_class = http::reply::classify_status(rep._status);
@@ -1733,6 +1740,19 @@ future<> client::multipart_upload::finalize_upload() {
         }
     }, http::reply::status_type::ok, _as);
     _upload_id = ""; // now upload_started() returns false
+}
+
+future<> client::multipart_upload::finalize_upload() {
+    std::exception_ptr ex;
+    try {
+        co_await complete_upload();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        co_await abort_upload();
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
 }
 
 future<> client::upload_sink_base::flush() {
@@ -1769,14 +1789,6 @@ future<> client::upload_sink_base::close() {
     }
     if (upload_started()) {
         s3l.warn("closing incomplete multipart upload -> aborting");
-        // If we got here, we need to pick up any background activity as it may
-        // still trying to handle successful request and 'this' should remain alive
-        //
-        // The gate might have been closed by finalize_upload() so need to avoid
-        // double close
-        if (!_bg_flushes.is_closed()) {
-            co_await _bg_flushes.close();
-        }
         co_await abort_upload();
     } else {
         s3l.trace("closing multipart upload");
@@ -1833,16 +1845,7 @@ public:
             }
         }
         if (upload_started()) {
-            std::exception_ptr ex;
-            try {
-                co_await finalize_upload();
-            } catch (...) {
-                ex = std::current_exception();
-            }
-            if (ex) {
-                co_await abort_upload();
-                std::rethrow_exception(ex);
-            }
+            co_await finalize_upload();
         }
     }
 };
@@ -1955,16 +1958,7 @@ public:
             }
         }
         if (upload_started()) {
-            std::exception_ptr ex;
-            try {
-                co_await finalize_upload();
-            } catch (...) {
-                ex = std::current_exception();
-            }
-            if (ex) {
-                co_await abort_upload();
-                std::rethrow_exception(ex);
-            }
+            co_await finalize_upload();
         } else if (!_object_produced) {
             co_await put_empty_object();
         }
@@ -2473,17 +2467,14 @@ class client::do_upload_file : private multipart_upload {
                                                  s3l.trace("upload_part: {}~{}/{}", part_offset, actual_part_size, total_size);
                                                  co_await upload_part(f, part_offset, actual_part_size, part_num);
                                              });
-            co_await finalize_upload();
         } catch (...) {
             ex = std::current_exception();
         }
         if (ex) {
-            if (!_bg_flushes.is_closed()) {
-                co_await _bg_flushes.close();
-            }
             co_await abort_upload();
             std::rethrow_exception(ex);
         }
+        co_await finalize_upload();
     }
 
     future<> put_object(file&& f, uint64_t len) {
