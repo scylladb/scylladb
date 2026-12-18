@@ -469,6 +469,16 @@ std::vector<sstring> get_hosts(const std::vector<uri>& primary_uris, const std::
     return ret;
 }
 
+void warn_rate_limited(const ann_error& err) {
+    std::visit(
+            [](const auto& e) {
+                // One limit per error type, so a frequent error does not hide the other ones.
+                static thread_local logger::rate_limit rate_limit(std::chrono::seconds(10));
+                vslogger.log(log_level::warn, rate_limit, "{}", vector_search::error_visitor{}(e));
+            },
+            err);
+}
+
 } // namespace
 
 namespace vector_search {
@@ -597,18 +607,19 @@ struct vector_store_client::impl {
 
         auto resp = co_await request(operation_type::POST, std::move(path), std::move(content), as);
         if (!resp) {
-            vslogger.warn("{}", std::visit(error_visitor{}, resp.error()));
-            co_return std::unexpected{std::visit(
+            auto err = std::visit(
                     [](auto&& err) {
                         return ann_error{err};
                     },
-                    resp.error())};
+                    resp.error());
+            warn_rate_limited(err);
+            co_return std::unexpected{std::move(err)};
         }
 
         if (resp->status != status_type::ok) {
-            auto error_content = decode_error_message(resp->content);
-            vslogger.error("Vector Store returned error: HTTP status {}: {}", resp->status, error_content);
-            co_return std::unexpected{service_error{resp->status, std::move(error_content)}};
+            ann_error err = service_error{resp->status, decode_error_message(resp->content)};
+            warn_rate_limited(err);
+            co_return std::unexpected{std::move(err)};
         }
 
         co_return std::move(resp->content);
