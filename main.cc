@@ -232,7 +232,12 @@ read_config(bpo::variables_map& opts, db::config& cfg) {
     }
     try {
         co_await check_direct_io_support(file);
-        co_await cfg.read_from_file(file, [](auto & opt, auto & msg, auto status) {
+        co_await cfg.read_from_file(file, [&cfg](auto & opt, auto & msg, auto status) {
+            if (opt == cfg.audit_rfc5424_encryption_options.name()) {
+                // Ignoring an invalid value could turn TLS off, and audit messages would be sent unencrypted.
+                // Only startup can fail here: a reload does not read the value of an option that cannot change at runtime.
+                throw std::invalid_argument(seastar::format("{} : {}", msg, opt));
+            }
             auto level = log_level::warn;
             if (auto value = status.value_or(db::config::value_status::Invalid);
                 value != db::config::value_status::Invalid && value != db::config::value_status::Deprecated) {
@@ -1998,7 +2003,9 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // outlives the maintenance socket and in-flight queries can
             // still reach audit::inspect() safely.
             checkpoint(stop_signal, "starting audit service");
-            audit::audit::start_audit(*cfg, token_metadata, qp, mm).handle_exception([&] (auto&& e) {
+            // The audit storage starts only after the node joins the cluster, so an invalid configuration has to be found here.
+            audit::audit::check_storage_config(*cfg).get();
+            audit::audit::start_audit(*cfg, token_metadata, qp, mm, dbcfg.statement_scheduling_group).handle_exception([&] (auto&& e) {
                 startlog.error("audit start failed: {}", e);
             }).get();
             auto audit_stop = defer([] noexcept {

@@ -642,6 +642,8 @@ public:
     named_value<sstring> audit_tables;
     named_value<sstring> audit_keyspaces;
     named_value<sstring> audit_unix_socket_path;
+    named_value<sstring> audit_rfc5424_address;
+    named_value<string_map> audit_rfc5424_encryption_options;
     named_value<size_t> audit_syslog_write_buffer_size;
     named_value<std::vector<audit::audit_rule>> audit_rules;
 
