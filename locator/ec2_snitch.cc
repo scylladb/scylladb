@@ -12,11 +12,7 @@
 
 namespace locator {
 
-ec2_snitch::ec2_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
-    if (this_shard_id() == cfg.io_cpu_id) {
-        io_cpu_id() = cfg.io_cpu_id;
-    }
-}
+ec2_snitch::ec2_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
 /**
  * Read AWS and property file configuration and distribute it among other shards
@@ -26,7 +22,7 @@ ec2_snitch::ec2_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
 future<> ec2_snitch::load_config(bool prefer_local) {
     using namespace boost::algorithm;
 
-    if (this_shard_id() == io_cpu_id()) {
+    if (this_shard_id() == 0) {
         auto token = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, TOKEN_REQ_ENDPOINT, std::nullopt);
         auto az = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, ZONE_NAME_QUERY_REQ, token);
         SCYLLA_ASSERT(az.size());

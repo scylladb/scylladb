@@ -21,10 +21,7 @@
 namespace locator {
 
 gce_snitch::gce_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
-    if (this_shard_id() == cfg.io_cpu_id) {
-        io_cpu_id() = cfg.io_cpu_id;
-        _meta_server_url = cfg.gce_meta_server_url;
-    }
+    _meta_server_url = cfg.gce_meta_server_url;
 }
 
 /**
@@ -35,7 +32,7 @@ gce_snitch::gce_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
 future<> gce_snitch::load_config() {
     using namespace boost::algorithm;
 
-    if (this_shard_id() == io_cpu_id()) {
+    if (this_shard_id() == 0) {
         sstring meta_server_url(GCE_QUERY_SERVER_ADDR);
         if (!_meta_server_url.empty()) {
             meta_server_url = _meta_server_url;

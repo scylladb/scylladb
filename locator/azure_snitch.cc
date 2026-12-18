@@ -27,14 +27,10 @@ namespace locator {
 const std::string azure_snitch::REGION_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "location");
 const std::string azure_snitch::ZONE_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "zone");
 
-azure_snitch::azure_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
-    if (this_shard_id() == cfg.io_cpu_id) {
-        io_cpu_id() = cfg.io_cpu_id;
-    }
-}
+azure_snitch::azure_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
 future<> azure_snitch::load_config() {
-    if (this_shard_id() != io_cpu_id()) {
+    if (this_shard_id() != 0) {
         co_return;
     }
 

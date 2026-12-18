@@ -45,7 +45,6 @@ private:
     future<> read_property_file();
 
 private:
-    unsigned _file_reader_cpu_id;
     std::optional<gms::inet_address> _listen_address;
 };
 } // namespace locator

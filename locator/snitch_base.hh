@@ -33,7 +33,6 @@ typedef gms::inet_address inet_address;
 struct snitch_config {
     sstring name = "SimpleSnitch";
     sstring properties_file_name = "";
-    unsigned io_cpu_id = 0;
 
     // Gossiping-property-file specific
     gms::inet_address listen_address;
@@ -83,7 +82,6 @@ public:
     // noop by default
     virtual void set_my_dc_and_rack(const sstring& new_dc, const sstring& enw_rack) {};
     virtual void set_prefer_local(bool prefer_local) {};
-    virtual void set_local_private_addr(const sstring& addr_str) {};
 
     virtual sstring get_name() const = 0;
 
@@ -101,13 +99,6 @@ public:
         static logging::logger snitch_logger("snitch_logger");
         return snitch_logger;
     }
-
-protected:
-    static unsigned& io_cpu_id() {
-        static unsigned id = 0;
-        return id;
-    }
-
 };
 
 struct snitch_ptr : public peering_sharded_service<snitch_ptr> {

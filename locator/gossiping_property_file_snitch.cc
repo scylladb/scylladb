@@ -16,11 +16,7 @@
 namespace locator {
 gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_config& cfg)
         : production_snitch_base(cfg)
-        , _file_reader_cpu_id(cfg.io_cpu_id)
         , _listen_address(cfg.listen_address) {
-    if (this_shard_id() == _file_reader_cpu_id) {
-        io_cpu_id() = _file_reader_cpu_id;
-    }
     if (_listen_address->addr().is_addr_any()) {
         logger().warn("Not gossiping INADDR_ANY as internal IP");
         _listen_address.reset();
@@ -28,7 +24,7 @@ gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_conf
 }
 
 future<> gossiping_property_file_snitch::start() {
-    if (this_shard_id() == _file_reader_cpu_id) {
+    if (this_shard_id() == 0) {
         co_await read_property_file();
     }
 }

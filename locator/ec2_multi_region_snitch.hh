@@ -18,7 +18,6 @@ public:
     ec2_multi_region_snitch(const snitch_config&);
     virtual gms::application_state_map get_app_states() const override;
     virtual future<> start() override;
-    virtual void set_local_private_addr(const sstring& addr_str) override;
     virtual sstring get_name() const override {
         return "org.apache.cassandra.locator.Ec2MultiRegionSnitch";
     }
