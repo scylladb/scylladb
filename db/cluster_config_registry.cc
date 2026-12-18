@@ -613,6 +613,16 @@ seastar::sstring to_text(const option& opt, const std::optional<seastar::sstring
     return value ? *value : seastar::sstring(std::get<std::string_view>(opt.default_value));
 }
 
+seastar::sstring default_value_text(const option& opt) {
+    return std::visit([] (const auto& v) -> seastar::sstring {
+        if constexpr (std::is_same_v<std::decay_t<decltype(v)>, bool>) {
+            return v ? "true" : "false";
+        } else {
+            return fmt::format("{}", v);
+        }
+    }, opt.default_value);
+}
+
 seastar::sstring canonicalize_value(const option& opt, std::string_view value) {
     switch (opt.type()) {
     case value_type::text:
