@@ -106,9 +106,9 @@ For gs, when using local mock server, authentication is normally not used.
 
 ### Important Note
 
-The examples above are intended for development or local environments. You should *never* use this approach in production. The Scylla S3 client will first attempt to access credentials from environment variables. If it fails to obtain credentials, it will then try to retrieve them from the AWS Security Token Service (STS) or the EC2 Instance Metadata Service.
+The examples above are intended for development or local environments. You should *never* use this approach in production. The Scylla S3 client will first attempt to access credentials from environment variables. If it fails to obtain credentials, it will then try to retrieve them from the EC2 Instance Metadata Service.
 
-For the EC2 Instance Metadata Service to function correctly, no additional configuration is required. However, STS requires the IAM Role ARN to be defined in the `scylla.yaml` file, as shown below:
+For the EC2 Instance Metadata Service to function correctly, no additional configuration is required. To access S3 with an IAM role instead, define the IAM Role ARN in the `scylla.yaml` file, as shown below. The client then signs an AWS Security Token Service (STS) AssumeRole request for that role with the credentials above, and uses the role's temporary credentials:
 ```yaml
 object_storage_endpoints:
   - name: https://s3.us-east-1.amazonaws.com:443

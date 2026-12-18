@@ -12,6 +12,9 @@
 #include <seastar/core/lowres_clock.hh>
 #include "utils/chunked_vector.hh"
 
+namespace seastar::http { struct request; }
+namespace s3 { struct aws_credentials; }
+
 // The declared below get_signature() method makes the Signature string for AWS
 // authenticated requests as described in [1]. It can be used in two ways.
 //
@@ -43,6 +46,12 @@ inline constexpr utils::chunked_vector<seastar::temporary_buffer<char>>* unsigne
 inline auto omit_datestamp_expiration_check = std::nullopt;
 
 std::string format_time_point(seastar::lowres_system_clock::time_point tp);
+
+// Signs an outgoing request for the given service: sets x-amz-date, x-amz-content-sha256,
+// x-amz-security-token for session credentials, and Authorization. Host, Content-MD5 and
+// every x- header are signed. A null body_content signs UNSIGNED-PAYLOAD.
+void sign_request(seastar::http::request& req, const s3::aws_credentials& creds, std::string_view region, std::string_view service,
+        const utils::chunked_vector<seastar::temporary_buffer<char>>* body_content);
 
 } // aws namespace
 } // utils namespace

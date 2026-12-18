@@ -54,6 +54,12 @@ std::optional<aws_error> aws_error::parse(seastar::sstring&& body) {
             error_node = error_node->first_node("Error");
         }
     }
+    if (!error_node) {
+        if (const auto* root = doc->first_node("ErrorResponse")) {
+            // STS wraps a single error in <ErrorResponse>
+            error_node = root->first_node("Error");
+        }
+    }
 
     if (!error_node) {
         return {};
@@ -94,6 +100,25 @@ std::optional<aws_error> aws_error::parse(seastar::sstring&& body) {
         ::s3::s3l.warn("{}", ret_val._message);
     }
     return ret_val;
+}
+
+aws_error aws_error::from_failed_reply(seastar::http::reply::status_type http_code, seastar::sstring&& body) {
+    auto possible_error = parse(std::move(body));
+    if (possible_error && possible_error->get_error_type() != aws_error_type::UNKNOWN) {
+        return std::move(*possible_error);
+    }
+    // The parsed error carries no useful classification. Adopt the HTTP-derived error
+    // unconditionally: even when it too is UNKNOWN it may carry a more accurate
+    // retryability (e.g. 502 → retryable::yes) than the parsed UNKNOWN default.
+    auto another_error = from_http_code(http_code);
+    // Preserve the server's original <Message> (if any) so diagnostics are not lost
+    // when the HTTP-derived error replaces the parsed one.
+    if (possible_error && !possible_error->get_error_message().empty()) {
+        another_error = aws_error(another_error.get_error_type(),
+                                  seastar::format("{} ({})", possible_error->get_error_message(), another_error.get_error_message()),
+                                  another_error.is_retryable());
+    }
+    return another_error;
 }
 
 aws_error aws_error::from_http_code(seastar::http::reply::status_type http_code) {
