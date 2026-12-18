@@ -824,17 +824,13 @@ void serialize(Output& out, const std::variant<T...>& v) {
     }, v);
 }
 
-template<typename Input, typename T, size_t... I>
-T deserialize_std_variant(Input& in, std::type_identity<T> t,  size_t idx, std::index_sequence<I...>) {
-    T v;
-    (void)((I == idx ? v.template emplace<I>(deserialize(in, std::type_identity<std::variant_alternative_t<I, T>>())), true : false) || ...);
-    return v;
-}
-
 template<typename Input, typename ...T>
-std::variant<T...> deserialize(Input& in, std::type_identity<std::variant<T...>> v) {
+std::variant<T...> deserialize(Input& in, std::type_identity<std::variant<T...>>) {
     size_t idx = deserialize(in, std::type_identity<uint8_t>());
-    return deserialize_std_variant(in, v, idx, std::make_index_sequence<sizeof...(T)>());
+    std::variant<T...> v;
+    size_t i = 0;
+    (void)((i++ == idx ? v.template emplace<T>(deserialize(in, std::type_identity<T>())), true : false) || ...);
+    return v;
 }
 
 template<typename Output>

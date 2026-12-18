@@ -196,7 +196,7 @@ static future<ResultType> encode_replica_exception_for_rpc(const gms::feature_se
             if constexpr (std::is_same_v<ResultType, replica::exception_variant>) {
                 return make_ready_future<ResultType>(std::move(ex));
             } else {
-                ResultType encoded_ex = utils::make_default_rpc_tuple<ResultType>();
+                ResultType encoded_ex = utils::make_default_rpc_tuple(std::type_identity<ResultType>());
                 std::get<replica::exception_variant>(encoded_ex) = std::move(ex);
                 return make_ready_future<ResultType>(std::move(encoded_ex));
             }

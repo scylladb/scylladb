@@ -114,11 +114,10 @@ wrap_function_autonull(null_handler nullhandler, Ret (*func)(Args...)) {
         if (!std::all_of(args.begin(), args.end(), std::mem_fn(&managed_bytes_opt::has_value))) {
             return nullhandler(args);
         }
-        using args_tuple_type = std::tuple<Args...>;
-        auto ret = std::invoke([&] <size_t... Indexes> (std::index_sequence<Indexes...>) {
-            return func(value_cast<std::tuple_element_t<Indexes, args_tuple_type>>(
-                         data_type_for<std::tuple_element_t<Indexes, args_tuple_type>>()->deserialize_value(managed_bytes_view(*args[Indexes])))...);
-        }, std::index_sequence_for<Args...>());
+        // Braced initialization deserializes the arguments in order.
+        auto arg = args.begin();
+        auto [...value] = std::tuple<Args...>{value_cast<Args>(data_type_for<Args>()->deserialize_value(managed_bytes_view(**arg++)))...};
+        auto ret = func(std::move(value)...);
         return managed_bytes(data_value(std::move(ret)).serialize_nonnull());
     };
 }

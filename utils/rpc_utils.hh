@@ -12,6 +12,7 @@
 #include "utils/tuple_utils.hh"
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sharded.hh>
+#include <seastar/rpc/rpc_types.hh>
 
 namespace utils {
     namespace internal {
@@ -53,10 +54,8 @@ namespace utils {
     // The Seastar RPC infrastructure does not support null values in tuples in handler responses.
     // This function generates a tuple by default constructing all of its elements, except for
     // smart pointer types. For those, it returns a pointer to the default constructed value.
-    template <Tuple T>
-    T make_default_rpc_tuple() {
-        return std::invoke([&]<std::size_t... Is>(std::index_sequence<Is...>) {
-            return T { internal::rpc_default_value::create<std::tuple_element_t<Is, T>>()... };
-        }, std::make_index_sequence<tuple_ex_size_v<T>>());
+    template <typename... Element>
+    seastar::rpc::tuple<Element...> make_default_rpc_tuple(std::type_identity<seastar::rpc::tuple<Element...>>) {
+        return seastar::rpc::tuple<Element...>{internal::rpc_default_value::create<Element>()...};
     }
 }
