@@ -12,7 +12,7 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/lowres_clock.hh>
-#include <seastar/core/condition-variable.hh>
+#include "utils/notifier.hh"
 #include <seastar/core/sstring.hh>
 #include "utils/log.hh"
 #include <chrono>
@@ -50,15 +50,14 @@ public:
     }
 
     void trigger_refresh() {
-        _refresh_requested = true;
-        _refresh_cv.signal();
+        _refresh_cv.notify();
     }
 
     seastar::future<> refresh_addr_task();
 
     seastar::future<> stop() {
         _abort_refresh.request_abort();
-        _refresh_cv.signal();
+        _refresh_cv.notify();
         return _tasks_gate.close();
     }
 
@@ -70,10 +69,7 @@ private:
     seastar::abort_source _abort_refresh;
     seastar::lowres_clock::time_point _last_refresh;
     std::chrono::milliseconds _refresh_interval;
-    seastar::condition_variable _refresh_cv;
-    // Set by trigger_refresh(), so that the refresh task doesn't miss a request that comes
-    // while it is refreshing.
-    bool _refresh_requested = false;
+    utils::notifier _refresh_cv;
     resolver_type _resolver;
     std::vector<seastar::sstring> _hosts;
     host_address_map _addresses;

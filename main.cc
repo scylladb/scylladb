@@ -38,6 +38,7 @@
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/build_id.hh"
+#include "utils/notifier.hh"
 #include "utils/only_on_shard0.hh"
 #include "utils/UUID_gen.hh"
 #include "supervisor.hh"
@@ -314,8 +315,7 @@ enable_initial_error_injections(const db::config& cfg) {
 class sighup_handler {
     bpo::variables_map& _opts;
     db::config& _cfg;
-    condition_variable _cond;
-    bool _pending = false; // if asked to reread while already reading
+    utils::notifier _cond;
     bool _stopping = false;
     future<> _done = do_work();  // Launch main work loop, capture completion future
 public:
@@ -329,30 +329,28 @@ private:
         if (_stopping) {
             return;
         }
-        _pending = true;
-        _cond.broadcast();
+        _cond.notify();
     }
-    // Main work loop. Waits for either _stopping or _pending to be raised, and
-    // re-reads the configuration file if _pending. We use a repeat loop here to
+    // Main work loop. Waits for either _stopping to be raised or a reread to be
+    // requested, and re-reads the configuration file if the latter. Requests that
+    // come while reading are coalesced into one more read. We use a repeat loop here to
     // avoid having multiple reads of the configuration file happening in parallel
     // (this can cause an older read to overwrite the results of a younger read).
     future<> do_work() {
         return repeat([this] {
-            return _cond.wait([this] { return _pending || _stopping; }).then([this] {
+            return _cond.wait([this] { return _stopping; }).then([this] {
                 return async([this] {
                     if (_stopping) {
                         return stop_iteration::yes;
-                    } else if (_pending) {
-                        _pending = false;
-                        try {
-                            startlog.info("re-reading configuration file");
-                            auto lock = _cfg.lock_for_config_update().get();
-                            read_config(_opts, _cfg).get();
-                            _cfg.broadcast_to_all_shards().get();
-                            startlog.info("completed re-reading configuration file");
-                        } catch (...) {
-                            startlog.error("failed to re-read configuration file: {:t}", std::current_exception());
-                        }
+                    }
+                    try {
+                        startlog.info("re-reading configuration file");
+                        auto lock = _cfg.lock_for_config_update().get();
+                        read_config(_opts, _cfg).get();
+                        _cfg.broadcast_to_all_shards().get();
+                        startlog.info("completed re-reading configuration file");
+                    } catch (...) {
+                        startlog.error("failed to re-read configuration file: {:t}", std::current_exception());
                     }
                     return stop_iteration::no;
                 });
@@ -365,29 +363,26 @@ public:
     future<> stop() {
         // No way to unregister yet
         handle_signal(SIGHUP, [] {});
-        _pending = false;
         _stopping = true;
-        _cond.broadcast();
+        _cond.notify();
         return std::move(_done);
     }
 };
 
 class sigquit_handler {
     bool _stopping = false;
-    bool _pending = false;
-    condition_variable _cond;
+    utils::notifier _cond;
     future<> _done;
 
     sharded<replica::database>& _db;
 
     future<> execution_loop() {
         while (!_stopping) {
-            co_await _cond.wait([this] { return _pending || _stopping; });
+            co_await _cond.when([this] { return _stopping; });
 
             if (_stopping) {
                 break;
             }
-            _pending = false;
 
             try {
                 co_await _db.invoke_on_all([] (replica::database& db) -> future<> {
@@ -410,16 +405,14 @@ public:
         , _db(db)
     {
         handle_signal(SIGQUIT, [this] {
-            _pending = true;
-            _cond.broadcast();
+            _cond.notify();
         });
     }
 
     ~sigquit_handler() {
         handle_signal(SIGQUIT, [] {});
-        _pending = false;
         _stopping = true;
-        _cond.broadcast();
+        _cond.notify();
         _done.get();
     }
 };
