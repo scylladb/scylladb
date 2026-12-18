@@ -1,7 +1,7 @@
 Nodetool setlogginglevel
 ========================
 
-**setlogginglevel** sets the level log threshold for a given component or class during runtime. Both ``<class>`` and ``<level>`` are required; resetting log levels is not supported.
+**setlogginglevel** sets the level log threshold for a given component or class during runtime. Both ``<class>`` and ``<level>`` are required; resetting log levels is not supported. To revert the change, run the command again with the previous level (``info`` by default).
 
 .. note:: Using trace or debug logging levels will create very large log files where the readers may not find what they are looking for. It is best to use these levels for a very short period of time or with the help of ScyllaDB Support. 
 
