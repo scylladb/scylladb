@@ -24,6 +24,7 @@
 #include <seastar/core/sharded.hh>
 #include <seastar/core/shared_future.hh>
 
+#include "db/timeout_clock.hh"
 #include "schema/schema_fwd.hh"
 #include "service/migration_listener.hh"
 #include "seastarx.hh"
@@ -45,6 +46,7 @@ class config;
 
 namespace cluster_config_registry {
 struct option;
+enum class scope : uint8_t;
 }
 
 class cluster_config_manager : public peering_sharded_service<cluster_config_manager> {
@@ -65,6 +67,22 @@ public:
     bool is_ready() const noexcept { return _is_ready; }
 
     std::optional<sstring> resolve_config(std::string_view config_name, const lookup_context& ctx) const;
+
+    // The override resolve_config() returns together with the scope that stores it. Both
+    // are disengaged when no scope in the chain stores an override.
+    struct resolved_config {
+        std::optional<sstring> value;
+        std::optional<cluster_config_registry::scope> source;
+    };
+    resolved_config resolve_config_with_source(std::string_view config_name, const lookup_context& ctx) const;
+
+    // Waits until the manager is ready and every refresh requested before the call has been
+    // applied on all shards, so that a reader of the cache does not see state older than the
+    // schema this node has merged. Returns at once while refreshes are not enabled (before
+    // the startup refresh(), and always in maintenance mode): the node applies no override
+    // then and the cache is empty. Can be called on any shard. Throws
+    // seastar::condition_variable_timed_out at `timeout`, gate_closed_exception on shutdown.
+    future<> wait_for_requested_refresh(db::timeout_clock::time_point timeout);
 
     // Resolve a table-oriented option for a table, by name, in the option's native type,
     // without substituting the registered default: these report absence where the

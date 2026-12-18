@@ -204,6 +204,9 @@ int64_t to_integer(const option& opt, const std::optional<seastar::sstring>& val
 double to_floating_point(const option& opt, const std::optional<seastar::sstring>& value);
 seastar::sstring to_text(const option& opt, const std::optional<seastar::sstring>& value);
 
+// The option's registered default as the text a `configs` map would store for it.
+seastar::sstring default_value_text(const option& opt);
+
 // Returns the canonical text to persist for a value that has already passed
 // validate_value(). CQL literals are case-preserving but case-insensitive (the BOOLEAN
 // token matches TRUE as readily as true), so the accepted spellings are folded to a single
