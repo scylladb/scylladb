@@ -82,6 +82,8 @@ Uploading SSTable from Apache Cassandra is supported. For the supported SSTable 
 Known Problems
 ^^^^^^^^^^^^^^
 
+.. _nodetool-refresh-digest-mismatch:
+
 Digest mismatch
 ~~~~~~~~~~~~~~~
 

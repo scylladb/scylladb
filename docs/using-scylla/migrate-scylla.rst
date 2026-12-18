@@ -25,7 +25,6 @@ Migrate to ScyllaDB
 
   * :doc:`Migration tools overview <mig-tool-review>` - Overview of all tools available.
   * `ScyllaDB Migrator <https://migrator.docs.scylladb.com/>`_ - for migrating from CQL to CQL and from DynamoDB to ScyllaDB Alternator
-  * :doc:`SSTable Loader </operating-scylla/admin-tools/sstableloader/>` - for migrating SSTables to CQL
 
 .. panel-box::
   :title: Migrate from DynamoDB

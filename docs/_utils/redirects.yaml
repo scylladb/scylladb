@@ -1,6 +1,10 @@
 ### a dictionary of redirections
 #old path: new path
 
+# Remove the sstableloader page (the tool is no longer shipped)
+
+/stable/operating-scylla/admin-tools/sstableloader.html: /stable/operating-scylla/nodetool-commands/refresh.html
+
 # Remove the KB about POSIX networking (the only networking mode in release builds)
 
 /stable/kb/posix.html: /stable/kb/index.html
