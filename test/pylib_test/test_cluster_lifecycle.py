@@ -8,8 +8,6 @@
 something has already gone wrong, and that the default test run never
 exercises:
 
-- the after-cluster cleanups of test/cluster's scylla_cluster_teardowns run
-  once the cluster is recycled (SCYLLADB-2471);
 - a cluster whose fixture never recycled it is swept up at session finish;
 - a recycled cluster's server logs outlive the report of the phase that
   recycled it, so a failure in a module's last teardown still gets them;
@@ -31,66 +29,6 @@ from test.pylib import cluster_plugin, runner
 from test.pylib.cluster_plugin import CLUSTER_KEY, recycle_leftover_clusters
 
 pytest_plugins = ["pytester"]
-
-
-def test_cluster_teardowns_run_after_the_cluster_is_recycled(pytester: pytest.Pytester) -> None:
-    """The real scylla_cluster/scylla_cluster_teardowns fixtures, with the
-    cluster factory stubbed: the cleanups must observe a recycled cluster,
-    and fire in LIFO order."""
-    pytester.makeconftest(textwrap.dedent("""\
-        from contextlib import asynccontextmanager
-        import pytest
-        # Registers the two fixtures under test with this conftest.
-        from test.cluster.conftest import scylla_cluster, scylla_cluster_teardowns
-
-        class StubCluster:
-            recycled = False
-
-            async def recycle(self):
-                self.recycled = True
-
-        @pytest.fixture
-        def testpy_cluster_factory():
-            @asynccontextmanager
-            async def lease(node, test_name):
-                cluster = StubCluster()
-                try:
-                    yield cluster
-                finally:
-                    await cluster.recycle()
-            return lease
-
-        @pytest.fixture
-        def testpy_test_name():
-            return "stub::test"
-        """))
-    pytester.makeini(
-        "[pytest]\n"
-        "addopts = -p no:sugar -p no:xdist\n"
-        "asyncio_mode = auto\n"
-        "asyncio_default_fixture_loop_scope = session\n"
-    )
-    pytester.makepyfile(textwrap.dedent("""\
-        import pathlib
-
-        async def test_it(scylla_cluster, scylla_cluster_teardowns):
-            log = pathlib.Path("teardowns.log")
-
-            def record(name):
-                def cleanup():
-                    with log.open("a") as f:
-                        f.write(f"{name} recycled={scylla_cluster.recycled}\\n")
-                return cleanup
-
-            scylla_cluster_teardowns.append(record("first"))
-            scylla_cluster_teardowns.append(record("second"))
-        """))
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=1)
-    assert (pytester.path / "teardowns.log").read_text().splitlines() == [
-        "second recycled=True",
-        "first recycled=True",
-    ]
 
 
 class StubCluster:

@@ -71,7 +71,7 @@ class StubCluster:
             workdir = self.vardir / f"{self.name}-server{server_id}"
             log = workdir.with_suffix(".log")
             log.write_text(f"log of server {server_id} of {self.name}\n")
-            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log)
+            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log, cmd=SimpleNamespace(returncode=None))
             added.append(self.server_info(server_id))
         return added
 
@@ -79,6 +79,10 @@ class StubCluster:
     def server_info(server_id: ServerNum) -> ServerInfo:
         ip_addr = IPAddress(f"127.0.0.{server_id}")
         return ServerInfo(server_id, ip_addr, ip_addr, "dc1", "rack1", 1000 + server_id)
+
+    @property
+    def running(self) -> dict[ServerNum, SimpleNamespace]:
+        return self.servers
 
     async def running_servers(self) -> list[ServerInfo]:
         return [self.server_info(server_id) for server_id in self.servers]

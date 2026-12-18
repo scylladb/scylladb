@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from test import TOP_SRC_DIR, path_to
-from test.pylib.cluster_spec import ClusterSpec
+from test.pylib.cluster_spec import ClusterSpec, use_cluster
 from test.pylib.runner import PHASE_REPORT_KEY, SEASTAR_IO_KEY
 from test.pylib.scylla_cluster import ServedTest
 from test.pylib.testpy_logs import gather_related_logs, make_failed_test_dir
@@ -26,6 +26,8 @@ from test.pylib.testpy_logs import gather_related_logs, make_failed_test_dir
 if TYPE_CHECKING:
     from test.pylib.scylla_cluster import ScyllaCluster
 
+# use_cluster is here for a test to import it along with its ClusterSpec.
+__all__ = ["EmptyCluster", "ThreeNodes", "ThreeRacks", "use_cluster"]
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,9 @@ class EmptyCluster(ClusterSpec):
 
     test/cluster's other ClusterSpecs derive from it for its steps around each test.
     """
+    # The tests stop and crash servers on purpose.
+    fail_on_server_exit = False
+
     # The cluster's IO totals when the current test started, if mark_test_start() took them.
     io_baseline: dict[str, int] | None = None
 

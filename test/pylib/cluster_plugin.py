@@ -14,7 +14,7 @@ import signal
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import count
 
 import _pytest.nodes
@@ -48,6 +48,8 @@ RECYCLED_CLUSTERS_KEY = pytest.StashKey[list[ScyllaCluster]]()
 # Returns a context manager leasing a cluster to one test: entering it creates
 # the cluster and stashes it on the given node, exiting recycles it.
 type ClusterFactory = Callable[[_pytest.nodes.Node, str], AbstractAsyncContextManager[ScyllaCluster]]
+
+type TeardownCallback = Callable[[], object]
 
 
 @pytest.fixture(scope="module")
@@ -173,6 +175,12 @@ class LiveCluster:
     loop: asyncio.AbstractEventLoop
     stop: Callable[[], Awaitable[None]]
 
+    # Cleanups to run once the cluster is gone, the last one first.
+    teardowns: list[TeardownCallback] = field(default_factory=list)
+
+    # Whether fixtures of the test's module use the cluster: they are torn down before it stops.
+    used_by_module_fixtures: bool = False
+
 
 # The cluster of scylla_cluster that runs, in the session's stash: one at a time.
 LIVE_CLUSTER_KEY = pytest.StashKey[LiveCluster | None]()
@@ -202,12 +210,23 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 
 async def stop_cluster(session: pytest.Session) -> None:
-    """Stop the cluster that runs.  Raises if a server of it exited on its own."""
+    """Stop the cluster that runs, then run its cleanups.
 
+    Raises if a server of it exited on its own, unless its ClusterSpec's fail_on_server_exit is False.
+    """
     live = session.stash[LIVE_CLUSTER_KEY]
     session.stash[LIVE_CLUSTER_KEY] = None
-    processes = [(server, server.cmd) for server in live.cluster.running.values() if server.cmd]
-    await live.stop()
+    processes = [(server, server.cmd) for server in live.cluster.running.values() if server.cmd] if live.spec.fail_on_server_exit else []
+    try:
+        await live.stop()
+    finally:
+        for teardown in reversed(live.teardowns):
+            try:
+                result = teardown()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:
+                logger.warning("Cluster teardown %s failed", getattr(teardown, "__qualname__", repr(teardown)), exc_info=True)
 
     # Nothing stops these servers before the cluster thread's final stop(),
     # which kills each one still running with SIGKILL and waits for it, so
@@ -249,20 +268,27 @@ async def scylla_cluster(request: pytest.FixtureRequest,
                          testpy_cluster_factory: ClusterFactory,
                          testpy_uname: str,
                          release_last_cluster: None) -> ScyllaCluster:
-    """The cluster that the test asks for.
-
-    Returns the running cluster if the test is in its SharingGroup.  Otherwise stops that cluster
-    and starts a new one.  The cluster runs on its own thread.
+    """The cluster that the test asks for: see cluster_for().
 
     It does not call the ClusterSpec's start_test() and finish_test().  Only test/cluster's
-    manager fixture calls them.
+    scylla_cluster fixture calls them.
 
     The fixture has module scope, because module-scoped fixtures depend on it, such as
     test/cqlpy's host and cql.  When a test of the module gets another cluster, the
     module's fixtures are set up again for it: see release_cluster_after_test().
     """
-    session = request.session
-    item = session.stash[TEST_IN_SETUP_KEY]
+    live = await cluster_for(request.session.stash[TEST_IN_SETUP_KEY], testpy_cluster_factory, testpy_uname)
+    live.used_by_module_fixtures = True
+    return live.cluster
+
+
+async def cluster_for(item: pytest.Item, factory: ClusterFactory, uname: str) -> LiveCluster:
+    """Return the cluster that the test asks for.
+
+    This is the running cluster if the test is in its SharingGroup.  Otherwise that cluster stops
+    and a new one starts, on its own thread.  The fixture that calls this depends on release_last_cluster.
+    """
+    session = item.session
     group = SharingGroup(item)
     live = session.stash.get(LIVE_CLUSTER_KEY, None)
     if live is not None and live.group != group:
@@ -270,9 +296,9 @@ async def scylla_cluster(request: pytest.FixtureRequest,
         await stop_cluster(session)
         live = None
     if live is None:
-        test_name = f"{testpy_uname}::{item.name}" if group.spec.scope == "function" else testpy_uname
+        test_name = f"{uname}::{item.name}" if group.spec.scope == "function" else uname
         async with AsyncExitStack() as stack:
-            cluster = await stack.enter_async_context(testpy_cluster_factory(group.node, test_name))
+            cluster = await stack.enter_async_context(factory(group.node, test_name))
             await stack.enter_async_context(cluster.run_in_thread())
 
             # An instance for each cluster, which can keep what it needs between its calls.
@@ -280,7 +306,7 @@ async def scylla_cluster(request: pytest.FixtureRequest,
             await spec.setup(cluster)
             live = LiveCluster(group=group, spec=spec, cluster=cluster, loop=asyncio.get_running_loop(), stop=stack.pop_all().aclose)
             session.stash[LIVE_CLUSTER_KEY] = live
-    return live.cluster
+    return live
 
 
 def release_cluster_after_test(item: pytest.Item, nextitem: pytest.Item | None, teardown_failed: bool) -> None:
@@ -300,7 +326,7 @@ def release_cluster_after_test(item: pytest.Item, nextitem: pytest.Item | None, 
     module = item.getparent(pytest.Module)
 
     # The module's fixtures use the cluster, and pytest tears them down only before a test of another module.
-    fixtures_up = nextitem is not None and nextitem.getparent(pytest.Module) is module
+    fixtures_up = live.used_by_module_fixtures and nextitem is not None and nextitem.getparent(pytest.Module) is module
 
     def run[T](step: Awaitable[T]) -> T:
         try:

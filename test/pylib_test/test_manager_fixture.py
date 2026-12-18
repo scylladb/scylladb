@@ -48,6 +48,10 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> HarnessRun:
 
             scylla_cluster_teardowns.append(lambda: record_event("first cleanup"))
             scylla_cluster_teardowns.append(lambda: record_event("second cleanup"))
+
+        async def test_server_exits(manager):
+            await manager.servers_add(1)
+            manager.servers[1].cmd.returncode = 1
         """)
 
 
@@ -238,6 +242,49 @@ def test_cleanups_run_after_the_cluster_is_recycled(run: HarnessRun) -> None:
     assert run.outcomes("test_cleanups") == ["PASSED"]
     assert run.events("test_cleanups")[-4:] == ["cluster7 recycled", "second cleanup", "first cleanup",
                                                 "seastar_io: None"]
+
+
+def test_server_that_exited_on_its_own_does_not_fail_its_test(run: HarnessRun) -> None:
+    """The tests of test/cluster stop and crash servers on purpose, so a server's exit status is not an error for them."""
+
+    assert run.outcomes("test_server_exits") == ["PASSED"]
+
+
+def test_module_fixture_outlives_the_clusters_of_its_tests(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A fixture of the module is set up once, though each test of the module gets a cluster of its own.
+
+    The last cluster stops after the module's fixtures are torn down.
+    """
+
+    run = run_with_cluster_fixtures(
+        tmp_path_factory.mktemp("module_fixture"),
+        test_mod="""\
+            import pytest
+
+            from test.pylib_test._stub_cluster import record_event
+
+            @pytest.fixture(scope="module", autouse=True)
+            def module_fixture():
+                record_event("module fixture set up")
+                yield
+                record_event("module fixture torn down")
+
+            async def test_1(manager):
+                pass
+
+            async def test_2(manager):
+                pass
+            """)
+
+    assert run.outcomes("test_1") == run.outcomes("test_2") == ["PASSED"]
+    assert [event for event in run.all_events if "module fixture" in event or "created" in event or "recycled" in event] == [
+        "module fixture set up",
+        "cluster1 created for test_mod::test_1",
+        "cluster1 recycled",
+        "cluster2 created for test_mod::test_2",
+        "module fixture torn down",
+        "cluster2 recycled",
+    ]
 
 
 def test_harness_ignores_the_pytest_settings_of_its_environment(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -38,6 +38,9 @@ class ClusterSpec:
     # recycle() is called after the last test of each scope of this kind.
     recycle_after: _ScopeName = "module"
 
+    # Whether a server that exited on its own fails the test after which the cluster stops.
+    fail_on_server_exit: bool = True
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         scopes = get_args(_ScopeName)

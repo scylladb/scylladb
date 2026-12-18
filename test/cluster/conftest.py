@@ -6,7 +6,6 @@
 # This file configures pytest for all tests in this directory, and also
 # defines common test fixtures for all of them to use
 
-import asyncio
 import math
 import sys
 import tempfile
@@ -21,8 +20,8 @@ from cassandra.connection import DRIVER_NAME, DRIVER_VERSION
 from test import TOP_SRC_DIR, MODES_TIMEOUT_FACTOR
 from test.cluster.util import FeatureConfig
 from test.pylib.async_cql import run_async
-from test.cluster.cluster_specs import EmptyCluster, ThreeNodes, ThreeRacks
-from test.pylib.cluster_plugin import ClusterFactory
+from test.cluster.cluster_specs import EmptyCluster, ThreeNodes, ThreeRacks, use_cluster
+from test.pylib.cluster_plugin import LIVE_CLUSTER_KEY, ClusterFactory, TeardownCallback, cluster_for
 from test.pylib.connect_options import add_cql_connection_options, add_s3_options
 from test.pylib.encryption_provider import KeyProvider, make_key_provider_factory
 from test.pylib.object_storage import Storage, StorageFactory, StorageKind, create_gs_server, create_s3_server, format_tuples
@@ -39,14 +38,13 @@ if SCRIPTS_DIR not in sys.path:
 # These must be imported normally, not under "if TYPE_CHECKING", because the
 # fixtures below use them in their annotations, and pytest reads a fixture's
 # annotations at runtime to find out what that fixture takes.
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from typing import Any
-
-from test.pylib.scylla_cluster import ScyllaCluster
+from collections.abc import AsyncGenerator, AsyncIterator
 
 
-type TeardownCallback = Callable[[], Any]
+# A test of test/cluster gets a new cluster without servers, unless it asks for another one.
+pytestmark = use_cluster(EmptyCluster)
 
+PREPARED_CLUSTERS = {"prepare_3_nodes_cluster": ThreeNodes, "prepare_3_racks_cluster": ThreeRacks}
 
 Session.run_async = run_async     # patch Session for convenience
 
@@ -63,42 +61,47 @@ def pytest_addoption(parser):
                      help='Skip tests which depend on artifacts from the internet')
 
 
-@pytest.fixture
-async def scylla_cluster_teardowns() -> AsyncGenerator[list[TeardownCallback]]:
-    """Cleanups to run once the test's cluster is gone.
-
-    The scylla_cluster fixture depends on this one, so pytest runs these
-    after the cluster's own teardown: a resource the servers use -- an
-    object storage bucket, say -- must not be disposed of while they can
-    still touch it (SCYLLADB-2471).  Fired in LIFO order; a failure is
-    logged and swallowed so one cleanup cannot abort the rest.
-    """
-    teardowns = []
-    yield teardowns
-    for teardown in reversed(teardowns):
-        try:
-            result = teardown()
-            if asyncio.iscoroutine(result):
-                await result
-        except Exception:
-            logger.warning("Cluster teardown %s failed",
-                           getattr(teardown, "__qualname__", repr(teardown)), exc_info=True)
+def pytest_itemcollected(item: pytest.Item) -> None:
+    for name, spec in PREPARED_CLUSTERS.items():
+        if item.get_closest_marker(name):
+            item.add_marker(use_cluster(spec))
 
 
 @pytest.fixture
 async def scylla_cluster(request: pytest.FixtureRequest,
                          testpy_cluster_factory: ClusterFactory,
-                         testpy_test_name: str,
-                         scylla_cluster_teardowns: list[TeardownCallback]) -> AsyncGenerator[ScyllaCluster]:
-    """A fresh empty ScyllaCluster for each test.
+                         testpy_uname: str,
+                         release_last_cluster: None) -> AsyncGenerator[ScyllaClusterManager]:
+    """The cluster that the test asks for, with the steps of its ClusterSpec around the test.
 
-    Overrides the module-scoped fixture of the same name: every test in
-    test/cluster gets its own cluster, disposed of by the factory.
-    Depends on scylla_cluster_teardowns so those cleanups run once the
-    cluster is gone.
+    Overrides the module-scoped fixture of the same name: a test of test/cluster gets a cluster
+    of its own, with the command line's driver options.
     """
-    async with testpy_cluster_factory(request.node, testpy_test_name) as cluster:
-        yield cluster
+    cluster = (await cluster_for(request.node, testpy_cluster_factory, testpy_uname)).cluster
+
+    # Before start_test(), which connects the driver.
+    cluster.port = int(request.config.getoption("--port"))
+    cluster.use_ssl = bool(request.config.getoption("--ssl"))
+    auth_username = request.config.getoption("--auth_username", default=None)
+    auth_password = request.config.getoption("--auth_password", default=None)
+    if auth_username is not None and auth_password is not None:
+        cluster.auth_provider = PlainTextAuthProvider(username=auth_username, password=auth_password)
+
+    spec = request.session.stash[LIVE_CLUSTER_KEY].spec
+    await spec.start_test(request, cluster)
+    yield cluster
+    await spec.finish_test(request, cluster)
+
+
+@pytest.fixture
+def scylla_cluster_teardowns(request: pytest.FixtureRequest, scylla_cluster: ScyllaClusterManager) -> list[TeardownCallback]:
+    """Cleanups to run once the test's cluster is gone.
+
+    A resource that the servers use, such as an object storage bucket, must not be disposed of
+    while they can still touch it (SCYLLADB-2471).  The cleanups run the last one first.  One
+    that fails is logged, and the rest still run.
+    """
+    return request.session.stash[LIVE_CLUSTER_KEY].teardowns
 
 
 @pytest.fixture
@@ -108,7 +111,7 @@ async def object_storage_factory(request: pytest.FixtureRequest,
     """A factory of object-storage backends for a test.
 
     The bucket is destroyed and the server stopped by the scylla_cluster teardowns, that is after the
-    harness has disposed of the cluster.
+    cluster is gone.
     """
     async def make_object_storage(kind: StorageKind) -> Storage:
         match kind:
@@ -151,30 +154,10 @@ async def gs_storage(object_storage_factory: StorageFactory) -> Storage:
 
 
 @pytest.fixture
-async def manager(request: pytest.FixtureRequest,
-                  scylla_cluster: ScyllaCluster) -> AsyncGenerator[ScyllaClusterManager]:
-    """The test's cluster, running on its own thread with the command line's driver options, and the steps of its ClusterSpec around the test."""
+def manager(scylla_cluster: ScyllaClusterManager) -> ScyllaClusterManager:
+    """The test's cluster: another name for scylla_cluster."""
 
-    scylla_cluster.port = int(request.config.getoption("--port"))
-    scylla_cluster.use_ssl = bool(request.config.getoption("--ssl"))
-    auth_username = request.config.getoption("--auth_username", default=None)
-    auth_password = request.config.getoption("--auth_password", default=None)
-    if auth_username is not None and auth_password is not None:
-        scylla_cluster.auth_provider = PlainTextAuthProvider(username=auth_username, password=auth_password)
-
-    spec = EmptyCluster()
-    if request.node.get_closest_marker("prepare_3_nodes_cluster"):
-        spec = ThreeNodes()
-    if request.node.get_closest_marker("prepare_3_racks_cluster"):
-        spec = ThreeRacks()
-
-    async with scylla_cluster.run_in_thread() as mgr:
-        await spec.setup(mgr)
-        await spec.start_test(request, mgr)
-
-        yield mgr
-
-        await spec.finish_test(request, mgr)
+    return scylla_cluster
 
 
 # "random_tables" fixture: Creates and returns a temporary RandomTables object
