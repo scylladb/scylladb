@@ -11,6 +11,15 @@
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 
+#include <seastar/http/client.hh>
+#include <seastar/http/connection_factory.hh>
+#include <seastar/http/exception.hh>
+#include <seastar/http/httpd.hh>
+#include <seastar/http/retry_strategy.hh>
+#include <seastar/net/api.hh>
+#include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
+
 void simple_rest_client() {
     auto host = tests::getenv_safe("MOCK_S3_SERVER_HOST");
     auto port = std::stoul(tests::getenv_safe("MOCK_S3_SERVER_PORT"));
@@ -28,4 +37,66 @@ void simple_rest_client() {
 
 SEASTAR_THREAD_TEST_CASE(test_simple_rest_client) {
     simple_rest_client();
+}
+
+namespace {
+
+class retry_without_sleep : public http::retry_strategy {
+public:
+    future<bool> should_retry(std::exception_ptr, unsigned attempted_retries) const override {
+        return make_ready_future<bool>(attempted_retries < 3);
+    }
+};
+
+// Answers 503 to the first request, then 200. Records the bodies it received.
+class fail_first_handler : public httpd::handler_base {
+    std::vector<sstring>& _bodies;
+public:
+    explicit fail_first_handler(std::vector<sstring>& bodies) : _bodies(bodies) {}
+    future<std::unique_ptr<http::reply>> handle(const sstring&, std::unique_ptr<http::request> req, std::unique_ptr<http::reply> rep) override {
+        _bodies.push_back(http::internal::deprecated_content(*req));
+        if (_bodies.size() == 1) {
+            rep->set_status(http::reply::status_type::service_unavailable);
+        }
+        return make_ready_future<std::unique_ptr<http::reply>>(std::move(rep));
+    }
+};
+
+} // namespace
+
+// A retry of a request whose body was set with request_wrapper::content(string)
+// must send the body again. The GCS client sends its JSON requests this way.
+SEASTAR_THREAD_TEST_CASE(test_simple_send_retry_resends_string_body) {
+    std::vector<sstring> bodies;
+    fail_first_handler handler(bodies);
+    httpd::http_server server("fail_first_server");
+    auto stop_server = defer([&] () noexcept { server.stop().get(); });
+    server._routes.add_default_handler(&handler);
+    listen_options lo;
+    lo.reuse_address = true;
+    lo.set_fixed_cpu(this_shard_id());
+    auto ss = seastar::listen(socket_address(net::inet_address("127.0.0.1"), 0), lo);
+    const auto addr = ss.local_address();
+    httpd::http_server_tester::listeners(server).emplace_back(std::move(ss));
+    server.do_accepts(0).get();
+
+    http::client client(std::make_unique<http::basic_connection_factory>(addr));
+    auto close_client = deferred_close(client);
+
+    const sstring body = R"({"name":"object"})";
+    rest::request_wrapper req("localhost");
+    req.method(rest::httpclient::method_type::POST);
+    req.target("/upload");
+    req.content("application/json", body);
+    retry_without_sleep strategy;
+    rest::simple_send(client, req.request(), [](const http::reply& rep, input_stream<char>&) -> future<> {
+        if (rep._status != http::reply::status_type::ok) {
+            return make_exception_future<>(httpd::unexpected_status_error(rep._status));
+        }
+        return make_ready_future<>();
+    }, &strategy).get();
+
+    BOOST_REQUIRE_EQUAL(bodies.size(), 2);
+    BOOST_REQUIRE_EQUAL(bodies[0], body);
+    BOOST_REQUIRE_EQUAL(bodies[1], body);
 }
