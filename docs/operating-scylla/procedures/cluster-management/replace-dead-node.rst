@@ -74,6 +74,16 @@ Procedure
 
    ``replace_node_first_boot: 675ed9f4-6564-6dbd-ca08-43fddce952de``
 
+#. If other nodes in the cluster are also down (for example, when you replace more than one dead node
+   in parallel), add the :confval:`ignore_dead_nodes_for_replace` parameter to the ``scylla.yaml`` file
+   on the new node. Set it to a comma-separated list of the Host IDs of all the other dead nodes.
+   Otherwise, ScyllaDB rejects the replace operation because a node in the cluster is down and not ignored.
+
+   For example, if the nodes with Host IDs ``125ed9f4-7777-1db0-aac8-43fddce9123e`` and
+   ``8d5ed9f4-7764-4dbd-bad8-43fddce94b7c`` are also down:
+
+   ``ignore_dead_nodes_for_replace: 125ed9f4-7777-1db0-aac8-43fddce9123e,8d5ed9f4-7764-4dbd-bad8-43fddce94b7c``
+
 #. Start the new node.
 
    .. include:: /rst_include/scylla-commands-start-index.rst
