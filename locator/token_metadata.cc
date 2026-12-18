@@ -953,8 +953,17 @@ void token_metadata_impl::del_replacing_endpoint(host_id existing_node) {
 topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
     utils::chunked_vector<dht::token> all_tokens_,
     token_metadata::read_new_t read_new_)
+    : topology_change_info(std::move(target_token_metadata_),
+            make_foreign(make_lw_shared<const utils::chunked_vector<dht::token>>(std::move(all_tokens_))),
+            read_new_)
+{
+}
+
+topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_token_metadata_,
+    foreign_ptr<lw_shared_ptr<const utils::chunked_vector<dht::token>>> all_tokens_,
+    token_metadata::read_new_t read_new_)
     : target_token_metadata(std::move(target_token_metadata_))
-    , all_tokens(make_foreign(make_lw_shared<const utils::chunked_vector<dht::token>>(std::move(all_tokens_))))
+    , all_tokens(std::move(all_tokens_))
     , read_new(read_new_)
 {
 }
@@ -962,13 +971,7 @@ topology_change_info::topology_change_info(lw_shared_ptr<token_metadata> target_
 future<topology_change_info> topology_change_info::clone_async() const {
     // The target has no topology_change_info of its own, so this doesn't recurse.
     auto target = make_lw_shared<token_metadata>(co_await target_token_metadata->clone_async());
-    utils::chunked_vector<dht::token> tokens;
-    tokens.reserve(all_tokens->size());
-    for (const auto& t : *all_tokens) {
-        tokens.push_back(t);
-        co_await coroutine::maybe_yield();
-    }
-    co_return topology_change_info(std::move(target), std::move(tokens), read_new);
+    co_return topology_change_info(std::move(target), co_await all_tokens.copy(), read_new);
 }
 
 future<> topology_change_info::clear_gently() {
