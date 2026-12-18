@@ -409,6 +409,9 @@ public:
         return _erm ? std::optional(_erm->get_token_metadata().get_version()) : std::nullopt;
     }
     void abort() noexcept;
+    bool abort_requested() const noexcept {
+        return _as && _as->abort_requested();
+    }
     void update_statistics(const repair_stats& o) {
         stats.add(o);
     }

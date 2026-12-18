@@ -1267,6 +1267,59 @@ async def test_topology_barrier_aborts_vnode_repair_pinning_stale_versions(manag
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_topology_barrier_aborts_vnode_repair_flushing_hints(manager: ManagerClient):
+    """Verify that a topology barrier aborts a user-requested vnode repair
+    which still flushes hints and batchlog.
+
+    The repair pins a stale token metadata version from its start, but it
+    creates its per-shard repair tasks only after the flush. The barrier
+    must abort the repair during the flush too, instead of waiting for the
+    flush, which can last for minutes.
+    Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-6604
+    """
+    injection = "repair_flush_hints_batchlog_handler_hold"
+    servers = await manager.servers_add(3, auto_rack_dc="dc1")
+
+    cql = manager.get_cql()
+
+    cql.execute("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND TABLETS = {'enabled': false}")
+    cql.execute("CREATE TABLE ks.tbl (pk int PRIMARY KEY) WITH tombstone_gc = {'mode': 'repair'}")
+    for i in range(100):
+        cql.execute(f"INSERT INTO ks.tbl (pk) VALUES ({i})")
+
+    log0 = await manager.server_open_log(servers[0].server_id)
+    log1 = await manager.server_open_log(servers[1].server_id)
+    mark0 = await log0.mark()
+    mark1 = await log1.mark()
+
+    # Hold the flush request on servers[1], so that the repair coordinated by
+    # servers[0] waits in the flush while it pins its token metadata version.
+    await manager.api.enable_injection(servers[1].ip_addr, injection, one_shot=True)
+    sequence_number = await manager.api.client.post_json("/storage_service/repair_async/ks",
+                                                         host=servers[0].ip_addr,
+                                                         params={"columnFamilies": "tbl"})
+    await log1.wait_for(f"{injection}: waiting for message", from_mark=mark1)
+
+    # The decommission's topology barrier must abort the repair at once. It
+    # retries the abort only every 5 minutes, and the flush can last longer.
+    decommission = asyncio.create_task(manager.decommission_node(servers[2].server_id))
+    try:
+        # The repair must fail while the flush is still held. The injection
+        # holds the flush for 5 minutes, and the barrier retries the abort every
+        # 5 minutes, so the bound stays below both to tell the fix from them.
+        await log0.wait_for("Aborting repair job because it pins stale token metadata version",
+                            "user-requested repair failed", from_mark=mark0, timeout=240)
+    finally:
+        await manager.api.message_injection(servers[1].ip_addr, injection)
+        await decommission
+
+    status = await manager.api.client.get_json("/storage_service/repair_status",
+                                               host=servers[0].ip_addr,
+                                               params={"id": str(sequence_number)})
+    assert status == "FAILED"
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_migration_barrier_does_not_abort_vnode_repair(manager: ManagerClient):
     """Verify that a tablet migration barrier does not abort a running
     user-requested vnode repair.

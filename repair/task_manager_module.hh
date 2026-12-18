@@ -32,6 +32,16 @@ private:
     // Map repair id into shard_repair_state.
     std::unordered_map<int, lw_shared_ptr<shard_repair_state>> _repairs;
     std::unordered_set<tasks::task_id> _pending_repairs;
+    struct user_repair_pin {
+        locator::token_metadata::version_t version;
+        sstring keyspace;
+        std::vector<sstring> tables;
+        // Set when a topology barrier asked to abort the repair.
+        bool abort_requested = false;
+    };
+    // Map the task id of a user-requested repair coordinated by this shard
+    // into the token metadata version that its effective_replication_map pins.
+    std::unordered_map<tasks::task_id, user_repair_pin> _user_repair_pins;
     // The semaphore used to control the maximum
     // ranges that can be repaired in parallel.
     named_semaphore _range_parallelism_semaphore;
@@ -66,6 +76,10 @@ public:
     void check_in_shutdown();
     void add_shard_repair_state(int id, lw_shared_ptr<shard_repair_state> rstate);
     void remove_shard_repair_state(int id);
+    void pin_user_repair(tasks::task_id id, locator::token_metadata::version_t version, sstring keyspace, std::vector<sstring> tables);
+    void unpin_user_repair(tasks::task_id id);
+    // Returns true if a topology barrier asked to abort the repair.
+    bool user_repair_abort_requested(tasks::task_id id) const;
     std::vector<int> get_active() const;
     size_t nr_running_repair_jobs();
     void abort_all_repairs();
