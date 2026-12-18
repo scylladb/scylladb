@@ -306,7 +306,10 @@ if __name__ == '__main__':
         kernel_check = interactive_ask_service('Do you want to run check your kernel version?', 'Yes - runs a  script to verify that the kernel for this instance qualifies to run Scylla. No - skips the kernel check.', kernel_check)
         args.no_kernel_check = not kernel_check
         if kernel_check:
-            run('{}/scylla_kernel_check'.format(scriptsdir()), shell=True, check=True)
+            result = run('{}/scylla_kernel_check'.format(scriptsdir()), shell=True)
+            if result.returncode:
+                print('Kernel check failed. See the output above.', file=sys.stderr)
+                sys.exit(result.returncode)
 
     enable_service = interactive_ask_service('Do you want the Scylla server service to automatically start when the Scylla node boots?', 'Yes - Scylla server service automatically starts on Scylla node boot. No - skips this step. Note you will have to start the Scylla Server service manually.', enable_service)
     args.no_enable_service = not enable_service
