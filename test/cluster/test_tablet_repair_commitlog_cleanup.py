@@ -13,7 +13,7 @@ from cassandra.cluster import ConsistencyLevel  # type: ignore
 from cassandra.metadata import Murmur3Token  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
-from test.cluster.util import new_test_keyspace, reconnect_driver
+from test.cluster.util import new_test_keyspace, reconnect_driver, wait_for_no_pending_topology_transition
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -193,6 +193,8 @@ async def test_tablet_metadata_reload_keeps_cleanup_records(manager: ScyllaClust
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}"
                                           f" AND tablets = {{'initial': {num_tablets}}}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        # Written only in step 5, see there.
+        await cql.run_async(f"CREATE TABLE {ks}.pin (pk int PRIMARY KEY)")
         table_id = await manager.get_table_id(ks, "test")
 
         tablets = sorted(await get_all_tablet_replicas(manager, servers[0], ks, "test"), key=lambda t: t.last_token)
@@ -254,12 +256,25 @@ async def test_tablet_metadata_reload_keeps_cleanup_records(manager: ScyllaClust
 
         # Step 5: a repair time loaded before the tablet had a flushed position
         # gets its record on the first reload after the tablet flushed.
+        # tablet_repair returns before the tablet's transition ends. Wait for it
+        # to end: otherwise the restart interrupts it, the restarted coordinator
+        # finishes it later, and that reloads the tablet's row and saves its
+        # record in a separate write, before the reload below (SCYLLADB-7534).
+        await wait_for_no_pending_topology_transition(manager, time.time() + 60)
         await manager.server_restart(servers[0].server_id)
         cql = await reconnect_driver(manager)
         hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 120)
         assert await get_records(hosts[0]) == []
 
         await insert(range(800, 1200))
+        # The flush starts a new commitlog segment and flushes only the test
+        # table. Once the segment with the writes above and all older segments
+        # are deleted, the records of the reload below are obsolete: the write
+        # that saves them also deletes them. Before the restart, unflushed
+        # writes of system tables keep the old segments, but after it there may
+        # be none, so a write of another table keeps this segment
+        # (SCYLLADB-7534).
+        await cql.run_async(SimpleStatement(f"INSERT INTO {ks}.pin (pk) VALUES (0)", consistency_level=ConsistencyLevel.ALL))
         await manager.api.keyspace_flush(servers[0].ip_addr, ks, "test")
         writes_before = await get_num_writes(servers[0])
         await manager.api.reload_raft_topology_state(servers[0].ip_addr)
