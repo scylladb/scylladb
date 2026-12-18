@@ -174,14 +174,14 @@ ALTER TABLE ks.tbl WITH some_table_option = NULL;
 
 ### Introspection CQL Surface
 
-Rather than adding a dedicated query surface for reading effective config, cluster config reuses `DESCRIBE` as the primary way to inspect table-oriented options: their effective values appear directly in `DESCRIBE KEYSPACE` and `DESCRIBE TABLE` output, alongside the other table properties.
+Cluster config has two read surfaces. `DESCRIBE` shows the stored overrides and, for table-oriented options, the effective values, alongside the other properties of the described object. The `system.cluster_config` virtual table answers the question "what is the value of option X at object Y" for every option and scope with a plain `SELECT`; see [The `system.cluster_config` Table](#the-systemcluster_config-table).
 
 The required behavior is:
 
 - `DESCRIBE KEYSPACE` and `DESCRIBE TABLE` show effective values for inheritable table-oriented config, formatted as described in [Stored Overrides and Effective Values](#stored-overrides-and-effective-values): live properties for stored overrides, commented-out properties for inherited values, each with the provenance trailer
 - `DESCRIBE SCHEMA` emits the cluster-scope overrides in **all** tiers, as a single synthetic row (`keyspace_name = null`, `type = 'cluster_config'`, `name = 'cluster'`) whose `create_statement` holds one `ALTER CLUSTER WITH <option> = <value>;` statement per stored option, one per line (cluster scope is portable operator state; emitting it only under INTERNALS would make the default dump silently lossy: live statements are stored-only, so nothing else in the dump carries the cluster scope). The plain tier leads with it, before any keyspace, and annotates each statement with the provenance trailer Under `WITH INTERNALS` an option registered with `schema_prerequisite` (only `object_storage_endpoints`, which `CREATE KEYSPACE` with storage options needs) is left out of that row and emitted in a row of type `schema_prerequisite` that leads the dump, so a restore cannot defer or skip it with the config rows.
 - under `WITH INTERNALS`, `DESCRIBE SCHEMA` emits the keyspace and table overrides likewise as standalone rows rather than properties of the `CREATE` statements, one type per scope so that the `name` column holds a single identifier like for every other row type: `type = 'keyspace_config'`, `name = <ks>` resp. `type = 'table_config'`, `name = <table>`, with `keyspace_name = <ks>`, holding one bare `ALTER KEYSPACE`/`ALTER TABLE ... WITH <option> = <value>;` statement per stored option, one per line. An object that stores nothing gets no row. All these rows form one block after all `CREATE` statements, the cluster row first. Like the cluster row, they dump the stored `configs` map as is, including options this node's registry does not know: the backup tier reproduces stored state, and replaying an option the target does not support fails loudly rather than dropping the override. This lets a restore tool tell config apart from schema by the `type` column alone (to filter it, or to apply it only after the data is restored, so that e.g. `auto_repair_enabled` does not schedule repairs while data is loading) without parsing CQL. Under `WITH INTERNALS`, `DESCRIBE KEYSPACE` and `DESCRIBE TABLE` emit no config rows: they keep the stored overrides as bare properties of the `CREATE` statements
-- the node-oriented introspection surfaces (`DESCRIBE DATACENTER`, `DESCRIBE RACK`, `DESCRIBE NODE`, a `config` column on `DESCRIBE CLUSTER`, and a topology block in `DESCRIBE SCHEMA WITH INTERNALS`) are planned as a follow-up; until then an option migrated from `db::config.cc` (such as `tablets_per_shard_goal`) has no `DESCRIBE` read-back surface beyond the cluster-scope `ALTER CLUSTER` lines of `DESCRIBE SCHEMA`, and its effective value on a node is read from `system.config`
+- the node-oriented introspection surfaces (`DESCRIBE DATACENTER`, `DESCRIBE RACK`, `DESCRIBE NODE`, a `config` column on `DESCRIBE CLUSTER`, and a topology block in `DESCRIBE SCHEMA WITH INTERNALS`) are planned as a follow-up; until then an option migrated from `db::config.cc` (such as `tablets_per_shard_goal`) has no `DESCRIBE` read-back surface beyond the cluster-scope `ALTER CLUSTER` lines of `DESCRIBE SCHEMA`; its effective value is read from `system.cluster_config` (or `system.config` on the node)
 - these read surfaces require no special privileges beyond login: the config tables live in `system_schema` and are readable by any user, so a dump never silently omits config state depending on who runs it
 
 In the plain tier, the per-object `DESCRIBE`s and the schema-dump cluster block all follow the two-form rule from [Stored Overrides and Effective Values](#stored-overrides-and-effective-values): the live property is the write view, the commented-out property is the read view.
@@ -215,6 +215,35 @@ Only the first case stores an override at table scope, so only it carries a live
     -- AND some_table_option = 864000  -- from cluster (keyspace=NULL, cluster=864000)
 ;
 ```
+
+#### The `system.cluster_config` Table
+
+```cql
+CREATE TABLE system.cluster_config (
+    name text,
+    scope text,
+    scope_parent text,
+    scope_name text,
+    type text,
+    value text,
+    source text,
+    PRIMARY KEY (name, scope, scope_parent, scope_name)
+);
+```
+
+The table has one partition per option the cluster supports and, in it, one row per object of each scope the option supports: the cluster, every keyspace and table in the node's schema (views, CDC log tables and system tables included, since the manager resolves the option for them too), and every datacenter, rack and node in the node's topology. A table is named by `scope_parent` (keyspace) and `scope_name` (table), a rack by `scope_parent` (datacenter) and `scope_name` (rack), a node by its host id. An override stored for an object that no longer exists has no row.
+
+`value` is the effective value at the object, in the text form a `configs` map stores. `source` says where it comes from:
+
+- the name of the scope that stores the override; `source = scope` means the object itself stores it
+- `default`: no scope stores an override and the built-in default applies
+- `local_config`: no scope stores an override and the node's own configuration (`scylla.yaml`, the command line or an update of `system.config`; `system.config` shows which) sets the value. This applies to the options migrated from `db::config.cc` and to the two auto repair options while their deprecated yaml fallbacks exist. The value shown is the one of the node that serves the query, as `system.config` renders it with a JSON string unquoted; for `object_storage_endpoints`, whose entry is a list, that is not the JSON list an override stores. Where that value is not known, `value` and `source` are null: for an object the node is not part of (another node, rack or datacenter), and for a broader scope while an override of a narrower scope is applied to the node, since the `db::config` entry then holds the override.
+
+The table reports what the queried node applies: it reads the cluster config manager's cache, not the `system_schema` tables. `ALTER` returns before that cache is refreshed, so a read first waits (`wait_for_requested_refresh()`) until the manager is ready and every refresh requested before the read has been applied on all shards. A `SELECT` that follows an `ALTER` on the same node therefore sees the new value. The wait is bounded by the read's timeout and ends the read with a timeout. In maintenance mode the manager is never refreshed and the node applies no override, so a read does not wait and shows the defaults and the node's own configuration.
+
+One case is not reflected: an override of an option migrated from `db::config.cc` that this node refused to apply (its binary rejects the value another version accepted) is still shown as the effective value, while `system.config` on the node shows the value in use and the node logs a warning.
+
+A read generates the whole partition of an option and the query filters it, since a virtual table only sees the partition range of a query. Reading the row of one table costs O(tables).
 
 ## Implementation Details
 
@@ -562,7 +591,7 @@ Both forms follow the rules in [Stored Overrides and Effective Values](#stored-o
 
 `DESCRIBE KEYSPACE ks` describes the shorter `keyspace -> cluster` chain and omits the `table` entry.
 
-Until the node-oriented `DESCRIBE` surfaces exist, the stored overrides for node-oriented scopes are readable by querying the `system_schema.scylla_clusters`, `system_schema.scylla_datacenters`, `system_schema.scylla_racks`, and `system_schema.scylla_nodes` tables directly; effective values are readable in code through `resolve_config` and the typed `resolve_*_config` accessors (the per-scope `get_*_config` getters are private to the manager, see [Live Config Application](#live-config-application)).
+Until the node-oriented `DESCRIBE` surfaces exist, the stored overrides for node-oriented scopes are readable by querying the `system_schema.scylla_clusters`, `system_schema.scylla_datacenters`, `system_schema.scylla_racks`, and `system_schema.scylla_nodes` tables directly; effective values are readable through `system.cluster_config`, and in code through `resolve_config` and the typed `resolve_*_config` accessors (the per-scope `get_*_config` getters are private to the manager, see [Live Config Application](#live-config-application)).
 
 ### Implementation Details
 
