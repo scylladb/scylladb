@@ -29,8 +29,8 @@ import pytest
 from . import nodetool
 from .nodetool import flush, no_autocompaction_context
 from .util import (
-    ScyllaMetrics, assert_server_error, config_value_context, is_scylla, new_aggregate, new_cql, new_function, new_session, new_test_keyspace,
-    new_test_table, new_type, new_user, unique_name,
+    ScyllaMetrics, assert_server_error, column_types, config_value_context, is_scylla, new_aggregate, new_cql, new_function, new_session,
+    new_test_keyspace, new_test_table, new_type, new_user, unique_name,
 )
 
 
@@ -3916,11 +3916,6 @@ def test_schema_change_events(cql, test_keyspace, scylla_only):
         finally:
             cql.execute(f"drop type {my_type}")
 
-
-# The column types of a result, as CQL type names. Note that the native
-# protocol has a single code for text/varchar, which the driver calls "varchar".
-def column_types(rs):
-    return [t.cql_parameterized_type() for t in rs.column_types]
 
 # Untyped literals as selectors are a Scylla extension (Cassandra requires a
 # cast to infer the type of a literal in the selection clause).
