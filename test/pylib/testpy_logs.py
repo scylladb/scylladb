@@ -148,6 +148,8 @@ async def gather_related_logs(cluster: ScyllaCluster, failed_test_path_dir: path
         log_file = await cluster.server_open_log(server_id=server.server_id)
         shutil.copyfile(log_file.file, failed_test_path_dir / f"{pathlib.Path(log_file.file).name}")
         allure.attach(log_file.file.read_bytes(), name=log_file.file.name, attachment_type=allure.attachment_type.TEXT)
+    if (proxy_log := cluster.network_proxy_log) is not None and proxy_log.is_file():
+        shutil.copyfile(proxy_log, failed_test_path_dir / proxy_log.name)
 
 
 def save_failed_phase_logs(item: pytest.Item, report: pytest.TestReport, clusters: list[ScyllaCluster],
@@ -160,6 +162,9 @@ def save_failed_phase_logs(item: pytest.Item, report: pytest.TestReport, cluster
     for server in chain.from_iterable(cluster.servers.values() for cluster in clusters):
         if server.log_filename.is_file():
             shutil.copyfile(server.log_filename, failed_test_dir_path / server.log_filename.name)
+    for cluster in clusters:
+        if cluster.network_proxy_log is not None and cluster.network_proxy_log.is_file():
+            shutil.copyfile(cluster.network_proxy_log, failed_test_dir_path / cluster.network_proxy_log.name)
     record_failed_test_artifacts(
         config=item.config,
         properties=item.user_properties,

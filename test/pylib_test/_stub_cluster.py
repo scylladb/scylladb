@@ -42,6 +42,7 @@ class StubCluster:
         self.port = 9042
         self.use_ssl = False
         self.auth_provider: Any = None
+        self.network_proxy_log: pathlib.Path | None = None
 
         # What a test sets to script the answers.
         self.found_errors: dict[ServerInfo, dict[str, list[str] | str]] = {}
