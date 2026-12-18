@@ -100,6 +100,15 @@ public:
     static api_error internal(std::string msg) {
         return api_error("InternalServerError", std::move(msg), http::reply::status_type::internal_server_error);
     }
+    // The reply to a request whose client closed the connection. The client
+    // does not get it.
+    static constexpr std::string_view client_gone_message = "Alternator request cancelled: the client closed the connection";
+    static api_error client_gone() {
+        return internal(std::string(client_gone_message));
+    }
+    bool is_client_gone() const {
+        return _http_code == status_type::internal_server_error && _msg == client_gone_message;
+    }
     static api_error payload_too_large(std::string msg) {
         return api_error("PayloadTooLarge", std::move(msg), status_type::payload_too_large);
     }

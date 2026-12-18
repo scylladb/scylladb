@@ -23,6 +23,7 @@
 #include "service/storage_proxy.hh"
 #include "types/map.hh"
 #include "utils/assert.hh"
+#include "utils/error_injection.hh"
 #include "utils/overloaded_functor.hh"
 #include <fmt/format.h>
 
@@ -377,7 +378,7 @@ static void authorization_error(stats& stats, bool enforce_authorization, bool w
 future<> verify_permission(
     bool enforce_authorization,
     bool warn_authorization,
-    const service::client_state& client_state,
+    const alternator::client_state& client_state,
     const schema_ptr& schema,
     auth::permission permission_to_check,
     stats& stats) {
@@ -416,6 +417,62 @@ future<> verify_permission(
             auth::permissions::to_string(permission_to_check),
             schema->ks_name(), schema->cf_name(), username, client_state.get_client_address()));
     }
+    // Test hook: let the deadline pass after the permission checks.
+    co_await utils::get_local_injector().inject("alternator_timeout_after_permissions", test_hook_deadline(client_state));
+    // Test hook: hold the request after the permission checks until the client closes the connection.
+    co_await test_hook_client_gone("alternator_client_gone_after_permissions", client_state);
+}
+
+bool deadline_passed_before(const alternator::client_state& client_state, stats& stats,
+        const tracing::trace_state_ptr& trace_state, std::string_view step) {
+    if (!client_state.request_deadline_passed()) {
+        return false;
+    }
+    ++stats.requests_timed_out_before_execution;
+    tracing::trace(trace_state, "Request deadline expired before {}", step);
+    return true;
+}
+
+bool client_gone_before(const alternator::client_state& client_state, stats& stats,
+        const tracing::trace_state_ptr& trace_state, std::string_view step) {
+    if (!client_state.client_gone()) {
+        return false;
+    }
+    ++stats.requests_cancelled_client_gone;
+    tracing::trace(trace_state, "Client closed the connection before {}", step);
+    return true;
+}
+
+std::optional<api_error> cancelled_before(const alternator::client_state& client_state, stats& stats,
+        const tracing::trace_state_ptr& trace_state, std::string_view step) {
+    if (client_gone_before(client_state, stats, trace_state, step)) {
+        return api_error::client_gone();
+    }
+    if (deadline_passed_before(client_state, stats, trace_state, step)) {
+        return api_error::internal(fmt::format("Alternator request timed out before {}", step));
+    }
+    return std::nullopt;
+}
+
+future<> test_hook_client_gone(std::string_view injection, const alternator::client_state& client_state) {
+    auto* client_gone = client_state.client_gone_source();
+    if (!client_gone) {
+        return make_ready_future<>();
+    }
+    // The hold ends when the client closes the connection, just after the
+    // request deadline, or after 30 s, whichever comes first.
+    auto hold = std::chrono::milliseconds(30000);
+    if (auto deadline = client_state.request_deadline()) {
+        hold = std::min(hold, std::chrono::ceil<std::chrono::milliseconds>(*deadline - db::timeout_clock::now()) + std::chrono::milliseconds(1));
+    }
+    // The sleep fails with sleep_aborted when the client closes the connection.
+    return utils::get_local_injector().inject(injection, hold, *client_gone)
+            .handle_exception_type([] (const sleep_aborted&) {});
+}
+
+db::timeout_clock::time_point test_hook_deadline(const alternator::client_state& client_state) {
+    return client_state.request_deadline().value_or(db::timeout_clock::now() + std::chrono::milliseconds(199))
+            + std::chrono::milliseconds(1);
 }
 
 // Similar to verify_permission() above, but for operations which do not

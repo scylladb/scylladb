@@ -47,6 +47,7 @@
 #include "db/system_distributed_keyspace.hh"
 #include "exceptions/exceptions.hh"
 #include <boost/intrusive/list.hpp>
+#include "utils/chain_abort_source.hh"
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/latency.hh"
@@ -3147,11 +3148,11 @@ storage_proxy_stats::stats::stats()
         , data_read_attempts(COORDINATOR_STATS_CATEGORY, "reads", "number of data read requests", "data")
         , data_read_completed(COORDINATOR_STATS_CATEGORY, "completed_reads", "number of data read requests that completed", "data")
         , data_read_errors(COORDINATOR_STATS_CATEGORY, "read_errors", "number of data read requests that failed", "data")
-        , data_read_cancelled(COORDINATOR_STATS_CATEGORY, "cancelled_reads", "number of data read requests cancelled after the read reached its consistency level", "data")
+        , data_read_cancelled(COORDINATOR_STATS_CATEGORY, "cancelled_reads", "number of data read requests cancelled after the read reached its consistency level, or after its caller gave up the wait for a reader permit", "data")
         , digest_read_attempts(COORDINATOR_STATS_CATEGORY, "reads", "number of digest read requests", "digest")
         , digest_read_completed(COORDINATOR_STATS_CATEGORY, "completed_reads", "number of digest read requests that completed", "digest")
         , digest_read_errors(COORDINATOR_STATS_CATEGORY, "read_errors", "number of digest read requests that failed", "digest")
-        , digest_read_cancelled(COORDINATOR_STATS_CATEGORY, "cancelled_reads", "number of digest read requests cancelled after the read reached its consistency level", "digest")
+        , digest_read_cancelled(COORDINATOR_STATS_CATEGORY, "cancelled_reads", "number of digest read requests cancelled after the read reached its consistency level, or after its caller gave up the wait for a reader permit", "digest")
         , mutation_data_read_attempts(COORDINATOR_STATS_CATEGORY, "reads", "number of mutation data read requests", "mutation_data")
         , mutation_data_read_completed(COORDINATOR_STATS_CATEGORY, "completed_reads", "number of mutation data read requests that completed", "mutation_data")
         , mutation_data_read_errors(COORDINATOR_STATS_CATEGORY, "read_errors", "number of mutation data read requests that failed", "mutation_data") { }
@@ -5861,6 +5862,10 @@ protected:
     lw_shared_ptr<replica::column_family> _cf;
     service_permit _permit; // holds admission permit until operation completes
     db::per_partition_rate_limit::info _rate_limit_info;
+    // Lets the read on this shard's replica stop waiting for its reader permit.
+    // The read keeps this executor alive. Engaged only when the caller can
+    // abort, so that the other reads do not pay for it.
+    std::optional<abort_source> _permit_abort;
 
 private:
     void on_read_resolved() noexcept {
@@ -5888,6 +5893,13 @@ public:
     virtual ~abstract_read_executor() {
         _proxy->get_stats().reads--;
         _proxy->get_stats().foreground_reads -= int(_foreground);
+    }
+
+    abort_source& enable_permit_abort() {
+        return _permit_abort.emplace();
+    }
+    abort_source* permit_abort() noexcept {
+        return _permit_abort ? &*_permit_abort : nullptr;
     }
 
     /// Targets that were successfully ised for data and/or digest requests.
@@ -5930,7 +5942,7 @@ protected:
         auto fence = storage_proxy::get_fence(*_effective_replication_map_ptr);
         if (_proxy->is_me(*_effective_replication_map_ptr, ep)) {
             tracing::trace(_trace_state, "read_data: querying locally");
-            return _proxy->apply_fence_on_ready(_proxy->query_result_local(_effective_replication_map_ptr, _schema, _cmd, _partition_range, opts, _trace_state, timeout, adjust_rate_limit_for_local_operation(_rate_limit_info)), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
+            return _proxy->apply_fence_on_ready(_proxy->query_result_local(_effective_replication_map_ptr, _schema, _cmd, _partition_range, opts, _trace_state, timeout, adjust_rate_limit_for_local_operation(_rate_limit_info), permit_abort()), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
         } else {
             tracing::trace(_trace_state, "read_data: sending a message to /{}", ep);
             const bool format_reverse_required = _cmd->slice.is_reversed() && !_native_reversed_queries_enabled;
@@ -5944,7 +5956,7 @@ protected:
         if (_proxy->is_me(*_effective_replication_map_ptr, ep)) {
             tracing::trace(_trace_state, "read_digest: querying locally");
             return _proxy->apply_fence_on_ready(_proxy->query_result_local_digest(_effective_replication_map_ptr, _schema, _cmd, _partition_range, _trace_state,
-                        timeout, digest_algorithm(*_proxy), adjust_rate_limit_for_local_operation(_rate_limit_info)), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
+                        timeout, digest_algorithm(*_proxy), adjust_rate_limit_for_local_operation(_rate_limit_info), permit_abort()), fence, _proxy->my_host_id(*_effective_replication_map_ptr));
         } else {
             tracing::trace(_trace_state, "read_digest: sending a message to /{}", ep);
             const bool format_reverse_required = _cmd->slice.is_reversed() && !_native_reversed_queries_enabled;
@@ -6003,8 +6015,9 @@ protected:
                 }
 
                 // The requests which haven't replied when the read reached CL are
-                // cancelled. They didn't fail.
-                if (resolver->cl_reported() && try_catch<abort_requested_exception>(ex)) {
+                // cancelled. They didn't fail. So is a local read whose caller
+                // gave up its wait for a permit.
+                if ((resolver->cl_reported() || (_permit_abort && _permit_abort->abort_requested())) && try_catch<abort_requested_exception>(ex)) {
                     ++_proxy->get_stats().data_read_cancelled.get_ep_stat(get_topology(), ep);
                 } else {
                     ++_proxy->get_stats().data_read_errors.get_ep_stat(get_topology(), ep);
@@ -6037,8 +6050,9 @@ protected:
                 }
 
                 // The requests which haven't replied when the read reached CL are
-                // cancelled. They didn't fail.
-                if (resolver->cl_reported() && try_catch<abort_requested_exception>(ex)) {
+                // cancelled. They didn't fail. So is a local read whose caller
+                // gave up its wait for a permit.
+                if ((resolver->cl_reported() || (_permit_abort && _permit_abort->abort_requested())) && try_catch<abort_requested_exception>(ex)) {
                     ++_proxy->get_stats().digest_read_cancelled.get_ep_stat(get_topology(), ep);
                 } else {
                     ++_proxy->get_stats().digest_read_errors.get_ep_stat(get_topology(), ep);
@@ -6484,8 +6498,9 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
 }
 
 future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>
-storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, query::digest_algorithm da, db::per_partition_rate_limit::info rate_limit_info) {
-    return query_result_local(std::move(erm), std::move(query_schema), std::move(cmd), pr, query::result_options::only_digest(da), std::move(trace_state), timeout, rate_limit_info).then([] (rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature> result_and_hit_rate) {
+storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, query::digest_algorithm da, db::per_partition_rate_limit::info rate_limit_info,
+        abort_source* permit_abort) {
+    return query_result_local(std::move(erm), std::move(query_schema), std::move(cmd), pr, query::result_options::only_digest(da), std::move(trace_state), timeout, rate_limit_info, permit_abort).then([] (rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature> result_and_hit_rate) {
         auto&& [result, hit_rate] = result_and_hit_rate;
         return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->last_position()));
     });
@@ -6493,17 +6508,22 @@ storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr 
 
 future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
 storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, query::result_options opts,
-                                  tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
+                                  tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, db::per_partition_rate_limit::info rate_limit_info,
+                                  abort_source* permit_abort) {
     cmd->slice.options.set_if<query::partition_slice::option::with_digest>(opts.request != query::result_request::only_result);
     if (auto shard_opt = dht::is_single_shard(erm->get_sharder(*query_schema), *query_schema, pr)) {
         auto shard = *shard_opt;
         get_stats().replica_cross_shard_ops += shard != this_shard_id();
-        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
+        // An abort_source belongs to its shard.
+        if (shard != this_shard_id()) {
+            permit_abort = nullptr;
+        }
+        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info, permit_abort] (replica::database& db) mutable
                 -> future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> {
             auto trace_state = gt.get();
             tracing::trace(trace_state, "Start querying singular range {}", prv.front());
             auto s = co_await coroutine::try_future(gs.get(timeout));
-            auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info));
+            auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info, permit_abort));
             tracing::trace(trace_state, "Querying is done");
             co_return rpc::tuple(make_foreign(std::move(f)), ht);
         });
@@ -6588,6 +6608,15 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
     }
     if (is_read_non_local) {
         get_stats().reads_coordinator_outside_replica_set++;
+    }
+
+    // The executors can outlive the caller's abort_source, so forward its
+    // abort to them only while this waits for them.
+    utils::small_vector<optimized_optional<abort_source::subscription>, 1> permit_abort_forwards;
+    if (query_options.permit_abort) {
+        for (auto& [rex, _] : exec) {
+            permit_abort_forwards.push_back(utils::chain_abort_source(rex->enable_permit_abort(), *query_options.permit_abort));
+        }
     }
 
     replicas_per_token_range used_replicas;

@@ -3353,4 +3353,90 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_signal_detects_negati
     BOOST_REQUIRE_EQUAL(semaphore.consumed_resources(), reader_resources{});
 }
 
+
+// The owner of a read can give up its wait for a permit: the permit leaves the
+// queue, and the read does not execute. A read that executes is not stopped.
+SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_with_permit_abort) {
+    simple_schema s;
+    const auto schema = s.schema();
+    const std::string test_name = get_name();
+    reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, test_name, 1, 4 * 1024);
+    auto stop_sem = deferred_stop(semaphore);
+
+    auto must_not_execute = [] (reader_permit) -> future<> {
+        BOOST_FAIL("an aborted read executed");
+        return make_ready_future<>();
+    };
+
+    // Aborted before it is queued.
+    {
+        abort_source as;
+        as.request_abort();
+        reader_permit_opt permit_holder;
+        auto fut = semaphore.with_permit(schema, test_name.c_str(), 1024, db::no_timeout, {}, permit_holder, must_not_execute, &as);
+        BOOST_REQUIRE_THROW(fut.get(), named_semaphore_aborted);
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().current_permits, 0);
+    }
+
+    // Aborted while it waits for admission.
+    {
+        auto permit1 = semaphore.obtain_permit(schema, test_name, 1024, db::no_timeout, {}).get();
+        abort_source as;
+        reader_permit_opt permit_holder;
+        auto fut = semaphore.with_permit(schema, test_name.c_str(), 1024, db::no_timeout, {}, permit_holder, must_not_execute, &as);
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().waiters, 1);
+        as.request_abort();
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().waiters, 0);
+        BOOST_REQUIRE_THROW(fut.get(), named_semaphore_aborted);
+        permit_holder = {};
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().current_permits, 1);
+    }
+    BOOST_REQUIRE_EQUAL(semaphore.get_stats().current_permits, 0);
+    BOOST_REQUIRE_EQUAL(semaphore.available_resources(), reader_resources(1, 4 * 1024));
+
+    // An aborted waiter does not hold up the waiter behind it.
+    {
+        reader_permit_opt permit1 = semaphore.obtain_permit(schema, test_name, 1024, db::no_timeout, {}).get();
+        abort_source as;
+        reader_permit_opt aborted_holder;
+        auto aborted = semaphore.with_permit(schema, test_name.c_str(), 1024, db::no_timeout, {}, aborted_holder, must_not_execute, &as);
+        reader_permit_opt next_holder;
+        bool next_executed = false;
+        auto next = semaphore.with_permit(schema, test_name.c_str(), 1024, db::no_timeout, {}, next_holder, [&] (reader_permit) {
+            next_executed = true;
+            return make_ready_future<>();
+        });
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().waiters, 2);
+        as.request_abort();
+        BOOST_REQUIRE_THROW(aborted.get(), named_semaphore_aborted);
+        permit1 = {};
+        next.get();
+        BOOST_REQUIRE(next_executed);
+    }
+
+    // Aborted while it waits for execution: it was admitted at once, and the
+    // execution loop did not run yet.
+    {
+        abort_source as;
+        reader_permit_opt permit_holder;
+        auto fut = semaphore.with_permit(schema, test_name.c_str(), 1024, db::no_timeout, {}, permit_holder, must_not_execute, &as);
+        as.request_abort();
+        BOOST_REQUIRE_THROW(fut.get(), named_semaphore_aborted);
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().waiters, 0);
+    }
+
+    // Aborted while it executes: the read completes.
+    {
+        abort_source as;
+        reader_permit_opt permit_holder;
+        bool executed = false;
+        semaphore.with_permit(schema, test_name.c_str(), 1024, db::no_timeout, {}, permit_holder, [&] (reader_permit) {
+            as.request_abort();
+            executed = true;
+            return make_ready_future<>();
+        }, &as).get();
+        BOOST_REQUIRE(executed);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

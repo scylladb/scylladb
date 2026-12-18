@@ -146,10 +146,13 @@ class reader_permit::impl
         : public boost::intrusive::list_base_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>>
         , public enable_shared_from_this<reader_permit::impl> {
 public:
-    // Lazily allocated: only needed when permit waits for memory or is inactive.
+    // Lazily allocated: only needed when permit waits for memory, is inactive,
+    // or has an owner that can abort its wait.
     struct auxiliary_data {
         std::optional<shared_future<>> fut;  // only for memory-wait path
         std::optional<reader_concurrency_semaphore::inactive_read> ir;  // only for inactive reads
+        // Only while the owner of the permit can give up its wait.
+        optimized_optional<abort_source::subscription> abort_subscription;
     };
 
 private:
@@ -173,7 +176,8 @@ private:
     // Kept inline since it's checked on the hot (direct admission) path.
     reader_concurrency_semaphore::read_func _func;
 
-    // Lazily allocated: only needed for memory-wait or inactive-read paths.
+    // Lazily allocated: only needed for the memory-wait, inactive-read and
+    // abortable-wait paths.
     std::unique_ptr<auxiliary_data> _aux_data;
 
     uint64_t _need_cpu_branches = 0;
@@ -232,6 +236,7 @@ private:
     }
 
     void on_timeout() {
+        drop_abort_subscription();
         if (_state == reader_permit::state::inactive && _aux_data && _aux_data->ir) {
             // Evicting the inactive read closes its reader, which can be
             // expensive. Timer callbacks run in the reactor's poller context,
@@ -358,7 +363,8 @@ public:
     // Returns the lazily-allocated auxiliary data, allocating it if needed.
     // Must only be called from contexts where allocation is acceptable (i.e.,
     // NOT from noexcept functions). The memory-wait and inactive-read paths
-    // call this when the permit transitions to those states.
+    // call this when the permit transitions to those states, and
+    // subscribe_to_abort() calls it before the wait.
     auxiliary_data& aux_data() {
         if (!_aux_data) {
             _aux_data = std::make_unique<auxiliary_data>();
@@ -414,7 +420,34 @@ public:
     }
 
     void on_executing() {
+        // From here on the read runs, and the owner's abort does not stop it.
+        drop_abort_subscription();
         on_permit_active();
+    }
+
+    // Lets the owner of the permit give up the wait for admission or for
+    // execution.
+    void subscribe_to_abort(abort_source& as) {
+        aux_data().abort_subscription = as.subscribe([this] () noexcept { on_aborted(); });
+    }
+
+    void drop_abort_subscription() noexcept {
+        if (_aux_data) {
+            _aux_data->abort_subscription = {};
+        }
+    }
+
+    void on_aborted() noexcept {
+        if (_state != reader_permit::state::waiting_for_admission && _state != reader_permit::state::waiting_for_execution) {
+            return;
+        }
+        auto ex = named_semaphore_aborted(_semaphore._name);
+        _ex = std::make_exception_ptr(ex);
+        _ttl_timer.cancel();
+        _pr.set_exception(ex);
+        _semaphore.dequeue_permit(*this);
+        // Sets the state, and corrects the need_cpu and awaits statistics.
+        on_permit_inactive(reader_permit::state::preemptive_aborted);
     }
 
     void on_preemptive_aborted() {
@@ -1910,10 +1943,17 @@ reader_permit reader_concurrency_semaphore::make_tracking_only_permit(schema_ptr
 }
 
 future<> reader_concurrency_semaphore::with_permit(schema_ptr schema, const char* const op_name, size_t memory,
-        db::timeout_clock::time_point timeout, tracing::trace_state_ptr trace_ptr, reader_permit_opt& permit_holder, read_func func) {
+        db::timeout_clock::time_point timeout, tracing::trace_state_ptr trace_ptr, reader_permit_opt& permit_holder, read_func func,
+        abort_source* as) {
+    if (as && as->abort_requested()) {
+        return make_exception_future<>(named_semaphore_aborted(_name));
+    }
     permit_holder = reader_permit(*this, std::move(schema), std::string_view(op_name), {1, static_cast<ssize_t>(memory)}, timeout, std::move(trace_ptr));
     auto permit = *permit_holder;
     permit->func() = std::move(func);
+    if (as) {
+        permit->subscribe_to_abort(*as);
+    }
     return do_wait_admission(*permit);
 }
 

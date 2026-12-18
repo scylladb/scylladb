@@ -142,6 +142,10 @@ public:
     tracing::trace_state_ptr trace_state = nullptr;
     replicas_per_token_range preferred_replicas;
     node_local_only node_local_only;
+    // When aborted, a single-partition read on this node's replica on this
+    // shard stops waiting for its reader permit. A read that runs is not
+    // stopped. Must outlive the query.
+    abort_source* permit_abort = nullptr;
 
     storage_proxy_coordinator_query_options(storage_proxy_clock_type::time_point timeout,
             service_permit permit_,
@@ -442,7 +446,8 @@ private:
             query::result_options opts,
             tracing::trace_state_ptr trace_state,
             clock_type::time_point timeout,
-            db::per_partition_rate_limit::info rate_limit_info);
+            db::per_partition_rate_limit::info rate_limit_info,
+            abort_source* permit_abort = nullptr);
     future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>> query_result_local_digest(
             locator::effective_replication_map_ptr,
             schema_ptr,
@@ -451,7 +456,8 @@ private:
             tracing::trace_state_ptr trace_state,
             clock_type::time_point timeout,
             query::digest_algorithm da,
-            db::per_partition_rate_limit::info rate_limit_info);
+            db::per_partition_rate_limit::info rate_limit_info,
+            abort_source* permit_abort = nullptr);
     future<result<coordinator_query_result>> query_partition_key_range(lw_shared_ptr<query::read_command> cmd,
             dht::partition_range_vector partition_ranges,
             db::consistency_level cl,
