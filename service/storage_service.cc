@@ -98,6 +98,7 @@
 #include <seastar/core/metrics.hh>
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "repair/repair.hh"
 #include "repair/row_level.hh"
 #include "gms/generation-number.hh"
@@ -4274,6 +4275,15 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
             slogger.warn("Keyspace '{}' will not be RF-rack-valid after the migration to tablets: the replication"
                     " factor doesn't match the rack count in at least one datacenter. A rack failure may reduce"
                     " availability.", ks_name);
+        }
+        for (const auto& [name, schema] : cf_meta_data) {
+            const auto gc_mode = schema->tombstone_gc_options().mode();
+            if (gc_mode != tombstone_gc_mode::repair && gc_mode != tombstone_gc_mode::disabled
+                    && !cdc::is_log_for_some_table(db, ks_name, name)) {
+                slogger.warn("Table '{}.{}' uses tombstone_gc mode '{}', which may purge tombstones during the"
+                        " migration to tablets. Consider setting the mode to 'repair' before restarting any node.",
+                        ks_name, name, gc_mode);
+            }
         }
         co_await validate_keyspace_views_for_tablets_migration(db, get_system_keyspace(), _topology_state_machine._topology, ks_name);
 

@@ -660,6 +660,38 @@ SEASTAR_TEST_CASE(test_prepare_rejects_simple_strategy) {
     });
 }
 
+// Repair is not allowed during the migration, so only the 'repair' tombstone_gc
+// mode keeps tombstones from being purged while it lasts. Starting the migration
+// warns about tables with another mode, except for CDC log tables, which don't
+// support 'repair'.
+SEASTAR_TEST_CASE(test_prepare_warns_about_tombstone_gc_mode) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        // Creates table "t", which gets the 'repair' mode by default.
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("CREATE TABLE {}.with_timeout (pk int PRIMARY KEY)"
+                " WITH tombstone_gc = {{'mode': 'timeout'}}", ks)).get();
+        e.execute_cql(format("CREATE TABLE {}.with_cdc (pk int PRIMARY KEY)"
+                " WITH cdc = {{'enabled': true}}", ks)).get();
+
+        std::ostringstream captured;
+        seastar::logger::set_ostream(captured);
+        auto restore_ostream = defer([] noexcept {
+            seastar::logger::set_ostream(std::cerr);
+        });
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        const auto log = captured.str();
+        auto warned = [&] (std::string_view table) {
+            return log.contains(fmt::format("Table '{}.{}' uses tombstone_gc mode", ks, table));
+        };
+        BOOST_REQUIRE(warned("with_timeout"));
+        BOOST_REQUIRE(!warned("t"));
+        BOOST_REQUIRE(!warned("with_cdc"));
+        BOOST_REQUIRE(!warned("with_cdc_scylla_cdc_log"));
+    });
+}
+
 // Vnode keyspaces allow an RF larger than the number of token-owning nodes in
 // a datacenter, but tablet allocation rejects it, so the migration must reject
 // such keyspaces, whether RF-rack-validity is enforced or not.
