@@ -39,8 +39,9 @@ request handling. Query and Scan, batch operations, read-before-write
 operations, and LWTs reuse this deadline instead of starting a fresh timeout at
 each step. The deadline also follows requests between shards, and bounds the
 wait for the target shard. A completed
-operation keeps its successful response even if response processing crosses the
-deadline. A preimage read for a stream with old or new images still has CDC's
+write keeps its successful response even if response processing crosses the
+deadline. A `GetItem`, `Query` or `Scan` whose read completes after the
+deadline returns a timeout. A preimage read for a stream with old or new images still has CDC's
 10-second limit, so a longer header does not extend that read.
 A strongly consistent read (`ConsistentRead: true`) may also wait for a
 read-repair write. That write uses `write_request_timeout_in_ms`, measured from
@@ -77,8 +78,9 @@ not bound the HTTP response latency. Body reception and parsing, signature
 verification (including fetching the signing key) and permission checks keep
 their existing wait policies. The header does not interrupt them, but their
 time reduces the budget that is left. If the deadline has already
-expired before parsing or dispatching the operation, or before starting a
-non-LWT write, the server returns a timeout without starting that step. These timeouts,
+expired before parsing or dispatching the operation, before starting a write,
+or before building the reply of `GetItem`, `Query` or `Scan`, the server
+returns a timeout without starting that step. These timeouts,
 including memory admission timeouts, increment
 `scylla_alternator_requests_timed_out_before_execution`.
 On a memory admission timeout, the server drains the unread body before
@@ -125,6 +127,32 @@ strip a custom header from unsigned requests. Any other client or proxy using a
 header allowlist must preserve this header too.
 During a rolling upgrade, older nodes can ignore the extension, so use endpoints
 on upgraded nodes when relying on the deadline.
+
+## Requests whose client closed the connection
+
+When a client closes its connection, it does not get the reply to its request.
+For the operations that the `X-Scylla-Timeout` header applies to, Alternator
+then stops the request at the first of these points:
+
+- the wait for request memory;
+- before the request body is read;
+- before and after the parse of the request body;
+- before a write starts. A write that started is not cancelled;
+- after the read of `GetItem`, `BatchGetItem`, `Query` or `Scan`, before the
+  reply is built;
+- the wait for a reader permit of the read of `GetItem` or `BatchGetItem`, or
+  of the read before a write, when the replica is on the shard that handles
+  the request. If the read can use a different replica (speculative retry),
+  the request then waits for the other replicas, and stops at the point after
+  the read.
+
+The metric `scylla_alternator_requests_cancelled_client_gone` counts these
+requests. Their error replies do not count in
+`scylla_alternator_system_errors`.
+
+The server sees the end of the connection's input. A client that shuts down
+only its sending side while it waits for the reply looks the same as a client
+that closed the connection. The AWS SDKs do not do this.
 
 ## Vector search extensions
 Alternator implements Amazon DynamoDB's own Vector Search API
