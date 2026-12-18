@@ -80,17 +80,23 @@ dht::token_range right_of(dht::token boundary) {
     return dht::token_range::make_starting_with({boundary, false});
 }
 
-// A logstor over the directory of a test, with the cache it needs.
+// A logstor over the directory of a test, with the cache and the table catalog it needs. A test
+// adds its groups to the catalog before it calls do_recovery().
 class test_store {
     shared_logstor_cache _cache;
+    test_table_catalog _catalog;
     logstor _ls;
 public:
     explicit test_store(const tmpdir& dir, logstor_params params = {})
-        : _ls(make_test_logstor_config(dir.path(), params), _cache.shared_tracker) {
+        : _ls(make_test_logstor_config(dir.path(), params), _cache.shared_tracker, _catalog) {
     }
 
     logstor& ls() noexcept {
         return _ls;
+    }
+
+    test_table_catalog& catalog() noexcept {
+        return _catalog;
     }
 };
 
@@ -142,8 +148,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_of_an_empty_directory) {
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
-    test_recovery_catalog catalog;
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     ls.start().get();
 
     BOOST_REQUIRE_EQUAL(summary.found_segments, 0u);
@@ -169,8 +174,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_restores_the_newest_records) {
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group_a(schema_a, ls);
@@ -193,11 +197,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_restores_the_newest_records) {
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group group_a(schema_a, ls);
     test_logstor_group group_b(schema_b, ls);
-    test_recovery_catalog catalog;
+    auto& catalog = store.catalog();
     catalog.add(group_a);
     catalog.add(group_b);
 
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     ls.start().get();
 
     // The first full segment of group_a holds only a0_v0, which a0_v1 replaced, and the mixed
@@ -230,8 +234,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_places_segments_by_their_kind) {
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group left(schema, ls);
@@ -250,11 +253,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_places_segments_by_their_kind) {
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group left(schema, ls);
     test_logstor_group right(schema, ls, left.logstor_index());
-    test_recovery_catalog catalog;
+    auto& catalog = store.catalog();
     catalog.add(left, left_of(boundary));
     catalog.add(right, right_of(boundary));
 
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     ls.start().get();
 
     BOOST_REQUIRE_EQUAL(summary.used_segments, 3u);
@@ -283,8 +286,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_leaves_out_a_table_that_is_gone) 
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group_a(schema_a, ls);
@@ -297,10 +299,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_leaves_out_a_table_that_is_gone) 
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group group_a(schema_a, ls);
-    test_recovery_catalog catalog;
-    catalog.add(group_a);
+    store.catalog().add(group_a);
 
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     ls.start().get();
 
     BOOST_REQUIRE_EQUAL(summary.used_segments, 1u);
@@ -327,8 +328,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_column_mappings_of_a_ta
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group_a(schema_a, ls);
@@ -346,10 +346,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_column_mappings_of_a_ta
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group group_a(schema_a, ls);
-    test_recovery_catalog catalog;
+    auto& catalog = store.catalog();
     catalog.add(group_a);
 
-    ls.do_recovery(catalog).get();
+    ls.do_recovery().get();
     ls.start().get();
 
     const auto& mappings = ls.get_segment_manager().column_mappings();
@@ -379,8 +379,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_column_mapping_of_an_un
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema_v1, ls);
@@ -393,10 +392,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_column_mapping_of_an_un
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group group(schema_v2, ls);
-    test_recovery_catalog catalog;
+    auto& catalog = store.catalog();
     catalog.add(group);
 
-    ls.do_recovery(catalog).get();
+    ls.do_recovery().get();
     ls.start().get();
 
     const auto& mappings = ls.get_segment_manager().column_mappings();
@@ -421,8 +420,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_records_of_a_tablet_tha
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group left(schema, ls);
@@ -435,10 +433,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_records_of_a_tablet_tha
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group left(schema, ls);
-    test_recovery_catalog catalog;
-    catalog.add(left, left_of(boundary));
+    store.catalog().add(left, left_of(boundary));
 
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     ls.start().get();
 
     // Both copies of right_record: the one in the mixed segment it was written to, and the one the
@@ -466,8 +463,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_separates_a_full_segment_that_fit
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema, ls);
@@ -479,11 +475,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_separates_a_full_segment_that_fit
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group left(schema, ls);
     test_logstor_group right(schema, ls, left.logstor_index());
-    test_recovery_catalog catalog;
+    auto& catalog = store.catalog();
     catalog.add(left, left_of(boundary));
     catalog.add(right, right_of(boundary));
 
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     ls.start().get();
 
     BOOST_REQUIRE_EQUAL(summary.separated_segments, 1u);
@@ -522,8 +518,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_separates_many_full_segments_that
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema, ls);
@@ -539,11 +534,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_separates_many_full_segments_that
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group left(schema, ls);
     test_logstor_group right(schema, ls, left.logstor_index());
-    test_recovery_catalog catalog;
+    auto& catalog = store.catalog();
     catalog.add(left, left_of(boundary));
     catalog.add(right, right_of(boundary));
 
-    const auto summary = ls.do_recovery(catalog).get();
+    const auto summary = ls.do_recovery().get();
     BOOST_REQUIRE_EQUAL(summary.used_segments, segment_count);
     BOOST_REQUIRE_EQUAL(summary.separated_segments, segment_count);
     BOOST_REQUIRE_EQUAL(summary.dropped_records, 0u);
@@ -574,8 +569,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_continues_the_segment_sequence) {
     {
         test_store store(dir);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema, ls);
@@ -588,9 +582,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_continues_the_segment_sequence) {
         auto& ls = store.ls();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema, ls);
-        test_recovery_catalog catalog;
-        catalog.add(group);
-        first = ls.do_recovery(catalog).get();
+        store.catalog().add(group);
+        first = ls.do_recovery().get();
         ls.start().get();
         require_value(ls, group.logstor_index(), before_restart);
         write_to_full_segment(ls, group, after_restart);
@@ -600,9 +593,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_continues_the_segment_sequence) {
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group group(schema, ls);
-    test_recovery_catalog catalog;
-    catalog.add(group);
-    const auto second = ls.do_recovery(catalog).get();
+    store.catalog().add(group);
+    const auto second = ls.do_recovery().get();
     ls.start().get();
 
     BOOST_REQUIRE_GT(second.next_segment_seq.value, first.next_segment_seq.value);
@@ -632,8 +624,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_with_a_smaller_configuration) {
     auto write_versions = [&] (const tmpdir& dir, size_t count) {
         test_store store(dir, larger);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema, ls);
@@ -650,9 +641,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_with_a_smaller_configuration) {
         auto& ls = store.ls();
         auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
         test_logstor_group group(schema, ls);
-        test_recovery_catalog catalog;
-        catalog.add(group);
-        const auto summary = ls.do_recovery(catalog).get();
+        store.catalog().add(group);
+        const auto summary = ls.do_recovery().get();
         ls.start().get();
         require_value(ls, group.logstor_index(), last);
         const auto& sm = ls.get_segment_manager();
@@ -702,8 +692,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_after_compaction
 
     test_store store(dir);
     auto& ls = store.ls();
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -736,8 +725,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_after_split_comp
 
     test_store store(dir);
     auto& ls = store.ls();
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -792,8 +780,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_under_mixed_work
 
     test_store store(dir);
     auto& ls = store.ls();
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -857,33 +844,29 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_lifecycle_misuse_is_an_internal_error) {
     with_store([] (const tmpdir& dir, logstor& ls) {
         const auto file_1 = file_name::data(this_shard_id(), 1).in(dir.path());
         seastar::open_file_dma(file_1.string(), seastar::open_flags::wo | seastar::open_flags::create).get().close().get();
-        test_recovery_catalog no_tables;
-        BOOST_REQUIRE_THROW(ls.do_recovery(no_tables).get(), std::runtime_error);
+        BOOST_REQUIRE_THROW(ls.do_recovery().get(), std::runtime_error);
         BOOST_REQUIRE_THROW(ls.start().get(), std::runtime_error);
     });
 
     // A second do_recovery() fails, and start() still works after it.
     with_store([] (const tmpdir&, logstor& ls) {
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
-        BOOST_REQUIRE_THROW(ls.do_recovery(no_tables).get(), std::runtime_error);
+        ls.do_recovery().get();
+        BOOST_REQUIRE_THROW(ls.do_recovery().get(), std::runtime_error);
         ls.start().get();
     });
 
     // A second start() fails.
     with_store([] (const tmpdir&, logstor& ls) {
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         BOOST_REQUIRE_THROW(ls.start().get(), std::runtime_error);
     });
 
     // do_recovery() after start() fails.
     with_store([] (const tmpdir&, logstor& ls) {
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
-        BOOST_REQUIRE_THROW(ls.do_recovery(no_tables).get(), std::runtime_error);
+        BOOST_REQUIRE_THROW(ls.do_recovery().get(), std::runtime_error);
     });
 }
 
@@ -903,8 +886,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_rejects_a_file_of_another_size) {
     {
         test_store store(dir, written);
         auto& ls = store.ls();
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         ls.stop().get();
     }
@@ -912,8 +894,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_rejects_a_file_of_another_size) {
     test_store store(dir, other);
     auto& ls = store.ls();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
-    test_recovery_catalog no_tables;
-    BOOST_REQUIRE_EXCEPTION(ls.do_recovery(no_tables).get(), std::runtime_error,
+    BOOST_REQUIRE_EXCEPTION(ls.do_recovery().get(), std::runtime_error,
             exception_predicate::message_matches(".*is 2097152 bytes, but the configured file size is 1048576 bytes.*"
                     "set logstor_file_size_in_mb back to the value that created the files.*"));
 }

@@ -660,6 +660,10 @@ public:
     // none.
     logstor::logstor_group* maybe_get_logstor_group(dht::token token);
     logstor::logstor_group* maybe_get_logstor_group(dht::token first_token, dht::token last_token);
+    // Returns the compaction group of the token on this shard, with the holders of a write to the
+    // group, or a target with no group when no group of this shard owns the token or the group
+    // stops.
+    logstor::write_target logstor_write_target(dht::token token);
 
     // Restricted to new sstables produced by external processes such as repair.
     // The sstable might undergo split if table is in split mode.
@@ -1607,8 +1611,16 @@ public:
     // Takes snapshot of current sstable set all compaction groups.
     future<utils::chunked_vector<sstables::shared_sstable>> take_sstable_set_snapshot();
 
-    future<utils::chunked_vector<logstor::segment_snapshot>> take_logstor_snapshot(dht::token_range tr);
-    future<std::unique_ptr<logstor::segment_stream_sink>> create_logstor_segment_sink(replica::database&);
+    // Returns the sources of the record streams of the logstor compaction groups in the range, one
+    // for each group that has live records.
+    // The separator is flushed first, so the streams hold every write that completed before the
+    // call.
+    // Compaction of the groups is disabled only while this function lists their segments.
+    future<std::vector<std::unique_ptr<logstor::record_stream_source>>> make_logstor_record_sources(dht::token_range tr);
+
+    // Returns a sink for a record stream of this table. The stream is in progress for the table
+    // until the sink is closed or aborted.
+    future<std::unique_ptr<logstor::record_stream_sink>> make_logstor_record_sink();
 
     // Clones storage of a given tablet. Memtable is flushed first to guarantee that the
     // snapshot (list of sstables) will include all the data written up to the time it was taken.
@@ -1892,12 +1904,12 @@ private:
             db::per_partition_rate_limit::info,
             bool /* skip_large_data_guardrails */> _apply_stage;
 
+    // The tables of this shard as logstor sees them.
+    // The database makes this catalog before _logstor and destroys it after _logstor.
+    std::unique_ptr<logstor::table_catalog> _logstor_catalog;
     // Declared ahead of the tables, since a logstor table holds a pointer to it and its compaction
     // groups reach for its compaction manager as they are destroyed, so it has to outlive them.
     std::unique_ptr<logstor::logstor> _logstor;
-    // The tables of this shard as logstor recovery and the adoption of a streamed segment see them.
-    // Set with _logstor.
-    std::unique_ptr<logstor::recovery_catalog> _logstor_catalog;
 
     // By pointer, so that rehashing does not move keyspaces: tables link to theirs by address.
     flat_hash_map<sstring, std::unique_ptr<keyspace>> _keyspaces;
@@ -2309,10 +2321,6 @@ public:
     static future<> trigger_logstor_compaction_on_all_shards(sharded<database>& sharded_db, bool major);
     void trigger_logstor_compaction(bool major);
     size_t get_logstor_memory_usage() const;
-    // Only valid when logstor is used.
-    logstor::recovery_catalog& logstor_catalog() noexcept {
-        return *_logstor_catalog;
-    }
     size_t get_logstor_index_entries_memory_usage() const;
     void update_dirty_memory_threshold(size_t reserved_memory);
     // Space the logstor segments holding data take on this shard, which is less than the space of

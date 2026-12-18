@@ -87,12 +87,11 @@ using schema_table_entries = utils::small_vector<ondisk::schema_table_entry, 2>;
 
 class scanned_chunk;
 
-// The records of a chunk body, in order. The range ends at the end of the body, or at the first
-// record frame that does not fit in the rest of the body, which only a corrupt chunk whose CRC
-// matches can hold. The iterator logs a warning at such a frame.
-// An increment of the iterator throws std::runtime_error at a record with an unknown flag, as
-// parse_record_frame() does, or at a record whose schema version the chunk does not list for the
-// record's table.
+// The records of a chunk body, in order. The range ends at the end of the record frames, before the
+// schema table.
+// An increment of the iterator throws std::runtime_error at a record frame that does not fit in the
+// rest of the record frames, at a record with an unknown flag, as parse_record_frame() does, and at
+// a record whose schema version the chunk does not list for the record's table.
 class chunk_records {
 public:
     class iterator {
@@ -129,7 +128,8 @@ private:
     const scanned_chunk& _chunk;
 };
 
-// A chunk with a valid header, of the same use of the segment as the first chunk.
+// Holds a chunk whose header is valid: a chunk of the same use of the segment as the first chunk,
+// which a segment_scanner reads, or a stream chunk, which parse_chunk() reads.
 class scanned_chunk {
 public:
     const segment_info& info() const noexcept { return _info; }
@@ -147,13 +147,15 @@ private:
     // The body holds the records and then the schema table.
     temporary_buffer<char> _body;
     size_t _records_size;
-    // Where the body starts in the segment. Record locations are relative to the segment.
+    // Holds the offset of the body in the segment, or in the stream chunk that parse_chunk() read.
+    // The record locations are offsets from the same start.
     size_t _body_position;
     bool _body_valid;
     schema_table_entries _schema_table;
 
     friend class segment_scanner;
     friend class chunk_records::iterator;
+    friend future<std::optional<scanned_chunk>> parse_chunk(temporary_buffer<char>);
 
     // The record frames, or nothing if the body is not valid.
     std::span<const char> record_bytes() const noexcept {
@@ -178,6 +180,16 @@ private:
     }
 };
 
+// Returns the chunk that `chunk` holds, which is one whole chunk in memory, as a stream receives it.
+// Returns nothing if the chunk header or the body is not valid, or if `chunk` holds more or fewer
+// bytes than the chunk.
+// Throws std::runtime_error if the chunk has a format version or a flag that this release does not
+// read, or if its schema table does not parse.
+//
+// The record locations are offsets in `chunk`. Their segment is `log_segment_id{}`, which is
+// segment 0 and not the segment of the records, so the caller must not use it.
+future<std::optional<scanned_chunk>> parse_chunk(temporary_buffer<char> chunk);
+
 // Scans the chunks of a segment in order. The scanner reads from the stream, and does not close
 // it. The scan handles a chunk in one of these ways:
 //
@@ -187,7 +199,6 @@ private:
 //     and then stops.
 //   - At a chunk whose body fails its CRC check, the scan returns the chunk with its info and no
 //     records, and then continues at the next chunk.
-//   - At the only chunk of a full segment, the scan returns the chunk and then stops.
 //   - At a chunk that has the segment_seq of the segment and a format version that this code does
 //     not read or an unknown flag, next_chunk() throws std::runtime_error. Such a chunk is from
 //     another release and does not mark the end of the segment.
@@ -222,33 +233,6 @@ private:
 
     future<std::optional<scanned_chunk>> read_chunk();
     void report_failed_chunks() const;
-};
-
-using streamed_buffer_consumer = std::function<future<>(bytes_view)>;
-
-// Rewrites the initial streamed logstor chunk header to the local segment sequence and
-// forwards subsequent bytes unchanged. This preserves the current branch's streaming
-// behavior, which only rewrites the first streamed chunk header.
-class streamed_segment_rewriter {
-    log_segment_id _target_segment;
-    segment_sequence _target_seq;
-    streamed_buffer_consumer _on_buffer;
-    std::vector<char> _pending_data;
-    std::optional<size_t> _initial_header_size;
-    bool _header_rewritten = false;
-
-    ondisk::chunk_header_common read_chunk_header_common() const;
-    void maybe_parse_initial_header();
-    void rewrite_chunk_header();
-    future<> flush_pending_data();
-
-public:
-    streamed_segment_rewriter(log_segment_id target_segment, segment_sequence target_seq, streamed_buffer_consumer on_buffer);
-
-    future<> put(std::span<temporary_buffer<char>> data);
-    future<> close();
-
-    size_t buffer_size() const noexcept;
 };
 
 }

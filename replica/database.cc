@@ -18,8 +18,8 @@
 #include "locator/token_metadata_fwd.hh"
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/logstor.hh"
-#include "replica/logstor/recovery_catalog.hh"
 #include "replica/logstor/segment_manager.hh"
+#include "replica/logstor/table_catalog.hh"
 #include "replica/logstor/types.hh"
 #include "utils/log.hh"
 #include "replica/database_fwd.hh"
@@ -1114,8 +1114,8 @@ database::init_commitlog() {
 
 namespace {
 
-// The recovery catalog of a node: the logstor tables of the database.
-class database_logstor_catalog final : public logstor::recovery_catalog {
+// The table catalog of a node: the logstor tables of the database.
+class database_logstor_catalog final : public logstor::table_catalog {
     database& _db;
 
     lw_shared_ptr<table> logstor_table(table_id id) const {
@@ -1138,6 +1138,11 @@ public:
     target find(table_id id, dht::token first, dht::token last) override {
         auto t = logstor_table(id);
         return t ? target{&t->logstor_index(), t->maybe_get_logstor_group(first, last)} : target{};
+    }
+
+    logstor::write_target find_for_write(table_id id, dht::token token) override {
+        auto t = logstor_table(id);
+        return t ? t->logstor_write_target(token) : logstor::write_target{};
     }
 
     sstring table_name(table_id id) override {
@@ -1167,12 +1172,13 @@ database::init_logstor() {
             .compaction_max_shares = _cfg.logstor_compaction_max_shares,
             .separator_sg = _dbcfg.memtable_scheduling_group,
             .split_compaction_sg = _dbcfg.maintenance_scheduling_group,
+            .max_record_stream_sinks = _cfg.tablet_streaming_write_concurrency_per_shard,
         },
         .flush_sg = _dbcfg.commitlog_scheduling_group,
         .critical_disk_utilization_level = _cfg.logstor_critical_disk_utilization_level,
     };
-    _logstor = std::make_unique<logstor::logstor>(std::move(cfg), _row_cache_tracker);
     _logstor_catalog = std::make_unique<database_logstor_catalog>(*this);
+    _logstor = std::make_unique<logstor::logstor>(std::move(cfg), _row_cache_tracker, *_logstor_catalog);
 
     dblog.info("logstor initialized");
     co_return;
@@ -1184,7 +1190,7 @@ database::recover_logstor() {
         co_return;
     }
 
-    co_await _logstor->do_recovery(*_logstor_catalog);
+    co_await _logstor->do_recovery();
 
     co_await _logstor->start();
 

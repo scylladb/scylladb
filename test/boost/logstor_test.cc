@@ -23,7 +23,6 @@
 #include <seastar/core/align.hh>
 #include <seastar/core/file.hh>
 #include <seastar/core/memory.hh>
-#include <seastar/core/metrics_api.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/util/closeable.hh>
@@ -48,7 +47,7 @@
 #include <seastar/testing/thread_test_case.hh>
 
 #include "replica/logstor/segment_file.hh"
-#include "replica/logstor/segment_io.hh"
+#include "replica/logstor/segment_scanner.hh"
 #include "replica/database.hh"
 #include "replica/exceptions.hh"
 #include "schema/schema_builder.hh"
@@ -160,38 +159,6 @@ void make_schema_table_unparsable_on_disk(logstor& ls, log_segment_id segment_id
     BOOST_REQUIRE_EQUAL(f.dma_write(offset, buf.get(), buf.size()).get(), buf.size());
 }
 
-struct rewritten_stream_result {
-    temporary_buffer<char> data;
-    size_t write_count{0};
-};
-
-rewritten_stream_result rewrite_streamed_segment(log_segment_id segment_id, segment_sequence seq_num, std::span<temporary_buffer<char>> pieces) {
-    std::vector<char> written;
-    size_t write_count = 0;
-
-    streamed_segment_rewriter rewriter(segment_id, seq_num, [&written, &write_count] (bytes_view data) {
-        auto* ptr = reinterpret_cast<const char*>(data.data());
-        written.insert(written.end(), ptr, ptr + data.size());
-        ++write_count;
-        return make_ready_future<>();
-    });
-
-    rewriter.put(pieces).get();
-    rewriter.close().get();
-
-    temporary_buffer<char> out(written.size());
-    std::copy(written.begin(), written.end(), out.get_write());
-    return rewritten_stream_result{.data = std::move(out), .write_count = write_count};
-}
-
-std::set<log_segment_id> snapshot_segment_ids(const utils::chunked_vector<segment_snapshot>& snapshot) {
-    std::set<log_segment_id> ids;
-    for (const auto& seg : snapshot) {
-        ids.insert(seg.segment_id);
-    }
-    return ids;
-}
-
 // Writes all the mutations and flushes the group's separator once, so that they all end up in a
 // single segment of the group.
 void write_and_flush_segment(logstor& ls, test_logstor_group& cg, std::span<const mutation> ms) {
@@ -220,23 +187,17 @@ std::vector<sstring> make_token_ordered_keys(schema_ptr schema, size_t count) {
     return keys;
 }
 
-// Scans every segment of the snapshot and counts the records it holds by their timestamp, which is
+// Scans the segments and counts the records they hold by their timestamp, which is
 // what the tests give each record version to tell them apart.
-std::map<api::timestamp_type, size_t> count_records_by_timestamp(logstor& ls, utils::chunked_vector<segment_snapshot>& snapshot) {
+std::map<api::timestamp_type, size_t> count_records_by_timestamp(logstor& ls, const std::set<log_segment_id>& segments) {
     std::map<api::timestamp_type, size_t> counts;
-    const auto segment_size = ls.get_segment_manager().get_segment_size();
-    for (auto& snap : snapshot) {
-        auto in = snap.source(seastar::file_input_stream_options{
-            .buffer_size = std::min<size_t>(segment_size, 128 * 1024),
-            .read_ahead = 1,
-        }).get();
-        segment_scanner scanner(in, snap.segment_id, segment_size);
-        while (auto* chunk = scanner.next_chunk().get()) {
-            for (const auto& record : chunk->records()) {
+    for (const auto segment_id : segments) {
+        segment_manager_test_access(ls.get_segment_manager()).read_chunks(segment_id, [&counts] (const scanned_chunk& chunk) {
+            for (const auto& record : chunk.records()) {
                 counts[record.header.timestamp]++;
             }
-        }
-        in.close().get();
+            return make_ready_future<>();
+        }).get();
     }
     return counts;
 }
@@ -777,9 +738,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -822,9 +783,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_rejects_a_key_over_the_frame_key_siz
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -857,9 +818,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_largest_accepted_record_can_be_separated) 
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -888,9 +849,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_stop_fails_the_future) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
 
     test_logstor_group cg(schema, ls);
@@ -912,9 +873,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_short_read) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -937,9 +898,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_fails_after_two_short_reads) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -965,9 +926,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -994,9 +955,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -1066,9 +1027,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_failing_index_update_returns_it
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -1176,45 +1137,40 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_mixed_chunks_report_readable_
     BOOST_REQUIRE(std::holds_alternative<segment_info::mixed>(maybe_header->v));
 }
 
-// Checks that the segment scan stops at a record whose key_size is corrupt instead of trusting it, and
-// resumes with the next chunk of a mixed segment.
-SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_corrupt_key_size) {
+// The record frames of a chunk fill the part of its body before the schema table, so a frame that
+// does not fit in that part of a chunk whose CRCs match is a bug of the writer. The scan fails
+// there, and does not skip the rest of the chunk, which would lose the records after the frame. The
+// cases are a key_size that makes the first frame end after the end of the record frames, and a
+// value_size that does the same for the second frame.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_frame_that_does_not_fit) {
     auto schema = make_kv_schema();
 
-    auto scan_with_corrupt_key_size = [&] (uint16_t key_size) {
-        chunk_builder wb0(64 * 1024, segment_kind::mixed);
-        chunk_builder wb1(64 * 1024, segment_kind::mixed);
-        wb0.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(31))));
-        wb0.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(32))));
-        wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(33))));
+    chunk_builder wb(64 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(31))));
+    wb.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(32))));
+    wb.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(33))));
+    const auto chunk = copy_chunk(wb.seal(segment_sequence{29}));
+    const auto records = scan_buffer_records(chunk, log_segment_id{5});
+    BOOST_REQUIRE_EQUAL(records.size(), 3u);
 
-        auto serialized0 = copy_chunk(wb0.seal(segment_sequence{29}));
-        auto serialized1 = copy_chunk(wb1.seal(segment_sequence{29}));
-        // The first record_frame_header of the first chunk follows the chunk header; key_size is its first field.
-        seastar::simple_memory_output_stream out(serialized0.get_write() + ondisk::chunk_header_size(segment_kind::mixed), sizeof(uint16_t));
-        ser::serialize(out, key_size);
-        // The corruption is in the records, which is what the body CRC would catch first.
-        reseal_chunk_crcs(serialized0);
+    // Writes `value` at `field_offset` in the frame header of the record at `location`, with
+    // matching CRCs, and checks that the scan fails at that record.
+    auto require_scan_fails = [&] (const record_location& location, size_t field_offset, auto value) {
+        auto corrupt = slice_buffer(chunk, 0, chunk.size());
+        seastar::simple_memory_output_stream out(corrupt.get_write() + location.offset + field_offset, sizeof(value));
+        ser::serialize(out, value);
+        reseal_chunk_crcs(corrupt);
 
-        auto segment = concat_chunks({&serialized0, &serialized1});
-        const auto segment_size = segment.size();
-        auto in = seastar::util::as_input_stream(std::move(segment));
-
-        std::vector<api::timestamp_type> seen;
-        segment_scanner scanner(in, log_segment_id{5}, segment_size);
-        while (auto* chunk = scanner.next_chunk().get()) {
-            for (const auto& record : chunk->records()) {
-                seen.push_back(record.header.timestamp);
-            }
-        }
-        in.close().get();
-        return seen;
+        const auto expected = fmt::format("Cannot read the record at offset {} of segment(5), because its record frame does not fit in the record frames of the chunk",
+                location.offset);
+        BOOST_REQUIRE_EXCEPTION(scan_buffer_records(corrupt, log_segment_id{5}), std::runtime_error, [&] (const std::runtime_error& e) {
+            return std::string_view(e.what()) == expected;
+        });
     };
 
-    // The size check rejects a frame that ends after the end of the chunk.
-    auto seen = scan_with_corrupt_key_size(ondisk::max_key_size);
-    BOOST_REQUIRE_EQUAL(seen.size(), 1u);
-    BOOST_REQUIRE_EQUAL(seen[0], api::timestamp_type(33));
+    // key_size is the first field of the frame header, and value_size is the third.
+    require_scan_fails(records[0].location, 0, uint16_t(ondisk::max_key_size));
+    require_scan_fails(records[1].location, 2 * sizeof(uint16_t), uint32_t(chunk.size()));
 }
 
 // A record frame with an unknown flag in a chunk whose CRCs match is from another release, so the
@@ -1524,6 +1480,56 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_mixed_chunk_lower_se
     assert_that(to_mutation(seen_records[1], schema, test_registry())).is_equal_to(expected1);
 }
 
+// Checks that the scan of a full segment stops at a chunk of an earlier use of the segment, and
+// that the scan reads all the chunks of the same use.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_full_segment_lower_sequence_number) {
+    auto schema = make_kv_schema();
+
+    auto make_chunk = [&] (segment_kind kind, api::timestamp_type ts, segment_sequence seq) {
+        chunk_builder wb(64 * 1024, kind);
+        wb.append(make_writer(make_log_record(schema, sstring(fmt::format("pk{}", ts)), "value", ts)));
+        return copy_chunk(kind == segment_kind::full ? wb.seal(seq, schema->id()) : wb.seal(seq));
+    };
+
+    struct scan_result {
+        std::vector<segment_sequence> segment_seqs;
+        std::vector<api::timestamp_type> timestamps;
+    };
+    auto scan = [] (std::initializer_list<const temporary_buffer<char>*> chunks) {
+        scan_result result;
+        auto segment = concat_chunks(chunks);
+        const auto segment_size = segment.size();
+        auto in = seastar::util::as_input_stream(std::move(segment));
+        segment_scanner scanner(in, log_segment_id{11}, segment_size);
+        while (auto* chunk = scanner.next_chunk().get()) {
+            result.segment_seqs.push_back(chunk->info().segment_seq);
+            for (const auto& record : chunk->records()) {
+                result.timestamps.push_back(record.header.timestamp);
+            }
+        }
+        in.close().get();
+        return result;
+    };
+
+    const auto seq = segment_sequence{71};
+    const auto earlier_seq = segment_sequence{70};
+    const auto full0 = make_chunk(segment_kind::full, api::timestamp_type(1), seq);
+    const auto full1 = make_chunk(segment_kind::full, api::timestamp_type(2), seq);
+    const auto earlier_full = make_chunk(segment_kind::full, api::timestamp_type(3), earlier_seq);
+    const auto earlier_mixed = make_chunk(segment_kind::mixed, api::timestamp_type(4), earlier_seq);
+
+    // A full chunk or a mixed chunk of an earlier use of the segment ends the scan.
+    for (const auto* earlier : {&earlier_full, &earlier_mixed}) {
+        auto result = scan({&full0, earlier});
+        BOOST_REQUIRE(result.segment_seqs == std::vector<segment_sequence>{seq});
+        BOOST_REQUIRE(result.timestamps == std::vector<api::timestamp_type>{api::timestamp_type(1)});
+    }
+
+    auto result = scan({&full0, &full1, &earlier_mixed});
+    BOOST_REQUIRE(result.segment_seqs == std::vector<segment_sequence>(2, seq));
+    BOOST_REQUIRE(result.timestamps == (std::vector<api::timestamp_type>{api::timestamp_type(1), api::timestamp_type(2)}));
+}
+
 // Checks that the segment scan stops after a later mixed chunk with a corrupted header crc.
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_corrupted_later_mixed_chunk_header) {
     auto schema = make_kv_schema();
@@ -1571,9 +1577,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_corrupted_later_mixe
     assert_that(to_mutation(seen_records[1], schema, test_registry())).is_equal_to(expected1);
 }
 
-// Requires that read_chunk_header(), the segment scan and the streamed rewriter all fail with an error
-// that contains `expected` on a segment whose chunk header has `change` applied, because the chunk
-// is from another release and recovery must not free the segment as empty.
+// Requires that read_chunk_header() and the segment scan both fail with an error that contains
+// `expected` on a segment whose chunk header has `change` applied, because the chunk is from another
+// release and recovery must not free the segment as empty.
 void require_segment_read_fails(std::function<void(ondisk::chunk_header_common&)> change, const sstring& expected) {
     auto schema = make_kv_schema();
 
@@ -1586,8 +1592,6 @@ void require_segment_read_fails(std::function<void(ondisk::chunk_header_common&)
     const auto contains_expected = exception_predicate::message_contains(expected);
     BOOST_REQUIRE_EXCEPTION(read_chunk_info_from_bytes(serialized), std::runtime_error, contains_expected);
     BOOST_REQUIRE_EXCEPTION(scan_buffer_records(serialized, log_segment_id{7}), std::runtime_error, contains_expected);
-    BOOST_REQUIRE_EXCEPTION(rewrite_streamed_segment(log_segment_id{9}, segment_sequence{91}, std::span(&serialized, 1)),
-            std::runtime_error, contains_expected);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_chunk_of_another_format_version) {
@@ -1658,8 +1662,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_a_stale_chunk_of_ano
 }
 
 // Checks that the chunk header's CRC covers the full part of the header: a full segment whose
-// header is corrupt there has no segment info, gives no records, and is not taken in by the streamed
-// rewriter.
+// header is corrupt there has no segment info and gives no records.
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_corrupt_full_chunk_header) {
     auto schema = make_kv_schema();
 
@@ -1673,7 +1676,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_corrupt_full_chunk_he
     flip_byte(serialized, ondisk::chunk_header_size(segment_kind::full) - 1);
 
     BOOST_REQUIRE(!read_chunk_info_from_bytes(serialized));
-    BOOST_REQUIRE_THROW(rewrite_streamed_segment(log_segment_id{13}, segment_sequence{131}, std::span(&serialized, 1)), std::runtime_error);
 
     const auto segment_size = serialized.size();
     auto in = seastar::util::as_input_stream(std::move(serialized));
@@ -1872,58 +1874,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_gives_info_of_chunk_with_cut_
     check(ondisk::block_alignment);
 }
 
-// Checks that the rewriter updates the initial full chunk header sequence number.
-SEASTAR_THREAD_TEST_CASE(test_logstor_streamed_segment_rewriter_rewrites_initial_full_chunk_header) {
-    auto schema = make_kv_schema();
-
-    chunk_builder wb(64 * 1024, segment_kind::full);
-    auto expected0 = make_kv_mutation(schema, "pk0", "value0", api::timestamp_type(201));
-    auto expected1 = make_kv_mutation(schema, "pk1-longer-key", "value1", api::timestamp_type(202));
-    auto expected2 = make_kv_mutation(schema, "pk2", "value2-with-a-longer-payload", api::timestamp_type(203));
-    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(201))));
-    wb.append(make_writer(make_log_record(schema, "pk1-longer-key", "value1", api::timestamp_type(202))));
-    wb.append(make_writer(make_log_record(schema, "pk2", "value2-with-a-longer-payload", api::timestamp_type(203))));
-
-    auto serialized = copy_chunk(wb.seal(segment_sequence{211}, schema->id()));
-    auto rewritten = rewrite_streamed_segment(log_segment_id{33}, segment_sequence{221}, std::span(&serialized, 1));
-    auto ch = read_chunk_header(rewritten.data);
-    BOOST_REQUIRE(ch);
-
-    auto rewritten_size = rewritten.data.size();
-    auto in = seastar::util::as_input_stream(rewritten.data.share());
-    std::vector<segment_info> seen_segment_infos;
-    std::vector<log_record> seen_records;
-
-    segment_scanner scanner(in, log_segment_id{33}, rewritten_size);
-    while (auto* chunk = scanner.next_chunk().get()) {
-        seen_segment_infos.push_back(chunk->info());
-        for (const auto& record : chunk->records()) {
-            seen_records.push_back(record.to_log_record());
-        }
-    }
-    in.close().get();
-
-    BOOST_REQUIRE_EQUAL(rewritten.write_count, 1u);
-    BOOST_REQUIRE_EQUAL(ch->segment.segment_seq.value, 221u);
-    BOOST_REQUIRE_EQUAL(seen_segment_infos.size(), 1u);
-    BOOST_REQUIRE(seen_segment_infos.front().kind() == segment_kind::full);
-    BOOST_REQUIRE_EQUAL(seen_segment_infos.front().segment_seq.value, 221u);
-    BOOST_REQUIRE(std::holds_alternative<segment_info::full>(seen_segment_infos.front().v));
-    BOOST_REQUIRE_EQUAL(seen_records.size(), 3u);
-    BOOST_REQUIRE_EQUAL(seen_records[0].header.timestamp, api::timestamp_type(201));
-    BOOST_REQUIRE_EQUAL(seen_records[1].header.timestamp, api::timestamp_type(202));
-    BOOST_REQUIRE_EQUAL(seen_records[2].header.timestamp, api::timestamp_type(203));
-    BOOST_REQUIRE_EQUAL(seen_records[0].header.table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_records[1].header.table, schema->id());
-    BOOST_REQUIRE_EQUAL(seen_records[2].header.table, schema->id());
-    assert_that(to_mutation(seen_records[0], schema, test_registry())).is_equal_to(expected0);
-    assert_that(to_mutation(seen_records[1], schema, test_registry())).is_equal_to(expected1);
-    assert_that(to_mutation(seen_records[2], schema, test_registry())).is_equal_to(expected2);
-}
-
 // A later release can use the reserved bytes of the chunk header for a field that this code does
-// not read. Checks that this code reads such a chunk, and that the streamed rewriter keeps those
-// bytes.
+// not read. Checks that this code reads such a chunk.
 SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_with_reserved_bytes_set) {
     auto schema = make_kv_schema();
 
@@ -1938,64 +1890,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_chunk_with_reserved_bytes_set) {
     rewrite_chunk_header(serialized, [] (ondisk::chunk_header_common& common) {
         std::iota(common.reserved.begin(), common.reserved.end(), char(0x40));
     });
-    const auto header_bytes = slice_buffer(serialized, 0, ondisk::chunk_header_size(segment_kind::full));
 
     BOOST_REQUIRE(read_chunk_info_from_bytes(serialized));
     BOOST_REQUIRE_EQUAL(scan_buffer_records(serialized, log_segment_id{15}).size(), 1u);
-
-    auto rewritten = rewrite_streamed_segment(log_segment_id{15}, segment_sequence{161}, std::span(&serialized, 1));
-    auto ch = read_chunk_header(rewritten.data);
-    BOOST_REQUIRE(ch);
-    BOOST_REQUIRE_EQUAL(ch->segment.segment_seq.value, 161u);
-    BOOST_REQUIRE(read_chunk_header_common(rewritten.data).reserved == read_chunk_header_common(header_bytes).reserved);
-    BOOST_REQUIRE(std::ranges::equal(chunk_header_rest(rewritten.data, segment_kind::full), chunk_header_rest(header_bytes, segment_kind::full)));
-}
-
-// Checks that the rewriter can wait for a fragmented initial header before rewriting it.
-SEASTAR_THREAD_TEST_CASE(test_logstor_streamed_segment_rewriter_handles_fragmented_initial_header) {
-    auto schema = make_kv_schema();
-
-    chunk_builder wb(64 * 1024, segment_kind::mixed);
-    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(231))));
-
-    auto serialized = copy_chunk(wb.seal(segment_sequence{241}));
-    auto split = ondisk::chunk_header_common_size - 1;
-    std::vector<temporary_buffer<char>> pieces;
-    pieces.push_back(slice_buffer(serialized, 0, split));
-    pieces.push_back(slice_buffer(serialized, split, serialized.size() - split));
-
-    auto rewritten = rewrite_streamed_segment(log_segment_id{35}, segment_sequence{251}, pieces);
-    auto ch = read_chunk_header(rewritten.data);
-
-    BOOST_REQUIRE_EQUAL(rewritten.write_count, 1u);
-    BOOST_REQUIRE(ch);
-    BOOST_REQUIRE_EQUAL(ch->segment.segment_seq.value, 251u);
-}
-
-// Checks that the rewriter rejects a stream whose initial chunk header is corrupted.
-SEASTAR_THREAD_TEST_CASE(test_logstor_streamed_segment_rewriter_rejects_invalid_initial_header) {
-    auto schema = make_kv_schema();
-
-    chunk_builder wb(64 * 1024, segment_kind::mixed);
-    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(291))));
-
-    auto serialized = copy_chunk(wb.seal(segment_sequence{301}));
-    flip_byte(serialized, 0);
-
-    BOOST_REQUIRE_THROW(rewrite_streamed_segment(log_segment_id{39}, segment_sequence{311}, std::span(&serialized, 1)), std::runtime_error);
-}
-
-// Checks that the rewriter rejects streams that end before the initial header is complete.
-SEASTAR_THREAD_TEST_CASE(test_logstor_streamed_segment_rewriter_rejects_truncated_initial_header) {
-    auto schema = make_kv_schema();
-
-    chunk_builder wb(64 * 1024, segment_kind::mixed);
-    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(321))));
-
-    auto serialized = copy_chunk(wb.seal(segment_sequence{331}));
-    auto truncated = slice_buffer(serialized, 0, ondisk::chunk_header_common_size - 1);
-
-    BOOST_REQUIRE_THROW(rewrite_streamed_segment(log_segment_id{41}, segment_sequence{341}, std::span(&truncated, 1)), std::runtime_error);
 }
 
 // A device error reported by the file layer on a segment write must fire the logstor disk error
@@ -2010,9 +1907,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_write_io_error_signals_disk_error)
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2057,9 +1954,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2087,13 +1984,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
     BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
     BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0);
 
-    auto snapshot = ls.get_segment_manager().make_snapshot(cg).get();
-    BOOST_REQUIRE_EQUAL(snapshot.size(), 1u);
+    const auto ids = segment_ids(ls, cg);
+    BOOST_REQUIRE_EQUAL(ids.size(), 1u);
 
     auto entry_after_flush = lookup_location(cg.logstor_index(), make_index_key(*schema, key), *schema);
     BOOST_REQUIRE(entry_after_flush);
     BOOST_REQUIRE(entry_after_flush->segment != entry_before_flush->segment);
-    BOOST_REQUIRE_EQUAL(entry_after_flush->segment.value, snapshot.front().segment_id.value);
+    BOOST_REQUIRE_EQUAL(entry_after_flush->segment.value, ids.begin()->value);
 
     auto actual = read_mutation(ls, schema, cg.logstor_index(), key, schema->full_slice()).get();
     BOOST_REQUIRE(actual);
@@ -2108,6 +2005,7 @@ public:
     tmpdir dir;
     shared_logstor_cache cache;
     utils::updateable_value_source<double> level;
+    test_table_catalog no_tables;
     logstor ls;
     std::optional<test_logstor_group> cg;
     // The value of each record, so that all records have the same frame size.
@@ -2118,9 +2016,8 @@ public:
         : level(initial_level)
         , ls(make_test_logstor_config(dir.path(), logstor_params{
                 .critical_disk_utilization_level = utils::updateable_value<double>(level),
-            }), cache.shared_tracker) {
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+            }), cache.shared_tracker, no_tables) {
+        ls.do_recovery().get();
         ls.start().get();
         cg.emplace(schema, ls);
     }
@@ -2444,9 +2341,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_discarded_group_does_not_free_its_unflushe
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2506,9 +2403,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_closed_group_takes_no_separator_writes) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2548,9 +2445,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_write_to_a_closed_group_closes_i
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2591,9 +2488,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2608,8 +2505,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
     }
     ls.flush_to_separator().get();
     cg.flush_separator().get();
-    auto snapshot = ls.get_segment_manager().make_snapshot(cg).get();
-    BOOST_REQUIRE_EQUAL(snapshot.size(), 1u);
+    const auto ids = segment_ids(ls, cg);
+    BOOST_REQUIRE_EQUAL(ids.size(), 1u);
+    const auto segment_id = *ids.begin();
+    const auto seg_ref = segment_manager_test_access(ls.get_segment_manager()).make_segment_ref(segment_id);
 
     constexpr std::string_view allocated = "logstor_separator_buffer_allocated";
     auto& injector = utils::get_local_injector();
@@ -2627,7 +2526,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
             .prev_location = *entry,
         };
         const auto& mapping = ls.get_segment_manager().column_mappings().add(*schema);
-        return cg.write_to_separator(log_record_writer(std::move(record), mapping), snapshot.front().seg_ref,
+        return cg.write_to_separator(log_record_writer(std::move(record), mapping), seg_ref,
                 std::nullopt, std::move(update));
     };
 
@@ -2656,7 +2555,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
         auto m = make_kv_mutation(schema, pk, value);
         auto entry = lookup_location(cg.logstor_index(), make_index_key(*schema, m.decorated_key()), *schema);
         BOOST_REQUIRE(entry);
-        BOOST_REQUIRE(entry->segment != snapshot.front().segment_id);
+        BOOST_REQUIRE(entry->segment != segment_id);
         auto actual = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
         BOOST_REQUIRE(actual);
         assert_that(*actual).is_equal_to(m);
@@ -2672,9 +2571,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -2987,9 +2886,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_group_compaction_rewrites_live_records) {
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3029,17 +2928,15 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_group_compaction_rewrites_live_records) {
     BOOST_REQUIRE(live_pk1_before);
     BOOST_REQUIRE(live_pk2_before);
 
-    auto old_snapshot = ls.get_segment_manager().make_snapshot(cg).get();
-    BOOST_REQUIRE_EQUAL(old_snapshot.size(), 5u);
-    const auto old_segment_ids = snapshot_segment_ids(old_snapshot);
+    const auto old_segment_ids = segment_ids(ls, cg);
+    BOOST_REQUIRE_EQUAL(old_segment_ids.size(), 5u);
 
     setup_guard.reset();
     ls.get_compaction_manager().submit(cg);
     auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
 
-    auto new_snapshot = ls.get_segment_manager().make_snapshot(cg).get();
-    BOOST_REQUIRE_EQUAL(new_snapshot.size(), 1u);
-    const auto new_segment_ids = snapshot_segment_ids(new_snapshot);
+    const auto new_segment_ids = segment_ids(ls, cg);
+    BOOST_REQUIRE_EQUAL(new_segment_ids.size(), 1u);
 
     auto live_pk0_after = lookup_location(cg.logstor_index(), pk0, *schema);
     auto live_pk1_after = lookup_location(cg.logstor_index(), pk1, *schema);
@@ -3079,7 +2976,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_group_compaction_rewrites_live_records) {
     // Scan all segments after compaction and verify they contain exactly the live records.
     // Live records (pk0_v1 ts=4, pk1_v1 ts=5, pk2_v0 ts=3) must appear exactly once;
     // overwritten records (pk0_v0 ts=1, pk1_v0 ts=2) must not appear at all.
-    auto record_counts = count_records_by_timestamp(ls, new_snapshot);
+    auto record_counts = count_records_by_timestamp(ls, new_segment_ids);
 
     // Each live record appears exactly once.
     BOOST_REQUIRE_EQUAL(record_counts[api::timestamp_type(3)], 1u); // pk2_v0 - untouched
@@ -3107,9 +3004,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_needing_more_outputs_than_the_r
     });
 
     shared_logstor_cache cache;
-    logstor ls(std::move(cfg), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(std::move(cfg), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3184,9 +3081,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_rewrites_records_of_two_schema_
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3205,26 +3102,20 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_rewrites_records_of_two_schema_
     ls.get_compaction_manager().submit(cg);
     auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
 
-    auto snapshot = ls.get_segment_manager().make_snapshot(cg).get();
-    BOOST_REQUIRE_EQUAL(snapshot.size(), 1u);
+    const auto segments = segment_ids(ls, cg);
+    BOOST_REQUIRE_EQUAL(segments.size(), 1u);
 
     std::vector<table_schema_version> listed;
     std::vector<api::timestamp_type> seen;
-    const auto segment_size = ls.get_segment_manager().get_segment_size();
-    auto in = snapshot.front().source(seastar::file_input_stream_options{
-        .buffer_size = std::min<size_t>(segment_size, 128 * 1024),
-        .read_ahead = 1,
-    }).get();
-    segment_scanner scanner(in, snapshot.front().segment_id, segment_size);
-    while (auto* chunk = scanner.next_chunk().get()) {
-        for (const auto& e : chunk->schema_table()) {
+    segment_manager_test_access(ls.get_segment_manager()).read_chunks(*segments.begin(), [&] (const scanned_chunk& chunk) {
+        for (const auto& e : chunk.schema_table()) {
             listed.push_back(e.schema_version);
         }
-        for (const auto& record : chunk->records()) {
+        for (const auto& record : chunk.records()) {
             seen.push_back(record.header.timestamp);
         }
-    }
-    in.close().get();
+        return make_ready_future<>();
+    }).get();
 
     std::ranges::sort(seen);
     BOOST_REQUIRE(seen == (std::vector<api::timestamp_type>{2, 3, 4}));
@@ -3251,9 +3142,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_fails_on_mapping_that_does_not_
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3272,8 +3163,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_fails_on_mapping_that_does_not_
     // registry, as after a restart, so that the compaction scan parses the copy on disk. The writes
     // are flushed, so no reference to the erased entry is left.
     auto& mappings = ls.get_segment_manager().column_mappings();
-    for (const auto& snap : ls.get_segment_manager().make_snapshot(cg).get()) {
-        make_schema_table_unparsable_on_disk(ls, snap.segment_id);
+    for (const auto segment_id : segment_ids(ls, cg)) {
+        make_schema_table_unparsable_on_disk(ls, segment_id);
     }
     BOOST_REQUIRE_EQUAL(mappings.erase_if([&] (const schema_mapping& m) { return m.schema_version == schema->version(); }), 1u);
 
@@ -3325,9 +3216,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_estimates_the_schema_table_per_
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3367,9 +3258,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     const auto& mappings = ls.get_segment_manager().column_mappings();
@@ -3412,9 +3303,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_disabled_group_does_not_compact_on_submit)
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3447,15 +3338,12 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_disabled_group_does_not_compact_on_submit)
     BOOST_REQUIRE(live_pk1_before);
     BOOST_REQUIRE(live_pk2_before);
 
-    auto snapshot_before = ls.get_segment_manager().make_snapshot(cg).get();
-    const auto segment_ids_before = snapshot_segment_ids(snapshot_before);
+    const auto segment_ids_before = segment_ids(ls, cg);
 
     ls.get_compaction_manager().submit(cg);
 
-    auto snapshot_after = ls.get_segment_manager().make_snapshot(cg).get();
-    const auto segment_ids_after = snapshot_segment_ids(snapshot_after);
+    const auto segment_ids_after = segment_ids(ls, cg);
 
-    BOOST_REQUIRE_EQUAL(snapshot_after.size(), snapshot_before.size());
     BOOST_REQUIRE(segment_ids_after == segment_ids_before);
 
     auto live_pk0_after = lookup_location(cg.logstor_index(), pk0, *schema);
@@ -3493,9 +3381,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_t
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3522,9 +3410,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_t
             }
         }
     };
-    auto segment_ids = [&] {
-        return snapshot_segment_ids(ls.get_segment_manager().make_snapshot(cg).get());
-    };
 
     for (size_t s = 0; s < input_count; ++s) {
         std::vector<mutation> ms;
@@ -3533,7 +3418,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_t
         }
         write_and_flush_segment(ls, cg, ms);
     }
-    const auto input_ids = segment_ids();
+    const auto input_ids = segment_ids(ls, cg);
     BOOST_REQUIRE_EQUAL(input_ids.size(), input_count);
 
     // Overwrite half of the records of each segment. The overwrites fill their own segments, so
@@ -3562,7 +3447,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_t
     setup_guard = ls.get_compaction_manager().disable_compaction(cg).get();
 
     // The compaction wrote one new segment and freed the segments that the new segment emptied.
-    const auto ids_after_failure = segment_ids();
+    const auto ids_after_failure = segment_ids(ls, cg);
     const auto kept_inputs = std::ranges::count_if(input_ids, [&] (log_segment_id id) { return ids_after_failure.contains(id); });
     BOOST_REQUIRE_GT(kept_inputs, 0);
     BOOST_REQUIRE_LT(kept_inputs, input_count);
@@ -3577,7 +3462,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_t
     ls.get_compaction_manager().submit(cg);
     setup_guard = ls.get_compaction_manager().disable_compaction(cg).get();
 
-    const auto ids_after_next_compaction = segment_ids();
+    const auto ids_after_next_compaction = segment_ids(ls, cg);
     BOOST_REQUIRE_EQUAL(ids_after_next_compaction.size(), ids_after_failure.size() - kept_inputs + 1);
     BOOST_REQUIRE(std::ranges::none_of(input_ids, [&] (log_segment_id id) { return ids_after_next_compaction.contains(id); }));
     require_latest_versions();
@@ -3593,9 +3478,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_split_compaction_splits_segments_between_t
     tmpdir dir;
 
     shared_logstor_cache cache;
-    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3666,10 +3551,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_split_compaction_splits_segments_between_t
     // Every segment of the group being split ends up in one of the target groups.
     BOOST_REQUIRE_EQUAL(src.logstor_segments().segment_count(), 0u);
 
-    auto left_snapshot = ls.get_segment_manager().make_snapshot(left).get();
-    auto right_snapshot = ls.get_segment_manager().make_snapshot(right).get();
-    const auto left_ids = snapshot_segment_ids(left_snapshot);
-    const auto right_ids = snapshot_segment_ids(right_snapshot);
+    const auto left_ids = segment_ids(ls, left);
+    const auto right_ids = segment_ids(ls, right);
 
     std::vector<record_location> locations_after;
     for (const auto& key : index_keys) {
@@ -3705,8 +3588,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_split_compaction_splits_segments_between_t
 
     // Each live record is held exactly once, by the group of its side, and the record the overwrite
     // of k2 made dead was not rewritten.
-    auto left_records = count_records_by_timestamp(ls, left_snapshot);
-    auto right_records = count_records_by_timestamp(ls, right_snapshot);
+    auto left_records = count_records_by_timestamp(ls, left_ids);
+    auto right_records = count_records_by_timestamp(ls, right_ids);
 
     const auto expected_left = std::map<api::timestamp_type, size_t>{
         {api::timestamp_type(1), 1}, // k0
@@ -3735,12 +3618,12 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_split_compaction_with_most_records_on_one_
     constexpr size_t segment_size = 128 * 1024;
     constexpr size_t segment_count = 128;
     shared_logstor_cache cache;
+    test_table_catalog no_tables;
     logstor ls(make_test_logstor_config(dir.path(), logstor_params{
         .segment_size = segment_size,
         .disk_size = segment_count * segment_size,
-    }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    }), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -3824,13 +3707,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_disk_too_small_for_a_write_besid
             .disk_size = segment_count * segment_size,
         });
     };
+    test_table_catalog no_tables;
     // Check that a disk of one segment fewer than the minimum is refused, for this reason.
-    BOOST_REQUIRE_EXCEPTION(logstor(make_config(min_disk_segment_count - 1), cache.shared_tracker), exceptions::configuration_exception,
+    BOOST_REQUIRE_EXCEPTION(logstor(make_config(min_disk_segment_count - 1), cache.shared_tracker, no_tables), exceptions::configuration_exception,
             exception_predicate::message_contains("reserves for compaction"));
 
-    logstor ls(make_config(min_disk_segment_count), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    logstor ls(make_config(min_disk_segment_count), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
     test_logstor_group cg(schema, ls);
@@ -3860,14 +3743,14 @@ struct reader_test_env {
     schema_ptr schema;
     tmpdir dir;
     shared_logstor_cache cache;
-    logstor ls{make_test_logstor_config(dir.path()), cache.shared_tracker};
+    test_table_catalog no_tables;
+    logstor ls{make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables};
     std::optional<test_logstor_group> cg;
     tests::reader_concurrency_semaphore_wrapper semaphore;
 
     explicit reader_test_env(bool cache_enabled = false, schema_ptr s = make_kv_schema())
             : schema(std::move(s)) {
-        test_recovery_catalog no_tables;
-        ls.do_recovery(no_tables).get();
+        ls.do_recovery().get();
         ls.start().get();
         cg.emplace(schema, ls, cache_enabled);
     }
@@ -4519,19 +4402,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_range_reader_serves_a_reversed_read) {
     BOOST_REQUIRE_EQUAL(stats.partition_misses, misses);
 }
 
-// Returns the value of the segment manager metric `name` on this shard.
-uint64_t segment_manager_metric(std::string_view name) {
-    uint64_t value = 0;
-    for (const auto& [family_name, family] : seastar::metrics::impl::get_value_map()) {
-        for (const auto& [labels, metric] : family) {
-            if (metric && metric->get_id().group_name() == "logstor_sm" && metric->get_id().name() == name) {
-                value += metric->get_function()().ui();
-            }
-        }
-    }
-    return value;
-}
-
 // Checks that a store whose reserve replenisher keeps failing to allocate a segment still stops.
 SEASTAR_THREAD_TEST_CASE(test_logstor_stops_while_segment_allocation_fails) {
     if constexpr (!std::is_same_v<utils::error_injection_type, utils::error_injection<true>>) {
@@ -4545,13 +4415,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_stops_while_segment_allocation_fails) {
     constexpr size_t segment_size = 128 * 1024;
     constexpr size_t file_size = 32 * segment_size;
     shared_logstor_cache cache;
+    test_table_catalog no_tables;
     logstor ls(make_test_logstor_config(dir.path(), {
         .segment_size = segment_size,
         .file_size = file_size,
         .disk_size = 8 * file_size,
-    }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    }), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
 
     // The pool is empty when the store starts, so the first allocation of the replenisher fails.
     utils::get_local_injector().enable("logstor_allocate_segment_fail");
@@ -4585,13 +4455,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_fails_when_segment_allocation_fails)
     constexpr size_t segment_size = 128 * 1024;
     constexpr size_t file_size = 32 * segment_size;
     shared_logstor_cache cache;
+    test_table_catalog no_tables;
     logstor ls(make_test_logstor_config(dir.path(), {
         .segment_size = segment_size,
         .file_size = file_size,
         .disk_size = 8 * file_size,
-    }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    }), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 
@@ -4651,14 +4521,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_uses_free_segments_when_file_format_fails)
     constexpr size_t segment_size = 128 * 1024;
     constexpr size_t file_size = 32 * segment_size;
     shared_logstor_cache cache;
+    test_table_catalog no_tables;
     logstor ls(make_test_logstor_config(dir.path(), {
         .segment_size = segment_size,
         .file_size = file_size,
         .disk_size = 8 * file_size,
         .format_on_startup = false,
-    }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
-    ls.do_recovery(no_tables).get();
+    }), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
 

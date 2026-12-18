@@ -8,7 +8,8 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/segment_file.hh"
 #include "replica/logstor/ondisk.hh"
-#include "replica/logstor/segment_io.hh"
+#include "replica/logstor/record_stream.hh"
+#include "replica/logstor/segment_scanner.hh"
 #include "exceptions/exceptions.hh"
 #include "replica/compaction_group.hh"
 #include "backlog_controller.hh"
@@ -24,6 +25,7 @@
 #include <chrono>
 #include <concepts>
 #include <exception>
+#include <functional>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -62,7 +64,7 @@
 #include "utils/exceptions.hh"
 #include "utils/serialized_action.hh"
 #include "utils/small_vector.hh"
-#include "replica/logstor/recovery_catalog.hh"
+#include "replica/logstor/table_catalog.hh"
 
 namespace replica::logstor {
 
@@ -454,10 +456,12 @@ class segment_manager_impl {
     compaction_manager_impl _compaction_mgr;
 
     segment_manager_config _cfg;
+    table_catalog& _catalog;
 
     uint64_t _next_new_segment_id{0};
 
     stats _stats;
+    record_stream_stats _stream_stats;
     // The statistics of the segments that the groups of this shard own, with their distribution by
     // utilization. Each segment_set of the shard adds its changes to them, see segment_set.
     shard_segment_totals _segment_stats;
@@ -482,14 +486,9 @@ class segment_manager_impl {
     // The reserve replenisher keeps `_segment_pool` full.
     future<> _reserve_replenisher{make_ready_future<>()};
 
-    // The used segments that recovery could not give whole to a compaction group, and the catalog
-    // to separate their records through. start() separates them, because a separator flush needs
-    // the segment pool, which start() fills.
-    struct recovered_segments {
-        recovery_catalog* catalog = nullptr;
-        std::vector<log_segment_id> to_separate;
-    };
-    recovered_segments _recovered;
+    // The used segments that recovery could not give whole to a compaction group. start()
+    // separates them, because a separator flush needs the segment pool, which start() fills.
+    std::vector<log_segment_id> _segments_to_separate;
 
     // The stage of the segment manager. do_recovery() must run once on a new segment manager, and
     // start() must run once after the recovery succeeded. A recovery that fails leaves the stage at
@@ -512,6 +511,14 @@ class segment_manager_impl {
     write_buffer_pool _compaction_buffer_pool;
     write_buffer_pool _separator_buffer_pool;
     abort_source _separator_buffer_abort;
+    write_buffer_pool _stream_buffer_pool;
+    utils::observer<unsigned> _max_record_stream_sinks_observer;
+
+    // Returns the number of buffers that `max_sinks` record stream sinks hold. The pool has the
+    // buffers of one sink at least, so that a limit of 0 does not stop all the streams.
+    static size_t stream_buffer_capacity(unsigned max_sinks) noexcept {
+        return record_stream_sink_buffers * std::max<size_t>(max_sinks, 1);
+    }
 
     static constexpr size_t separator_queue_depth = 16;
 
@@ -524,12 +531,12 @@ class segment_manager_impl {
 public:
     static constexpr size_t block_alignment = ondisk::block_alignment;
 
-    explicit segment_manager_impl(segment_manager_config);
+    segment_manager_impl(segment_manager_config, table_catalog&);
 
     segment_manager_impl(const segment_manager_impl&) = delete;
     segment_manager_impl& operator=(const segment_manager_impl&) = delete;
 
-    future<recovery_summary> do_recovery(recovery_catalog&);
+    future<recovery_summary> do_recovery();
 
     future<> start();
     future<> stop();
@@ -628,28 +635,25 @@ public:
         uint64_t separated_segments{0};
     };
 
-    // Indexes the records of a segment received from another node, and places the segment.
-    future<> adopt_streamed_segment(recovery_catalog&, log_segment_id);
-
     using needs_separation = bool_class<class needs_separation_tag>;
 
     // Gives a full segment that holds a record of an index back to its compaction group.
     // `first_chunk` is the header of the first chunk of the segment, which the scan of the segment
     // returns. Returns needs_separation::yes when the records of the segment must be separated
     // instead: the segment is mixed, or it is full and fits no single group.
-    needs_separation place_recovered_segment(recovery_catalog&, log_segment_id, const ondisk::chunk_header& first_chunk, recovery_stats&);
+    needs_separation place_recovered_segment(log_segment_id, const ondisk::chunk_header& first_chunk, recovery_stats&);
 
-    // Separates the records of the segments that recovery listed in `_recovered`.
+    // Separates the records of the segments that recovery listed in `_segments_to_separate`.
     future<> separate_recovered_segments();
 
     // Writes the live records of the segment through the separator of the group of each record.
-    future<> separate_segment_records(recovery_catalog&, log_segment_id, recovery_stats&);
+    future<> separate_segment_records(log_segment_id, recovery_stats&);
 
     using index_resolver = segment_manager::index_resolver;
 
     // Returns a resolver that gives the index of the table that a record belongs to, or nullptr
     // if the record does not belong to a table or compaction group of this shard.
-    static index_resolver make_index_resolver(recovery_catalog&, recovery_stats& stats);
+    index_resolver make_index_resolver(recovery_stats& stats);
 
     // The schema versions that the schema tables of a segment list, each once.
     using segment_schema_versions = utils::small_vector<table_schema_version, 2>;
@@ -716,7 +720,8 @@ public:
     size_t get_memory_usage() const noexcept {
         return _segment_descs.capacity() * sizeof(segment_descriptor)
                 + _compaction_buffer_pool.memory_usage()
-                + _separator_buffer_pool.memory_usage();
+                + _separator_buffer_pool.memory_usage()
+                + _stream_buffer_pool.memory_usage();
     }
 
     uint64_t get_disk_usage() const noexcept {
@@ -751,10 +756,10 @@ public:
         return _writes_phaser.advance_and_await();
     }
 
-    future<utils::chunked_vector<segment_snapshot>> make_snapshot(logstor_group&);
-
-    future<seastar::input_stream<char>> create_segment_input_stream(log_segment_id segment_id, const seastar::file_input_stream_options& opts);
-    future<std::unique_ptr<segment_stream_sink>> create_segment_output_stream(recovery_catalog&);
+    future<utils::chunked_vector<log_segment_id>> segment_ids(logstor_group&);
+    future<> read_chunks(log_segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn);
+    future<std::unique_ptr<record_stream_source>> make_record_stream_source(logstor_group& group);
+    future<std::unique_ptr<record_stream_sink>> make_record_stream_sink(table_id, utils::phased_barrier::operation table_stream);
 
     uint64_t allocatable_new_segment_count() const noexcept {
         return _next_new_segment_id < _geometry.segment_count() ? _geometry.segment_count() - _next_new_segment_id : 0;
@@ -807,6 +812,23 @@ private:
     futurize_t<std::invoke_result_t<Func&, seastar::input_stream<char>&>>
     with_segment_input_stream(log_segment_id segment_id, size_t buffer_size, Func fn);
 
+    // Returns the ids of the segments of the group that `filter` accepts. The caller must keep
+    // compaction of the group disabled, so that no segment leaves the group and the positions in
+    // the segment set stay valid while the walk yields.
+    template <std::predicate<const segment_descriptor&> Filter>
+    future<utils::chunked_vector<log_segment_id>> collect_segment_ids(logstor_group&, Filter filter);
+    // Returns the ids of all the segments of the group.
+    // The caller must keep compaction of the group disabled, as for the form with a filter.
+    future<utils::chunked_vector<log_segment_id>> collect_segment_ids(logstor_group&);
+    // Returns `segment_ids` in the order of the buckets of the free space histogram, the bucket of
+    // the least utilized segments first.
+    future<utils::chunked_vector<log_segment_id>> order_least_utilized_first(utils::chunked_vector<log_segment_id> segment_ids);
+
+    listed_segment make_listed_segment(log_segment_id segment_id) {
+        const auto& desc = get_segment_descriptor(segment_id);
+        return listed_segment{make_segment_ref(segment_id), segment_use(desc.seq, segment_id, desc.seq)};
+    }
+
     segment_ref make_segment_ref(log_segment_id seg_id) {
         auto& desc = get_segment_descriptor(seg_id);
         ++desc.ref_count;
@@ -814,8 +836,11 @@ private:
         return segment_ref(seg_id,
             [this, seg_id] {
                 auto& desc = get_segment_descriptor(seg_id);
-                if (--desc.ref_count == 0 && !desc.kept) {
+                --desc.ref_count;
+                if (desc.ref_count == 0 && !desc.kept) {
                     free_segment(seg_id);
+                } else if (desc.ref_count == 1 && desc.owner) {
+                    desc.owner->on_hold_released();
                 }
             },
             [this, seg_id] {
@@ -862,10 +887,10 @@ private:
         return log_segment_id(index);
     }
 
+    friend class segment_manager;
     friend class compaction_manager_impl;
     friend struct compaction_buffer;
     friend class compaction_input_releaser;
-    friend class segment_stream_sink_impl;
 };
 
 future<> compaction_manager_impl::start() {
@@ -939,7 +964,7 @@ static segment_geometry checked_geometry(const segment_manager_config& config) {
     return geometry;
 }
 
-segment_manager_impl::segment_manager_impl(segment_manager_config config)
+segment_manager_impl::segment_manager_impl(segment_manager_config config, table_catalog& catalog)
     : _geometry(checked_geometry(config))
     , _file_mgr(make_file_manager_config(config, _geometry))
     , _compaction_mgr(*this, compaction_manager_impl::compaction_config{
@@ -954,6 +979,7 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
             .split_compaction_sg = config.split_compaction_sg
         })
     , _cfg(config)
+    , _catalog(catalog)
     , _segment_descs(static_cast<size_t>(_geometry.segment_count()))
     , _segment_pool(segment_pool_size, compaction_segment_reserve)
     // Compaction concurrency is limited by buffer availability. Normal compaction
@@ -974,6 +1000,17 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
             .preallocate = 0,
             .max_cached = separator_flush_reserve,
       })
+    // Each record stream sink takes `record_stream_sink_buffers` buffers. The pool builds the
+    // buffers at the point of use, and it keeps the buffers of one sink for the next stream.
+    , _stream_buffer_pool(write_buffer_pool::config{
+            .capacity = stream_buffer_capacity(config.max_record_stream_sinks()),
+            .buffer_size = config.segment_size,
+            .preallocate = 0,
+            .max_cached = record_stream_sink_buffers,
+      })
+    , _max_record_stream_sinks_observer(_cfg.max_record_stream_sinks.observe([this] (unsigned max_sinks) {
+        _stream_buffer_pool.set_capacity(stream_buffer_capacity(max_sinks));
+      }))
     , _separator_task_queue(separator_queue_depth)
     {
 
@@ -1089,6 +1126,16 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
                        sm::description("Counts number of times the separator had to wait for a write buffer to become available.")),
         sm::make_counter("separator_buffers_dropped", _separator_buffer_pool.get_stats().buffers_dropped,
                        sm::description("Counts number of separator write buffers permanently removed from the pool after they could not be reclaimed.")),
+        sm::make_counter("stream_bytes_written", _stats.bytes_written[static_cast<size_t>(write_source::streaming)],
+                       sm::description("Counts the bytes that this shard writes to the disk for the record streams that it receives.")),
+        sm::make_counter("stream_data_bytes_written", _stats.data_bytes_written[static_cast<size_t>(write_source::streaming)],
+                       sm::description("Counts the record bytes that this shard writes to the disk for the record streams that it receives.")),
+        sm::make_counter("stream_records_sent", _stream_stats.records_sent,
+                       sm::description("Counts the records that the record streams of this shard sent.")),
+        sm::make_counter("stream_records_received", _stream_stats.records_received,
+                       sm::description("Counts the records that this shard received in record streams and wrote to segments.")),
+        sm::make_counter("stream_records_superseded", _stream_stats.records_superseded,
+                       sm::description("Counts the received records that were older than the record of their key in the index, so they were dead when they were written.")),
         sm::make_gauge("kept_segments", _stats.kept_segments,
                        sm::description("Number of segments that are not freed until the node restarts, because the index can still point into them.")),
         sm::make_gauge("separator_task_queue_size", [this]() { return _separator_task_queue.size(); },
@@ -1175,6 +1222,7 @@ future<> segment_manager_impl::stop() {
     co_await _compaction_mgr.stop();
     co_await _compaction_buffer_pool.stop();
     co_await _separator_buffer_pool.stop();
+    co_await _stream_buffer_pool.stop();
 
     // All the consumers of the segment pool stopped. Stop the producer next, and then the pool.
     logstor_logger.debug("Stopping reserve replenisher and segment pool");
@@ -1654,13 +1702,34 @@ template <typename Func>
     requires std::invocable<Func&, seastar::input_stream<char>&>
 futurize_t<std::invoke_result_t<Func&, seastar::input_stream<char>&>>
 segment_manager_impl::with_segment_input_stream(log_segment_id segment_id, size_t buffer_size, Func fn) {
-    auto in = co_await create_segment_input_stream(segment_id, seastar::file_input_stream_options {
+    auto [file_id, file_offset] = _geometry.position_of(segment_id);
+    auto in = make_file_input_stream(_file_mgr.get_open_file(file_id), file_offset, _cfg.segment_size, seastar::file_input_stream_options {
         .buffer_size = buffer_size,
         .read_ahead = 0,
     });
     co_return co_await futurize_invoke(fn, in).finally([&in] {
         return in.close();
     });
+}
+
+template <std::predicate<const segment_descriptor&> Filter>
+future<utils::chunked_vector<log_segment_id>> segment_manager_impl::collect_segment_ids(logstor_group& group, Filter filter) {
+    const auto& segment_set = group.logstor_segments();
+    const auto segment_count = segment_set.segment_count();
+    utils::chunked_vector<log_segment_id> ids;
+    ids.reserve(segment_count);
+    for (size_t i = 0; i < segment_count; ++i) {
+        const auto& desc = segment_set.segment_at(i);
+        if (std::invoke(filter, desc)) {
+            ids.push_back(desc_to_segment_id(desc));
+        }
+        co_await coroutine::maybe_yield();
+    }
+    co_return ids;
+}
+
+future<utils::chunked_vector<log_segment_id>> segment_manager_impl::collect_segment_ids(logstor_group& group) {
+    return collect_segment_ids(group, [] (const segment_descriptor&) { return true; });
 }
 
 future<> compaction_manager_impl::submit_group_compaction(logstor_group& cg, std::function<future<>(group_compaction_state&)> op, scheduling_group sg) {
@@ -2310,7 +2379,6 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
 // the order of run(), and each step starts from the state that the step before it leaves.
 class segment_manager_impl::recovery {
     segment_manager_impl& _sm;
-    recovery_catalog& _catalog;
     file_manager::recovery _files;
     recovery_summary _summary;
     recovery_stats _stats;
@@ -2325,9 +2393,8 @@ class segment_manager_impl::recovery {
     file_id_t _used_file_count{0};
 
 public:
-    recovery(segment_manager_impl& sm, recovery_catalog& catalog)
+    explicit recovery(segment_manager_impl& sm)
         : _sm(sm)
-        , _catalog(catalog)
         , _files(sm._file_mgr.start_recovery())
     {}
 
@@ -2388,7 +2455,7 @@ future<> segment_manager_impl::recovery::open_found_files() {
 
 // Scans every found segment into the indexes of the catalog.
 future<> segment_manager_impl::recovery::index_found_segments() {
-    auto rebuilt = co_await _sm.rebuild_index(_summary.found_segments, _sm.make_index_resolver(_catalog, _stats));
+    auto rebuilt = co_await _sm.rebuild_index(_summary.found_segments, _sm.make_index_resolver(_stats));
     _first_chunk_headers = std::move(rebuilt.first_chunk_headers);
     _schema_version_segments = std::move(rebuilt.schema_version_segments);
     for (uint64_t seg_idx = 0; seg_idx < _summary.found_segments; ++seg_idx) {
@@ -2428,12 +2495,9 @@ future<> segment_manager_impl::recovery::place_found_segments() {
             on_internal_error(logstor_logger, fmt::format("Recovered segment {} holds records but has no valid first chunk header", seg_id));
         }
         logstor_logger.trace("Recovering used segment {}", seg_id);
-        if (_sm.place_recovered_segment(_catalog, seg_id, *first_chunk, _stats) == needs_separation::yes) {
-            _sm._recovered.to_separate.push_back(seg_id);
+        if (_sm.place_recovered_segment(seg_id, *first_chunk, _stats) == needs_separation::yes) {
+            _sm._segments_to_separate.push_back(seg_id);
         }
-    }
-    if (!_sm._recovered.to_separate.empty()) {
-        _sm._recovered.catalog = &_catalog;
     }
     logstor_logger.info("Found {} used segments and {} free segments", _summary.used_segments, _summary.free_segments);
 }
@@ -2461,7 +2525,7 @@ future<> segment_manager_impl::recovery::trim_column_mappings() {
     auto& registry = _sm._column_mappings;
     const auto registered_count = registry.size();
     const auto erased_count = registry.erase_if([&] (const schema_mapping& mapping) {
-        if (used_schema_versions.contains(mapping.schema_version) && _catalog.index(mapping.table)) {
+        if (used_schema_versions.contains(mapping.schema_version) && _sm._catalog.index(mapping.table)) {
             return false;
         }
         logstor_logger.debug("Recovery: dropping the column mapping of schema version {} of table {}, which no live record can use",
@@ -2483,17 +2547,17 @@ void segment_manager_impl::recovery::resume_segment_sequence() {
     _summary.next_segment_seq = _sm._next_segment_seq;
 }
 
-future<recovery_summary> segment_manager_impl::do_recovery(recovery_catalog& catalog) {
+future<recovery_summary> segment_manager_impl::do_recovery() {
     check_lifecycle(lifecycle::created, "do_recovery()");
-    recovery r(*this, catalog);
+    recovery r(*this);
     auto summary = co_await r.run();
     _lifecycle = lifecycle::recovered;
     co_return summary;
 }
 
-segment_manager_impl::index_resolver segment_manager_impl::make_index_resolver(recovery_catalog& catalog, recovery_stats& stats) {
-    return [&catalog, &stats] (const record_header& header) -> primary_index* {
-        auto [index, cg] = catalog.find(header.table, header.key.token());
+segment_manager_impl::index_resolver segment_manager_impl::make_index_resolver(recovery_stats& stats) {
+    return [this, &stats] (const record_header& header) -> primary_index* {
+        auto [index, cg] = _catalog.find(header.table, header.key.token());
         if (!index) {
             return nullptr;
         }
@@ -2603,7 +2667,7 @@ void segment_manager::on_move_record(record_location from, record_location to) n
     get_impl().on_move_record(from, to);
 }
 
-segment_manager_impl::needs_separation segment_manager_impl::place_recovered_segment(recovery_catalog& catalog, log_segment_id seg_id,
+segment_manager_impl::needs_separation segment_manager_impl::place_recovered_segment(log_segment_id seg_id,
         const ondisk::chunk_header& first_chunk, recovery_stats& stats) {
     return std::visit(overloaded_functor{
         [&] (const segment_info::mixed&) {
@@ -2611,7 +2675,7 @@ segment_manager_impl::needs_separation segment_manager_impl::place_recovered_seg
             return needs_separation::yes;
         },
         [&] (const segment_info::full& full) {
-            auto [index, cg] = catalog.find(full.table, full.first_token, full.last_token);
+            auto [index, cg] = _catalog.find(full.table, full.first_token, full.last_token);
             if (!index) {
                 // The table is gone, and its records with it.
                 return needs_separation::no;
@@ -2622,7 +2686,7 @@ segment_manager_impl::needs_separation segment_manager_impl::place_recovered_seg
                 // the segment.
                 _compaction_mgr.add_schema_table_size_sample(full.table, first_chunk.schema_table_size);
                 logstor_logger.debug("Added segment {} with tokens [{},{}] to compaction group of table {}", seg_id, full.first_token, full.last_token,
-                        seastar::value_of([&] { return catalog.table_name(full.table); }));
+                        seastar::value_of([&] { return _catalog.table_name(full.table); }));
                 return needs_separation::no;
             }
             // The range of the segment is in two tablets of this shard, or part of the range
@@ -2636,44 +2700,44 @@ segment_manager_impl::needs_separation segment_manager_impl::place_recovered_seg
             // like the records of a mixed segment.
             ++stats.separated_segments;
             logstor_logger.warn("Segment {} with tokens [{},{}] of table {} fits no compaction group of this shard, separating its records",
-                    seg_id, full.first_token, full.last_token, catalog.table_name(full.table));
+                    seg_id, full.first_token, full.last_token, _catalog.table_name(full.table));
             return needs_separation::yes;
         },
     }, first_chunk.segment.v);
 }
 
 future<> segment_manager_impl::separate_recovered_segments() {
-    auto recovered = std::exchange(_recovered, {});
-    if (recovered.to_separate.empty()) {
+    auto segments = std::exchange(_segments_to_separate, {});
+    if (segments.empty()) {
         co_return;
     }
-    logstor_logger.info("Separating the records of {} recovered segments", recovered.to_separate.size());
+    logstor_logger.info("Separating the records of {} recovered segments", segments.size());
     // If a separation throws, start() fails, and the segments that are not separated stay on disk.
     // Nothing frees them, because no group owns them and the failed separation kept its segment.
     // The index still points into them, so no record is lost, and the next recovery lists them
     // again.
     recovery_stats stats;
-    for (auto seg_id : recovered.to_separate) {
-        co_await separate_segment_records(*recovered.catalog, seg_id, stats);
+    for (auto seg_id : segments) {
+        co_await separate_segment_records(seg_id, stats);
     }
     if (stats.dropped_records) {
         logstor_logger.warn("Dropped {} records of recovered segments that belong to no compaction group of this shard", stats.dropped_records);
     }
-    logstor_logger.info("Separated the records of {} recovered segments", recovered.to_separate.size());
+    logstor_logger.info("Separated the records of {} recovered segments", segments.size());
 }
 
-future<> segment_manager_impl::separate_segment_records(recovery_catalog& catalog, log_segment_id seg_id, recovery_stats& stats) {
+future<> segment_manager_impl::separate_segment_records(log_segment_id seg_id, recovery_stats& stats) {
     segment_keep_guard keep_guard(make_segment_ref(seg_id));
     // The scan does not register the versions of the segment. The scan that indexed the segment
     // registered them, and recovery::trim_column_mappings() keeps the version of each live record.
-    co_await for_each_record(seg_id, [this, seg_ref = keep_guard.ref(), &catalog, &stats] (const chunk_record& record) {
+    co_await for_each_record(seg_id, [this, seg_ref = keep_guard.ref(), &stats] (const chunk_record& record) {
         const auto& header = record.header;
         auto key = header.index_key();
-        auto* index = catalog.index(header.table);
+        auto* index = _catalog.index(header.table);
         if (!index || !index->is_record_live(key, record.location)) {
             return make_ready_future<>();
         }
-        auto* cg = catalog.find(header.table, key.token()).group;
+        auto* cg = _catalog.find(header.table, key.token()).group;
         if (!cg) {
             // The scan indexed the record, so a group of this shard owned the token at
             // that time, but no group owns the token now. The separation drops the record
@@ -2696,35 +2760,93 @@ future<> segment_manager_impl::separate_segment_records(recovery_catalog& catalo
     keep_guard.cancel();
 }
 
-future<utils::chunked_vector<segment_snapshot>> segment_manager_impl::make_snapshot(logstor_group& cg) {
-    auto compaction_disable_guard = co_await _compaction_mgr.disable_compaction(cg);
+future<utils::chunked_vector<log_segment_id>> segment_manager_impl::segment_ids(logstor_group& group) {
+    auto compaction_guard = co_await _compaction_mgr.disable_compaction(group);
+    co_return co_await collect_segment_ids(group);
+}
 
-    auto& segments = cg.logstor_segments();
+future<> segment_manager_impl::read_chunks(log_segment_id segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn) {
+    // A read of a segment is work in progress, as for a read of a record, so that stop() does not
+    // close the files under it.
+    auto segment_manager_holder = _async_gate.hold();
+    // A reference on a free segment would free the segment again when it is released.
+    if (get_segment_descriptor(segment_id).ref_count == 0) {
+        throw std::runtime_error(fmt::format("Cannot read the chunks of {}, because it is free", segment_id));
+    }
+    auto segment_holder = make_segment_ref(segment_id);
+    co_await for_each_chunk(segment_id, std::move(fn));
+}
 
-    // iterate the segment list by index - safe to do with yields.
-    // segments may be added to the end of the list, but not removed since compaction is disabled.
-    const auto segment_count = segments.segment_count();
-    utils::chunked_vector<segment_snapshot> snp;
-    snp.reserve(segment_count);
-    for (size_t i = 0; i < segment_count; ++i) {
-        auto seg_id = desc_to_segment_id(segments.segment_at(i));
-        snp.push_back(segment_snapshot{
-            .segment_id = seg_id,
-            .seg_ref = make_segment_ref(seg_id),
-            .source = [this, seg_id] (const file_input_stream_options& opts) {
-                return create_segment_input_stream(seg_id, opts);
-            }
-        });
+future<std::unique_ptr<record_stream_source>> segment_manager_impl::make_record_stream_source(logstor_group& group) {
+    auto compaction_guard = co_await _compaction_mgr.disable_compaction(group);
+    auto segment_ids = co_await collect_segment_ids(group, &segment_descriptor::has_live_records);
+    if (segment_ids.empty()) {
+        co_return nullptr;
+    }
+    // The source reads the segments in the order in which compaction selects them, so that the
+    // segments that compaction selects first are the first that the source releases.
+    segment_ids = co_await order_least_utilized_first(std::move(segment_ids));
+    utils::chunked_vector<listed_segment> segments;
+    segments.reserve(segment_ids.size());
+    for (auto segment_id : segment_ids) {
+        segments.push_back(make_listed_segment(segment_id));
         co_await coroutine::maybe_yield();
     }
 
-    co_return std::move(snp);
+    co_return std::make_unique<record_stream_source>(group.table_id(), group.logstor_index(), _column_mappings, std::move(segments),
+            [this] (log_segment_id segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn) {
+                return read_chunks(segment_id, std::move(fn));
+            },
+            max_stream_chunk_size, _stream_stats);
+}
+
+future<utils::chunked_vector<log_segment_id>> segment_manager_impl::order_least_utilized_first(utils::chunked_vector<log_segment_id> segment_ids) {
+    std::vector<utils::chunked_vector<log_segment_id>> buckets(segment_descriptor_hist_options.number_of_buckets());
+    for (const auto segment_id : segment_ids) {
+        buckets[segment_descriptor_hist_options.bucket_of(get_segment_descriptor(segment_id).free_space)].push_back(segment_id);
+        co_await coroutine::maybe_yield();
+    }
+    utils::chunked_vector<log_segment_id> ordered;
+    ordered.reserve(segment_ids.size());
+    // A higher bucket holds more free space.
+    for (const auto& bucket : buckets | std::views::reverse) {
+        for (const auto segment_id : bucket) {
+            ordered.push_back(segment_id);
+            co_await coroutine::maybe_yield();
+        }
+    }
+    co_return ordered;
+}
+
+future<std::unique_ptr<record_stream_sink>> segment_manager_impl::make_record_stream_sink(table_id table,
+        utils::phased_barrier::operation table_stream) {
+    // This function holds the gate before it allocates buffers, so that no sink is made while the
+    // segment manager stops.
+    auto segment_manager_holder = _async_gate.hold();
+    // This function makes the sink before it allocates the buffers, so that a failure cannot destroy
+    // a buffer that the sink does not own yet. The pool does not take back a buffer that is not
+    // closed, and only the sink closes its buffers.
+    auto sink = std::make_unique<record_stream_sink>(table, _catalog, _column_mappings,
+            [this] (full_write_buffer& wb, logstor_group& group) {
+                // The sink waits for a segment with no abort source, as normal writes and the
+                // separator do. When the pool has no free segment, the sink waits until the pool
+                // gets one or until the replenisher fails.
+                // The stop of the group and the stop of the table wait for the sink in that time,
+                // as they wait for a normal write.
+                return write_full_segment(wb, group, write_source::streaming);
+            },
+            std::move(segment_manager_holder), std::move(table_stream), _stream_stats);
+    // Nothing aborts the wait for the buffers at stop, because stop() waits at the gate for the
+    // sinks, so a sink that waits for its buffers gets them when another sink ends.
+    abort_source never_aborted;
+    sink->set_buffers(co_await _stream_buffer_pool.allocate_many(record_stream_sink_buffers, never_aborted));
+    co_return sink;
 }
 
 // segment_manager wrapper
 
-segment_manager::segment_manager(segment_manager_config config)
-    : _impl(std::make_unique<segment_manager_impl>(std::move(config)))
+segment_manager::segment_manager(segment_manager_config config, table_catalog& catalog)
+    : _impl(std::make_unique<segment_manager_impl>(std::move(config), catalog))
 { }
 
 segment_manager::~segment_manager() = default;
@@ -2737,8 +2859,8 @@ const segment_manager_impl& segment_manager::get_impl() const noexcept {
     return *_impl;
 }
 
-future<recovery_summary> segment_manager::do_recovery(recovery_catalog& catalog) {
-    return _impl->do_recovery(catalog);
+future<recovery_summary> segment_manager::do_recovery() {
+    return _impl->do_recovery();
 }
 
 future<> segment_manager::rebuild_index_from_disk(index_resolver resolve) {
@@ -2826,129 +2948,26 @@ future<> segment_manager::await_pending_writes() {
     return _impl->await_pending_writes();
 }
 
-// Writes a streamed segment to a local segment. A direct write needs memory that is aligned to the
-// block size and a size that is a multiple of it, and the streamed buffers can have any address and
-// size. Thus the sink copies the streamed bytes to an aligned buffer, and appends the buffer to the
-// segment when the buffer is full and when the stream closes.
-class segment_data_sink_impl : public data_sink_impl {
-    seg_ptr _segment;
-    streamed_segment_rewriter _rewriter;
-    temporary_buffer<char> _buf;
-    size_t _buf_used = 0;
 
-    future<> consume(bytes_view data) {
-        while (!data.empty()) {
-            const auto n = std::min(data.size(), _buf.size() - _buf_used);
-            std::copy_n(data.data(), n, _buf.get_write() + _buf_used);
-            _buf_used += n;
-            data.remove_prefix(n);
-            if (_buf_used == _buf.size()) {
-                co_await append_buffer();
-            }
-        }
-    }
-
-    future<> append_buffer() {
-        if (_buf_used == 0) {
-            co_return;
-        }
-        // The data comes from another node, thus bad data fails the stream, and does not reach the
-        // direct write of the segment.
-        if (_buf_used % ondisk::block_alignment != 0) [[unlikely]] {
-            co_await coroutine::return_exception(std::runtime_error(fmt::format("Streamed data for {} ends with {} bytes, which is not a multiple of the block size {}",
-                    _segment->id(), _buf_used, ondisk::block_alignment)));
-        }
-        co_await _segment->append(bytes_view(reinterpret_cast<const int8_t*>(_buf.get()), _buf_used));
-        _buf_used = 0;
-    }
-
-public:
-    segment_data_sink_impl(seg_ptr segment)
-        : _segment(std::move(segment))
-        , _rewriter(_segment->id(), _segment->seq_num(), [this] (bytes_view data) {
-            return consume(data);
-        })
-        , _buf(temporary_buffer<char>::aligned(ondisk::block_alignment, _rewriter.buffer_size()))
-    {}
-
-    virtual future<> put(std::span<temporary_buffer<char>> data) override {
-        // The caller can release the buffers of `data` when put() returns, which is before the
-        // rewriter is done with them, so put() moves the buffers before the first suspension.
-        std::vector<temporary_buffer<char>> buffers;
-        buffers.reserve(data.size());
-        std::ranges::move(data, std::back_inserter(buffers));
-        co_await _rewriter.put(buffers);
-    }
-
-    virtual future<> close() override {
-        co_await _rewriter.close();
-        co_await append_buffer();
-    }
-
-    virtual size_t buffer_size() const noexcept override {
-        return _rewriter.buffer_size();
-    }
-};
-
-future<seastar::input_stream<char>> segment_manager_impl::create_segment_input_stream(log_segment_id segment_id, const seastar::file_input_stream_options& opts) {
-    auto [file_id, file_offset] = _geometry.position_of(segment_id);
-    auto stream = make_file_input_stream(_file_mgr.get_open_file(file_id), file_offset, _cfg.segment_size, opts);
-    co_return std::move(stream);
+future<utils::chunked_vector<log_segment_id>> segment_manager::segment_ids(logstor_group& group) {
+    return _impl->segment_ids(group);
 }
 
-class segment_stream_sink_impl : public segment_stream_sink {
-    segment_manager_impl& _sm;
-    recovery_catalog& _catalog;
-    seg_ptr _seg;
-public:
-    segment_stream_sink_impl(segment_manager_impl& sm, recovery_catalog& catalog, seg_ptr seg)
-        : _sm(sm), _catalog(catalog), _seg(std::move(seg))
-    {}
-public:
-    log_segment_id segment_id() const noexcept override {
-        return _seg->id();
-    }
-    future<output_stream<char>> output() override {
-        auto sink = std::make_unique<segment_data_sink_impl>(_seg);
-        auto stream = output_stream<char>(data_sink(std::move(sink)));
-        co_return std::move(stream);
-    }
-    future<> close() override {
-        co_await _seg->stop();
-        co_await _sm.adopt_streamed_segment(_catalog, _seg->id());
-    }
-    future<> abort() override {
-        co_await _seg->stop();
-    }
-};
-
-future<> segment_manager_impl::adopt_streamed_segment(recovery_catalog& catalog, log_segment_id seg_id) {
-    recovery_stats stats;
-    const auto first_chunk = co_await read_first_chunk_header(seg_id);
-    if (!first_chunk) {
-        // The segment has no valid chunk, so it holds no record.
-        co_return;
-    }
-    co_await index_segment_records(seg_id, primary_index::default_entry_cmp{}, make_index_resolver(catalog, stats));
-    if (place_recovered_segment(catalog, seg_id, *first_chunk, stats) == needs_separation::yes) {
-        co_await separate_segment_records(catalog, seg_id, stats);
-    }
-    if (stats.dropped_records) {
-        logstor_logger.warn("Dropped {} records of streamed segment {} that belong to no compaction group of this shard", stats.dropped_records, seg_id);
-    }
+segment_ref segment_manager::make_segment_ref(log_segment_id segment_id) {
+    return _impl->make_segment_ref(segment_id);
 }
 
-future<std::unique_ptr<segment_stream_sink>> segment_manager_impl::create_segment_output_stream(recovery_catalog& catalog) {
-    auto seg = co_await get_segment(write_source::streaming);
-    co_return std::make_unique<segment_stream_sink_impl>(*this, catalog, std::move(seg));
+future<> segment_manager::read_chunks(log_segment_id segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn) {
+    return _impl->read_chunks(segment_id, std::move(fn));
 }
 
-future<utils::chunked_vector<segment_snapshot>> segment_manager::make_snapshot(logstor_group& cg) {
-    return _impl->make_snapshot(cg);
+future<std::unique_ptr<record_stream_source>> segment_manager::make_record_stream_source(logstor_group& group) {
+    return _impl->make_record_stream_source(group);
 }
 
-future<std::unique_ptr<segment_stream_sink>> segment_manager::create_segment_output_stream(recovery_catalog& catalog) {
-    return _impl->create_segment_output_stream(catalog);
+future<std::unique_ptr<record_stream_sink>> segment_manager::make_record_stream_sink(table_id table,
+        utils::phased_barrier::operation table_stream) {
+    return _impl->make_record_stream_sink(table, std::move(table_stream));
 }
 
 separator_buffer::~separator_buffer() {

@@ -29,6 +29,7 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
+#include "replica/logstor/record_stream.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/query_state.hh"
@@ -1407,12 +1408,6 @@ future<> compaction_group::flush_separator() {
     return _logstor_state->flush_separator();
 }
 
-future<utils::chunked_vector<logstor::segment_snapshot>> compaction_group::take_logstor_snapshot() {
-    auto& logstor_cg = as_logstor_group();
-    auto snp = co_await get_logstor_segment_manager().make_snapshot(logstor_cg);
-    co_return std::move(snp);
-}
-
 future<> storage_group::split(compaction::compaction_type_options::split opt, tasks::task_info tablet_split_task_info) {
     if (set_split_mode()) {
         co_return;
@@ -1449,26 +1444,6 @@ lw_shared_ptr<const sstables::sstable_set> storage_group::make_sstable_set() con
         underlying.emplace_back(cg->make_sstable_set());
     }
     return make_lw_shared(sstables::make_compound_sstable_set(schema, std::move(underlying)));
-}
-
-future<utils::chunked_vector<logstor::segment_snapshot>> storage_group::take_logstor_snapshot() const {
-    if (_split_ready_groups.empty() && _merging_groups.empty()) {
-        co_return co_await _main_cg->take_logstor_snapshot();
-    }
-    utils::chunked_vector<logstor::segment_snapshot> snp;
-    auto append = [&snp] (utils::chunked_vector<logstor::segment_snapshot> cg_snp) {
-        snp.insert(snp.end(), std::make_move_iterator(cg_snp.begin()), std::make_move_iterator(cg_snp.end()));
-    };
-    append(co_await _main_cg->take_logstor_snapshot());
-    for (const auto& cg : _merging_groups) {
-        if (!cg->empty()) {
-            append(co_await cg->take_logstor_snapshot());
-        }
-    }
-    for (const auto& cg : _split_ready_groups) {
-        append(co_await cg->take_logstor_snapshot());
-    }
-    co_return std::move(snp);
 }
 
 lw_shared_ptr<const sstables::sstable_set> storage_group::make_repaired_sstable_set() const {
@@ -1915,23 +1890,42 @@ future<utils::chunked_vector<sstables::shared_sstable>> table::take_sstable_set_
     co_return result;
 }
 
-future<utils::chunked_vector<logstor::segment_snapshot>> table::take_logstor_snapshot(dht::token_range tr) {
+future<std::vector<std::unique_ptr<logstor::record_stream_source>>> table::make_logstor_record_sources(dht::token_range tr) {
     co_await _logstor->flush_to_separator();
 
-    utils::chunked_vector<logstor::segment_snapshot> snp;
+    std::vector<std::unique_ptr<logstor::record_stream_source>> sources;
     for (auto& sg : storage_groups_for_token_range(tr)) {
         co_await sg->flush_separator();
-
-        auto deletion_guard = co_await get_sstable_list_permit();
-
-        auto sg_snp = co_await sg->take_logstor_snapshot();
-        snp.insert(snp.end(), std::make_move_iterator(sg_snp.begin()), std::make_move_iterator(sg_snp.end()));
+        // A split compaction moves segments and records from the main group to the split-ready
+        // groups, and a merge fiber moves the segments of a merging group to the main group.
+        // Neither runs while the sources list the segments, because compaction of all the groups
+        // is disabled and the permit stops the merge fiber, so each segment is in the list of one
+        // source.
+        // After that, compaction, a split and a merge can run, because each source owns a
+        // reference to its segments and reads them as they were listed.
+        // A split decision can add split-ready groups to the storage group after this function
+        // takes its groups. Such a group gets new writes, which the write-both stage also sends to
+        // the new replica, and records of listed segments, which their source sends.
+        auto permit = co_await get_sstable_list_permit();
+        const auto groups = sg->compaction_groups_immediate();
+        std::vector<logstor::compaction_reenabler> compaction_guards;
+        compaction_guards.reserve(groups.size());
+        for (auto& cg : groups) {
+            compaction_guards.push_back(co_await get_logstor_compaction_manager().disable_compaction(cg->as_logstor_group()));
+        }
+        for (auto& cg : groups) {
+            if (auto source = co_await get_logstor_segment_manager().make_record_stream_source(cg->as_logstor_group())) {
+                sources.push_back(std::move(source));
+            }
+        }
     }
-    co_return std::move(snp);
+    co_return sources;
 }
 
-future<std::unique_ptr<logstor::segment_stream_sink>> table::create_logstor_segment_sink(replica::database& db) {
-    return get_logstor_segment_manager().create_segment_output_stream(db.logstor_catalog());
+future<std::unique_ptr<logstor::record_stream_sink>> table::make_logstor_record_sink() {
+    // The sink keeps the stream in progress for the table until the sink is closed or aborted, so
+    // the stop of the table and await_pending_ops() wait for the sink.
+    return get_logstor_segment_manager().make_record_stream_sink(schema()->id(), stream_in_progress());
 }
 
 future<utils::chunked_vector<sstables::entry_descriptor>>
@@ -2169,6 +2163,25 @@ logstor::logstor_group* table::maybe_get_logstor_group(dht::token token) {
 logstor::logstor_group* table::maybe_get_logstor_group(dht::token first_token, dht::token last_token) {
     auto* cg = _sg_manager->maybe_compaction_group_for_logstor_segment(first_token, last_token);
     return cg ? &cg->as_logstor_group() : nullptr;
+}
+
+logstor::write_target table::logstor_write_target(dht::token token) {
+    auto* cg = _sg_manager->maybe_compaction_group_for_token(token);
+    if (!cg) {
+        return {};
+    }
+    auto group_holder = try_hold_gate(cg->async_gate());
+    if (!group_holder) {
+        return {};
+    }
+    // This hold cannot fail after the hold of async_gate(), because the stop of a group closes
+    // sstable_add_gate() only after async_gate() has no holder.
+    auto sstable_add_holder = try_hold_gate(cg->sstable_add_gate());
+    if (!sstable_add_holder) {
+        on_internal_error(tlogger, fmt::format("The sstable add gate of compaction group {} of table {}.{} is closed while its async gate is open",
+                cg->group_id(), _schema->ks_name(), _schema->cf_name()));
+    }
+    return logstor::write_target(&cg->as_logstor_group(), std::move(*sstable_add_holder), std::move(*group_holder));
 }
 
 // Handles permit management only, used for situations where we don't want to inform
