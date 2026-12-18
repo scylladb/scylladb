@@ -665,7 +665,6 @@ scylla_tests = set([
     'test/boost/service_level_controller_test',
     'test/boost/small_vector_test',
     'test/boost/api_test',
-    'test/boost/snitch_reset_test',
     'test/boost/sorting_test',
     'test/boost/sstable_3_x_test',
     'test/boost/sstable_conforms_to_mutation_source_test',

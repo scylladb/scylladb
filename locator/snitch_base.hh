@@ -46,8 +46,6 @@ class snitch_base {
 public:
     using ptr_type = std::unique_ptr<snitch_base>;
 
-    static future<> reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg);
-
     snitch_base(const snitch_config& cfg) : _cfg(cfg) {}
 
     /**
@@ -129,18 +127,6 @@ struct snitch_ptr : public peering_sharded_service<snitch_ptr> {
         return _ptr.get();
     }
 
-    snitch_ptr& operator=(ptr_type&& new_val) {
-        _ptr = std::move(new_val);
-
-        return *this;
-    }
-
-    snitch_ptr& operator=(snitch_ptr&& new_val) {
-        _ptr = std::move(new_val._ptr);
-
-        return *this;
-    }
-
     operator bool() const {
         return _ptr ? true : false;
     }
@@ -150,57 +136,5 @@ struct snitch_ptr : public peering_sharded_service<snitch_ptr> {
 private:
     ptr_type _ptr;
 };
-
-/**
- * Resets the global snitch instance with the new value
- *
- * @param snitch_name Name of a new snitch
- * @param A optional parameters for a new snitch constructor
- *
- * @return ready future when the transition is complete
- *
- * The flow goes as follows:
- *  1) Create a new sharded<snitch_ptr> and initialize it with the new
- *     snitch.
- *  2) Start the new snitches above - this will initialize the snitches objects
- *     and will make them ready to be used.
- *  3) Assign the per-shard snitch_ptr's from new distributed from (1) to the
- *     global one and update the sharded<> pointer in the new snitch
- *     instances.
- *  4) Stop() the temporary sharded<snitch_ptr> from (1).
- */
-inline future<> snitch_base::reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg) {
-    return seastar::async([cfg = std::move(cfg), &snitch] {
-        // (1) create a new snitch
-        sharded<snitch_ptr> tmp_snitch;
-        try {
-            tmp_snitch.start(cfg).get();
-
-            // (2) start the local instances of the new snitch
-            tmp_snitch.invoke_on_all([] (snitch_ptr& local_inst) {
-                return local_inst.start();
-            }).get();
-        } catch (...) {
-            tmp_snitch.stop().get();
-            throw;
-        }
-
-        // If we've got here then we may not fail
-
-        //
-        // (3) move the pointers - this would ensure the atomicity on a
-        // per-shard level (since users are holding snitch_ptr objects only)
-        //
-        tmp_snitch.invoke_on_all([&snitch] (snitch_ptr& local_inst) {
-            local_inst->set_backreference(snitch.local());
-            snitch.local() = std::move(local_inst);
-
-            return make_ready_future<>();
-        }).get();
-
-        // (4) stop the temporary from (1)
-        tmp_snitch.stop().get();
-    });
-}
 
 } // namespace locator

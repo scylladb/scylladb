@@ -268,8 +268,6 @@ add_scylla_test(small_vector_test
 add_scylla_test(api_test
   KIND SEASTAR
   LIBRARIES api)
-add_scylla_test(snitch_reset_test
-  KIND SEASTAR)
 add_scylla_test(sorting_test
   KIND SEASTAR)
 add_scylla_test(sstable_3_x_test
