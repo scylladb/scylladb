@@ -974,6 +974,7 @@ private:
             reset_streaming_result reset_result = reset_streaming_result::no);
 
     std::optional<sstring> find_keyspace_migrating_to_tablets() const;
+    future<> check_no_snapshot_shares_sstables_of_migrating_tables();
     future<> raft_decommission();
     future<> drain_hints_before_leaving();
     future<> raft_removenode(locator::host_id host_id, locator::host_id_or_endpoint_list ignore_nodes_params);

@@ -4400,6 +4400,35 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
     slogger.info("Successfully prepared vnodes-to-tablets migration for keyspace '{}'", ks_name);
 }
 
+future<> storage_service::check_no_snapshot_shares_sstables_of_migrating_tables() {
+    auto& db = _db.local();
+    // Learn about a migration which has just started through another node.
+    co_await _group0->group0_server().read_barrier(&_group0_as);
+    std::vector<schema_ptr> migrating_tables;
+    for (const auto& ks_name : db.get_non_system_keyspaces()) {
+        const auto ksm = db.find_keyspace(ks_name).metadata();
+        if (locator::is_keyspace_undergoing_tablets_migration(get_token_metadata().tablets(), *ksm)) {
+            std::ranges::copy(ksm->cf_meta_data() | std::views::values, std::back_inserter(migrating_tables));
+        }
+    }
+    for (const auto& schema : migrating_tables) {
+        if (!db.column_family_exists(schema->id())) {
+            continue;
+        }
+        // Keep the table alive in case it is dropped during the scan.
+        const auto table = db.find_column_family(schema->id()).shared_from_this();
+        const auto snapshots = co_await table->get_snapshot_details();
+        for (const auto& [name, details] : snapshots) {
+            // 'live' is the size of the files which only the snapshot holds.
+            const bool shares_sstables_with_table = details.total > details.live;
+            if (shares_sstables_with_table) {
+                throw std::runtime_error(fmt::format("Cannot set the intended storage mode: snapshot '{}' shares sstables with"
+                        " table '{}.{}'. Delete the snapshot and retry.", name, schema->ks_name(), schema->cf_name()));
+            }
+        }
+    }
+}
+
 future<> storage_service::set_node_intended_storage_mode(storage_mode mode) {
     // Called via run_with_no_api_lock (forwards to shard 0).
     SCYLLA_ASSERT(this_shard_id() == 0);
@@ -4408,6 +4437,8 @@ future<> storage_service::set_node_intended_storage_mode(storage_mode mode) {
     auto holder = _group0->hold_group0_gate();
 
     slogger.info("Setting intended storage mode for node {} to {}", raft_server.id(), mode);
+
+    co_await check_no_snapshot_shares_sstables_of_migrating_tables();
 
     while (true) {
         auto guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});

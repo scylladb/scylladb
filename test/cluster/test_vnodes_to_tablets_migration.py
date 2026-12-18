@@ -5352,6 +5352,8 @@ async def test_restore_pre_migration_backup_after_migration(manager: ScyllaClust
         snap_name, sstables = await take_snapshot(ks, servers, manager, logger)
         prefix = f'pre-migration/{snap_name}'
         await asyncio.gather(*(do_backup(s, snap_name, f'{prefix}/{s.server_id}', ks, 'test', object_storage, manager, logger) for s in servers))
+        # A node refuses to upgrade its storage while a snapshot shares sstables with the table.
+        await asyncio.gather(*(manager.api.delete_snapshot(s.ip_addr, snap_name, ks) for s in servers))
 
         cql = await migrate_keyspace_to_tablets(manager, servers, ks, ['test'])
         await verify_data_integrity(cql, ks, 'test', BACKUP_NUM_KEYS)
@@ -5415,6 +5417,8 @@ async def test_backup_during_migration(manager: ScyllaClusterManager, object_sto
         logger.info("Backing up the per-node snapshots to object storage")
         prefix = f'mid-migration/{snap_name}'
         await asyncio.gather(*(do_backup(s, snap_name, f'{prefix}/{s.server_id}', src_ks, 'test', object_storage, manager, logger) for s in servers))
+        # A node refuses to upgrade its storage while a snapshot shares sstables with the table.
+        await asyncio.gather(*(manager.api.delete_snapshot(s.ip_addr, snap_name, src_ks) for s in servers))
 
         logger.info("Checking that a cluster snapshot is rejected during the migration")
         # storage_proxy::snapshot_keyspace() checks the keyspace schema, which switches
@@ -5451,6 +5455,32 @@ async def test_backup_during_migration(manager: ScyllaClusterManager, object_sto
             await asyncio.gather(*(do_restore_server(manager, logger, dst_ks, 'test_ls', s, sstables[s], None, False, f'{prefix}/{s.server_id}', object_storage) for s in servers))
             await verify_data_integrity(cql, dst_ks, 'test_ls', BACKUP_NUM_KEYS)
             await check_table_replicas(cql, servers, dst_ks, 'test_ls', BACKUP_NUM_KEYS)
+
+
+async def test_storage_mode_change_rejected_while_snapshot_shares_sstables(manager: ScyllaClusterManager):
+    """Verify that a node cannot be marked for upgrade to tablets, or for
+    downgrade to vnodes, while a snapshot shares sstables with a migrating table.
+
+    In both directions, the node rewrites the sstables of the table, and the
+    snapshot would keep the old ones on disk. Each request is accepted once the
+    snapshot is deleted.
+    """
+    server, cql = await setup_single_node(manager)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await create_vnode_table(cql, ks, 't', 10)
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+
+        for change_storage_mode in [manager.api.upgrade_node_to_tablets, manager.api.downgrade_node_to_vnodes]:
+            snap_name = unique_name('snap_')
+            await manager.api.take_snapshot(server.ip_addr, ks, snap_name)
+            with pytest.raises(HTTPError, match=f"snapshot '{snap_name}' shares sstables with table '{ks}.t'"):
+                await change_storage_mode(server.ip_addr)
+            await manager.api.delete_snapshot(server.ip_addr, snap_name, ks)
+            await change_storage_mode(server.ip_addr)
+
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
 
 
 async def test_backup_during_pow2_convergence(manager: ScyllaClusterManager, object_storage: Storage):
