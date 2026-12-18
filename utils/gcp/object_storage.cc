@@ -651,6 +651,7 @@ utils::gcp::storage::client::impl::send(const std::string& path, const std::stri
         co_await authorize(req, scope);
     } catch (...) {
         // just disregard the failure, we will retry below in the wrapped handler
+        gcp_storage.warn("Could not get an access token, sending the request without one: {}", std::current_exception());
     }
     auto wrapped_handler = [this, handler = std::move(handler), &req, scope](const reply& rep, input_stream<char>& in) -> future<> {
         auto _in = std::move(in);
@@ -664,6 +665,11 @@ utils::gcp::storage::client::impl::send(const std::string& path, const std::stri
             rep._status != status_type::permanent_redirect && int(rep._status) != CLIENT_CLOSED_REQUEST) {
             if (rep._status == status_type::unauthorized) {
                 gcp_storage.warn("Request to failed with status {}. Refreshing credentials.", rep._status);
+                // Drop the rejected token even if it has not expired here, or refresh() hands it
+                // out again. A different token was already refreshed by another request.
+                if (_credentials && req.request().get_header(utils::gcp::AUTHORIZATION) == format_bearer(_credentials->token)) {
+                    _credentials->token = {};
+                }
                 co_await authorize(req, scope);
             }
             auto content = co_await util::read_entire_stream_contiguous(_in);
