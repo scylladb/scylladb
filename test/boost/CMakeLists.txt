@@ -430,6 +430,7 @@ add_scylla_test(combined_tests
     role_manager_test.cc
     restrictions_test.cc
     row_cache_test.cc
+    row_locker_test.cc
     schema_change_test.cc
     schema_change_cross_shard_test.cc
     schema_registry_test.cc
