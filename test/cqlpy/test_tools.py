@@ -2676,6 +2676,98 @@ def test_scylla_sstable_layout(cql, test_keyspace, scylla_path, scylla_data_dir)
                                "invalid value for option strategy: no-such-strategy")
 
 
+def test_scylla_sstable_ignore_unsealed_sstables(cql, test_keyspace, scylla_path, scylla_data_dir):
+    """Unsealed sstables named on the command line are skipped with --ignore-unsealed-sstables, and only those."""
+    with scylla_sstable(simple_no_clustering_table, cql, test_keyspace, scylla_data_dir) as (table, schema_file, sstables):
+        table_dir = os.path.dirname(sstables[0])
+        version, _, fmt, _ = os.path.basename(sstables[0]).split("-")
+        src_prefix = sstables[0][:-len("Data.db")]
+        components = [os.path.basename(c)[len(os.path.basename(src_prefix)):] for c in glob.glob(src_prefix + "*")]
+        assert "TOC.txt" in components
+        created = []
+
+        def make_sstable(generation, components):
+            prefix = os.path.join(table_dir, f"{version}-{generation}-{fmt}-")
+            for component in components:
+                src = src_prefix + ("TOC.txt" if component == "TOC.txt.tmp" else component)
+                shutil.copy(src, prefix + component)
+                created.append(prefix + component)
+            return prefix + "Data.db"
+
+        def layout(*args):
+            res = subprocess.run([scylla_path, "sstable", "layout", "--schema-file", schema_file,
+                                  "--output-format", "json"] + list(args), capture_output=True, text=True)
+            return res.returncode, res.stdout, res.stderr
+
+        def laid_out(stdout):
+            return sorted(sst["name"] for ssts in _layout_sstables(stdout).values() for sst in ssts)
+
+        expected = sorted(os.path.basename(sst) for sst in sstables)
+
+        try:
+            # being written: the temporary TOC only
+            being_written = make_sstable(999, ["Data.db", "TOC.txt.tmp"])
+            # being deleted: the TOC is renamed back to the temporary TOC, the
+            # components it lists are all there
+            being_deleted = make_sstable(998, [c if c != "TOC.txt" else "TOC.txt.tmp" for c in components])
+            # both TOCs: loads fine, but the node would delete it
+            both_tocs = make_sstable(997, components + ["TOC.txt.tmp"])
+            unsealed = [being_written, being_deleted, both_tocs]
+
+            for sst in (being_written, being_deleted):
+                subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file, sst] + sstables,
+                                       "it is not sealed, pass --ignore-unsealed-sstables to skip it")
+            # with both TOCs, it loads fine without the option
+            rc, out, err = layout(both_tocs, *sstables)
+            assert rc == 0, err
+            assert laid_out(out) == sorted(expected + [os.path.basename(both_tocs)])
+
+            rc, out, err = layout("--ignore-unsealed-sstables", *unsealed, *sstables)
+            assert rc == 0, err
+            assert laid_out(out) == expected
+
+            # nothing left to process is not an error, the reason is reported
+            rc, out, err = layout("--ignore-unsealed-sstables", *unsealed)
+            assert rc == 0, err
+            assert out == ""
+            assert "no sstables left to process: 3 of the 3 sstable(s) are not sealed" in err
+
+            # the schema stored in the sstables is loaded from the first one it can be loaded from
+            def layout_with_sstable_schema(*args):
+                res = subprocess.run([scylla_path, "sstable", "layout", "--sstable-schema", "--keyspace", test_keyspace,
+                                      "--table", table, "--output-format", "json"] + list(args),
+                                     capture_output=True, text=True)
+                return res.returncode, res.stdout, res.stderr
+
+            rc, out, err = layout_with_sstable_schema("--ignore-unsealed-sstables", both_tocs, being_written, being_deleted, *sstables)
+            assert rc == 0, err
+            assert laid_out(out) == expected
+            rc, out, err = layout_with_sstable_schema("--ignore-unsealed-sstables", being_written, being_deleted)
+            assert rc == 0, err
+            assert out == ""
+            assert "no sstables left to process: 2 of the 2 sstable(s) are not sealed" in err
+
+            # sstables which are incomplete, rather than unsealed, still fail the operation
+            no_toc = make_sstable(996, ["Data.db"])
+            sealed_missing_components = make_sstable(995, ["Data.db", "TOC.txt"])
+            for sst in (no_toc, sealed_missing_components):
+                subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file,
+                                        "--ignore-unsealed-sstables", sst] + sstables,
+                                       "its components are missing, pass --ignore-incomplete-sstables to skip it")
+
+            # skipped as unsealed and as incomplete, with the schema coming
+            # from the sstables or not: nothing is left to process either way
+            for rc, out, err in (layout("--ignore-unsealed-sstables", "--ignore-incomplete-sstables", being_written, no_toc),
+                                 layout_with_sstable_schema("--ignore-unsealed-sstables", "--ignore-incomplete-sstables",
+                                                            being_written, no_toc)):
+                assert rc == 0, err
+                assert out == ""
+                assert "no sstables left to process: 1 of the 2 sstable(s) are not sealed and 1 are incomplete" in err
+        finally:
+            for f in created:
+                os.unlink(f)
+
+
 def test_scylla_sstable_layout_default_tombstone_gc(cql, test_keyspace, scylla_path, scylla_data_dir):
     """A table created without a tombstone_gc option still has the mode it uses reported.
 
