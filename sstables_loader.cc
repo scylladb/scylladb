@@ -665,6 +665,14 @@ future<> sstables_loader::load_and_stream(::table_id table_id,
     co_await streamer->stream(progress);
 }
 
+void sstables_loader::check_not_migrating_to_tablets(const schema& s) const {
+    auto& db = _db.local();
+    if (locator::is_keyspace_undergoing_tablets_migration(db.get_token_metadata().tablets(), *db.find_keyspace(s.ks_name()).metadata())) {
+        throw std::invalid_argument(fmt::format("Cannot load sstables into table '{}'.'{}': the table is undergoing vnodes-to-tablets migration."
+                " Finish the migration and retry.", s.ks_name(), s.cf_name()));
+    }
+}
+
 // For more details, see distributed_loader::process_upload_dir().
 // All the global operations are going to happen here, and just the reloading happens
 // in there.
@@ -673,6 +681,7 @@ future<> sstables_loader::load_new_sstables(::table_id table_id,
     const auto s = _db.local().find_schema(table_id);
     const auto& ks_name = s->ks_name();
     const auto& cf_name = s->cf_name();
+    check_not_migrating_to_tablets(*s);
     if (_loading_new_sstables) {
         throw std::runtime_error("Already loading SSTables. Try again later");
     } else {
@@ -887,6 +896,7 @@ future<tasks::task_id> sstables_loader::download_new_sstables(::table_id table_i
     const auto s = _db.local().find_schema(table_id);
     const auto& ks_name = s->ks_name();
     const auto& cf_name = s->cf_name();
+    check_not_migrating_to_tablets(*s);
     if (!_storage_manager.is_known_endpoint(location.endpoint)) {
         throw std::invalid_argument(format("endpoint {} not found", location.endpoint));
     }
@@ -1485,6 +1495,8 @@ future<tasks::task_id> sstables_loader::restore_tablets(table_id tid, sstring ke
     if (!_db.local().features().tablet_aware_restore) {
         throw std::runtime_error("Cannot restore tablets. Feature 'TABLET_AWARE_RESTORE' is not available in cluster");
     }
+
+    check_not_migrating_to_tablets(*_db.local().find_schema(tid));
 
     if (!_db.local().find_column_family(tid).uses_tablets()) {
         throw std::invalid_argument(fmt::format("Table {}.{} does not use tablets", keyspace, table));
