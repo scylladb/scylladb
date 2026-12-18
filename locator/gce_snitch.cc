@@ -23,50 +23,47 @@ namespace locator {
 
 static future<sstring> gce_api_call(sstring addr, sstring cmd);
 
-gce_snitch::gce_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {
-    _meta_server_url = cfg.gce_meta_server_url;
-}
+gce_snitch::gce_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
 /**
- * Read GCE and property file configuration and distribute it among other shards
- *
- * @return
+ * Read GCE and property file configuration
  */
-future<> gce_snitch::load_config() {
+future<snitch> load_gce_snitch(const snitch_config& cfg) {
     using namespace boost::algorithm;
 
-    if (this_shard_id() == 0) {
-        sstring meta_server_url(GCE_QUERY_SERVER_ADDR);
-        if (!_meta_server_url.empty()) {
-            meta_server_url = _meta_server_url;
-        }
-
-        sstring az = co_await gce_api_call(meta_server_url, ZONE_NAME_QUERY_REQ);
-        if (az.empty()) {
-            throw std::runtime_error(format("Got an empty zone name from the GCE meta server {}", meta_server_url));
-        }
-
-        std::vector<std::string> splits;
-
-        // Split "us-central1-a" or "asia-east1-a" into "us-central1"/"a" and "asia-east1"/"a".
-        split(splits, az, is_any_of("-"));
-        if (splits.size() <= 1) {
-            throw std::runtime_error(format("Bad GCE zone format: {}", az));
-        }
-
-        sstring my_rack = splits[splits.size() - 1];
-        sstring my_dc = az.substr(0, az.size() - 1 - my_rack.size());
-
-        my_dc += (co_await load_property_file(_cfg)).dc_suffix();
-        snitch_logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
-        co_await container().invoke_on_all([my_dc, my_rack] (snitch_ptr& local_s) {
-            local_s->set_my_dc_and_rack(my_dc, my_rack);
-        });
+    sstring meta_server_url(gce_snitch::GCE_QUERY_SERVER_ADDR);
+    if (!cfg.gce_meta_server_url.empty()) {
+        meta_server_url = cfg.gce_meta_server_url;
     }
+
+    sstring az = co_await gce_api_call(meta_server_url, gce_snitch::ZONE_NAME_QUERY_REQ);
+    if (az.empty()) {
+        throw std::runtime_error(format("Got an empty zone name from the GCE meta server {}", meta_server_url));
+    }
+
+    std::vector<std::string> splits;
+
+    // Split "us-central1-a" or "asia-east1-a" into "us-central1"/"a" and "asia-east1"/"a".
+    split(splits, az, is_any_of("-"));
+    if (splits.size() <= 1) {
+        throw std::runtime_error(format("Bad GCE zone format: {}", az));
+    }
+
+    sstring my_rack = splits[splits.size() - 1];
+    sstring my_dc = az.substr(0, az.size() - 1 - my_rack.size());
+
+    my_dc += (co_await load_property_file(cfg)).dc_suffix();
+    snitch_logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
+
+    snitch s;
+    s.location = endpoint_dc_rack{.dc = my_dc, .rack = my_rack};
+    co_return s;
 }
 
 future<> gce_snitch::start() {
-    return load_config();
+    if (this_shard_id() == 0) {
+        co_await set_on_all_shards(co_await load_gce_snitch(_cfg));
+    }
 }
 
 static future<sstring> gce_api_call_once(sstring addr, sstring cmd);

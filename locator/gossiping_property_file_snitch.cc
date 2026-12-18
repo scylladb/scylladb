@@ -25,7 +25,7 @@ gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_conf
 
 future<> gossiping_property_file_snitch::start() {
     if (this_shard_id() == 0) {
-        co_await read_property_file();
+        co_await set_on_all_shards(co_await load_gossiping_property_file_snitch(_cfg));
     }
 }
 
@@ -41,44 +41,40 @@ gms::application_state_map gossiping_property_file_snitch::get_app_states() cons
     return ret;
 }
 
-future<> gossiping_property_file_snitch::read_property_file() {
+// Takes dc, rack and prefer_local from the property file.
+// The node can't start without it.
+future<snitch> load_gossiping_property_file_snitch(const snitch_config& cfg) {
     try {
-        const auto file = co_await load_property_file(_cfg);
-        co_await load_configuration(file);
+        const auto file = co_await load_property_file(cfg);
+
+        snitch s;
+
+        // Rack and Data Center have to be defined in the properties file!
+        if (!file.values.contains(dc_property_key) || !file.values.contains(rack_property_key)) {
+            file.throw_incomplete_file();
+        }
+
+        s.location = endpoint_dc_rack{
+            .dc = file.values.at(dc_property_key),
+            .rack = file.values.at(rack_property_key),
+        };
+
+        // "prefer_local" is FALSE by default
+        if (file.values.contains(prefer_local_property_key)) {
+            if (file.values.at(prefer_local_property_key) == "false") {
+                s.prefer_local = false;
+            } else if (file.values.at(prefer_local_property_key) == "true") {
+                s.prefer_local = true;
+            } else {
+                file.throw_bad_format("prefer_local configuration is malformed");
+            }
+        }
+
+        co_return s;
     } catch (...) {
-        snitch_logger().error("Failed to parse a properties file ({}). Halting...", property_file_name(_cfg));
+        snitch_logger().error("Failed to parse a properties file ({}). Halting...", property_file_name(cfg));
         throw;
     }
-}
-
-future<> gossiping_property_file_snitch::load_configuration(const property_file& file) {
-    // "prefer_local" is FALSE by default
-    bool new_prefer_local = false;
-    sstring new_dc;
-    sstring new_rack;
-
-    // Rack and Data Center have to be defined in the properties file!
-    if (!file.values.contains(dc_property_key) || !file.values.contains(rack_property_key)) {
-        file.throw_incomplete_file();
-    }
-
-    new_dc   = file.values.at(dc_property_key);
-    new_rack = file.values.at(rack_property_key);
-
-    if (file.values.contains(prefer_local_property_key)) {
-        if (file.values.at(prefer_local_property_key) == "false") {
-            new_prefer_local = false;
-        } else if (file.values.at(prefer_local_property_key) == "true") {
-            new_prefer_local = true;
-        } else {
-            file.throw_bad_format("prefer_local configuration is malformed");
-        }
-    }
-
-    co_await container().invoke_on_all([new_dc, new_rack, new_prefer_local] (snitch_ptr& local_s) {
-        local_s->set_my_dc_and_rack(new_dc, new_rack);
-        local_s->set_prefer_local(new_prefer_local);
-    });
 }
 
 } // namespace locator

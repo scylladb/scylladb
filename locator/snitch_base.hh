@@ -42,6 +42,25 @@ struct snitch_config {
     sstring gce_meta_server_url = "";
 };
 
+// What a snitch loads when the node starts.
+struct snitch {
+    // The datacenter and the rack of this node.
+    endpoint_dc_rack location;
+
+    // Tells this node to use the internal addresses of the peers in its DC.
+    // Applied when the node starts, from the addresses saved in system.peers,
+    // and when a peer's INTERNAL_IP gossip state arrives, see
+    // storage_service::maybe_reconnect_to_preferred_ip().
+    bool prefer_local = false;
+
+    // The address to broadcast instead of the configured one.
+    // Set by Ec2MultiRegionSnitch.
+    std::optional<inet_address> public_address;
+
+    // Gossiped as INTERNAL_IP when set.
+    std::optional<sstring> internal_ip;
+};
+
 inline logging::logger& snitch_logger() {
     static logging::logger logger("snitch_logger");
     return logger;

@@ -31,15 +31,11 @@ const std::string azure_snitch::ZONE_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_P
 
 azure_snitch::azure_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
-future<> azure_snitch::load_config() {
-    if (this_shard_id() != 0) {
-        co_return;
-    }
+future<snitch> load_azure_snitch(const snitch_config& cfg) {
+    sstring region = co_await azure_api_call(azure_snitch::REGION_NAME_QUERY_PATH);
+    sstring azure_zone = co_await azure_api_call(azure_snitch::ZONE_NAME_QUERY_PATH);
 
-    sstring region = co_await azure_api_call(REGION_NAME_QUERY_PATH);
-    sstring azure_zone = co_await azure_api_call(ZONE_NAME_QUERY_PATH);
-
-    sstring datacenter_suffix = (co_await load_property_file(_cfg)).dc_suffix();
+    sstring datacenter_suffix = (co_await load_property_file(cfg)).dc_suffix();
 
     sstring azure_region = region + datacenter_suffix;
 
@@ -49,13 +45,15 @@ future<> azure_snitch::load_config() {
     sstring my_rack = (azure_zone != "" ? azure_zone : azure_region);
     sstring my_dc = azure_region;
 
-    co_return co_await container().invoke_on_all([my_dc, my_rack] (snitch_ptr& local_s) {
-        local_s->set_my_dc_and_rack(my_dc, my_rack);
-    });
+    snitch s;
+    s.location = endpoint_dc_rack{.dc = my_dc, .rack = my_rack};
+    co_return s;
 }
 
 future<> azure_snitch::start() {
-    return load_config();
+    if (this_shard_id() == 0) {
+        co_await set_on_all_shards(co_await load_azure_snitch(_cfg));
+    }
 }
 
 static future<sstring> azure_api_call_once(sstring path);

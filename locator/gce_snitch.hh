@@ -25,11 +25,6 @@ public:
     virtual sstring get_name() const override {
         return "org.apache.cassandra.locator.GoogleCloudSnitch";
     }
-protected:
-    future<> load_config();
-
-private:
-    sstring _meta_server_url;
 };
 
 } // namespace locator

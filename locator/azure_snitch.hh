@@ -27,8 +27,6 @@ public:
     virtual sstring get_name() const override {
         return "org.apache.cassandra.locator.AzureSnitch";
     }
-protected:
-    future<> load_config();
 };
 
 } // namespace locator

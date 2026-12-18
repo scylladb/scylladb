@@ -15,44 +15,42 @@ namespace locator {
 ec2_snitch::ec2_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
 /**
- * Read AWS and property file configuration and distribute it among other shards
- *
- * @return
+ * Read AWS and property file configuration
  */
-future<> ec2_snitch::load_config(bool prefer_local) {
+future<snitch> load_ec2_snitch(const snitch_config& cfg) {
     using namespace boost::algorithm;
 
-    if (this_shard_id() == 0) {
-        auto token = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, TOKEN_REQ_ENDPOINT, std::nullopt);
-        auto az = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, ZONE_NAME_QUERY_REQ, token);
-        SCYLLA_ASSERT(az.size());
+    auto token = co_await aws_api_call(ec2_snitch::AWS_QUERY_SERVER_ADDR, ec2_snitch::AWS_QUERY_SERVER_PORT, ec2_snitch::TOKEN_REQ_ENDPOINT, std::nullopt);
+    auto az = co_await aws_api_call(ec2_snitch::AWS_QUERY_SERVER_ADDR, ec2_snitch::AWS_QUERY_SERVER_PORT, ec2_snitch::ZONE_NAME_QUERY_REQ, token);
+    SCYLLA_ASSERT(az.size());
 
-        std::vector<std::string> splits;
+    std::vector<std::string> splits;
 
-        // Split "us-east-1a" or "asia-1a" into "us-east"/"1a" and "asia"/"1a".
-        split(splits, az, is_any_of("-"));
-        SCYLLA_ASSERT(splits.size() > 1);
+    // Split "us-east-1a" or "asia-1a" into "us-east"/"1a" and "asia"/"1a".
+    split(splits, az, is_any_of("-"));
+    SCYLLA_ASSERT(splits.size() > 1);
 
-        sstring my_rack = splits[splits.size() - 1];
+    sstring my_rack = splits[splits.size() - 1];
 
-        // hack for CASSANDRA-4026
-        sstring my_dc = az.substr(0, az.size() - 1);
-        if (my_dc[my_dc.size() - 1] == '1') {
-            my_dc = az.substr(0, az.size() - 3);
-        }
-
-        auto datacenter_suffix = (co_await load_property_file(_cfg)).dc_suffix();
-        my_dc += datacenter_suffix;
-        snitch_logger().info("Ec2Snitch using region: {}, zone: {}.", my_dc, my_rack);
-        co_await container().invoke_on_all([prefer_local, my_dc, my_rack] (snitch_ptr& local_s) {
-            local_s->set_my_dc_and_rack(my_dc, my_rack);
-            local_s->set_prefer_local(prefer_local);
-        });
+    // hack for CASSANDRA-4026
+    sstring my_dc = az.substr(0, az.size() - 1);
+    if (my_dc[my_dc.size() - 1] == '1') {
+        my_dc = az.substr(0, az.size() - 3);
     }
+
+    auto datacenter_suffix = (co_await load_property_file(cfg)).dc_suffix();
+    my_dc += datacenter_suffix;
+    snitch_logger().info("Ec2Snitch using region: {}, zone: {}.", my_dc, my_rack);
+
+    snitch s;
+    s.location = endpoint_dc_rack{.dc = my_dc, .rack = my_rack};
+    co_return s;
 }
 
 future<> ec2_snitch::start() {
-    return load_config(false);
+    if (this_shard_id() == 0) {
+        co_await set_on_all_shards(co_await load_ec2_snitch(_cfg));
+    }
 }
 
 static future<sstring> aws_api_call_once(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token);

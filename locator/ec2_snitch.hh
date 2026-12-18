@@ -25,8 +25,6 @@ public:
     virtual sstring get_name() const override {
         return "org.apache.cassandra.locator.Ec2Snitch";
     }
-protected:
-    future<> load_config(bool prefer_local);
 };
 
 // Queries the EC2 instance metadata service.

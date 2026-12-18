@@ -49,6 +49,12 @@ struct property_file {
 // Throws bad_property_file_error if the file is malformed.
 future<property_file> load_property_file(const snitch_config& cfg);
 
+future<snitch> load_gossiping_property_file_snitch(const snitch_config& cfg);
+future<snitch> load_ec2_snitch(const snitch_config& cfg);
+future<snitch> load_ec2_multi_region_snitch(const snitch_config& cfg);
+future<snitch> load_gce_snitch(const snitch_config& cfg);
+future<snitch> load_azure_snitch(const snitch_config& cfg);
+
 class production_snitch_base : public snitch_base {
 public:
     static constexpr const char* default_dc   = "UNKNOWN_DC";
@@ -67,6 +73,9 @@ private:
     }
 
 protected:
+    // Sets the datacenter, the rack and prefer_local on all shards.
+    future<> set_on_all_shards(const snitch& s);
+
     sharded<snitch_ptr>& container() noexcept {
         SCYLLA_ASSERT(_backreference != nullptr);
         return _backreference->container();
@@ -85,10 +94,6 @@ protected:
 private:
     snitch_ptr* _backreference = nullptr;
 protected:
-    // Tells this node to use the internal addresses of the peers in its DC.
-    // Applied when the node starts, from the addresses saved in system.peers,
-    // and when a peer's INTERNAL_IP gossip state arrives, see
-    // storage_service::maybe_reconnect_to_preferred_ip().
     bool _prefer_local = false;
 };
 } // namespace locator

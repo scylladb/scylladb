@@ -51,6 +51,13 @@ void production_snitch_base::set_prefer_local(bool prefer_local) {
     _prefer_local = prefer_local;
 }
 
+future<> production_snitch_base::set_on_all_shards(const snitch& s) {
+    return container().invoke_on_all([dc = s.location.dc, rack = s.location.rack, prefer_local = s.prefer_local] (snitch_ptr& local_s) {
+        local_s->set_my_dc_and_rack(dc, rack);
+        local_s->set_prefer_local(prefer_local);
+    });
+}
+
 sstring property_file_name(const snitch_config& cfg) {
     if (!cfg.properties_file_name.empty()) {
         return cfg.properties_file_name;
