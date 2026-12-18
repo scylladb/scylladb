@@ -62,13 +62,6 @@ the correct client address. The reverse proxy must be configured to use
 [Proxy Protocol v2](https://www.haproxy.org/download/1.8/doc/proxy-protocol.txt)
 (the binary header format).
 
-By default, ScyllaDB saves a snapshot of deleted tables. But Alternator does
-not offer an API to restore these snapshots, so these snapshots are not useful
-and waste disk space - deleting a table does not recover any disk space.
-It is therefore recommended to disable this automatic-snapshotting feature
-by configuring the **auto_snapshot** option to `false`.
-See also <https://github.com/scylladb/scylladb/issues/5283>.
-
 DynamoDB applications specify a single "endpoint" address, e.g.,
 `dynamodb.us-east-1.amazonaws.com`. Behind the scenes, a DNS server and/or
 load balancers distribute the connections to many different backend nodes.
@@ -167,6 +160,35 @@ looked up and authorized against the role system (see the Authentication and
 Authorization section in compatibility.md). If SigV4 authentication is also
 used (i.e., `require_client_auth=optional`), additionally configure
 `authenticator: PasswordAuthenticator`.
+
+### Additional configuration options
+
+#### Disabling automatic snapshots for deleted tables
+By default, ScyllaDB saves a snapshot of deleted tables. But Alternator does
+not currently offer an API to restore these snapshots. With these snapshots
+enabled, deleting a table does not recover any disk space.
+It is therefore recommended to disable this automatic-snapshotting feature
+by configuring the **auto_snapshot** option to `false`.
+See also <https://github.com/scylladb/scylladb/issues/5283>.
+
+#### Configuring compression for large responses
+If clients send an `Accept-Encoding` header indicating they support gzip or
+deflate compression, ScyllaDB compresses responses that exceed a configurable
+size threshold. See [Compression of responses](network.md#compression-of-responses)
+for the options that control it.
+
+#### Enabling CRC32 response headers for client compatibility
+DynamoDB includes an `x-amz-crc32` header in every response, containing a
+CRC32 checksum of the response body as sent (after compression). The AWS
+SDKs check this checksum only when the header is present, so by default
+Alternator does not calculate it, to avoid the performance overhead. Some
+SDK versions, such as the DynamoDB client of aws-sdk-go-v2 before v1.74.1,
+log a checksum warning for every response without this header. To stop
+these warnings, set the **alternator_http_response_crc32_header** option to
+`true`. Be aware that because HTTP response headers must be sent before
+the body, enabling this option requires buffering large response bodies
+(which Alternator otherwise streams) in memory before sending anything,
+adding memory overhead, and CPU overhead for the checksum calculation.
 
 ## Alternator design and implementation
 
