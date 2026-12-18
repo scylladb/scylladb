@@ -536,6 +536,10 @@ public:
     /// integers and floating point of all sizes, decimal and varint.
     bool is_arithmetic() const;
     bool is_string() const;
+    /// True if an empty serialized value does not deserialize to a regular value: it is only
+    /// an "empty" marker (int, uuid...) or is invalid (counters, collections, vectors).
+    /// False for strings, blobs, empty, tuples and user types.
+    bool has_artificial_empty_value() const;
     bool is_collection() const;
     bool is_map() const { return _kind == kind::map; }
     bool is_set() const { return _kind == kind::set; }

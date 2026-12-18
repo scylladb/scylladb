@@ -385,6 +385,7 @@ dumping all or portions of the schema.
     DESCRIBE FUNCTION <function name>
     DESCRIBE AGGREGATES
     DESCRIBE AGGREGATE <aggregate function name>
+    DESCRIBE COMMANDS
 
 In any of the commands, ``DESC`` may be used in place of ``DESCRIBE``.
 

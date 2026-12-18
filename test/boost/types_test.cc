@@ -24,6 +24,7 @@
 #include "types/map.hh"
 #include "types/list.hh"
 #include "types/set.hh"
+#include "types/user.hh"
 #include "types/vector.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
@@ -57,6 +58,55 @@ BOOST_AUTO_TEST_CASE(test_null_is_not_empty) {
     data_value empty(sstring(""));
     data_value null = data_value::make_null(utf8_type);
     BOOST_REQUIRE(empty != null);
+}
+
+BOOST_AUTO_TEST_CASE(test_has_artificial_empty_value) {
+    auto udt = user_type_impl::get_instance("ks", to_bytes("ut"), {to_bytes("a")}, {int32_type}, false);
+    struct row {
+        data_type type;
+        bool has_empty;
+        bool deserialize_throws;
+        // The native value an empty buffer deserializes to, for types with has_empty.
+        std::optional<data_value> empty_value = std::nullopt;
+    };
+    auto tuple_type = tuple_type_impl::get_instance({int32_type, utf8_type});
+    const std::vector<row> expected = {
+        {bytes_type, true, false, data_value(bytes())},
+        {utf8_type, true, false, data_value(sstring())},
+        {ascii_type, true, false, data_value(ascii_native_type{sstring()})},
+        {empty_type, true, false, data_value(empty_type_representation())},
+        {tuple_type, true, false, make_tuple_value(tuple_type, {data_value::make_null(int32_type), data_value::make_null(utf8_type)})},
+        {udt, true, false, make_user_value(udt, {data_value::make_null(int32_type)})},
+        {reversed_type_impl::get_instance(bytes_type), true, false, data_value(bytes())},
+        {int32_type, false, false},
+        {uuid_type, false, false},
+        {timestamp_type, false, false},
+        {boolean_type, false, false},
+        {duration_type, false, false},
+        {decimal_type, false, false},
+        {varint_type, false, false},
+        {inet_addr_type, false, false},
+        {reversed_type_impl::get_instance(int32_type), false, false},
+        {counter_type, false, true},
+        {list_type_impl::get_instance(int32_type, true), false, true},
+        {set_type_impl::get_instance(int32_type, true), false, true},
+        {map_type_impl::get_instance(int32_type, int32_type, true), false, true},
+        {vector_type_impl::get_instance(int32_type, 3), false, true},
+    };
+    for (const auto& [type, has_empty, deserialize_throws, empty_value] : expected) {
+        BOOST_TEST_CONTEXT(type->name()) {
+            BOOST_REQUIRE_EQUAL(type->has_artificial_empty_value(), !has_empty);
+            if (deserialize_throws) {
+                BOOST_REQUIRE_THROW(type->deserialize(bytes_view()), std::exception);
+            } else {
+                auto v = type->deserialize(bytes_view());
+                if (has_empty) {
+                    BOOST_REQUIRE(empty_value);
+                    BOOST_REQUIRE(v == *empty_value);
+                }
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_null_data_value_to_parsable_string) {

@@ -874,6 +874,49 @@ bool abstract_type::is_string() const {
     return visit(*this, visitor{});
 }
 
+namespace {
+// Every concrete type is listed, with no catch-all, so that a new type does not compile until
+// its answer is decided.
+struct has_artificial_empty_value_visitor {
+    bool operator()(const reversed_type_impl& t) { return t.underlying_type()->has_artificial_empty_value(); }
+    // An empty serialized value deserializes to a regular value.
+    bool operator()(const ascii_type_impl&) { return false; }
+    bool operator()(const utf8_type_impl&) { return false; }
+    bool operator()(const bytes_type_impl&) { return false; }
+    bool operator()(const empty_type_impl&) { return false; }
+    bool operator()(const tuple_type_impl&) { return false; } // all fields null
+    bool operator()(const user_type_impl&) { return false; } // all fields null
+    // Empty is only a marker, with no regular value.
+    bool operator()(const boolean_type_impl&) { return true; }
+    bool operator()(const byte_type_impl&) { return true; }
+    bool operator()(const short_type_impl&) { return true; }
+    bool operator()(const int32_type_impl&) { return true; }
+    bool operator()(const long_type_impl&) { return true; }
+    bool operator()(const float_type_impl&) { return true; }
+    bool operator()(const double_type_impl&) { return true; }
+    bool operator()(const decimal_type_impl&) { return true; }
+    bool operator()(const varint_type_impl&) { return true; }
+    bool operator()(const date_type_impl&) { return true; }
+    bool operator()(const simple_date_type_impl&) { return true; }
+    bool operator()(const time_type_impl&) { return true; }
+    bool operator()(const timestamp_type_impl&) { return true; }
+    bool operator()(const timeuuid_type_impl&) { return true; }
+    bool operator()(const uuid_type_impl&) { return true; }
+    bool operator()(const inet_addr_type_impl&) { return true; }
+    bool operator()(const duration_type_impl&) { return true; }
+    // Empty is invalid.
+    bool operator()(const counter_type_impl&) { return true; }
+    bool operator()(const list_type_impl&) { return true; }
+    bool operator()(const set_type_impl&) { return true; }
+    bool operator()(const map_type_impl&) { return true; }
+    bool operator()(const vector_type_impl&) { return true; }
+};
+}
+
+bool abstract_type::has_artificial_empty_value() const {
+    return visit(*this, has_artificial_empty_value_visitor{});
+}
+
 template<typename Predicate>
 requires CanHandleAllTypes<Predicate>
 static bool find(const abstract_type& t, const Predicate& f) {
