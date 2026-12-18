@@ -896,6 +896,34 @@ SEASTAR_TEST_CASE(test_prepare_rejects_unbuilt_view) {
 #endif
 }
 
+// A node operation which is queued when the migration starts could start in the
+// middle of it, so the migration must be rejected while one is pending. A replace
+// is the exception: it is supported during the migration.
+// The check is called directly, on a copy of the topology with the request added:
+// a request added to the real topology would be picked up by the coordinator.
+SEASTAR_TEST_CASE(test_prepare_rejects_pending_node_request) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks_name = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks_name);
+
+        auto topo = e.get_topology_state_machine().local()._topology;
+        BOOST_REQUIRE(!topo.normal_nodes.empty());
+        const auto node = topo.normal_nodes.begin()->first;
+
+        for (auto request : {service::topology_request::join, service::topology_request::leave,
+                service::topology_request::remove, service::topology_request::rebuild}) {
+            topo.requests[node] = request;
+            BOOST_REQUIRE_EXCEPTION(
+                    service::validate_keyspace_for_migration(e.local_db(), ks_name, topo),
+                    std::runtime_error,
+                    exception_predicate::message_contains(fmt::format("has a pending '{}' request", request)));
+        }
+
+        topo.requests[node] = service::topology_request::replace;
+        BOOST_REQUIRE(service::validate_keyspace_for_migration(e.local_db(), ks_name, topo));
+    });
+}
+
 // Creates a vnode keyspace holding a table, a materialized view and a local
 // secondary index, and starts its migration.
 static sstring start_migration_with_views(cql_test_env& e, const sstring& ks_name) {

@@ -5554,6 +5554,13 @@ const locator::network_topology_strategy* validate_keyspace_for_migration(
                     node_id, *replica_state.current_storage_mode));
         }
     }
+    for (const auto& [node_id, request] : topo.requests) {
+        if (request != topology_request::replace) {
+            throw std::runtime_error(fmt::format(
+                    "Node '{}' has a pending '{}' request - cannot prepare tablets migration for keyspace '{}'."
+                    " Please wait for the request to finish and retry.", node_id, request, ks_name));
+        }
+    }
     const auto* nts = dynamic_cast<const locator::network_topology_strategy*>(&ks.get_replication_strategy());
     if (!nts) {
         throw std::runtime_error(fmt::format(
