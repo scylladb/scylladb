@@ -126,10 +126,17 @@ client::client(std::string host, endpoint_config_ptr cfg, global_factory gf, pri
         , _request_limiter(std::move(tc))
         , _gf(std::move(gf))
         , _retry_strategy(std::move(rs)) {
-    _creds_provider_chain
+    aws::aws_credentials_provider_chain own_creds;
+    own_creds
         .add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::sts_assume_role_credentials_provider>(_cfg->region, _cfg->role_arn));
+        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>());
+    if (_cfg->role_arn.empty()) {
+        _creds_provider_chain = std::move(own_creds);
+    } else {
+        // The node's own credentials only sign AssumeRole; S3 requests use the role's.
+        _creds_provider_chain.add_credentials_provider(
+                std::make_unique<aws::sts_assume_role_credentials_provider>(_cfg->region, _cfg->role_arn, std::move(own_creds)));
+    }
 
     _group_connections = resolve_group_connections({}, *_cfg);
     _creds_update_timer.arm(lowres_clock::now());
@@ -244,7 +251,8 @@ future<> client::update_credentials_and_rearm() {
     _credentials = co_await _creds_provider_chain.get_aws_credentials();
     if (_credentials) {
         _creds_invalidation_timer.rearm(_credentials.expires_at);
-        _creds_update_timer.rearm(_credentials.expires_at - 1h);
+        // When 10% of the lifetime is left: 354 s before expiry for STS credentials (3600 - 60 s), 2154 s for IMDS ones.
+        _creds_update_timer.rearm(_credentials.expires_at - (_credentials.expires_at - lowres_clock::now()) / 10);
     }
 }
 
@@ -291,49 +299,7 @@ future<> client::authorize(http::request& req) {
         }
     }
 
-    auto time_point_str = utils::aws::format_time_point(lowres_system_clock::now());
-    auto time_point_st = time_point_str.substr(0, 8);
-    req._headers["x-amz-date"] = time_point_str;
-    req._headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
-    if (!_credentials.session_token.empty()) {
-        req._headers["x-amz-security-token"] = _credentials.session_token;
-    }
-    std::map<std::string_view, std::string_view> signed_headers;
-    sstring signed_headers_list = "";
-    // AWS requires all x-... and Host: headers to be signed, and Content-MD5 too if
-    // the request has it (DeleteObjects does): S3 rejects the request otherwise
-    signed_headers["host"] = req._headers["Host"];
-    if (auto it = req._headers.find("Content-MD5"); it != req._headers.end()) {
-        signed_headers["content-md5"] = it->second;
-    }
-    for (const auto& [name, value] : req._headers) {
-        if (name.starts_with("x-")) {
-            signed_headers[name] = value;
-        }
-    }
-    unsigned header_nr = signed_headers.size();
-    for (const auto& h : signed_headers) {
-        signed_headers_list += seastar::format("{}{}", h.first, header_nr == 1 ? "" : ";");
-        header_nr--;
-    }
-    sstring query_string = "";
-    std::map<std::string_view, std::string_view> query_parameters;
-    for (const auto& q : req.get_query_params()) {
-        query_parameters[q.first] = q.second.back();
-    }
-    unsigned query_nr = query_parameters.size();
-    for (const auto& q : query_parameters) {
-        query_string += seastar::format("{}={}{}", http::internal::url_encode(q.first), http::internal::url_encode(q.second), query_nr == 1 ? "" : "&");
-        query_nr--;
-    }
-    auto sig = utils::aws::get_signature(
-        _credentials.access_key_id, _credentials.secret_access_key,
-        _host, req._url, req._method,
-        utils::aws::omit_datestamp_expiration_check,
-        signed_headers_list, signed_headers,
-        utils::aws::unsigned_content,
-        _cfg->region, "s3", query_string);
-    req._headers["Authorization"] = seastar::format("AWS4-HMAC-SHA256 Credential={}/{}/{}/s3/aws4_request,SignedHeaders={},Signature={}", _credentials.access_key_id, time_point_st, _cfg->region, signed_headers_list, sig);
+    utils::aws::sign_request(req, _credentials, _cfg->region, "s3", utils::aws::unsigned_content);
 }
 
 static future<semaphore_units<>> claim_unit(semaphore& sem, seastar::abort_source* as) {
@@ -559,23 +525,8 @@ http::client::reply_handler client::wrap_handler(http::request& request,
         auto status_class = seastar::http::reply::classify_status(rep._status);
         std::optional<aws_error> possible_error;
         if (!accepted && status_class != seastar::http::reply::status_class::informational && status_class != seastar::http::reply::status_class::success) {
-            possible_error = aws_error::parse(co_await seastar::util::read_entire_stream_contiguous(_in));
-            if (!possible_error || possible_error->get_error_type() == aws_error_type::UNKNOWN) {
-                // The parsed error carries no useful classification. Adopt the HTTP-derived error
-                // unconditionally: even when it too is UNKNOWN it may carry a more accurate
-                // retryability (e.g. 502 → retryable::yes) than the parsed UNKNOWN default, and
-                // adopting it also ensures possible_error stays populated so the failure path
-                // below produces an aws_exception rather than an unexpected_status_error.
-                auto another_error = aws_error::from_http_code(rep._status);
-                // Preserve the server's original <Message> (if any) so diagnostics are not lost
-                // when the HTTP-derived error replaces the parsed one.
-                if (possible_error && !possible_error->get_error_message().empty()) {
-                    another_error = aws_error(another_error.get_error_type(),
-                                              seastar::format("{} ({})", possible_error->get_error_message(), another_error.get_error_message()),
-                                              another_error.is_retryable());
-                }
-                possible_error = another_error;
-            }
+            // Always set, so the failure path below produces an aws_exception rather than an unexpected_status_error
+            possible_error = aws_error::from_failed_reply(rep._status, co_await seastar::util::read_entire_stream_contiguous(_in));
         }
 
         if (possible_error) {
