@@ -884,7 +884,7 @@ public:
     }
 
     bool all_storage_groups_split() override { return true; }
-    future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) override { return make_ready_future(); }
+    future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) override { return make_ready_future<bool>(false); }
     future<> maybe_split_compaction_group_of(size_t idx) override { return make_ready_future(); }
     future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) override {
         return make_ready_future<std::vector<sstables::shared_sstable>>(std::vector<sstables::shared_sstable>{sst});
@@ -1000,6 +1000,22 @@ private:
         return trinfo && trinfo->transition == locator::tablet_transition_kind::repair;
     }
 
+    // True if the storage group holds sstables which file streaming of the tablet delivered
+    // before the tablet entered split mode, and which stay in the maintenance set of a group
+    // that isn't split-ready until streaming completes. Sstables which are streamed in split mode
+    // are split when they are added, and go to the split-ready groups.
+    bool holds_unsplit_streamed_sstables(const storage_group& sg) const {
+        auto tid = locator::tablet_id(sg.main_compaction_group()->group_id());
+        auto trinfo = tablet_map().get_tablet_transition_info(tid);
+        if (!trinfo || !locator::pending_replica_holds_streamed_sstables(trinfo->stage)
+                || trinfo->pending_replica != locator::tablet_replica{_my_host_id, this_shard_id()}) {
+            return false;
+        }
+        return std::ranges::any_of(sg.split_unready_groups(), [] (const compaction_group_ptr& cg) {
+            return cg->maintenance_sstables()->size() != 0;
+        });
+    }
+
     repair_classifier_func make_repair_sstable_classifier_func() const {
         return [this] (const sstables::shared_sstable& sst, int64_t sstables_repaired_at) {
             bool is_repaired = repair::is_repaired(sstables_repaired_at, sst);
@@ -1083,7 +1099,7 @@ public:
 
     locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const override;
     bool all_storage_groups_split() override;
-    future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) override;
+    future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) override;
     future<> maybe_split_compaction_group_of(size_t idx) override;
     future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) override;
     dht::token_range get_token_range_after_split(const dht::token& token) const noexcept override {
@@ -1544,18 +1560,27 @@ compaction::compaction_type_options::split tablet_storage_group_manager::split_c
     return compaction::compaction_type_options::split(split_classifier(tablet_map(), id));
 }
 
-future<> tablet_storage_group_manager::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
+future<bool> tablet_storage_group_manager::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
     co_await utils::get_local_injector().inject("split_storage_groups_wait", utils::wait_for_message{std::chrono::minutes{5}}, false);
 
-    co_await for_each_storage_group_gently([this, tablet_split_task_info] (storage_group& storage_group) {
+    bool waits_for_streaming = false;
+    co_await for_each_storage_group_gently([this, tablet_split_task_info, &waits_for_streaming] (storage_group& storage_group) {
         auto id = locator::tablet_id(storage_group.main_compaction_group()->group_id());
+        // Streaming hands these sstables over to compaction only when it completes, and
+        // splitting the tablet starts with off-strategy compaction, which would take them.
+        if (holds_unsplit_streamed_sstables(storage_group)) {
+            tlogger.debug("Not splitting tablet {} of {}.{} yet: it is being streamed", id, schema()->ks_name(), schema()->cf_name());
+            waits_for_streaming = true;
+            return make_ready_future<>();
+        }
         return storage_group.split(split_compaction_options(id), tablet_split_task_info);
     });
+    co_return waits_for_streaming;
 }
 
-future<> table::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
+future<bool> table::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
     auto holder = async_gate().hold();
-    co_await _sg_manager->split_all_storage_groups(tablet_split_task_info);
+    co_return co_await _sg_manager->split_all_storage_groups(tablet_split_task_info);
 }
 
 future<> tablet_storage_group_manager::maybe_split_compaction_group_of(size_t idx) {
@@ -2069,7 +2094,8 @@ table::add_new_sstable_and_update_cache(sstables::shared_sstable new_sst,
 
 future<std::vector<sstables::shared_sstable>>
 table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
-                                         std::function<future<>(sstables::shared_sstable)> on_add) {
+                                         std::function<future<>(sstables::shared_sstable)> on_add,
+                                         sstables::offstrategy offstrategy) {
     std::exception_ptr ex;
     std::vector<sstables::shared_sstable> ret;
     log_level failure_log_level = log_level::error;
@@ -2078,7 +2104,7 @@ table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> n
     // so the exception handling below will only have to unlink sstables not processed yet.
     try {
         for (auto& sst: new_ssts) {
-            auto ssts = co_await add_new_sstable_and_update_cache(std::exchange(sst, nullptr), on_add);
+            auto ssts = co_await add_new_sstable_and_update_cache(std::exchange(sst, nullptr), on_add, offstrategy);
             std::ranges::move(ssts, std::back_inserter(ret));
 
         }
@@ -2961,6 +2987,54 @@ compaction_group::merge_sstables_from(compaction_group& group) {
     // compaction groups within the same table, and the index is table-wide.
 }
 
+future<size_t>
+compaction_group::integrate_maintenance_sstables() {
+    // The permit keeps both sets from being replaced while the new ones are built.
+    auto permit = co_await _t.get_sstable_list_permit();
+    table::sstable_list_builder builder(_t, std::move(permit));
+
+    auto sstables = *_maintenance_sstables->all() | std::ranges::to<std::vector>();
+    if (sstables.empty()) {
+        co_return 0;
+    }
+    auto new_main = co_await builder.build_new_list(*main_sstables(), make_main_sstable_set(), sstables, {});
+    auto new_maintenance = co_await builder.build_new_list(*maintenance_sstables(), std::move(*make_maintenance_sstable_set()), {}, sstables);
+    // Nothing below can be undone, so it mustn't fail halfway. Like in merge_sstables_from().
+    std::invoke([&] noexcept {
+        set_main_sstables(std::move(new_main.new_sstable_set));
+        set_maintenance_sstables(std::move(new_maintenance.new_sstable_set));
+        // The data is unchanged, so the cache needs no invalidation.
+        _t.refresh_compound_sstable_set();
+        _t.get_row_cache().refresh_snapshot();
+        // The maintenance set isn't tracked.
+        // FIXME: backlog adjustment is not exception safe.
+        backlog_tracker_adjust_charges({}, sstables);
+    });
+    tlogger.debug("Integrated {} sstables of the maintenance set into the main set of group {} of {}.{}",
+            sstables.size(), group_id(), schema()->ks_name(), schema()->cf_name());
+    co_return sstables.size();
+}
+
+future<> table::integrate_streamed_sstables(dht::token_range tr) {
+    auto holder = async_gate().hold();
+    for (auto& sg : storage_groups_for_token_range(tr)) {
+        auto sg_holder = try_hold_gate(sg->async_gate());
+        if (!sg_holder) {
+            continue;
+        }
+        // Sstables streamed in split mode are in the split-ready groups.
+        for (auto& cg : sg->compaction_groups_immediate()) {
+            auto cg_holder = try_hold_gate(cg->async_gate());
+            if (!cg_holder) {
+                continue;
+            }
+            if (co_await cg->integrate_maintenance_sstables()) {
+                cg->trigger_compaction();
+            }
+        }
+    }
+}
+
 future<>
 compaction_group::merge_logstor_segments_from(compaction_group& group) {
     if (!_t.uses_logstor()) {
@@ -3705,6 +3779,22 @@ public:
             }
         }
         co_return false;
+    }
+    future<std::vector<sstables::shared_sstable>> all_sstables() const override {
+        // Both snapshots taken before the first yield, so an sstable which is moved from one set
+        // to the other meanwhile is neither missed nor returned twice.
+        // Relies on the group replacing its sets rather than mutating them in place.
+        std::array lists{_cg.main_sstables()->all(), _cg.maintenance_sstables()->all()};
+        std::vector<sstables::shared_sstable> ret;
+        for (auto& list : lists) {
+            for (auto& sst : *list) {
+                if (belongs_to_this_view(sst)) {
+                    ret.push_back(sst);
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+        co_return ret;
     }
 private:
     // Returns true when tombstone GC is restricted to the repaired set:

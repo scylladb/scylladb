@@ -271,6 +271,10 @@ public:
     // another. If this fails, nothing is changed.
     future<> set_run_identifier(std::vector<sstables::shared_sstable> sstables, sstables::run_id run_identifier);
 
+    // Moves all the sstables of the maintenance set into the main set of this group, as they
+    // are, atomically. Returns the number of sstables moved.
+    future<size_t> integrate_maintenance_sstables();
+
     // Merges all sstables from another group into this one.
     future<> merge_sstables_from(compaction_group& group);
 
@@ -616,7 +620,8 @@ public:
     // each tablet; measuring it walks every sstable of the table, so it is skipped otherwise.
     virtual locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const = 0;
     virtual bool all_storage_groups_split() = 0;
-    virtual future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) = 0;
+    // Returns true if it left out tablets which can't be split before their streaming completes.
+    virtual future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) = 0;
     virtual future<> maybe_split_compaction_group_of(size_t idx) = 0;
     virtual future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) = 0;
     virtual dht::token_range get_token_range_after_split(const dht::token&) const noexcept = 0;

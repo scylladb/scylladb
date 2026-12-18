@@ -673,7 +673,14 @@ public:
                                      sstables::offstrategy offstrategy = sstables::offstrategy::no);
     [[nodiscard]] future<std::vector<sstables::shared_sstable>>
     add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> new_ssts,
-                                      std::function<future<>(sstables::shared_sstable)> on_add);
+                                      std::function<future<>(sstables::shared_sstable)> on_add,
+                                      sstables::offstrategy offstrategy = sstables::offstrategy::no);
+
+    // Hands the streamed sstables of the tablets in the token range over to compaction: moves
+    // them from the maintenance set into the main set, without reshaping them, and triggers
+    // compaction. To be called when the streaming of the tablet completes.
+    // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+    future<> integrate_streamed_sstables(dht::token_range tr);
 
     future<> move_sstables_from_staging(std::vector<sstables::shared_sstable>);
     sstables::shared_sstable make_sstable();
@@ -738,7 +745,9 @@ public:
     // Precondition: table needs tablet splitting.
     // Returns true if all storage of table is ready for splitting.
     bool all_storage_groups_split();
-    future<> split_all_storage_groups(tasks::task_info tablet_split_task_info);
+    // Returns true if it left out tablets which are being streamed into this replica, and
+    // can't be split before streaming completes.
+    future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info);
 
     // Splits compaction group of a single tablet, if and only if the underlying table has
     // split request emitted by coordinator (found in tablet metadata).

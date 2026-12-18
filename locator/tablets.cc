@@ -1127,6 +1127,31 @@ bool can_cancel_tablet_transition(tablet_transition_stage stage) {
     on_internal_error(tablet_logger, format("Invalid tablet transition stage: {}", static_cast<int>(stage)));
 }
 
+bool pending_replica_holds_streamed_sstables(tablet_transition_stage stage) {
+    switch (stage) {
+        case tablet_transition_stage::streaming:
+            return true;
+        case tablet_transition_stage::allow_write_both_read_old:
+        case tablet_transition_stage::write_both_read_old:
+        case tablet_transition_stage::write_both_read_old_fallback_cleanup:
+        case tablet_transition_stage::rebuild_repair:
+        case tablet_transition_stage::write_both_read_new:
+        case tablet_transition_stage::use_new:
+        case tablet_transition_stage::cleanup:
+        case tablet_transition_stage::sc_rollback:
+        case tablet_transition_stage::sc_remove_pending:
+        case tablet_transition_stage::cleanup_target:
+        case tablet_transition_stage::revert_migration:
+        case tablet_transition_stage::end_migration:
+        case tablet_transition_stage::repair:
+        case tablet_transition_stage::end_repair:
+        case tablet_transition_stage::restore:
+        case tablet_transition_stage::restore_repair:
+            return false;
+    }
+    on_internal_error(tablet_logger, format("Invalid tablet transition stage: {}", static_cast<int>(stage)));
+}
+
 bool is_tablet_transition_cancelled(const tablet_info& tinfo, const tablet_transition_info& trinfo) {
     if (trinfo.transition == tablet_transition_kind::repair) {
         return !tinfo.repair_task_info;
