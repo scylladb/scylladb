@@ -7,6 +7,7 @@
  */
 
 #include <stdexcept>
+#include <cmath>
 #include <cstdlib>
 #include <optional>
 #include <random>
@@ -239,7 +240,19 @@ framed_chunk framed_chunk_codec::parse_before_footer(std::string_view front, uin
     return make_framed_chunk(compressed_len, front.substr(len));
 }
 
-temporary_buffer<char> framed_chunk_codec::decompress(const compressor& c, const framed_chunk& chunk) const {
+temporary_buffer<char> framed_chunk_codec::decompress(const compressor& c, const framed_chunk& chunk, bool last) const {
+    if (_raw_chunks) {
+        const uint64_t real_len = last ? _last_chunk_len : _uncompressed_chunk_length;
+        // The writer stores a chunk raw rather than compressed to its own size or more.
+        if (chunk.compressed.size() > real_len) {
+            throw_malformed_sstable_exception(format("chunk has length {}, more than its uncompressed length {}",
+                    chunk.compressed.size(), real_len));
+        }
+        if (chunk.compressed.size() == real_len) {
+            // Copied, not shared: a share would pin the whole I/O buffer, which the permit doesn't pay for.
+            return temporary_buffer<char>(chunk.compressed.data(), real_len);
+        }
+    }
     // The uncompressed data takes exactly uncompressed_chunk_length bytes, or
     // less for the last chunk.
     temporary_buffer<char> out(_uncompressed_chunk_length);
@@ -508,12 +521,19 @@ void compression::segmented_offsets::push_back(uint64_t offset, compression::seg
 }
 
 void compression::set_compressor(compressor_ptr c) {
-    options.elements.clear();
-    if (c) {
+    if (!c) {
+        options.elements.clear();
+    } else {
         unqualified_name uqn(compression_parameters::name_prefix, c->name());
         const sstring& cn = uqn;
         name.value = bytes(cn.begin(), cn.end());
-        for (auto& [k, v] : c->options()) {
+        auto c_options = c->options();
+        // Replace only what the compressor owns; other on-disk options such as crc_check_chance must survive a load.
+        auto [first, last] = std::ranges::remove_if(options.elements, [&] (const option& o) {
+            return c_options.contains(sstring(o.key.value.begin(), o.key.value.end()));
+        });
+        options.elements.erase(first, last);
+        for (auto& [k, v] : c_options) {
             if (k != compression_parameters::SSTABLE_COMPRESSION) {
                 options.elements.push_back({
                     {bytes(k.begin(), k.end())},
@@ -707,7 +727,8 @@ public:
             }
         }
 
-        auto out = _codec.decompress(_compression_metadata->get_compressor(), chunk);
+        // Raw chunks exist only in framed formats, which this reader never sees.
+        auto out = _codec.decompress(_compression_metadata->get_compressor(), chunk, false);
         out.trim_front(addr.offset);
         _pos += out.size();
         _underlying_pos += addr.chunk_len;
@@ -919,9 +940,21 @@ class compressed_file_data_sink_impl : public data_sink_impl {
     // Called after each compressed chunk is written. See compressed_chunk_observer.
     sstables::compressed_chunk_observer _observer;
     std::minstd_rand _sampling_rng;
+    // A chunk that doesn't compress to less than 1/_min_compress_ratio of its size is stored raw; 0 means never.
+    double _min_compress_ratio;
+    sstables::raw_chunk_heuristic _heuristic;
+    // _raw_streak saturates at skip_after; _skipped counts chunks since the last compression attempt.
+    uint8_t _raw_streak = 0;
+    uint8_t _skipped = 0;
+    // Probes, and those that compressed; see raw_chunk_heuristic.
+    uint32_t _probes = 0;
+    uint32_t _probe_hits = 0;
+    bool _skipping_off = false;
+    bool _short_chunk_put = false;
 public:
     compressed_file_data_sink_impl(output_stream<char> out, sstables::compression* cm,
-            sstables::sstable_version_types version, uint64_t sampling_seed, sstables::compressed_chunk_observer observer)
+            sstables::sstable_version_types version, uint64_t sampling_seed, sstables::compressed_chunk_observer observer,
+            double min_compress_ratio, sstables::raw_chunk_heuristic heuristic)
             : _out(std::move(out))
             , _compression_metadata(cm)
             , _codec(version, cm->uncompressed_chunk_length())
@@ -929,6 +962,8 @@ public:
             , _full_checksum(ChecksumType::init_checksum())
             , _observer(std::move(observer))
             , _sampling_rng(sampling_seed)
+            , _min_compress_ratio(min_compress_ratio)
+            , _heuristic(heuristic)
     {
         if (_codec.framed()) {
             _compression_metadata->set_sampling_denominator(sstables::default_offset_sampling_denominator);
@@ -956,17 +991,41 @@ private:
     }
 
     future<> do_put(temporary_buffer<char> buf) {
-        // Leave room for the largest header, if any, before the compressed
-        // data, and for the checksum and the largest footer, if any, after it.
-        // The size of the frames depends on the compressed length.
+        // The reader tells a raw chunk by its length, so only the last chunk may be short.
+        if (_min_compress_ratio && std::exchange(_short_chunk_put, buf.size() < _codec.uncompressed_chunk_length())) {
+            on_internal_error(sstables::sstlog, "a chunk follows a short chunk in a compressed file with raw chunks");
+        }
+        bool raw = _min_compress_ratio && !_skipping_off && _raw_streak >= _heuristic.skip_after && ++_skipped < _heuristic.probe_interval;
+        // Leave room for the largest header, if any, before the data, and for the
+        // checksum and the largest footer, if any, after it.
         const size_t max_frame = _codec.max_frame_len();
-        auto output_len = _compression_metadata->get_compressor().compress_max_size(buf.size());
-        temporary_buffer<char> compressed(2 * max_frame + output_len + sizeof(uint32_t));
-
-        // compress flushed data, placing it right after the largest header.
-        auto len = _compression_metadata->get_compressor().compress(buf.get(), buf.size(), compressed.get_write() + max_frame, output_len);
-        if (len > output_len) {
-            return make_exception_future(std::runtime_error("possible overflow during compression"));
+        temporary_buffer<char> compressed;
+        size_t len = 0;
+        if (!raw) {
+            auto output_len = _compression_metadata->get_compressor().compress_max_size(buf.size());
+            compressed = temporary_buffer<char>(2 * max_frame + output_len + sizeof(uint32_t));
+            len = _compression_metadata->get_compressor().compress(buf.get(), buf.size(), compressed.get_write() + max_frame, output_len);
+            if (len > output_len) {
+                return make_exception_future(std::runtime_error("possible overflow during compression"));
+            }
+            // Whatever doesn't shrink is stored raw too, so a stored length equal to the
+            // uncompressed one always means raw.
+            raw = _min_compress_ratio && len >= std::min(buf.size(), size_t(std::ceil(buf.size() / _min_compress_ratio)));
+            if (!_skipping_off && _raw_streak >= _heuristic.skip_after) {
+                ++_probes;
+                _probe_hits += !raw;
+                _skipping_off = _probes >= _heuristic.min_probes && _probe_hits * 10 > _probes;
+            }
+            _raw_streak = raw ? std::min<unsigned>(_raw_streak + 1, _heuristic.skip_after) : 0;
+            _skipped = 0;
+        }
+        if (raw) {
+            len = buf.size();
+            // A failed compression attempt usually left a big enough buffer.
+            if (compressed.size() < 2 * max_frame + len + sizeof(uint32_t)) {
+                compressed = temporary_buffer<char>(2 * max_frame + len + sizeof(uint32_t));
+            }
+            std::copy_n(buf.get(), len, compressed.get_write() + max_frame);
         }
         // The length fields and the index entries of a framed chunk can't
         // represent a longer chunk.
@@ -1036,9 +1095,10 @@ requires ChecksumUtils<ChecksumType>
 class compressed_file_data_sink : public data_sink {
 public:
     compressed_file_data_sink(output_stream<char> out, sstables::compression* cm,
-            sstables::sstable_version_types version, uint64_t sampling_seed, sstables::compressed_chunk_observer observer)
+            sstables::sstable_version_types version, uint64_t sampling_seed, sstables::compressed_chunk_observer observer,
+            double min_compress_ratio, sstables::raw_chunk_heuristic heuristic)
         : data_sink(std::make_unique<compressed_file_data_sink_impl<ChecksumType, mode>>(
-                std::move(out), cm, version, sampling_seed, std::move(observer))) {}
+                std::move(out), cm, version, sampling_seed, std::move(observer), min_compress_ratio, heuristic)) {}
 };
 
 template <typename ChecksumType, compressed_checksum_mode mode>
@@ -1047,9 +1107,13 @@ inline output_stream<char> make_compressed_file_output_stream(output_stream<char
          sstables::compression* cm,
          sstables::sstable_version_types version,
          const compression_parameters& cp,
+         double min_compress_ratio,
          compressor_ptr p,
          uint64_t sampling_seed,
-         sstables::compressed_chunk_observer observer) {
+         sstables::compressed_chunk_observer observer,
+         sstables::raw_chunk_heuristic heuristic) {
+    // set_compressor() keeps options it doesn't own, so a writer must start from none.
+    cm->options.elements.clear();
     cm->set_compressor(std::move(p));
     // buffer of output stream is set to chunk length, because flush must
     // happen every time a chunk was filled up.
@@ -1058,8 +1122,14 @@ inline output_stream<char> make_compressed_file_output_stream(output_stream<char
     // probability to verify the checksum of a compressed chunk we read.
     // defaults to 1.0.
     cm->options.elements.push_back({{"crc_check_chance"}, {"1.0"}});
+    // Only a version that marks raw chunks in Scylla.db can have them; older readers would misread them.
+    if (min_compress_ratio && !sstables::supports_incompatible_features(version)) {
+        on_internal_error(sstables::sstlog, format("raw chunks requested for sstable version {}", version));
+    }
+    cm->set_raw_chunks(min_compress_ratio != 0);
 
-    return output_stream<char>(compressed_file_data_sink<ChecksumType, mode>(std::move(out), cm, version, sampling_seed, std::move(observer)));
+    return output_stream<char>(compressed_file_data_sink<ChecksumType, mode>(std::move(out), cm, version, sampling_seed, std::move(observer),
+            min_compress_ratio, heuristic));
 }
 
 input_stream<char> sstables::make_compressed_file_k_l_format_input_stream(stream_creator_fn stream_creator,
@@ -1083,11 +1153,13 @@ output_stream<char> sstables::make_compressed_file_m_format_output_stream(output
         sstables::compression* cm,
         sstable_version_types version,
         const compression_parameters& cp,
+        double min_compress_ratio,
         compressor_ptr p,
         uint64_t sampling_seed,
-        sstables::compressed_chunk_observer observer) {
+        sstables::compressed_chunk_observer observer,
+        raw_chunk_heuristic heuristic) {
     return make_compressed_file_output_stream<crc32_utils, compressed_checksum_mode::checksum_all>(
-            std::move(out), cm, version, cp, std::move(p), sampling_seed, std::move(observer));
+            std::move(out), cm, version, cp, min_compress_ratio, std::move(p), sampling_seed, std::move(observer), heuristic);
 }
 
 input_stream<char> sstables::make_compressed_raw_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,

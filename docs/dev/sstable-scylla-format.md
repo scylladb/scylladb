@@ -95,7 +95,8 @@ to decide automatic scrub eligibility.
 `incompatible_features` (tag 15): an `array<uint64_t>` of bit masks. Feature
 `f` is bit `f % 64` of element `f / 64`. A set bit means that the sstable uses
 a feature that changes how it must be read. A reader must refuse to open an
-sstable with a set bit that it doesn't know. No such features are defined yet.
+sstable with a set bit that it doesn't know. Bit 0, `raw_chunks`, means that
+`Data.db` may hold uncompressed chunks (see `sstable-raw-chunks.md`).
 Scylla versions that don't know this subcomponent skip it, so a writer may set
 bits only in sstable formats that every reader checks this subcomponent for:
 `mu` and later. Writers of these formats always write this subcomponent, even

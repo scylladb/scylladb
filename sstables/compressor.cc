@@ -9,6 +9,7 @@
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include <charconv>
+#include <cmath>
 #include <lz4.h>
 #include <zlib.h>
 #include <snappy-c.h>
@@ -417,6 +418,7 @@ const sstring compression_parameters::SSTABLE_COMPRESSION = "sstable_compression
 const sstring compression_parameters::CHUNK_LENGTH_KB = "chunk_length_in_kb";
 const sstring compression_parameters::CHUNK_LENGTH_KB_ERR = "chunk_length_kb";
 const sstring compression_parameters::CRC_CHECK_CHANCE = "crc_check_chance";
+const sstring compression_parameters::MIN_COMPRESS_RATIO = "min_compress_ratio";
 
 compression_parameters::compression_parameters()
     : compression_parameters(algorithm::lz4)
@@ -520,6 +522,17 @@ compression_parameters::compression_parameters(const std::map<sstring, sstring>&
         }
     }
 
+    if (auto v = get_option(MIN_COMPRESS_RATIO)) {
+        try {
+            // 0 means off: keep it out of the schema so nodes without the feature can still load it.
+            if (double r = std::stod(*v); r != 0) {
+                _min_compress_ratio = r;
+            }
+        } catch (const std::exception& e) {
+            throw exceptions::syntax_exception(sstring("Invalid double value ") + *v + " for " + MIN_COMPRESS_RATIO);
+        }
+    }
+
     switch (_algorithm) {
     case algorithm::zstd_with_dicts:
     case algorithm::zstd:
@@ -541,7 +554,7 @@ compression_parameters::compression_parameters(const std::map<sstring, sstring>&
     }
 }
 
-void compression_parameters::validate(dicts_feature_enabled dicts_enabled) const {
+void compression_parameters::validate(dicts_feature_enabled dicts_enabled, min_compress_ratio_feature_enabled ratio_enabled) const {
     if (_algorithm == algorithm::zstd_with_dicts || _algorithm == algorithm::lz4_with_dicts) {
         if (!dicts_enabled) {
             throw std::runtime_error(std::format("sstable_compression {} can't be used before "
@@ -570,6 +583,20 @@ void compression_parameters::validate(dicts_feature_enabled dicts_enabled) const
     if (_crc_check_chance && (_crc_check_chance.value() < 0.0 || _crc_check_chance.value() > 1.0)) {
         throw exceptions::configuration_exception(sstring(CRC_CHECK_CHANCE) + " must be between 0.0 and 1.0.");
     }
+    if (auto r = min_compress_ratio()) {
+        // As in Cassandra. The negated form also rejects NaN.
+        if (!(r >= 1.0 && std::isfinite(r))) {
+            throw exceptions::configuration_exception(fmt::format("{} must be 0 or at least 1.0, got {}", MIN_COMPRESS_RATIO, r));
+        }
+        // Without a compressor, get_options() would drop sstable_compression and the schema couldn't be reloaded.
+        if (!compression_enabled()) {
+            throw exceptions::configuration_exception(fmt::format("{} requires compression to be enabled", MIN_COMPRESS_RATIO));
+        }
+        if (!ratio_enabled) {
+            throw exceptions::configuration_exception(fmt::format("{} can't be used before all nodes are upgraded to a version which supports it",
+                    MIN_COMPRESS_RATIO));
+        }
+    }
     if (_zstd_compression_level) {
         if (*_zstd_compression_level != std::clamp<int>(*_zstd_compression_level, ZSTD_minCLevel(), ZSTD_maxCLevel())) {
             throw exceptions::configuration_exception(fmt::format("{} must be between {} and {}, got {}", ZSTD_minCLevel(), ZSTD_maxCLevel(), COMPRESSION_LEVEL, *_zstd_compression_level));
@@ -590,6 +617,9 @@ std::map<sstring, sstring> compression_parameters::get_options() const {
     }
     if (_crc_check_chance) {
         opts.emplace(sstring(CRC_CHECK_CHANCE), std::to_string(_crc_check_chance.value()));
+    }
+    if (_min_compress_ratio) {
+        opts.emplace(sstring(MIN_COMPRESS_RATIO), fmt::to_string(_min_compress_ratio.value()));
     }
     return opts;
 }

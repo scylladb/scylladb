@@ -10,6 +10,7 @@
 #include <seastar/core/future-util.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/aligned_buffer.hh>
+#include <seastar/core/byteorder.hh>
 #include <seastar/core/do_with.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/smp.hh>
@@ -42,6 +43,8 @@
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/consumer.hh"
+#include "sstables/sstable_compressor_factory.hh"
+#include "test/lib/mutation_reader_assertions.hh"
 
 #include <boost/range/combine.hpp>
 
@@ -495,6 +498,23 @@ static void do_test_link_with_rewritten_component_size(test_env& env) {
     BOOST_REQUIRE_EQUAL(after_size, new_sst->bytes_on_disk());
 }
 
+// The options in CompressionInfo.db outlive both the write and a reload.
+SEASTAR_TEST_CASE(test_compression_options_survive_reload) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("v", int32_type)
+                .set_compressor_params(compression_parameters({{compression_parameters::SSTABLE_COMPRESSION, "LZ4Compressor"}}))
+                .build();
+        mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(1)));
+        m.set_clustered_cell(clustering_key::make_empty(), "v", data_value(1), 1);
+        auto sst = make_sstable_containing(env.make_sstable(s), {std::move(m)}).get();
+        for (const auto& x : {sst, env.reusable_sst(sst).get()}) {
+            BOOST_REQUIRE_EQUAL(options_from_compression(x->get_compression()).at("crc_check_chance"), "1.0");
+        }
+    });
+}
+
 SEASTAR_TEST_CASE(test_link_with_rewritten_component_bytes_on_disk) {
     return test_env::do_with_async(do_test_link_with_rewritten_component_size);
 }
@@ -810,7 +830,7 @@ SEASTAR_TEST_CASE(test_skipping_in_compressed_stream) {
         sstables::compression c;
         // this initializes "c"
         auto os = make_file_output_stream(f, file_output_stream_options()).get();
-        auto out = make_compressed_file_m_format_output_stream(std::move(os), &c, version, cp, make_lz4_sstable_compressor_for_tests(), 0);
+        auto out = make_compressed_file_m_format_output_stream(std::move(os), &c, version, cp, 0.0, make_lz4_sstable_compressor_for_tests(), 0);
 
         // Make sure that amount of written data is a multiple of chunk_len so that we hit #2143.
         temporary_buffer<char> buf1(c.uncompressed_chunk_length());
@@ -908,6 +928,416 @@ SEASTAR_TEST_CASE(test_skipping_in_compressed_stream) {
         expect_eof(in);
       }
       }
+    });
+}
+
+namespace {
+
+// tests::random::get_bytes() yields 0..127 only, which zstd compresses by more than 10%.
+bytes incompressible_bytes(size_t n) {
+    bytes b(bytes::initialized_later(), n);
+    std::ranges::generate(b, [] { return bytes::value_type(tests::random::get_int<uint8_t>()); });
+    return b;
+}
+
+struct raw_chunks_file {
+    tmpdir tmp;
+    sstables::compression c;
+    uint64_t uncompressed_size = 0;
+    bytes input;
+    sstring path;
+    sstables::sstable_version_types version = sstables::sstable_version_types::mu;
+    std::optional<std::vector<uint64_t>> lens;
+};
+
+// The stored length of every chunk, excluding frames and checksum. `mu` only has a sample
+// of the offsets in CompressionInfo.db, so walk the headers.
+std::vector<uint64_t> read_stored_chunk_lens(const sstables::compression& c, sstables::sstable_version_types version, const sstring& path) {
+    std::vector<uint64_t> lens;
+    const auto codec = sstables::framed_chunk_codec(version, c.uncompressed_chunk_length());
+    auto f = open_file_dma(path, open_flags::ro).get();
+    auto in = make_file_input_stream(f);
+    auto data = seastar::util::read_entire_stream_contiguous(in).get();
+    in.close().get();
+    for (size_t pos = 0; pos < data.size();) {
+        auto len = codec.decode_header(std::string_view(data).substr(pos)).compressed_len;
+        lens.push_back(len);
+        pos += codec.extent(len);
+    }
+    return lens;
+}
+
+// The dictionary compressors need a sharded factory; a random dictionary leaves random data incompressible.
+struct raw_chunks_factory {
+    sharded<default_sstable_compressor_factory> factory;
+    table_id table = table_id::create_random_id();
+    raw_chunks_factory() {
+        factory.start().get();
+        auto dict = incompressible_bytes(4096);
+        factory.local().set_recommended_dict(table, std::as_bytes(std::span(dict))).get();
+    }
+    ~raw_chunks_factory() {
+        factory.stop().get();
+    }
+};
+
+// Writes chunks through the compressing sink, then a random tail of `tail_len` bytes.
+void write_raw_chunks_file(raw_chunks_factory& rcf, raw_chunks_file& rf, compression_parameters::algorithm algo, double ratio, unsigned chunk_kb,
+        const std::vector<bytes>& chunks, size_t tail_len, sstables::raw_chunk_heuristic heuristic = {}) {
+    rf.path = (rf.tmp.path() / "test").string();
+    auto f = open_file_dma(rf.path, open_flags::create | open_flags::wo).get();
+    compression_parameters cp({
+        { compression_parameters::SSTABLE_COMPRESSION, sstring(compression_parameters::algorithm_to_name(algo)) },
+        { compression_parameters::CHUNK_LENGTH_KB, std::to_string(chunk_kb) },
+    });
+    auto& factory = rcf.factory.local();
+    auto compressor = factory.make_compressor_for_writing_for_tests(cp, rcf.table).get();
+    auto os = make_file_output_stream(f, file_output_stream_options()).get();
+    auto out = make_compressed_file_m_format_output_stream(std::move(os), &rf.c, rf.version, cp, ratio, std::move(compressor), 0, {}, heuristic);
+    for (const auto& b : chunks) {
+        BOOST_REQUIRE_EQUAL(b.size(), rf.c.uncompressed_chunk_length());
+        out.write(reinterpret_cast<const char*>(b.data()), b.size()).get();
+        rf.uncompressed_size += b.size();
+        rf.input += b;
+    }
+    if (tail_len) {
+        auto b = incompressible_bytes(tail_len);
+        out.write(reinterpret_cast<const char*>(b.data()), b.size()).get();
+        rf.uncompressed_size += b.size();
+        rf.input += b;
+    }
+    out.close().get();
+    rf.c.update(seastar::file_size(rf.path).get());
+    auto stored_opts = rf.c.options;
+    auto reader = factory.make_compressor_for_reading(rf.c).get();
+    rf.c.set_compressor(std::move(reader));
+    rf.c.options = std::move(stored_opts);
+}
+
+uint64_t stored_chunk_len(raw_chunks_file& rf, size_t i) {
+    if (!rf.lens) {
+        rf.lens = read_stored_chunk_lens(rf.c, rf.version, rf.path);
+    }
+    return rf.lens->at(i);
+}
+
+uint64_t last_chunk_len(uint64_t uncompressed_size, uint64_t ucl) {
+    return uncompressed_size ? (uncompressed_size - 1) % ucl + 1 : 0;
+}
+
+// A raw chunk stores exactly its uncompressed length.
+bool is_raw(raw_chunks_file& rf, size_t i) {
+    const auto ucl = rf.c.uncompressed_chunk_length();
+    const bool last = i + 1 == (rf.uncompressed_size + ucl - 1) / ucl;
+    return stored_chunk_len(rf, i) == (last ? last_chunk_len(rf.uncompressed_size, ucl) : ucl);
+}
+
+// `raw` tells the reader to recognize raw chunks, as the RawChunks bit of Scylla.db does.
+bytes read_raw_chunks_file(raw_chunks_file& rf, reader_permit permit, bool raw, uint64_t pos = 0) {
+    auto codec = sstables::framed_chunk_codec(rf.version, rf.c.uncompressed_chunk_length());
+    const auto size = seastar::file_size(rf.path).get();
+    const auto ucl = rf.c.uncompressed_chunk_length();
+    // Start inside the chunk holding `pos`, as the reader does with a position from the index.
+    uint64_t chunk_pos = 0;
+    for (size_t i = 0; i < pos / ucl; ++i) {
+        chunk_pos += codec.extent(stored_chunk_len(rf, i));
+    }
+    if (raw) {
+        codec = codec.with_raw_chunks(last_chunk_len(rf.uncompressed_size, ucl));
+    }
+    // The source must start where make_decompressing_cursor() expects: aligned down to its 512-byte disk block.
+    const uint64_t source_start = align_down<uint64_t>(chunk_pos, 512);
+    auto opener = [path = rf.path, size, source_start] () -> future<data_source> {
+        auto f = co_await open_file_dma(path, open_flags::ro);
+        file_input_stream_options options;
+        options.read_ahead = 0;
+        co_return make_file_data_source(std::move(f), source_start, size - source_start, std::move(options));
+    };
+    compressed_reader in(sstables::make_decompressing_cursor(sstables::decompressing_cursor_source_opener(std::move(opener)),
+            sstables::disk_read_range(sstables::sstable_position::from_physical(chunk_pos, 0, pos % ucl),
+                    sstables::sstable_position::from_physical(size, 0, 0)),
+            rf.c.get_compressor(), codec, size, std::move(permit), std::nullopt));
+    bytes ret;
+    while (auto b = in.read().get()) {
+        ret += bytes(reinterpret_cast<const int8_t*>(b.get()), b.size());
+    }
+    return ret;
+}
+
+bytes read_raw_chunks_file(raw_chunks_file& rf, reader_permit permit, uint64_t pos = 0) {
+    return read_raw_chunks_file(rf, std::move(permit), rf.c.raw_chunks(), pos);
+}
+
+// Incompressible chunks are random, the others are zeros.
+std::vector<bytes> make_chunks(const std::vector<bool>& incompressible, unsigned chunk_kb) {
+    return incompressible | std::views::transform([chunk_kb] (bool inc) {
+        return inc ? incompressible_bytes(chunk_kb * 1024) : bytes(chunk_kb * 1024, int8_t(0));
+    }) | std::ranges::to<std::vector>();
+}
+
+uint64_t count_raw_chunks(const sstables::compression& c, sstables::sstable_version_types version, const sstring& path) {
+    const auto lens = read_stored_chunk_lens(c, version, path);
+    const auto ucl = c.uncompressed_chunk_length();
+    const auto last = last_chunk_len(c.uncompressed_file_length(), ucl);
+    uint64_t n = 0;
+    for (size_t i = 0; i < lens.size(); ++i) {
+        n += lens[i] == (i + 1 == lens.size() ? last : ucl);
+    }
+    return n;
+}
+
+bool has_raw_chunks_bit(const shared_sstable& sst) {
+    const auto* f = sstables::test(sst)._scylla_metadata()->get_incompatible_features();
+    return f && f->has(sstables::sstable_incompatible_feature::RawChunks);
+}
+
+}
+
+// Every incompressible chunk is stored raw, compressible ones aren't, and the data reads back intact.
+SEASTAR_THREAD_TEST_CASE(test_raw_chunks_roundtrip) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    raw_chunks_factory rcf;
+    using algo = compression_parameters::algorithm;
+    const std::vector<bool> pattern{true, false, true, false, false, true};
+    for (auto a : {algo::lz4, algo::lz4_with_dicts, algo::zstd, algo::zstd_with_dicts, algo::snappy, algo::deflate}) {
+        for (unsigned chunk_kb : {4, 16, 64, 128}) {
+            const size_t chunk = chunk_kb * 1024;
+            // A random short last chunk is raw too, stored at its own length.
+            for (size_t tail : {size_t(0), size_t(1), chunk - 100}) {
+                testlog.info("algo={} chunk_kb={} tail={}", compression_parameters::algorithm_to_name(a), chunk_kb, tail);
+                raw_chunks_file rf;
+                write_raw_chunks_file(rcf, rf, a, 1.1, chunk_kb, make_chunks(pattern, chunk_kb), tail);
+                BOOST_REQUIRE(rf.c.raw_chunks());
+                for (size_t i = 0; i < pattern.size(); ++i) {
+                    BOOST_REQUIRE_MESSAGE(is_raw(rf, i) == pattern[i], fmt::format("algo={} chunk_kb={} tail={} chunk={} stored={}",
+                            compression_parameters::algorithm_to_name(a), chunk_kb, tail, i, stored_chunk_len(rf, i)));
+                }
+                if (tail) {
+                    BOOST_REQUIRE_EQUAL(stored_chunk_len(rf, pattern.size()), tail);
+                }
+                auto data = read_raw_chunks_file(rf, semaphore.make_permit());
+                BOOST_REQUIRE(data == rf.input);
+                // Data read from `pos` onward must equal the tail of a full read.
+                const uint64_t pos = chunk / 2;
+                BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit(), pos) == bytes_view(data).substr(pos));
+            }
+        }
+    }
+}
+
+// A chunk is stored raw unless it compresses to at most 1/ratio of its size.
+SEASTAR_THREAD_TEST_CASE(test_raw_chunks_ratio) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    raw_chunks_factory rcf;
+    // Half random, half zeros: LZ4 halves it, roughly.
+    auto chunks = make_chunks({false}, 4);
+    std::copy_n(incompressible_bytes(2048).begin(), 2048, chunks[0].begin());
+    for (double ratio : {1.0, 1.5, 3.0}) {
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, ratio, 4, chunks, 0);
+        BOOST_REQUIRE_EQUAL(is_raw(rf, 0), ratio == 3.0);
+        BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit()) == rf.input);
+    }
+}
+
+// Without the option, output is unchanged: nothing is stored raw, even what compression grows.
+SEASTAR_THREAD_TEST_CASE(test_raw_chunks_off_by_default) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    raw_chunks_factory rcf;
+    raw_chunks_file rf;
+    // A flag left from an earlier write must not apply.
+    rf.c.set_raw_chunks(true);
+    write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 0, 4, make_chunks({true, true, true, true}, 4), 0);
+    BOOST_REQUIRE(!rf.c.raw_chunks());
+    for (size_t i = 0; i < 4; ++i) {
+        BOOST_REQUIRE_GT(stored_chunk_len(rf, i), 4096);
+    }
+    BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit()) == rf.input);
+}
+
+// After a raw streak the sink stops trying, but probes every probe_interval chunks.
+SEASTAR_THREAD_TEST_CASE(test_raw_chunks_skip_heuristic) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    raw_chunks_factory rcf;
+    const sstables::raw_chunk_heuristic h{.skip_after = 2, .probe_interval = 4};
+    // 2 raw chunks start the streak; chunks 2..4 are skipped (stored raw although compressible), chunk 5 is probed.
+    std::vector<bool> pattern{true, true, false, false, false, false, false};
+    {
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks(pattern, 4), 0, h);
+        for (size_t i = 0; i < pattern.size(); ++i) {
+            BOOST_REQUIRE_EQUAL(is_raw(rf, i), i < 5);
+        }
+        BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit()) == rf.input);
+    }
+    {
+        // A failed probe keeps the streak: in a long incompressible run only every probe_interval-th chunk is compressed.
+        std::vector<bool> long_run(12, true);
+        long_run.push_back(false);
+        long_run.push_back(false);
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks(long_run, 4), 0, h);
+        // Probes are chunks 5, 9 and 13; chunk 12 is skipped although compressible.
+        for (size_t i = 0; i < long_run.size(); ++i) {
+            BOOST_REQUIRE_EQUAL(is_raw(rf, i), i < 13);
+        }
+    }
+    {
+        // A short last chunk skipped mid-streak is stored raw at its own length.
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks({true, true, true}, 4), 1, h);
+        BOOST_REQUIRE_EQUAL(stored_chunk_len(rf, 3), 1);
+        BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit()) == rf.input);
+    }
+    {
+        // Every probe compresses, so after min_probes probes skipping stops.
+        std::vector<bool> mixed;
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            mixed.insert(mixed.end(), {true, true, false, false, false, false, false});
+        }
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks(mixed, 4), 0,
+                {.skip_after = 2, .probe_interval = 4, .min_probes = 2});
+        for (size_t i = 0; i < mixed.size(); ++i) {
+            BOOST_REQUIRE_EQUAL(is_raw(rf, i), i % 7 < (i < 14 ? 5 : 2));
+        }
+        BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit()) == rf.input);
+    }
+    {
+        // Probes 5 (miss) and 9 (hit) stop skipping, which stays off: chunk 24 after a long run is compressed.
+        std::vector<bool> runs(6, true);
+        runs.insert(runs.end(), 6, false);
+        runs.insert(runs.end(), 12, true);
+        runs.insert(runs.end(), 2, false);
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks(runs, 4), 0,
+                {.skip_after = 2, .probe_interval = 4, .min_probes = 2});
+        for (size_t i = 0; i < runs.size(); ++i) {
+            BOOST_REQUIRE_EQUAL(is_raw(rf, i), i < 9 || (i >= 12 && i < 24));
+        }
+        BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit()) == rf.input);
+    }
+}
+
+// A chunk with an impossible length is rejected rather than misread.
+SEASTAR_THREAD_TEST_CASE(test_raw_chunks_strict_reader) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    sstables::scoped_no_abort_on_malformed_sstable_error no_abort;
+    raw_chunks_factory rcf;
+    {
+        // Last chunk: the stored chunks pretend to belong to a file whose last chunk is short.
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks({true, true}, 4), 0);
+        rf.c.set_uncompressed_file_length(rf.uncompressed_size - 1);
+        rf.uncompressed_size -= 1;
+        BOOST_REQUIRE_EXCEPTION(read_raw_chunks_file(rf, semaphore.make_permit()), malformed_sstable_exception,
+                exception_predicate::message_contains("more than its uncompressed length"));
+    }
+    {
+        // Compression grew these chunks; with raw chunks, a writer never stores that.
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 0, 4, make_chunks({true, true}, 4), 0);
+        BOOST_REQUIRE(read_raw_chunks_file(rf, semaphore.make_permit(), false) == rf.input);
+        BOOST_REQUIRE_EXCEPTION(read_raw_chunks_file(rf, semaphore.make_permit(), true), malformed_sstable_exception,
+                exception_predicate::message_contains("more than its uncompressed length"));
+    }
+    {
+        // A raw chunk is still checksummed: one flipped byte is caught, not returned.
+        raw_chunks_file rf;
+        write_raw_chunks_file(rcf, rf, compression_parameters::algorithm::lz4, 1.1, 4, make_chunks({true, true}, 4), 0);
+        BOOST_REQUIRE(is_raw(rf, 0));
+        auto f = open_file_dma(rf.path, open_flags::rw).get();
+        auto buf = temporary_buffer<char>::aligned(f.memory_dma_alignment(), f.disk_write_dma_alignment());
+        BOOST_REQUIRE_EQUAL(f.dma_read(0, buf.get_write(), buf.size()).get(), buf.size());
+        buf.get_write()[100] ^= 1;
+        f.dma_write(0, buf.get(), buf.size()).get();
+        f.close().get();
+        BOOST_REQUIRE_EXCEPTION(read_raw_chunks_file(rf, semaphore.make_permit()), malformed_sstable_exception,
+                exception_predicate::message_contains("failed checksum"));
+    }
+}
+
+// min_compress_ratio follows Cassandra: 0 (off) or at least 1.0, and only with a compressor.
+SEASTAR_THREAD_TEST_CASE(test_min_compress_ratio_option) {
+    using cp = compression_parameters;
+    const auto dicts = cp::dicts_feature_enabled::yes;
+    const auto ratio_on = cp::min_compress_ratio_feature_enabled::yes;
+    auto make = [] (sstring v, sstring algo = "LZ4Compressor") {
+        return cp({{cp::SSTABLE_COMPRESSION, algo}, {cp::MIN_COMPRESS_RATIO, v}});
+    };
+    for (sstring v : {"0", "1", "1.1", "8"}) {
+        auto p = make(v);
+        p.validate(dicts, ratio_on);
+        BOOST_REQUIRE_EQUAL(p.min_compress_ratio(), std::stod(v));
+        // The option survives the schema's round trip through its options map.
+        BOOST_REQUIRE(cp(p.get_options()) == p);
+    }
+    for (sstring v : {"0.5", "-1", "nan", "inf"}) {
+        BOOST_REQUIRE_THROW(make(v).validate(dicts, ratio_on), exceptions::configuration_exception);
+    }
+    BOOST_REQUIRE_THROW(make("abc"), exceptions::syntax_exception);
+    BOOST_REQUIRE_EXCEPTION(make("1.1", "").validate(dicts, ratio_on), exceptions::configuration_exception,
+            exception_predicate::message_contains("requires compression"));
+    BOOST_REQUIRE_EXCEPTION(make("1.1").validate(dicts, cp::min_compress_ratio_feature_enabled::no), exceptions::configuration_exception,
+            exception_predicate::message_contains("all nodes are upgraded"));
+    // 0 needs no cluster feature.
+    make("0").validate(dicts, cp::min_compress_ratio_feature_enabled::no);
+    // ...and stays out of the schema, which older nodes must still be able to load.
+    BOOST_REQUIRE(!make("0").get_options().contains(cp::MIN_COMPRESS_RATIO));
+    BOOST_REQUIRE_EQUAL(cp().min_compress_ratio(), 0);
+}
+
+// Full sstables with blob cells: `mu` stores raw chunks, marks them in Scylla.db and reads back; other formats ignore the option.
+SEASTAR_TEST_CASE(test_raw_chunks_sstable) {
+    return test_env::do_with_async([] (test_env& env) {
+        for (auto version : writable_sstable_versions) {
+            for (double ratio : {0.0, 1.1}) {
+                testlog.info("version={} ratio={}", version, ratio);
+                auto s = schema_builder(this_smp_shard_count(), "ks", "raw_chunks")
+                        .with_column("pk", int32_type, column_kind::partition_key)
+                        .with_column("ck", int32_type, column_kind::clustering_key)
+                        .with_column("v", bytes_type)
+                        .set_compressor_params(compression_parameters({
+                            {compression_parameters::SSTABLE_COMPRESSION, "LZ4Compressor"},
+                            {compression_parameters::MIN_COMPRESS_RATIO, std::to_string(ratio)}}))
+                        .build();
+                utils::chunked_vector<mutation> muts;
+                for (int pk = 0; pk < 3; ++pk) {
+                    mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(pk)));
+                    for (int ck = 0; ck < 4; ++ck) {
+                        // Alternate a random 64 KiB blob and a compressible one.
+                        auto v = ck % 2 ? incompressible_bytes(64 * 1024) : bytes(64 * 1024, int8_t(ck));
+                        m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), "v", data_value(v), 1);
+                    }
+                    muts.push_back(std::move(m));
+                }
+                auto sst = make_sstable_containing(env.make_sstable(s, version), muts).get();
+                const bool raw = ratio && supports_incompatible_features(version);
+                if (supports_incompatible_features(version)) {
+                    BOOST_REQUIRE_EQUAL(has_raw_chunks_bit(sst), raw);
+                }
+                if (raw) {
+                    BOOST_REQUIRE_GT(count_raw_chunks(sstables::test(sst)._compression(), version, sst->get_filename().format()), 0);
+                }
+                BOOST_REQUIRE(sstables::validate_checksums_and_digests(sst, env.make_reader_permit()).get().status == validate_checksums_status::valid);
+                // Reload from disk: raw chunks are recognized from Scylla.db alone.
+                auto reloaded = env.reusable_sst(sst).get();
+                if (supports_incompatible_features(version)) {
+                    BOOST_REQUIRE_EQUAL(has_raw_chunks_bit(reloaded), raw);
+                }
+                for (const auto& x : {sst, reloaded}) {
+                    // CompressionInfo.db doesn't carry the option.
+                    BOOST_REQUIRE(!options_from_compression(x->get_compression()).contains(compression_parameters::MIN_COMPRESS_RATIO));
+                }
+                auto rd = assert_that(reloaded->as_mutation_source().make_mutation_reader(s, env.make_reader_permit()));
+                std::vector<mutation> sorted(muts.begin(), muts.end());
+                std::ranges::sort(sorted, mutation_decorated_key_less_comparator());
+                for (const auto& m : sorted) {
+                    rd.produces(m);
+                }
+                rd.produces_end_of_stream();
+            }
+        }
     });
 }
 
