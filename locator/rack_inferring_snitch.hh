@@ -28,9 +28,6 @@ struct rack_inferring_snitch : public snitch_base {
     {
         _my_dc = get_datacenter();
         _my_rack = get_rack();
-
-        // This snitch is ready on creation
-        set_snitch_ready();
     }
 
     virtual sstring get_rack() const override {

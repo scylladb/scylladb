@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include "utils/assert.hh"
-
 #include "gms/endpoint_state.hh"
 #include "locator/types.hh"
 #include "gms/inet_address.hh"
@@ -75,17 +73,10 @@ public:
      */
     virtual gms::application_state_map get_app_states() const = 0;
 
-    virtual ~i_endpoint_snitch() { SCYLLA_ASSERT(_state == snitch_state::stopped); };
-
-    // noop by default
-    virtual future<> stop() {
-        _state = snitch_state::stopped;
-        return make_ready_future<>();
-    }
+    virtual ~i_endpoint_snitch() = default;
 
     // noop by default
     virtual future<> start() {
-        _state = snitch_state::running;
         return make_ready_future<>();
     }
 
@@ -93,10 +84,6 @@ public:
     virtual void set_my_dc_and_rack(const sstring& new_dc, const sstring& enw_rack) {};
     virtual void set_prefer_local(bool prefer_local) {};
     virtual void set_local_private_addr(const sstring& addr_str) {};
-
-    void set_snitch_ready() {
-        _state = snitch_state::running;
-    }
 
     virtual sstring get_name() const = 0;
 
@@ -121,24 +108,10 @@ protected:
         return id;
     }
 
-protected:
-    enum class snitch_state {
-        initializing,
-        running,
-        stopped
-    } _state = snitch_state::initializing;
 };
 
 struct snitch_ptr : public peering_sharded_service<snitch_ptr> {
     using ptr_type = i_endpoint_snitch::ptr_type;
-    future<> stop() {
-        if (_ptr) {
-            return _ptr->stop();
-        } else {
-            return make_ready_future<>();
-        }
-    }
-
     future<> start() {
         if (_ptr) {
             return _ptr->start();
@@ -189,11 +162,10 @@ private:
  *     snitch.
  *  2) Start the new snitches above - this will initialize the snitches objects
  *     and will make them ready to be used.
- *  3) Stop() the current global per-shard snitch objects.
- *  4) Assign the per-shard snitch_ptr's from new distributed from (1) to the
+ *  3) Assign the per-shard snitch_ptr's from new distributed from (1) to the
  *     global one and update the sharded<> pointer in the new snitch
  *     instances.
- *  5) Stop() the temporary sharded<snitch_ptr> from (1).
+ *  4) Stop() the temporary sharded<snitch_ptr> from (1).
  */
 inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg) {
     return seastar::async([cfg = std::move(cfg), &snitch] {
@@ -213,13 +185,8 @@ inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, sni
 
         // If we've got here then we may not fail
 
-        // (3) stop the current snitch instances on all CPUs
-        snitch.invoke_on_all([] (snitch_ptr& s) {
-            return s->stop();
-        }).get();
-
         //
-        // (4) move the pointers - this would ensure the atomicity on a
+        // (3) move the pointers - this would ensure the atomicity on a
         // per-shard level (since users are holding snitch_ptr objects only)
         //
         tmp_snitch.invoke_on_all([&snitch] (snitch_ptr& local_inst) {
@@ -229,7 +196,7 @@ inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, sni
             return make_ready_future<>();
         }).get();
 
-        // (5) stop the temporary from (1)
+        // (4) stop the temporary from (1)
         tmp_snitch.stop().get();
     });
 }

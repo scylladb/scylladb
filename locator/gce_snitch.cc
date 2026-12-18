@@ -71,11 +71,7 @@ future<> gce_snitch::load_config() {
 }
 
 future<> gce_snitch::start() {
-    _state = snitch_state::initializing;
-
-    return load_config().then([this] {
-        set_snitch_ready();
-    });
+    return load_config();
 }
 
 future<sstring> gce_snitch::gce_api_call(sstring addr, sstring cmd) {

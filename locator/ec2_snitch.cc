@@ -56,11 +56,7 @@ future<> ec2_snitch::load_config(bool prefer_local) {
 }
 
 future<> ec2_snitch::start() {
-    _state = snitch_state::initializing;
-
-    return load_config(false).then([this] {
-        set_snitch_ready();
-    });
+    return load_config(false);
 }
 
 future<sstring> ec2_snitch::aws_api_call(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token) {

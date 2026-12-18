@@ -24,8 +24,6 @@ ec2_multi_region_snitch::ec2_multi_region_snitch(const snitch_config& cfg)
 {}
 
 future<> ec2_multi_region_snitch::start() {
-    _state = snitch_state::initializing;
-
     co_await ec2_snitch::load_config(true);
     if (this_shard_id() == io_cpu_id()) {
         auto token = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, TOKEN_REQ_ENDPOINT, std::nullopt);
@@ -71,8 +69,6 @@ future<> ec2_multi_region_snitch::start() {
             }
         });
     }
-
-    set_snitch_ready();
 }
 
 void ec2_multi_region_snitch::set_local_private_addr(const sstring& addr_str) {

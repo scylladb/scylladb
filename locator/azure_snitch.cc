@@ -57,11 +57,7 @@ future<> azure_snitch::load_config() {
 }
 
 future<> azure_snitch::start() {
-    _state = snitch_state::initializing;
-
-    return load_config().then([this] {
-        set_snitch_ready();
-    });
+    return load_config();
 }
 
 future<sstring> azure_snitch::azure_api_call(sstring path) {

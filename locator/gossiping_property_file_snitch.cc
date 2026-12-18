@@ -28,13 +28,9 @@ gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_conf
 }
 
 future<> gossiping_property_file_snitch::start() {
-    _state = snitch_state::initializing;
-
     if (this_shard_id() == _file_reader_cpu_id) {
         co_await read_property_file();
     }
-
-    set_snitch_ready();
 }
 
 gms::application_state_map gossiping_property_file_snitch::get_app_states() const {
