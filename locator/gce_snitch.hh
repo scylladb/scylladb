@@ -27,7 +27,6 @@ public:
     }
 protected:
     future<> load_config();
-    future<sstring> read_property_file();
 
 private:
     sstring _meta_server_url;

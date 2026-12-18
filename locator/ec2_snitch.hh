@@ -27,7 +27,6 @@ public:
     }
 protected:
     future<> load_config(bool prefer_local);
-    future<sstring> read_property_file();
 };
 
 // Queries the EC2 instance metadata service.

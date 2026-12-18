@@ -56,8 +56,8 @@ future<> gce_snitch::load_config() {
             sstring my_rack = splits[splits.size() - 1];
             sstring my_dc = az.substr(0, az.size() - 1 - my_rack.size());
 
-            return read_property_file().then([this, my_dc, my_rack] (sstring datacenter_suffix) mutable {
-                my_dc += datacenter_suffix;
+            return load_property_file(_cfg).then([this, my_dc, my_rack] (property_file file) mutable {
+                my_dc += file.dc_suffix();
                 logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
                 return container().invoke_on_all([my_dc, my_rack] (snitch_ptr& local_s) {
                     local_s->set_my_dc_and_rack(my_dc, my_rack);
@@ -145,18 +145,6 @@ static future<sstring> gce_api_call_once(sstring addr, sstring cmd) {
         split(splits, res, is_any_of("/"));
 
         return sstring(splits[splits.size() - 1]);
-    });
-}
-
-future<sstring> gce_snitch::read_property_file() {
-    return load_property_file().then([this] {
-        sstring dc_suffix;
-
-        if (_prop_values.contains(dc_suffix_property_key)) {
-            dc_suffix = _prop_values[dc_suffix_property_key];
-        }
-
-        return dc_suffix;
     });
 }
 

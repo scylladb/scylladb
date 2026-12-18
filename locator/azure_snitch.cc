@@ -39,7 +39,7 @@ future<> azure_snitch::load_config() {
     sstring region = co_await azure_api_call(REGION_NAME_QUERY_PATH);
     sstring azure_zone = co_await azure_api_call(ZONE_NAME_QUERY_PATH);
 
-    sstring datacenter_suffix = co_await read_property_file();
+    sstring datacenter_suffix = (co_await load_property_file(_cfg)).dc_suffix();
 
     sstring azure_region = region + datacenter_suffix;
 
@@ -126,18 +126,6 @@ static future<sstring> azure_api_call_once(sstring path) {
         temporary_buffer<char> buf = in.read_exactly(content_len).get();
 
         return sstring(buf.get(), buf.size());
-    });
-}
-
-future<sstring> azure_snitch::read_property_file() {
-    return load_property_file().then([this] {
-        sstring dc_suffix;
-
-        if (_prop_values.contains(dc_suffix_property_key)) {
-            dc_suffix = _prop_values[dc_suffix_property_key];
-        }
-
-        return dc_suffix;
     });
 }
 

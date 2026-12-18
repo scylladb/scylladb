@@ -12,7 +12,6 @@
 
 #include "utils/assert.hh"
 #include <unordered_map>
-#include <unordered_set>
 
 #include <seastar/core/sstring.hh>
 #include "snitch_base.hh"
@@ -21,18 +20,39 @@ namespace locator {
 
 class bad_property_file_error : public std::exception {};
 
+static constexpr const char* snitch_properties_filename = "cassandra-rackdc.properties";
+
+// only these property values are supported
+static constexpr const char* dc_property_key           = "dc";
+static constexpr const char* rack_property_key         = "rack";
+static constexpr const char* prefer_local_property_key = "prefer_local";
+static constexpr const char* dc_suffix_property_key    = "dc_suffix";
+
+// The file the snitch properties are read from: cfg.properties_file_name,
+// or cassandra-rackdc.properties in the configuration directory.
+sstring property_file_name(const snitch_config& cfg);
+
+struct property_file {
+    sstring name;
+    std::unordered_map<sstring, sstring> values;
+
+    // The value of dc_suffix, or an empty string if it is not set.
+    sstring dc_suffix() const;
+
+    [[noreturn]]
+    void throw_bad_format(const sstring& line) const;
+
+    [[noreturn]]
+    void throw_incomplete_file() const;
+};
+
+// Throws bad_property_file_error if the file is malformed.
+future<property_file> load_property_file(const snitch_config& cfg);
+
 class production_snitch_base : public snitch_base {
 public:
     static constexpr const char* default_dc   = "UNKNOWN_DC";
     static constexpr const char* default_rack = "UNKNOWN_RACK";
-    static constexpr const char* snitch_properties_filename = "cassandra-rackdc.properties";
-
-    // only these property values are supported
-    static constexpr const char* dc_property_key           = "dc";
-    static constexpr const char* rack_property_key         = "rack";
-    static constexpr const char* prefer_local_property_key = "prefer_local";
-    static constexpr const char* dc_suffix_property_key    = "dc_suffix";
-    const std::unordered_set<sstring> allowed_property_keys;
 
     explicit production_snitch_base(snitch_config);
 
@@ -41,33 +61,12 @@ public:
 private:
     virtual void set_my_dc_and_rack(const sstring& new_dc, const sstring& new_rack) override;
     virtual void set_prefer_local(bool prefer_local) override;
-    void parse_property_file(std::string contents);
 
     virtual bool prefer_local() const noexcept override {
         return _prefer_local;
     }
 
 protected:
-    /**
-     * Loads the contents of the property file into the map
-     *
-     * @return ready future when the file contents has been loaded.
-     */
-    future<> load_property_file();
-
-    [[noreturn]]
-    void throw_double_declaration(const sstring& key) const;
-
-    [[noreturn]]
-    void throw_bad_format(const sstring& line) const;
-
-    [[noreturn]]
-    void throw_incomplete_file() const;
-
-protected:
-    sstring _prop_file_name;
-    std::unordered_map<sstring, sstring> _prop_values;
-
     sharded<snitch_ptr>& container() noexcept {
         SCYLLA_ASSERT(_backreference != nullptr);
         return _backreference->container();

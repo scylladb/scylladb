@@ -15,23 +15,17 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
+#include <seastar/core/coroutine.hh>
 #include <seastar/core/file.hh>
+
+#include <sstream>
+#include <unordered_set>
 
 namespace locator {
 
 production_snitch_base::production_snitch_base(snitch_config cfg)
-        : snitch_base(cfg)
-        , allowed_property_keys({ dc_property_key,
-                          rack_property_key,
-                          prefer_local_property_key,
-                          dc_suffix_property_key }) {
-    if (!cfg.properties_file_name.empty()) {
-        _prop_file_name = cfg.properties_file_name;
-    } else {
-        _prop_file_name = db::config::get_conf_sub(snitch_properties_filename).string();
-    }
+        : snitch_base(cfg) {
 }
-
 
 void production_snitch_base::set_backreference(snitch_ptr& d) {
     _backreference = &d;
@@ -57,20 +51,53 @@ void production_snitch_base::set_prefer_local(bool prefer_local) {
     _prefer_local = prefer_local;
 }
 
-future<> production_snitch_base::load_property_file() {
-    auto f = co_await open_file_dma(_prop_file_name, open_flags::ro);
-    auto s = co_await f.size();
-    auto tb = co_await f.dma_read_exactly<char>(0, s);
-    parse_property_file(std::string(tb.get(), s));
+sstring property_file_name(const snitch_config& cfg) {
+    if (!cfg.properties_file_name.empty()) {
+        return cfg.properties_file_name;
+    }
+    return db::config::get_conf_sub(snitch_properties_filename).string();
 }
 
-void production_snitch_base::parse_property_file(std::string contents) {
+sstring property_file::dc_suffix() const {
+    auto it = values.find(dc_suffix_property_key);
+    return it != values.end() ? it->second : sstring();
+}
+
+[[noreturn]]
+static void throw_double_declaration(const property_file& file, const sstring& key) {
+    snitch_base::logger().warn("double \"{}\" declaration in {}", key, file.name);
+    throw bad_property_file_error();
+}
+
+[[noreturn]]
+void property_file::throw_bad_format(const sstring& line) const {
+    snitch_base::logger().warn("Bad format in properties file {}: {}", name, line);
+    throw bad_property_file_error();
+}
+
+[[noreturn]]
+void property_file::throw_incomplete_file() const {
+    snitch_base::logger().warn("Property file {} is incomplete. Some obligatory fields are missing.", name);
+    throw bad_property_file_error();
+}
+
+future<property_file> load_property_file(const snitch_config& cfg) {
     using namespace boost::algorithm;
 
+    static const std::unordered_set<sstring> allowed_property_keys({
+            dc_property_key,
+            rack_property_key,
+            prefer_local_property_key,
+            dc_suffix_property_key });
+
+    property_file file{.name = property_file_name(cfg)};
+    auto f = co_await open_file_dma(file.name, open_flags::ro);
+    auto s = co_await f.size();
+    auto tb = co_await f.dma_read_exactly<char>(0, s);
+
     std::string line;
-    std::istringstream istrm(contents);
+    std::istringstream istrm(std::string(tb.get(), s));
     std::vector<std::string> split_line;
-    _prop_values.clear();
 
     while (std::getline(istrm, line)) {
         trim(line);
@@ -84,40 +111,23 @@ void production_snitch_base::parse_property_file(std::string contents) {
         split(split_line, line, is_any_of("="));
 
         if (split_line.size() != 2) {
-            throw_bad_format(line);
+            file.throw_bad_format(line);
         }
 
         auto key = split_line[0]; trim(key);
         auto val = split_line[1]; trim(val);
 
         if (val.empty() || !allowed_property_keys.contains(key)) {
-            throw_bad_format(line);
+            file.throw_bad_format(line);
         }
 
-        if (_prop_values.contains(key)) {
-            throw_double_declaration(key);
+        if (file.values.contains(key)) {
+            throw_double_declaration(file, key);
         }
 
-        _prop_values[key] = val;
+        file.values[key] = val;
     }
-}
-
-[[noreturn]]
-void production_snitch_base::throw_double_declaration(const sstring& key) const {
-    logger().warn("double \"{}\" declaration in {}", key, _prop_file_name);
-    throw bad_property_file_error();
-}
-
-[[noreturn]]
-void production_snitch_base::throw_bad_format(const sstring& line) const {
-    logger().warn("Bad format in properties file {}: {}", _prop_file_name, line);
-    throw bad_property_file_error();
-}
-
-[[noreturn]]
-void production_snitch_base::throw_incomplete_file() const {
-    logger().warn("Property file {} is incomplete. Some obligatory fields are missing.", _prop_file_name);
-    throw bad_property_file_error();
+    co_return file;
 }
 
 } // namespace locator

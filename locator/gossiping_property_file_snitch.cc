@@ -43,35 +43,35 @@ gms::application_state_map gossiping_property_file_snitch::get_app_states() cons
 
 future<> gossiping_property_file_snitch::read_property_file() {
     try {
-        co_await load_property_file();
-        co_await load_configuration();
+        const auto file = co_await load_property_file(_cfg);
+        co_await load_configuration(file);
     } catch (...) {
-        logger().error("Failed to parse a properties file ({}). Halting...", _prop_file_name);
+        logger().error("Failed to parse a properties file ({}). Halting...", property_file_name(_cfg));
         throw;
     }
 }
 
-future<> gossiping_property_file_snitch::load_configuration() {
+future<> gossiping_property_file_snitch::load_configuration(const property_file& file) {
     // "prefer_local" is FALSE by default
     bool new_prefer_local = false;
     sstring new_dc;
     sstring new_rack;
 
     // Rack and Data Center have to be defined in the properties file!
-    if (!_prop_values.contains(dc_property_key) || !_prop_values.contains(rack_property_key)) {
-        throw_incomplete_file();
+    if (!file.values.contains(dc_property_key) || !file.values.contains(rack_property_key)) {
+        file.throw_incomplete_file();
     }
 
-    new_dc   = _prop_values[dc_property_key];
-    new_rack = _prop_values[rack_property_key];
+    new_dc   = file.values.at(dc_property_key);
+    new_rack = file.values.at(rack_property_key);
 
-    if (_prop_values.contains(prefer_local_property_key)) {
-        if (_prop_values[prefer_local_property_key] == "false") {
+    if (file.values.contains(prefer_local_property_key)) {
+        if (file.values.at(prefer_local_property_key) == "false") {
             new_prefer_local = false;
-        } else if (_prop_values[prefer_local_property_key] == "true") {
+        } else if (file.values.at(prefer_local_property_key) == "true") {
             new_prefer_local = true;
         } else {
-            throw_bad_format("prefer_local configuration is malformed");
+            file.throw_bad_format("prefer_local configuration is malformed");
         }
     }
 

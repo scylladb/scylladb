@@ -41,7 +41,7 @@ future<> ec2_snitch::load_config(bool prefer_local) {
             my_dc = az.substr(0, az.size() - 3);
         }
 
-        auto datacenter_suffix = co_await read_property_file();
+        auto datacenter_suffix = (co_await load_property_file(_cfg)).dc_suffix();
         my_dc += datacenter_suffix;
         logger().info("Ec2Snitch using region: {}, zone: {}.", my_dc, my_rack);
         co_await container().invoke_on_all([prefer_local, my_dc, my_rack] (snitch_ptr& local_s) {
@@ -133,18 +133,6 @@ static future<sstring> aws_api_call_once(sstring addr, uint16_t port, sstring cm
     temporary_buffer<char> buf = co_await in.read_exactly(content_len);
     sstring res(buf.get(), buf.size());
     co_return res;
-}
-
-future<sstring> ec2_snitch::read_property_file() {
-    return load_property_file().then([this] {
-        sstring dc_suffix;
-
-        if (_prop_values.contains(dc_suffix_property_key)) {
-            dc_suffix = _prop_values[dc_suffix_property_key];
-        }
-
-        return dc_suffix;
-    });
 }
 
 } // namespace locator

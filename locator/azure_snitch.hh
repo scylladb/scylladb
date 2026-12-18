@@ -29,7 +29,6 @@ public:
     }
 protected:
     future<> load_config();
-    future<sstring> read_property_file();
 };
 
 } // namespace locator

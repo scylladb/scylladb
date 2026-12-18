@@ -37,7 +37,7 @@ private:
      * Take dc, rack and prefer_local from the parsed property file
      * and set them on all shards.
      */
-    future<> load_configuration();
+    future<> load_configuration(const property_file& file);
 
     /**
      * Read and parse the property file. The node can't start without it.
