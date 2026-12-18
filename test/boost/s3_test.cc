@@ -521,8 +521,8 @@ SEASTAR_THREAD_TEST_CASE(test_client_multipart_copy_upload_abort_proxy) {
 
 // Just enough of an S3 endpoint to start a multipart upload, take its parts, copy
 // a piece into it and complete it. It never answers a DELETE (of an aborted upload,
-// or of a copied piece) or a request of a bucket listing, like an endpoint that has
-// stopped responding. These requests are held until release().
+// or of a copied piece), a HEAD or a request of a bucket listing, like an endpoint
+// that has stopped responding. These requests are held until release().
 class unresponsive_to_abort_s3_server {
     // seastar's routes do not delete their default handler, so the server owns it.
     // Declared before _server, so that it outlives it.
@@ -549,7 +549,7 @@ class unresponsive_to_abort_s3_server {
             rep->write_body("xml", sstring("<CopyPartResult><ETag>\"test-copy\"</ETag></CopyPartResult>"));
         } else if (req->_method == "PUT") {
             rep->add_header("ETag", "\"test-part\"");
-        } else if (req->_method == "DELETE" || (req->_method == "GET" && req->has_query_param("list-type"))) {
+        } else if (req->_method == "DELETE" || req->_method == "HEAD" || (req->_method == "GET" && req->has_query_param("list-type"))) {
             if (req->_method == "DELETE") {
                 ++_deletes;
             }
@@ -761,6 +761,29 @@ SEASTAR_THREAD_TEST_CASE(test_client_jumbo_upload_unresponsive_piece_delete) {
     BOOST_REQUIRE_EQUAL(server.deletes(), 2);
     BOOST_REQUIRE(!server.released_by_test());
 #endif
+}
+
+// An abort of the abort source of a readable file stops the size request of the file.
+// The endpoint does not answer the request.
+SEASTAR_THREAD_TEST_CASE(test_client_readable_file_size_aborted) {
+    unresponsive_to_abort_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    seastar::abort_source as;
+    auto f = cln->make_readable_file("/test-bucket/test-object", &as);
+    auto close_file = deferred_close(f);
+    server.arm_give_up();
+    auto size = f.size();
+    server.request_held().get();
+    as.request_abort();
+    // get_object_stats() reports the abort as a storage_io_error.
+    BOOST_REQUIRE_EXCEPTION(size.get(), storage_io_error, [] (const storage_io_error& e) {
+        return std::string(e.what()).contains("abort requested");
+    });
+    BOOST_REQUIRE(!server.released_by_test());
 }
 
 // A zero-byte component is not hypothetical. BTI's Rows.db is empty for an
