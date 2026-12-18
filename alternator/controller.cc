@@ -33,6 +33,7 @@ controller::controller(
         sharded<service::migration_manager>& mm,
         sharded<db::system_distributed_keyspace>& sys_dist_ks,
         sharded<db::system_keyspace>& sys_ks,
+        sharded<export_service>& export_service,
         sharded<cdc::generation_service>& cdc_gen_svc,
         sharded<service::memory_limiter>& memory_limiter,
         sharded<auth::service>& auth_service,
@@ -48,6 +49,7 @@ controller::controller(
     , _mm(mm)
     , _sys_dist_ks(sys_dist_ks)
     , _sys_ks(sys_ks)
+    , _export_service(export_service)
     , _cdc_gen_svc(cdc_gen_svc)
     , _memory_limiter(memory_limiter)
     , _auth_service(auth_service)
@@ -99,7 +101,7 @@ future<> controller::start_server() {
             return cfg.alternator_timeout_in_ms;
         };
         _executor.start(std::ref(_gossiper), std::ref(_proxy), std::ref(_dicts), std::ref(_mm), std::ref(_sys_dist_ks), std::ref(_sys_ks),
-                        sharded_parameter(get_cdc_metadata, std::ref(_cdc_gen_svc)), std::ref(_vsc), _ssg.value(),
+                        std::ref(_export_service), sharded_parameter(get_cdc_metadata, std::ref(_cdc_gen_svc)), std::ref(_vsc), _ssg.value(),
                         sharded_parameter(get_timeout_in_ms, std::ref(_config))).get();
         _server.start(std::ref(_executor), std::ref(_proxy), std::ref(_gossiper), std::ref(_auth_service), std::ref(_sl_controller), std::ref(_timeout_config)).get();
         // Note: from this point on, if start_server() throws for any reason,
