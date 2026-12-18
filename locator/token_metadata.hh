@@ -276,6 +276,9 @@ public:
     // Is any node being replaced by another node
     bool is_any_node_being_replaced() const;
 
+    // Returns the node that the `replacing_node` replaces, or nullopt if not found (not replacing anything actually)
+    std::optional<host_id> get_replaced_node(host_id replacing_node) const;
+
     void add_replacing_endpoint(host_id existing_node, host_id replacing_node);
 
     void del_replacing_endpoint(host_id existing_node);

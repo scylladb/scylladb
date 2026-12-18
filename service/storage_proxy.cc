@@ -1841,9 +1841,21 @@ protected:
 
 protected:
     virtual bool waited_for(locator::host_id from) = 0;
+    // Check counts_toward_cl() before waited_for(): datacenter_sync_write_response_handler::waited_for()
+    // increments the DC ack count as a side effect.
+    bool counts_toward_cl(locator::host_id replica) const {
+        const auto& not_counted = _proxy->_replicas_not_counted_toward_cl;
+        if (not_counted.empty()) [[likely]] {
+            return true;
+        }
+        const auto it = not_counted.find(_id);
+        return it == not_counted.end() || !std::ranges::contains(it->second, replica);
+    }
+    // Recomputes the endpoint totals that failure() compares against, without the replicas left out of CL.
+    virtual void recount_total_endpoints() = 0;
     void signal(locator::host_id from) {
         _mutation_holder->reply(from);
-        if (waited_for(from)) {
+        if (counts_toward_cl(from) && waited_for(from)) {
             signal();
         }
     }
@@ -1875,8 +1887,17 @@ public:
     void attach_to(gate& g) {
         _holders.push_back(g.hold());
     }
+    // Called after construction and before the write is sent. Kept out of the constructors, so a write that
+    // counts every replica toward CL skips the map insert.
+    void set_not_counted_toward_cl(std::array<locator::host_id, 2> replicas) {
+        _proxy->_replicas_not_counted_toward_cl.emplace(_id, replicas);
+        recount_total_endpoints();
+    }
     virtual ~abstract_write_response_handler() {
         --_stats.writes;
+        if (!_proxy->_replicas_not_counted_toward_cl.empty()) [[unlikely]] {
+            _proxy->_replicas_not_counted_toward_cl.erase(_id);
+        }
         if (_cl_achieved) {
             if (_throttled) {
                 _ready.set_value(bo::success());
@@ -1956,7 +1977,7 @@ public:
     }
 
     bool failure(locator::host_id from, size_t count, error err, exceptions::request_failure_reason reason, std::optional<sstring> msg) {
-        if (waited_for(from)) {
+        if (counts_toward_cl(from) && waited_for(from)) {
             _failed += count;
             _failed_replicas.add(from, reason);
             if (_total_block_for + _failed > _total_endpoints) {
@@ -2151,6 +2172,12 @@ class datacenter_write_response_handler : public abstract_write_response_handler
         const auto& topo = _effective_replication_map_ptr->get_topology();
         return topo.is_me(from) || (topo.get_datacenter(from) == topo.get_datacenter());
     }
+    void recount_total_endpoints() override {
+        const auto in_local_dc = _effective_replication_map_ptr->get_topology().get_local_dc_filter();
+        _total_endpoints = std::ranges::count_if(_targets, [&] (locator::host_id replica) {
+            return counts_toward_cl(replica) && in_local_dc(replica);
+        });
+    }
 
 public:
     datacenter_write_response_handler(shared_ptr<storage_proxy> p,
@@ -2169,6 +2196,11 @@ public:
 class write_response_handler : public abstract_write_response_handler {
     bool waited_for(locator::host_id from) override {
         return true;
+    }
+    void recount_total_endpoints() override {
+        _total_endpoints = std::ranges::count_if(_targets, [&] (locator::host_id replica) {
+            return counts_toward_cl(replica);
+        });
     }
 public:
     write_response_handler(shared_ptr<storage_proxy> p,
@@ -2262,6 +2294,14 @@ class datacenter_sync_write_response_handler : public abstract_write_response_ha
         }
         return false;
     }
+    void recount_total_endpoints() override {
+        const auto& topology = _effective_replication_map_ptr->get_topology();
+        for (auto& [datacenter, info] : _dc_responses) {
+            info.total_endpoints = std::ranges::count_if(_targets, [&] (locator::host_id replica) {
+                return counts_toward_cl(replica) && topology.get_datacenter(replica) == datacenter;
+            });
+        }
+    }
 public:
     datacenter_sync_write_response_handler(shared_ptr<storage_proxy> p, locator::effective_replication_map_ptr ermp, db::consistency_level cl, db::write_type type,
             std::unique_ptr<mutation_holder> mh, host_id_vector_replica_set targets, const host_id_vector_topology_change& pending_endpoints,
@@ -2287,6 +2327,9 @@ public:
         }
     }
     bool failure(locator::host_id from, size_t count, error err, exceptions::request_failure_reason reason) override {
+        if (!counts_toward_cl(from)) {
+            return false;
+        }
         auto& topology = _effective_replication_map_ptr->get_topology();
         const sstring& dc = topology.get_datacenter(from);
         auto dc_resp = _dc_responses.find(dc);
@@ -3908,6 +3951,38 @@ storage_proxy::mutate_counter_on_leader_and_replicate(schema_ptr s, const frozen
     });
 }
 
+// Returns {replaced, replacing} if the only pending replica of `token` takes over from a natural replica that
+// never acks a write again: a vnode replica being replaced, or a leaving tablet replica on an excluded node.
+// noinline keeps this code out of the write path that has no pending replica.
+[[gnu::noinline]]
+static std::optional<std::array<locator::host_id, 2>> replaced_and_replacing_replicas(const locator::effective_replication_map& erm,
+        const dht::token& token, const host_id_vector_replica_set& natural, const host_id_vector_topology_change& pending) {
+    if (pending.size() != 1) {
+        return std::nullopt;
+    }
+    const auto replacing = pending.front();
+    if (erm.get_replication_strategy().uses_tablets()) {
+        // Check is_excluded() first because is_leaving() allocates. Every write to a migrating tablet runs
+        // this loop, and an excluded replica is rare.
+        const auto& topology = erm.get_topology();
+        for (const auto replica : natural) {
+            const auto* node = topology.find_node(replica);
+            if (node && node->is_excluded() && erm.is_leaving(replica, token)) {
+                return std::array{replica, replacing};
+            }
+        }
+        return std::nullopt;
+    }
+    // A vnode replace gives all tokens of the replaced node to the replacing node in the same rack, so the new replica
+    // set is `natural` with the replaced node swapped for the replacing node, unless another node leaves the ring.
+    const auto& token_meta = erm.get_token_metadata();
+    const auto replaced = token_meta.get_replaced_node(replacing);
+    if (!replaced || !std::ranges::contains(natural, *replaced) || !token_meta.get_leaving_endpoints().empty()) {
+        return std::nullopt;
+    }
+    return std::array{*replaced, replacing};
+}
+
 result<storage_proxy::response_id_type>
 storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::token& token, std::unique_ptr<mutation_holder> mh,
         db::consistency_level cl, db::write_type type, tracing::trace_state_ptr tr_state, service_permit permit, db::allow_per_partition_rate_limit allow_limit, is_cancellable cancellable, coordinator_mutate_options options) {
@@ -3991,10 +4066,37 @@ storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::tok
     slogger.trace("creating write handler with live: {} dead: {}", live_endpoints, dead_endpoints);
     tracing::trace(tr_state, "Creating write handler with live: {} dead: {}", live_endpoints, dead_endpoints);
 
-    db::assure_sufficient_live_nodes(cl, *erm, live_endpoints, pending_endpoints);
+    // When the only pending replica takes over from a replica that never acks again, neither of the two counts toward CL
+    // and pending_endpoints is cleared, so block_for stays at CL. Every other replica is in both replica sets (SCYLLADB-3211).
+    // CL=ANY keeps CL + #pending: hints bypass counts_toward_cl(), so a hint for either replica would satisfy ANY alone.
+    std::optional<std::array<locator::host_id, 2>> replaced_and_replacing;
+    if (!pending_endpoints.empty() && cl != db::consistency_level::ANY) [[unlikely]] {
+        replaced_and_replacing = replaced_and_replacing_replicas(*erm, token, natural_endpoints, pending_endpoints);
+    }
+    if (!replaced_and_replacing) [[likely]] {
+        db::assure_sufficient_live_nodes(cl, *erm, live_endpoints, pending_endpoints);
+    } else {
+        const auto& [replaced, replacing] = *replaced_and_replacing;
+        const auto live_for_cl = live_endpoints
+                | std::views::filter([&] (locator::host_id replica) { return !std::ranges::contains(*replaced_and_replacing, replica); })
+                | std::ranges::to<host_id_vector_replica_set>();
+        db::assure_sufficient_live_nodes(cl, *erm, live_for_cl, host_id_vector_topology_change{});
+        pending_endpoints.clear();
+        tracing::trace(tr_state, "Replaced replica {} and replacing replica {} do not count toward CL", replaced, replacing);
+    }
 
-    return make_write_response_handler(std::move(erm), cl, type, std::move(mh), std::move(live_endpoints), pending_endpoints,
+    auto response_id = make_write_response_handler(std::move(erm), cl, type, std::move(mh), std::move(live_endpoints), pending_endpoints,
             std::move(dead_endpoints), std::move(tr_state), get_stats(), std::move(permit), rate_limit_info, cancellable, options.bypass_large_data_guardrails, std::move(options.violations_out));
+    if (replaced_and_replacing && response_id) [[unlikely]] {
+        // Only the map insert can throw. Drop the registered handler, so no write runs with wrong endpoint totals.
+        try {
+            get_write_response_handler(response_id.value())->set_not_counted_toward_cl(*replaced_and_replacing);
+        } catch (...) {
+            remove_response_handler(response_id.value());
+            throw;
+        }
+    }
+    return response_id;
 }
 
 /**
