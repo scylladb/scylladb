@@ -10,6 +10,7 @@
 #include <seastar/net/api.hh>
 #include <seastar/net/dns.hh>
 #include <seastar/core/seastar.hh>
+#include <seastar/core/coroutine.hh>
 #include "locator/gce_snitch.hh"
 #include <seastar/http/reply.hh>
 #include <seastar/util/closeable.hh>
@@ -40,33 +41,28 @@ future<> gce_snitch::load_config() {
             meta_server_url = _meta_server_url;
         }
 
-        return gce_api_call(meta_server_url, ZONE_NAME_QUERY_REQ).then([this, meta_server_url] (sstring az) {
-            if (az.empty()) {
-                return make_exception_future(std::runtime_error(format("Got an empty zone name from the GCE meta server {}", meta_server_url)));
-            }
+        sstring az = co_await gce_api_call(meta_server_url, ZONE_NAME_QUERY_REQ);
+        if (az.empty()) {
+            throw std::runtime_error(format("Got an empty zone name from the GCE meta server {}", meta_server_url));
+        }
 
-            std::vector<std::string> splits;
+        std::vector<std::string> splits;
 
-            // Split "us-central1-a" or "asia-east1-a" into "us-central1"/"a" and "asia-east1"/"a".
-            split(splits, az, is_any_of("-"));
-            if (splits.size() <= 1) {
-                return make_exception_future(std::runtime_error(format("Bad GCE zone format: {}", az)));
-            }
+        // Split "us-central1-a" or "asia-east1-a" into "us-central1"/"a" and "asia-east1"/"a".
+        split(splits, az, is_any_of("-"));
+        if (splits.size() <= 1) {
+            throw std::runtime_error(format("Bad GCE zone format: {}", az));
+        }
 
-            sstring my_rack = splits[splits.size() - 1];
-            sstring my_dc = az.substr(0, az.size() - 1 - my_rack.size());
+        sstring my_rack = splits[splits.size() - 1];
+        sstring my_dc = az.substr(0, az.size() - 1 - my_rack.size());
 
-            return load_property_file(_cfg).then([this, my_dc, my_rack] (property_file file) mutable {
-                my_dc += file.dc_suffix();
-                logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
-                return container().invoke_on_all([my_dc, my_rack] (snitch_ptr& local_s) {
-                    local_s->set_my_dc_and_rack(my_dc, my_rack);
-                });
-            });
+        my_dc += (co_await load_property_file(_cfg)).dc_suffix();
+        logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
+        co_await container().invoke_on_all([my_dc, my_rack] (snitch_ptr& local_s) {
+            local_s->set_my_dc_and_rack(my_dc, my_rack);
         });
     }
-
-    return make_ready_future<>();
 }
 
 future<> gce_snitch::start() {
