@@ -58,7 +58,7 @@ async def flush_while_create_table_is_parked(manager: ScyllaClusterManager, clea
 async def test_flush_during_table_creation(manager: ScyllaClusterManager):
     """
     Idea: a schema change registers a new table and marks it ready for writes
-    in schema_applier::commit(), then finishes it in post_commit(). A table
+    in schema_and_topology_applier::commit(), then finishes it in post_commit(). A table
     that accepts writes must be flushable at once: a write between the two
     lands in the memtable, and a keyspace flush that reaches the table in that
     window must not kill the node. It used to, when post_commit() was what
