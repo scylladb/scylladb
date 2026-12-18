@@ -93,6 +93,25 @@ future<> snapshot_ctl::disable_all_operations() {
     co_await std::exchange(_delete_expired_snapshots, make_ready_future<>());
 }
 
+void snapshot_ctl::block_snapshots() {
+    if (!_lock.try_read_lock()) {
+        throw std::runtime_error("A snapshot or backup operation is in progress. Wait for it to finish and retry.");
+    }
+    _lock.read_unlock();
+    _snapshots_blocked = true;
+}
+
+void snapshot_ctl::unblock_snapshots() noexcept {
+    _snapshots_blocked = false;
+}
+
+void snapshot_ctl::check_snapshots_not_blocked() {
+    if (container().local()._snapshots_blocked) {
+        throw std::runtime_error("Cannot take a snapshot: this node is about to restart to change its storage mode."
+                " Retry after the restart.");
+    }
+}
+
 future<> snapshot_ctl::check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter) {
     auto& ks = _db.local().find_keyspace(ks_name);
     return parallel_for_each(ks.metadata()->cf_meta_data(), [this, ks_name = std::move(ks_name), name = std::move(name), filter = std::move(filter)] (auto& pair) {
@@ -141,6 +160,7 @@ future<> snapshot_ctl::take_snapshot(sstring tag, std::vector<sstring> keyspace_
     };
 
     return run_snapshot_modify_operation([tag = std::move(tag), keyspace_names = std::move(keyspace_names), opts, this] () mutable {
+        check_snapshots_not_blocked();
         return do_take_snapshot(std::move(tag), std::move(keyspace_names), opts);
     });
 }
@@ -169,6 +189,7 @@ future<> snapshot_ctl::take_column_family_snapshot(sstring ks_name, std::vector<
     }
 
     return run_snapshot_modify_operation([this, ks_name = std::move(ks_name), tables = std::move(tables), tag = std::move(tag), opts] () mutable {
+        check_snapshots_not_blocked();
         return do_take_column_family_snapshot(std::move(ks_name), std::move(tables), std::move(tag), opts);
     });
 }

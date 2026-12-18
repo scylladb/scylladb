@@ -20,6 +20,7 @@
 #include "locator/network_topology_strategy.hh"
 #include "locator/token_metadata.hh"
 #include "db/schema_tables.hh"
+#include "db/snapshot-ctl.hh"
 #include "dht/token.hh"
 #include "db/view/view_builder.hh"
 #include "utils/UUID_gen.hh"
@@ -1217,6 +1218,38 @@ SEASTAR_TEST_CASE(test_no_marking_or_finalizing_mid_preparation) {
         require_mapped(e, ks, tables, tables.size());
 
         mark_for_tablets();
+    });
+}
+
+// Verify that a node can't be marked for tablets while a snapshot operation is running.
+// Snapshots still work after the failed request. Once the node is marked, they are
+// rejected.
+SEASTAR_TEST_CASE(test_no_marking_during_snapshot_operation) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring ks = "test_migration_ks";
+        create_vnode_keyspace(e, ks, 1);
+
+        sharded<db::snapshot_ctl> sc;
+        sc.start(std::ref(e.db()), std::ref(e.get_storage_proxy()), std::ref(e.qp()), std::ref(e.get_messaging_service()),
+                std::ref(e.get_task_manager()), std::ref(e.get_sstorage_manager()), db::snapshot_ctl::config{}).get();
+        auto stop_sc = deferred_stop(sc);
+        e.local_db().plug_snapshot_ctl(sc.local());
+        auto unplug_sc = deferred_action([&] () noexcept { e.local_db().unplug_snapshot_ctl(); });
+
+        auto& ss = e.get_storage_service().local();
+        ss.prepare_for_tablets_migration(ks).get();
+        auto mark_for_tablets = [&] { ss.set_node_intended_storage_mode(service::storage_mode::tablets).get(); };
+
+        // Keep a snapshot operation running until `finish` is set.
+        promise<> finish;
+        auto operation = sc.local().run_snapshot_modify_operation([&] { return finish.get_future(); });
+        require_error(mark_for_tablets, "snapshot or backup operation is in progress");
+        finish.set_value();
+        operation.get();
+
+        sc.local().take_snapshot("before", {ks}).get();
+        mark_for_tablets();
+        require_error([&] { sc.local().take_snapshot("after", {ks}).get(); }, "about to restart");
     });
 }
 
