@@ -3524,6 +3524,55 @@ async def test_replace_during_migration_rejects_shard_count_mismatch(manager: Sc
         assert len(matches) == 1
 
 
+async def test_topology_operations_rejected_during_migration(manager: ScyllaClusterManager):
+    """Verify that a vnodes-to-tablets migration rejects every node operation other than a replace.
+
+    Bootstrap, decommission, rebuild and removenode must fail while a keyspace
+    is migrating, and work again once the migration is over. The replace tests
+    above cover the operation that stays allowed.
+    """
+    cfg = {'num_tokens': 1}
+    expected_error = "is undergoing vnodes-to-tablets migration"
+
+    # We need at least 3 nodes: removenode requires the removed node to be dead,
+    # and the remaining nodes must still form a group0 majority.
+    logger.info("Starting a 3-node cluster")
+    property_files = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
+    servers = await manager.servers_add(3, config=cfg, property_file=property_files)
+    s0, _, s2 = servers
+
+    cql, _ = await manager.get_ready_cql(servers)
+
+    async with new_migrating_test_keyspace(manager,
+            "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
+            "AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+
+        logger.info("Starting vnodes-to-tablets migration")
+        await manager.api.create_vnode_tablet_migration(s0.ip_addr, ks)
+
+        logger.info("Adding a node (expected to fail)")
+        await manager.server_add(config=cfg, property_file=s2.property_file(), expected_error=expected_error)
+
+        logger.info("Decommissioning a node (expected to fail)")
+        await manager.decommission_node(s2.server_id, expected_error=expected_error)
+
+        logger.info("Rebuilding a node (expected to fail)")
+        await manager.rebuild_node(s2.server_id, expected_error=expected_error)
+
+        logger.info("Removing a dead node (expected to fail)")
+        await manager.server_stop_gracefully(s2.server_id)
+        await manager.remove_node(s0.server_id, s2.server_id, expected_error=expected_error)
+        await manager.server_start(s2.server_id)
+
+        logger.info("Rolling back the migration")
+        await manager.api.finalize_vnode_tablet_migration(s0.ip_addr, ks)
+
+        logger.info("Adding and decommissioning a node after the migration")
+        new_server = await manager.server_add(config=cfg, property_file=s2.property_file())
+        await manager.decommission_node(new_server.server_id)
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_replace_during_migration_chunked_updates(manager: ScyllaClusterManager):
     """Verify that tablet-map updates for migrating tables can be chunked.

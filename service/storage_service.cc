@@ -2820,6 +2820,17 @@ static size_t count_normal_token_owners(const topology& topology) {
     });
 }
 
+// Returns a keyspace which is undergoing vnodes-to-tablets migration, if there is one.
+std::optional<sstring> storage_service::find_keyspace_migrating_to_tablets() const {
+    const auto& tablet_metadata = get_token_metadata().tablets();
+    for (const auto& ks_name : _db.local().get_non_system_keyspaces()) {
+        if (locator::is_keyspace_undergoing_tablets_migration(tablet_metadata, *_db.local().find_keyspace(ks_name).metadata())) {
+            return ks_name;
+        }
+    }
+    return std::nullopt;
+}
+
 future<> storage_service::raft_decommission() {
     auto& raft_server = _group0->group0_server();
     auto holder = _group0->hold_group0_gate();
@@ -2851,6 +2862,11 @@ future<> storage_service::raft_decommission() {
         if (std::holds_alternative<node_validation_failure>(validation_result)) {
             throw std::runtime_error(fmt::format("Decommission failed: node decommission rejected: {}",
                                                  std::get<node_validation_failure>(validation_result).reason));
+        }
+
+        if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+            throw std::runtime_error(fmt::format("Cannot decommission a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", *ks_name));
         }
 
         rtlogger.info("request decommission for: {}", raft_server.id());
@@ -2985,6 +3001,11 @@ future<> storage_service::raft_removenode(locator::host_id host_id, locator::hos
         if (std::holds_alternative<node_validation_failure>(validation_result)) {
             throw std::runtime_error(fmt::format("Removenode failed: node remove rejected: {}",
                                                  std::get<node_validation_failure>(validation_result).reason));
+        }
+
+        if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+            throw std::runtime_error(fmt::format("Cannot remove a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", *ks_name));
         }
 
         auto ignored_ids = find_raft_nodes_from_hoeps(ignore_nodes_params);
@@ -3601,6 +3622,11 @@ future<> storage_service::raft_rebuild(utils::optional_param sdc_param) {
 
         if (_topology_state_machine._topology.normal_nodes.size() == 1) {
             throw std::runtime_error("Cannot rebuild a single node");
+        }
+
+        if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+            throw std::runtime_error(fmt::format("Cannot rebuild a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                    " Finish the migration and retry.", *ks_name));
         }
 
         rtlogger.info("request rebuild for: {} source_dc={}", raft_server.id(), sdc_param);
@@ -7249,6 +7275,17 @@ future<join_node_request_result> storage_service::join_node_request_handler(join
                           "Please clear the data directory and restart.",
             };
             co_return result;
+        }
+
+        if (!params.replaced_id) {
+            if (auto ks_name = find_keyspace_migrating_to_tablets()) {
+                rtlogger.warn("the node {} attempted to join during a vnodes-to-tablets migration. Rejecting the node", params.host_id);
+                result.result = join_node_request_result::rejected{
+                    .reason = fmt::format("Cannot add a node: keyspace '{}' is undergoing vnodes-to-tablets migration."
+                            " Finish the migration and retry.", *ks_name),
+                };
+                co_return result;
+            }
         }
 
         utils::UUID old_request_id;
