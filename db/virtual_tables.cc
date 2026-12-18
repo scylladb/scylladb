@@ -20,6 +20,8 @@
 #include "cdc/generation_service.hh"
 #include "cdc/log.hh"
 #include "cdc/metadata.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "db/virtual_table.hh"
@@ -47,7 +49,9 @@
 #include "types/types.hh"
 #include "utils/build_id.hh"
 #include "utils/error_injection.hh"
+#include "utils/chunked_vector.hh"
 #include "utils/log.hh"
+#include "utils/rjson.hh"
 #include "replica/exceptions.hh"
 #include "service/paxos/paxos_state.hh"
 #include "idl/storage_proxy.dist.hh"
@@ -925,6 +929,259 @@ class db_config_table final : public streaming_virtual_table {
 public:
     explicit db_config_table(db::config& cfg)
             : streaming_virtual_table(build_schema())
+            , _cfg(cfg)
+    {
+        _shard_aware = true;
+    }
+};
+
+// The effective value of every supported cluster config option at every object it can be
+// set on, as this node applies it: one partition per option, one row per object. Reads the
+// cluster config manager's cache on this shard.
+class cluster_config_table final : public streaming_virtual_table {
+    using scope = cluster_config_registry::scope;
+    using option = cluster_config_registry::option;
+    using lookup_context = cluster_config_manager::lookup_context;
+
+    replica::database& _db;
+    sharded<cluster_config_manager>& _manager;
+    db::config& _cfg;
+
+    // One object an option can be set on.
+    struct target {
+        sstring parent;
+        sstring name;
+        lookup_context ctx;
+        // False when the local node is not under this object, so that a value which
+        // comes from the node's own configuration is not known here.
+        bool covers_local_node = true;
+    };
+    using targets = utils::chunked_vector<target>;
+
+    // In clustering order of the scope column.
+    static constexpr std::array<std::pair<scope, std::string_view>, 6> scopes = {{
+        {scope::cluster, "cluster"},
+        {scope::datacenter, "datacenter"},
+        {scope::keyspace, "keyspace"},
+        {scope::node, "node"},
+        {scope::rack, "rack"},
+        {scope::table, "table"},
+    }};
+
+    static constexpr std::string_view source_default = "default";
+    static constexpr std::string_view source_node_config = "local_config";
+
+    static std::string_view scope_name(scope s) {
+        for (const auto& [sc, name] : scopes) {
+            if (sc == s) {
+                return name;
+            }
+        }
+        utils::on_internal_error(format("unknown cluster config scope {}", static_cast<int>(s)));
+    }
+
+    static std::string_view type_name(cluster_config_registry::value_type t) {
+        using value_type = cluster_config_registry::value_type;
+        switch (t) {
+        case value_type::text: return "text";
+        case value_type::integer: return "integer";
+        case value_type::floating_point: return "floating_point";
+        case value_type::boolean: return "boolean";
+        }
+        utils::on_internal_error(format("unknown cluster config value type {}", static_cast<int>(t)));
+    }
+
+    static schema_ptr build_schema() {
+        auto id = generate_legacy_id(system_keyspace::NAME, "cluster_config");
+        return schema_builder(this_smp_shard_count(), system_keyspace::NAME, "cluster_config", std::make_optional(id))
+            .with_column("name", utf8_type, column_kind::partition_key)
+            .with_column("scope", utf8_type, column_kind::clustering_key)
+            .with_column("parent_scope_name", utf8_type, column_kind::clustering_key)
+            .with_column("scope_name", utf8_type, column_kind::clustering_key)
+            .with_column("type", utf8_type)
+            .with_column("value", utf8_type)
+            .with_column("source", utf8_type)
+            .with_hash_version()
+            .build();
+    }
+
+    // The db::config entry a node uses for `opt` when no scope stores an override, or
+    // nullptr when the registered default applies. The two auto repair entries are the
+    // deprecated yaml fallbacks the tablet repair scheduler reads.
+    const utils::config_file::config_src* node_config_entry(const option& opt) const {
+        namespace option_name = cluster_config_registry::option_name;
+        if (opt.name == option_name::auto_repair_enabled) {
+            return &_cfg.auto_repair_enabled_default;
+        }
+        if (opt.name == option_name::auto_repair_threshold_in_seconds) {
+            return &_cfg.auto_repair_threshold_default_in_seconds;
+        }
+        if (opt.kind == cluster_config_registry::option_kind::db_config) {
+            for (const auto& entry : _cfg.values()) {
+                if (entry.get().name() == opt.name) {
+                    return &entry.get();
+                }
+            }
+        }
+        return nullptr;
+    }
+
+    // The entry's value as system.config shows it, except that a JSON string is unquoted,
+    // which is the form a `configs` map stores. A text option whose entry is not a string
+    // (object_storage_endpoints) keeps the JSON of system.config.
+    static sstring node_config_value(const option& opt, const utils::config_file::config_src& entry) {
+        sstring json = entry.value_as_json()._res;
+        if (opt.type() == cluster_config_registry::value_type::text) {
+            if (auto parsed = rjson::parse(json); parsed.IsString()) {
+                return sstring(rjson::to_string_view(parsed));
+            }
+        }
+        return json;
+    }
+
+    static void sort_targets(targets& t) {
+        std::ranges::sort(t, [] (const target& a, const target& b) {
+            return std::tie(a.parent, a.name) < std::tie(b.parent, b.name);
+        });
+    }
+
+    void add_topology_targets(std::array<targets, 6>& by_scope) const {
+        const auto& topology = _db.get_token_metadata().get_topology();
+        const auto& local = topology.get_location();
+        for (const auto& dc : topology.get_datacenters()) {
+            by_scope[size_t(scope::datacenter)].push_back(target{
+                .name = dc,
+                .ctx = lookup_context{.dc_name = dc},
+                .covers_local_node = dc == local.dc,
+            });
+        }
+        for (const auto& [dc, racks] : topology.get_datacenter_racks()) {
+            for (const auto& [rack, nodes] : racks) {
+                by_scope[size_t(scope::rack)].push_back(target{
+                    .parent = dc,
+                    .name = rack,
+                    .ctx = lookup_context{.dc_name = dc, .rack_name = rack},
+                    .covers_local_node = dc == local.dc && rack == local.rack,
+                });
+            }
+        }
+        topology.for_each_node([&] (const locator::node& node) {
+            by_scope[size_t(scope::node)].push_back(target{
+                .name = fmt::to_string(node.host_id()),
+                .ctx = lookup_context{
+                    .dc_name = node.dc_rack().dc,
+                    .rack_name = node.dc_rack().rack,
+                    .node_uuid = node.host_id().uuid(),
+                },
+                .covers_local_node = topology.is_me(node.host_id()),
+            });
+        });
+    }
+
+    future<> add_schema_targets(std::array<targets, 6>& by_scope, bool with_tables) const {
+        for (const auto& [name, ks] : _db.get_keyspaces()) {
+            by_scope[size_t(scope::keyspace)].push_back(target{
+                .name = name,
+                .ctx = lookup_context{.keyspace_name = name},
+            });
+        }
+        if (!with_tables) {
+            co_return;
+        }
+        auto& tables = by_scope[size_t(scope::table)];
+        co_await _db.get_tables_metadata().for_each_table_gently([&] (table_id, lw_shared_ptr<replica::table> t) {
+            const auto& s = t->schema();
+            tables.push_back(target{
+                .parent = s->ks_name(),
+                .name = s->cf_name(),
+                .ctx = lookup_context{.keyspace_name = s->ks_name(), .table_name = s->cf_name()},
+            });
+            return make_ready_future<>();
+        });
+    }
+
+    future<> execute(reader_permit permit, result_collector& result, const query_restrictions& qr) override {
+        struct partition {
+            dht::decorated_key key;
+            // A copy: the registry hands out references into storage that tests may replace.
+            option opt;
+        };
+        std::vector<partition> partitions;
+        bool with_tables = false;
+        for (const auto& opt : cluster_config_registry::options()) {
+            if (!cluster_config_registry::is_supported(opt, _db.features())) {
+                continue;
+            }
+            auto dk = dht::decorate_key(*_s, partition_key::from_single_value(*_s, data_value(sstring(opt.name)).serialize_nonnull()));
+            if (!this_shard_owns(dk) || !contains_key(qr.partition_range(), dk)) {
+                continue;
+            }
+            with_tables |= cluster_config_registry::supports_scope(opt, scope::table);
+            partitions.emplace_back(std::move(dk), opt);
+        }
+        if (partitions.empty()) {
+            co_return;
+        }
+        std::ranges::sort(partitions, dht::ring_position_less_comparator(*_s), std::mem_fn(&partition::key));
+
+        // ALTER returns before the manager's cache is refreshed. A timeout here is a
+        // timed_out_error, which the read path reports as a read timeout.
+        co_await _manager.local().wait_for_requested_refresh(permit.timeout());
+
+        // The objects are copied out up front and each row is resolved right before it is
+        // emitted, so nothing refers to the manager's or the database's containers across
+        // a suspension.
+        std::array<targets, 6> by_scope;
+        by_scope[size_t(scope::cluster)].push_back(target{});
+        add_topology_targets(by_scope);
+        co_await add_schema_targets(by_scope, with_tables);
+        for (auto& t : by_scope) {
+            sort_targets(t);
+        }
+
+        const auto& manager = _manager.local();
+        for (const auto& p : partitions) {
+            const auto& opt = p.opt;
+            const auto* node_config = node_config_entry(opt);
+            co_await result.emit_partition_start(p.key);
+            for (const auto& [s, s_name] : scopes) {
+                if (!cluster_config_registry::supports_scope(opt, s)) {
+                    continue;
+                }
+                for (const auto& t : by_scope[size_t(s)]) {
+                    clustering_row cr(clustering_key::from_exploded(*_s, {
+                        data_value(sstring(s_name)).serialize_nonnull(),
+                        data_value(t.parent).serialize_nonnull(),
+                        data_value(t.name).serialize_nonnull(),
+                    }));
+                    set_cell(cr.cells(), "type", sstring(type_name(opt.type())));
+                    auto resolved = manager.resolve_config_with_source(opt.name, t.ctx);
+                    if (resolved.value) {
+                        set_cell(cr.cells(), "value", *resolved.value);
+                        set_cell(cr.cells(), "source", sstring(scope_name(*resolved.source)));
+                    } else if (!node_config) {
+                        set_cell(cr.cells(), "value", cluster_config_registry::default_value_text(opt));
+                        set_cell(cr.cells(), "source", sstring(source_default));
+                    } else if (const auto source = node_config->source();
+                            t.covers_local_node && source != utils::config_file::config_source::ClusterConfig) {
+                        // While an override of a narrower scope is applied to this node, the
+                        // entry holds that override and the node's own value is not known here.
+                        const bool is_default = source == utils::config_file::config_source::None;
+                        set_cell(cr.cells(), "value", node_config_value(opt, *node_config));
+                        set_cell(cr.cells(), "source", sstring(is_default ? source_default : source_node_config));
+                    }
+                    co_await result.emit_row(std::move(cr));
+                }
+            }
+            co_await result.emit_partition_end();
+        }
+    }
+
+public:
+    cluster_config_table(replica::database& db, sharded<cluster_config_manager>& manager, db::config& cfg)
+            : streaming_virtual_table(build_schema())
+            , _db(db)
+            , _manager(manager)
             , _cfg(cfg)
     {
         _shard_aware = true;
@@ -2313,7 +2570,8 @@ future<> initialize_virtual_tables(
         sharded<netw::messaging_service>& ms,
         sharded<vector_search::vector_store_client>& vsc,
         db::config& cfg,
-        gms::feature_service& feat) {
+        gms::feature_service& feat,
+        sharded<db::cluster_config_manager>& cluster_config_manager) {
     co_await smp::invoke_on_all([&] () -> future<> {
         auto add_table = [&] (std::unique_ptr<virtual_table>&& tbl) -> future<> {
             co_await add_virtual_table(sys_ks, dist_db, dist_ss, std::move(tbl));
@@ -2330,6 +2588,7 @@ future<> initialize_virtual_tables(
         co_await add_table(std::make_unique<versions_table>());
         co_await add_table(std::make_unique<one_row_table>());
         co_await add_table(std::make_unique<db_config_table>(cfg));
+        co_await add_table(std::make_unique<cluster_config_table>(db, cluster_config_manager, cfg));
         co_await add_table(std::make_unique<clients_table>(dist_ss.local()));
         co_await add_table(std::make_unique<raft_state_table>(dist_raft_gr));
         co_await add_table(std::make_unique<load_per_node>(tablet_allocator, dist_db, dist_raft_gr, ms, dist_gossiper));
