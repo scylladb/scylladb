@@ -297,6 +297,7 @@ future<> cluster_config_manager::refresh_fiber() {
         if (!failure) {
             _completed_refresh_generation = target_generation;
             _refresh_done_cv.broadcast();
+            _refreshed();
             continue;
         }
         if (_stopping) {

@@ -114,6 +114,17 @@ constexpr std::array registry_options = {
         .default_value = int64_t(100),
         .valid_range = integer_range{.min = 1, .max = 100},
     },
+    // The tablet load balancer and the tablet allocation of new tables resolve it for each node.
+    option{
+        .name = option_name::tablet_capacity_fraction_target,
+        .description = "The target fraction of a node's storage capacity that tablet replicas may use. The tablet load balancer "
+                "moves data in the background until the node holds data in proportion to it. 0 means no tablet replicas: the load balancer moves them to other "
+                "nodes, so that a later decommission has no tablets to move, and new tables place none on the node "
+                "unless replication leaves no other choice. Has no effect while tablet balancing is disabled",
+        .scopes = node_oriented_scopes,
+        .default_value = 1.0,
+        .valid_range = floating_point_range::make({0}, {1}),
+    },
     // Migrated from the db::config option of the same name. The tablet load balancer reads
     // it on the group0 leader and applies it to the whole cluster, so only the CLUSTER scope
     // makes sense. The range matches the unsigned entry; 0 would scale every table's tablet
