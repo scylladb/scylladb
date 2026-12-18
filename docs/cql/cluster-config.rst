@@ -189,6 +189,58 @@ This lets a restore tool restore the configuration separately from the schema, f
 after the data is restored, without parsing CQL. The rows hold every stored value, including options
 the target cluster may not support; replaying such a statement fails instead of losing the value silently. See :doc:`DESCRIBE SCHEMA </cql/describe-schema>`.
 
+Querying effective values
+-------------------------
+
+The ``system.cluster_config`` table holds the effective value of every option at every object the
+option can be set on. It has one row per option and object:
+
+.. code-block:: cql
+
+   SELECT value, source FROM system.cluster_config
+    WHERE name = 'auto_repair_enabled' AND scope = 'table'
+      AND parent_scope_name = 'ks' AND scope_name = 'tbl';
+
+    value | source
+   -------+----------
+    false | keyspace
+
+``scope`` is one of ``cluster``, ``datacenter``, ``rack``, ``node``, ``keyspace`` and ``table``.
+``scope_name`` is the name of the object: the keyspace, the table, the datacenter, the rack, or the
+host ID of the node. It is empty for the cluster. ``parent_scope_name`` is the keyspace of a table or
+the datacenter of a rack, and empty otherwise. It distinguishes tables with the same name in different
+keyspaces, and racks with the same name in different datacenters.
+
+``value`` is the effective value and ``source`` says where it comes from:
+
+* The scope that stores the value. When ``source`` equals ``scope``, the value is stored at the
+  object itself; otherwise it is inherited from that broader scope.
+* ``default``: no scope stores a value, and the built-in default applies.
+* ``local_config``: no scope stores a value, and the node's own configuration sets it: ``scylla.yaml``,
+  the command line, or an update of ``system.config``. This applies to
+  the :ref:`options also set in scylla.yaml <cql-cluster-config-yaml-options>` and to the automatic
+  repair options while their deprecated ``scylla.yaml`` defaults exist. The value shown is the one of
+  the node that runs the query; ``system.config`` on that node shows where it was set. For
+  ``object_storage_endpoints`` it has the form ``system.config`` shows, not the JSON list that
+  ``ALTER CLUSTER`` takes.
+
+To list every option with the value that applies to the cluster as a whole:
+
+.. code-block:: cql
+
+   SELECT name, type, value, source FROM system.cluster_config WHERE scope = 'cluster' ALLOW FILTERING;
+
+To list the effective value of one option on every node:
+
+.. code-block:: cql
+
+   SELECT scope_name, value, source FROM system.cluster_config
+    WHERE name = 'tablet_repair_max_shards_percent' AND scope = 'node';
+
+The table shows the values the queried node applies. A query that follows an ``ALTER`` statement on
+the same node sees the new value; another node shows it once it has received the change. The table
+is read-only.
+
 .. _cql-cluster-config-initial:
 
 Configuring a new cluster before it starts
