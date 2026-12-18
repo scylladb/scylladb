@@ -388,11 +388,11 @@ always run in the order of the file, or next to each other. In a run
 with several build modes, the tests of a suite run one build mode after
 another.
 
-When a test gets a new server in the middle of a test file, as a test
-with a server of its own does, `test.py` tears down the module-scoped
-fixtures of the file before the old server stops, and the next test sets
-them up again. So a module-scoped fixture can run more than once for a
-test file.
+The module-scoped fixtures of these suites use the server. So when a
+test gets a new server in the middle of a test file, as a test with a
+server of its own does, `test.py` tears down the module-scoped fixtures
+of the file before the old server stops, and the next test sets them up
+again. A module-scoped fixture can run more than once for a test file.
 
 ### Debugging a pytest.
 
@@ -479,8 +479,52 @@ manager, an in-process Python object running on its own event
 loop; calls are bridged to that loop. This guarantees that the
 test framework is fully aware of all topology operations and can
 clean up resources, including added servers, when tests end.
-Every test gets its own cluster, created when the test starts and
-destroyed when it ends, so tests never share or reuse a cluster.
+By default every test gets its own cluster without servers, created
+when the test starts and destroyed when it ends:
+`test/cluster/conftest.py` asks for `EmptyCluster` in its `pytestmark`.
+A test asks for another cluster with the `use_cluster` marker.
+`test/cluster/cluster_specs.py` has `ThreeNodes` and `ThreeRacks`:
+
+```python
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
+
+pytestmark = use_cluster(ThreeRacks)
+```
+
+Tests can also share a cluster. Derive a `ClusterSpec` from
+`EmptyCluster`, give it a `scope` wider than a test, and build the
+cluster in its `setup()`:
+
+```python
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
+
+class TwoNodes(EmptyCluster):
+    scope = "module"
+
+    async def setup(self, cluster: ScyllaCluster) -> None:
+        await cluster.servers_add(2, auto_rack_dc="dc1")
+
+@use_cluster(TwoNodes)
+async def test_default_tombstone_gc(manager):
+    ...
+```
+
+The tests of a module that ask for `TwoNodes` run in a row on one
+cluster. A topology test can leave a cluster in any state, so the rules
+are stricter than in the suites that share a server:
+
+- A test must leave the cluster as it found it. What it has to change,
+  the `ClusterSpec` puts back in its `recycle()`, which `test.py` calls
+  after each test that ended clean.
+- The cluster goes on to the next test only after a test that ended
+  clean. After a test that failed, in its setup or in the checks after
+  it too, or failed as expected (`xfail`), the cluster stops and the
+  next test gets a new one. No test is skipped.
+- If a server dies, logs a critical error or leaves a core between two
+  tests, the next test fails in its setup.
+- The log check of each test covers its own part of the server logs. A
+  failed test gets `cluster_history.txt` with the tests that the cluster
+  served before it.
 
 ## Test metrics
 
