@@ -48,6 +48,7 @@ class test_flag(Enum):
     receiver_only = 6
     human_readable_short = 7
     human_readable_long = 8
+    no_files = 9
 
 
 class SessionSummary():
@@ -197,7 +198,8 @@ def _check_output(
     test_flag.sender_only,
     test_flag.receiver_only,
     test_flag.human_readable_short,
-    test_flag.human_readable_long))
+    test_flag.human_readable_long,
+    test_flag.no_files))
 def test_netstats(nodetool, flag):
     mode = operating_mode.STARTING if flag == test_flag.starting_mode else operating_mode.NORMAL
     streams = [
@@ -326,6 +328,13 @@ def test_netstats(nodetool, flag):
     elif flag == test_flag.receiver_only:
         for session in streams[0]["sessions"]:
             del session["sending_summaries"]
+            del session["sending_files"]
+    elif flag == test_flag.no_files:
+        # A session that is still preparing has summaries but no files yet.
+        # The REST API omits empty lists, so the files are missing altogether.
+        # Reproduces SCYLLADB-6914.
+        for session in streams[0]["sessions"]:
+            del session["receiving_files"]
             del session["sending_files"]
 
     read_repair_attempted = 78680
