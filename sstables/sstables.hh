@@ -74,6 +74,10 @@ namespace data_consumer {
 class continuous_data_consumer_input_stream;
 }
 
+namespace hll {
+class HyperLogLog;
+}
+
 namespace sstables {
 
 template <typename ChecksumType, bool calculate_chunk_checksums>
@@ -681,6 +685,8 @@ private:
     // a rewrite, not a fresh write. In this case it should ignore schema/config
     // and strictly obey scylla_metadata.
     bool _created_by_component_rewrite = false;
+    // The Compaction metadata in memory lacks its cardinality sketch (see read_compaction_metadata()).
+    bool _cardinality_sketch_dropped = false;
 
     db_clock::time_point _now;
 
@@ -748,11 +754,18 @@ private:
     template <component_type Type, typename T>
     future<> read_simple(T& comp);
     template <component_type Type, typename T>
-    future<std::optional<uint32_t>> read_simple_with_digest(T& comp);
-    template <component_type Type, typename T>
     future<> read_simple_and_verify_digest(T& comp);
+    // Like read_simple() and read_simple_and_verify_digest(), but don't account the size in
+    // _metadata_size_on_disk; return it instead.
+    template <component_type Type, typename T>
+    future<uint64_t> read_component(T& comp) const;
+    template <component_type Type, typename T>
+    future<uint64_t> read_component_and_verify_digest(T& comp) const;
     future<> do_read_simple(component_type type,
                             noncopyable_function<future<> (version_types, file&&, uint64_t sz)> read_component);
+    // Like do_read_simple(), but doesn't account the size in _metadata_size_on_disk; returns it instead.
+    future<uint64_t> do_read_component(component_type type,
+                            noncopyable_function<future<> (version_types, file&&, uint64_t sz)> read_component) const;
     // this variant closes the file on parse completion
     future<> do_read_simple(component_type type,
                             noncopyable_function<future<> (version_types, file)> read_component);
@@ -830,7 +843,7 @@ private:
 
     future<> read_partitions_db_footer();
 
-    future<> read_statistics();
+    future<> read_statistics(sstable_open_config cfg = {});
     void write_statistics();
     // Validate metadata that's used to optimize reads when user specifies
     // a clustering key range. If this specific metadata is incorrect, then
@@ -1053,6 +1066,8 @@ public:
     void set_components(foreign_ptr<lw_shared_ptr<shareable_components>> components) {
         _components = std::move(components);
         _features = _components->scylla_metadata ? _components->scylla_metadata->get_features() : sstable_enabled_features{};
+        // Components come from a loaded sstable, whose read_statistics() dropped the sketch.
+        _cardinality_sketch_dropped = _components->statistics.contents.contains(metadata_type::Compaction);
     }
 
     bool has_feature(sstable_feature f) const {
@@ -1140,6 +1155,13 @@ public:
         const compaction_metadata& s = *static_cast<compaction_metadata *>(p.get());
         return s;
     }
+    // Reads Compaction metadata from disk, verifying the Statistics digest: its cardinality sketch is not kept in memory
+    // (unless loaded with sstable_open_config::keep_cardinality_sketch).
+    // Unlike read_cardinality_estimator(), it doesn't lock against change_state()/unlink(); the caller does.
+    future<compaction_metadata> read_compaction_metadata() const;
+    // Partition key cardinality sketch; nullopt without CorrectCardinalityEstimator, after unlink, or if not in our encoding.
+    // Parses Statistics from disk, without checking its digest.
+    future<std::optional<hll::HyperLogLog>> read_cardinality_estimator() const;
     const serialization_header& get_serialization_header() const {
         return get_mutable_serialization_header(*_components);
     }

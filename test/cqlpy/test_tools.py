@@ -325,6 +325,18 @@ def test_scylla_sstable_dump_component(cql, test_keyspace, scylla_path, scylla_d
             assert len(features["features"]) == bin(features["mask"]).count("1"), f"Expected a name for each bit of the mask of features: {features}"
             assert "NonCompoundPIEntries" in features["features"], f"Expected 'NonCompoundPIEntries' in the features: {features}"
 
+def test_scylla_sstable_dump_statistics_cardinality_of_directory(cql, test_keyspace, scylla_path, scylla_data_dir):
+    """The cardinality sketch is dumped whether the sstables are given as files or as their directory."""
+    def cardinalities(out):
+        return {os.path.basename(sst): stats["compaction"]["cardinality"] for sst, stats in json.loads(out)["sstables"].items()}
+    with scylla_sstable(simple_clustering_table, cql, test_keyspace, scylla_data_dir) as (_, schema_file, sstables):
+        args = [scylla_path, "sstable", "dump-statistics", "--schema-file", schema_file]
+        of_files = cardinalities(subprocess.check_output(args + sstables))
+        of_directory = cardinalities(subprocess.check_output(args + [os.path.dirname(sstables[0])]))
+    assert of_files and all(of_files.values())
+    assert of_directory == of_files
+
+
 @pytest.mark.parametrize("components_spec", [
     None,                           # None -> --all-components
     ["data"],                       # one component
