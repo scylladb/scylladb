@@ -11,6 +11,13 @@ To set up the maintenance socket, use the `maintenance-socket` option when start
 * If set to `workdir` maintenance socket will be created in `<node's workdir>/cql.m`.
 * Otherwise maintenance socket will be created in the specified path.
 
+The default is `workdir`.
+
+The node's workdir is the directory set by the `workdir` (`-W`) configuration option.
+The default workdir is `/var/lib/scylla`, so by default the maintenance socket is created
+in `/var/lib/scylla/cql.m`. If you changed the `workdir` option, check its value in
+`scylla.yaml` or in the node's command line options.
+
 
 The maintenance socket path has to satisfy following restrictions:
 
@@ -29,6 +36,9 @@ To connect to the maintenance socket, the user can add themselves to the 'scylla
 Connect to maintenance socket
 -----------------------------
 
+The examples below use the default socket path, `/var/lib/scylla/cql.m`.
+If you changed the `workdir` or `maintenance-socket` option, replace it with your socket path.
+
 With python driver
 ^^^^^^^^^^^^^^^^^^
 
@@ -38,7 +48,7 @@ With python driver
     from cassandra.connection import UnixSocketEndPoint
     from cassandra.policies import WhiteListRoundRobinPolicy
     
-    socket = UnixSocketEndPoint("<node's workdir>/cql.m")
+    socket = UnixSocketEndPoint("/var/lib/scylla/cql.m")
     cluster = Cluster([socket],
                       # Driver tries to connect to other nodes in the cluster, so we need to filter them out.
                       load_balancing_policy=WhiteListRoundRobinPolicy([socket]))
@@ -49,4 +59,4 @@ With :doc:`CQLSh</cql/cqlsh/>`
 
 .. code-block:: console
 
-    cqlsh <node's workdir>/cql.m
+    cqlsh /var/lib/scylla/cql.m
