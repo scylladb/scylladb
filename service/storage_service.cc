@@ -2126,9 +2126,12 @@ void storage_service::set_group0(raft_group0& group0) {
 }
 
 future<> storage_service::init_address_map(gms::gossip_address_map& address_map) {
+    // Raft groups started before join_cluster() need peer IPs to reach peers that restart too.
+    for (const auto& [ip, host] : co_await _sys_ks.local().load_host_ids()) {
+        address_map.add_or_update_entry(host, ip);
+    }
     _ip_address_updater = make_shared<ip_address_updater>(address_map, *this);
     _gossiper.register_(_ip_address_updater);
-    co_return;
 }
 
 future<> storage_service::uninit_address_map() {
