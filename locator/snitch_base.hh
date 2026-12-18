@@ -42,21 +42,27 @@ struct snitch_config {
     sstring gce_meta_server_url = "";
 };
 
-struct i_endpoint_snitch {
+class snitch_base {
 public:
-    using ptr_type = std::unique_ptr<i_endpoint_snitch>;
+    using ptr_type = std::unique_ptr<snitch_base>;
 
     static future<> reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg);
+
+    snitch_base(const snitch_config& cfg) : _cfg(cfg) {}
 
     /**
      * returns a String representing the rack local node belongs to
      */
-    virtual sstring get_rack() const = 0;
+    sstring get_rack() const {
+        return _my_rack;
+    }
 
     /**
      * returns a String representing the datacenter local node belongs to
      */
-    virtual sstring get_datacenter() const = 0;
+    sstring get_datacenter() const {
+        return _my_dc;
+    }
 
     locator::endpoint_dc_rack get_location() const {
         return locator::endpoint_dc_rack{
@@ -70,9 +76,9 @@ public:
     /**
      * returns whatever info snitch wants to gossip
      */
-    virtual gms::application_state_map get_app_states() const = 0;
+    virtual gms::application_state_map get_app_states() const;
 
-    virtual ~i_endpoint_snitch() = default;
+    virtual ~snitch_base() = default;
 
     // noop by default
     virtual future<> start() {
@@ -99,10 +105,15 @@ public:
         static logging::logger snitch_logger("snitch_logger");
         return snitch_logger;
     }
+
+protected:
+    sstring _my_dc;
+    sstring _my_rack;
+    snitch_config _cfg;
 };
 
 struct snitch_ptr : public peering_sharded_service<snitch_ptr> {
-    using ptr_type = i_endpoint_snitch::ptr_type;
+    using ptr_type = snitch_base::ptr_type;
     future<> start() {
         if (_ptr) {
             return _ptr->start();
@@ -111,10 +122,10 @@ struct snitch_ptr : public peering_sharded_service<snitch_ptr> {
         }
     }
 
-    i_endpoint_snitch* operator->() {
+    snitch_base* operator->() {
         return _ptr.get();
     }
-    const i_endpoint_snitch* operator->() const {
+    const snitch_base* operator->() const {
         return _ptr.get();
     }
 
@@ -158,7 +169,7 @@ private:
  *     instances.
  *  4) Stop() the temporary sharded<snitch_ptr> from (1).
  */
-inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg) {
+inline future<> snitch_base::reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg) {
     return seastar::async([cfg = std::move(cfg), &snitch] {
         // (1) create a new snitch
         sharded<snitch_ptr> tmp_snitch;
@@ -191,25 +202,5 @@ inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, sni
         tmp_snitch.stop().get();
     });
 }
-
-class snitch_base : public i_endpoint_snitch {
-public:
-    snitch_base(const snitch_config& cfg) : _cfg(cfg) {}
-
-    virtual sstring get_rack() const override final {
-        return _my_rack;
-    }
-
-    virtual sstring get_datacenter() const override final {
-        return _my_dc;
-    }
-
-    virtual gms::application_state_map get_app_states() const override;
-
-protected:
-    sstring _my_dc;
-    sstring _my_rack;
-    snitch_config _cfg;
-};
 
 } // namespace locator

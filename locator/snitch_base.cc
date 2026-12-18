@@ -28,14 +28,14 @@ gms::application_state_map snitch_base::get_app_states() const {
 }
 
 template <typename Snitch>
-static i_endpoint_snitch::ptr_type construct_snitch(const snitch_config& cfg) {
+static snitch_base::ptr_type construct_snitch(const snitch_config& cfg) {
     return std::make_unique<Snitch>(cfg);
 }
 
 struct snitch_class {
     std::string_view qualified_name;
     std::string_view short_name;
-    i_endpoint_snitch::ptr_type (*construct)(const snitch_config&);
+    snitch_base::ptr_type (*construct)(const snitch_config&);
 };
 
 static constexpr snitch_class snitch_classes[] = {
@@ -54,7 +54,7 @@ snitch_ptr::snitch_ptr(const snitch_config cfg)
         return cfg.name == snitch_class.qualified_name || cfg.name == snitch_class.short_name;
     });
     if (it == std::ranges::end(snitch_classes)) {
-        i_endpoint_snitch::logger().error("Can't create snitch {}: not supported", cfg.name);
+        snitch_base::logger().error("Can't create snitch {}: not supported", cfg.name);
         throw std::invalid_argument(fmt::format("Snitch {} is not supported", cfg.name));
     }
     auto s = it->construct(cfg);
