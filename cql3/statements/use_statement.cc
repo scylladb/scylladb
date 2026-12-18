@@ -9,15 +9,22 @@
  */
 
 #include "cql3/statements/use_statement.hh"
+
+#include <seastar/core/abort_on_expiry.hh>
+#include <seastar/coroutine/as_future.hh>
+
 #include "cql3/statements/raw/use_statement.hh"
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
 #include "service/query_state.hh"
 #include "service/raft/raft_group0_client.hh"
+#include "db/timeout_clock.hh"
 
 namespace cql3 {
 
 namespace statements {
+
+static logging::logger logger("use_statement");
 
 use_statement::use_statement(sstring keyspace)
         : cql_statement(&timeout_config::other_timeout)
@@ -62,13 +69,19 @@ future<> use_statement::check_access(query_processor& qp, const service::client_
 
 future<::shared_ptr<cql_transport::messages::result_message>>
 use_statement::execute(query_processor& qp, service::query_state& state, const query_options& options, std::optional<service::group0_guard> guard) const {
-    try {
-        state.get_client_state().set_keyspace(qp.db().real_database(), _keyspace);
-    } catch(...) {
-        return make_exception_future<::shared_ptr<cql_transport::messages::result_message>>(std::current_exception());
+    auto& client_state = state.get_client_state();
+    // Like set_keyspace(), check the keyspace only for a logged-in user.
+    if (client_state.user() && !qp.db().has_keyspace(_keyspace)) {
+        // This node can lag behind the group0 change that created the keyspace.
+        // When the barrier fails, set_keyspace() reports the missing keyspace as before.
+        abort_on_expiry aoe(db::timeout_clock::now() + client_state.get_timeout_config().*get_timeout_config_selector());
+        auto barrier = co_await coroutine::as_future(qp.group0_read_barrier(aoe.abort_source()));
+        if (barrier.failed()) {
+            logger.debug("USE {}: group0 read barrier failed: {}", _keyspace, barrier.get_exception());
+        }
     }
-    auto result =::make_shared<cql_transport::messages::result_message::set_keyspace>(_keyspace);
-    return make_ready_future<::shared_ptr<cql_transport::messages::result_message>>(result);
+    client_state.set_keyspace(qp.db().real_database(), _keyspace);
+    co_return ::make_shared<cql_transport::messages::result_message::set_keyspace>(_keyspace);
 }
 
 }

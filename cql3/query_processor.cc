@@ -632,6 +632,11 @@ future<::shared_ptr<cql_transport::messages::result_message>> query_processor::e
     }
 }
 
+future<> query_processor::group0_read_barrier(abort_source& as) {
+    auto [remote_, holder] = remote();
+    co_await remote_.get().mm.get_group0_barrier().trigger(as);
+}
+
 template<typename... Args>
 future<::shared_ptr<result_message>>
 query_processor::execute_maybe_with_guard(service::query_state& query_state, ::shared_ptr<cql_statement> statement, const query_options& options,

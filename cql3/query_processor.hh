@@ -520,6 +520,10 @@ public:
     // `as` aborts the waits for group0, like the drain of the migration manager.
     future<> announce_schema_statement(const statements::schema_altering_statement&, service::group0_batch& mc, abort_source* as);
 
+    // Waits until this node applies the group0 changes that the cluster committed
+    // before the call. Concurrent calls share one read barrier. `as` aborts the wait.
+    future<> group0_read_barrier(abort_source& as);
+
     // Sends an RPC to every host that holds a tablet replica of the given table, asking it to wait
     // until the raft groups for those tablets are started and ready to serve queries.
     // For the local node, waits directly without an RPC.
