@@ -788,6 +788,8 @@ protected:
     }
 
     void stop_gc_compaction_writer(compaction_writer* c_writer) {
+        // Keep the GC sstables in the same repair view as the compaction that owns them.
+        c_writer->writer.set_repaired_at(_output_repaired_at);
         c_writer->writer.consume_end_of_stream();
         auto sst = c_writer->sst;
         sst->open_data().get();
