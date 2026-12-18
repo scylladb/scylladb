@@ -33,9 +33,13 @@
 #include "keys/keys.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
+#include "utils/chunked_vector.hh"
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/coroutine/maybe_yield.hh>
+#include <algorithm>
+#include <cmath>
 #include <ranges>
 
 static const sstring table_name = "cf";
@@ -144,6 +148,7 @@ struct test_config {
     bool stop_on_error;
     sstring timeout;
     bool bypass_cache;
+    std::optional<double> tablets_per_shard;
     std::optional<unsigned> initial_tablets;
     unsigned collection = 0;
     db::consistency_level consistency_level;
@@ -157,12 +162,16 @@ struct test_config {
     bool auto_compaction;
 };
 
+// The partition sequence numbers one shard services reads for. A chunked vector, since a shard can
+// own millions of them, and 32 bits a sequence number, since --partitions is an unsigned.
+using local_sequences = utils::chunked_vector<uint32_t>;
+
 // Partition sequence numbers grouped by the shard that services reads for them,
 // indexed by shard id. Lets a worker running on shard S pick a key owned by S,
 // avoiding cross-shard hops. Each shard is later handed its own slice
-// (a sharded<std::vector<uint64_t>>) so the hot path touches only NUMA-local
+// (a sharded<local_sequences>) so the hot path touches only NUMA-local
 // memory.
-using shard_sequences = std::vector<std::vector<uint64_t>>;
+using shard_sequences = std::vector<local_sequences>;
 
 std::ostream& operator<<(std::ostream& os, const test_config::run_mode& m) {
     switch (m) {
@@ -239,56 +248,112 @@ static std::string make_timeout_using(const test_config& cfg) {
 
 static constexpr unsigned populate_concurrency = 100;
 
-static void create_partitions(cql_test_env& env, test_config& cfg) {
+// Whether the workers draw their keys from the sequences their shard owns (see build_shard_sequences()).
+static bool uses_shard_sequences(const test_config& cfg) {
+    return cfg.shard_aware && !cfg.query_single_key;
+}
+
+// Runs \p func on every partition sequence number in [begin, end), each on a single shard, with up
+// to populate_concurrency calls in flight on every shard. When the workers use the sequences their
+// shard owns, a sequence is handed to the shard that owns it, so that the operation is serviced
+// locally; otherwise the shards split the sequences between them round robin. Relies on the owned
+// sequences of every shard being sorted.
+template <typename Func>
+static void for_each_sequence_on_all_shards(const test_config& cfg, sharded<local_sequences>& shard_seqs,
+        uint64_t begin, uint64_t end, Func func) {
+    const bool owned = uses_shard_sequences(cfg);
+    const unsigned shard_count = this_smp_shard_count();
+    shard_seqs.invoke_on_all([&func, owned, shard_count, begin, end] (const local_sequences& owned_sequences) {
+        if (owned) {
+            auto first = std::lower_bound(owned_sequences.begin(), owned_sequences.end(), begin);
+            auto last = std::lower_bound(first, owned_sequences.end(), end);
+            return max_concurrent_for_each(first, last, populate_concurrency, auto(func));
+        }
+        // The first sequence in [begin, end) that is congruent to the shard id modulo the shard count.
+        const uint64_t first = begin + (this_shard_id() + shard_count - begin % shard_count) % shard_count;
+        const uint64_t count = first < end ? (end - first + shard_count - 1) / shard_count : 0;
+        auto indexes = std::views::iota(uint64_t(0), count);
+        return max_concurrent_for_each(indexes.begin(), indexes.end(), populate_concurrency,
+                [func, first, shard_count] (uint64_t index) {
+            return func(first + index * shard_count);
+        });
+    }).get();
+}
+
+static void create_partitions(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     std::cout << "Creating " << cfg.partitions << " partitions..." << std::endl;
     auto id = env.prepare(cfg.counters ? make_counter_update_query() : make_write_query(cfg)).get();
     // Strongly consistent writes need QUORUM/LOCAL_QUORUM. For eventual consistency it does not
     // matter because there is only one node involved.
-    auto write = [&env, id] (unsigned sequence) {
+    auto write = [&env, id] (uint64_t sequence) {
         return env.execute_prepared(id, {{cql3::raw_value::make_value(make_key(sequence))}},
                 db::consistency_level::QUORUM).discard_result();
     };
-    if (cfg.memtable_partitions > 0) {
-        // Flushing every so many partitions needs the writes to happen in a known order.
-        unsigned next_flush = cfg.memtable_partitions;
-        for (unsigned sequence = 0; sequence < cfg.partitions; ++sequence) {
-            write(sequence).get();
-            if (sequence + 1 >= next_flush) {
-                env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
-                next_flush += cfg.memtable_partitions;
-            }
+    // The partitions are written from all shards, a memtable's worth at a time, flushing after each
+    // full memtable. Without --memtable-partitions, all of them make up a single memtable.
+    const uint64_t memtable_partitions = cfg.memtable_partitions > 0 ? cfg.memtable_partitions : cfg.partitions;
+    for (uint64_t begin = 0; begin < cfg.partitions; begin += memtable_partitions) {
+        const uint64_t end = std::min<uint64_t>(begin + memtable_partitions, cfg.partitions);
+        for_each_sequence_on_all_shards(cfg, shard_seqs, begin, end, write);
+        if (end - begin == memtable_partitions) {
+            env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
+        } else if (cfg.flush_memtables) {
+            // The partitions written after the last full memtable are left in the memtable unless
+            // asked for.
+            fmt::print("Flushing partitions...\n");
+            env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
         }
-    } else {
-        auto sequences = std::views::iota(0u, cfg.partitions);
-        max_concurrent_for_each(sequences.begin(), sequences.end(), populate_concurrency, std::move(write)).get();
-        env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
-    }
-
-    if (cfg.flush_memtables) {
-        std::cout << "Flushing partitions..." << std::endl;
-        env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
     }
 }
 
-// Groups partition sequence numbers by their read-owning shard. The sharder is
-// consulted on the local shard but reports the servicing shard for the whole
-// node, so the complete table can be built in one place and then distributed.
-// Returns a table with empty per-shard entries when the sequences won't be used
-// (shard-awareness disabled, or a fixed single key is queried).
-static shard_sequences build_shard_sequences(cql_test_env& env, test_config& cfg) {
-    shard_sequences result(this_smp_shard_count());
-    if (!cfg.shard_aware || cfg.query_single_key) {
-        return result;
-    }
+// Groups the partition sequence numbers congruent to the local shard id modulo the shard count by
+// the shard that services reads for them. The sharder reports the servicing shard for the whole
+// node, so each shard can classify its share of the sequences on its own.
+static future<shard_sequences> classify_local_sequences(cql_test_env& env, uint32_t partitions) {
+    const unsigned shard_count = this_smp_shard_count();
+    shard_sequences result(shard_count);
     auto& cf = env.local_db().find_column_family("ks", table_name);
     auto schema = cf.schema();
     auto erm = cf.get_effective_replication_map();
-    for (uint64_t seq = 0; seq < cfg.partitions; ++seq) {
+    for (uint64_t seq = this_shard_id(); seq < partitions; seq += shard_count) {
         auto pk = partition_key::from_single_value(*schema, make_key(seq));
         auto shard = erm->shard_for_reads(*schema, dht::get_token(*schema, pk));
         result[shard].push_back(seq);
+        co_await coroutine::maybe_yield();
     }
-    return result;
+    co_return result;
+}
+
+// Fills each shard's slice of \p shard_seqs with the partition sequence numbers it services reads
+// for. All shards classify a share of the sequences, then each shard collects the ones it owns
+// into its own memory, so that the hot path touches only NUMA-local memory. Leaves the slices
+// empty when the sequences won't be used (shard-awareness disabled, or a fixed single key is
+// queried).
+static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sharded<local_sequences>& shard_seqs) {
+    if (!uses_shard_sequences(cfg)) {
+        return;
+    }
+    // Indexed by the classifying shard, then by the owning shard.
+    std::vector<shard_sequences> classified(this_smp_shard_count());
+    smp::invoke_on_all([&env, &cfg, &classified] {
+        return classify_local_sequences(env, cfg.partitions).then([&classified] (shard_sequences result) {
+            classified[this_shard_id()] = std::move(result);
+        });
+    }).get();
+    shard_seqs.invoke_on_all([&classified] (local_sequences& owned_sequences) {
+        size_t count = 0;
+        for (const auto& by_owner : classified) {
+            count += by_owner[this_shard_id()].size();
+        }
+        owned_sequences.reserve(count);
+        for (const auto& by_owner : classified) {
+            for (auto seq : by_owner[this_shard_id()]) {
+                owned_sequences.push_back(seq);
+            }
+        }
+        // Sorted, so that a range of sequences can be found in them (see for_each_sequence_on_all_shards()).
+        std::sort(owned_sequences.begin(), owned_sequences.end());
+    }).get();
 }
 
 // Picks the key for the next operation on the current shard, drawing from the
@@ -296,7 +361,7 @@ static shard_sequences build_shard_sequences(cql_test_env& env, test_config& cfg
 // serviced locally. Returns nullopt when this shard owns no partitions in
 // shard-aware mode, signalling the worker to stay idle rather than issue a
 // cross-shard query.
-static std::optional<bytes> next_key(test_config& cfg, const std::vector<uint64_t>& shard_seqs) {
+static std::optional<bytes> next_key(test_config& cfg, const local_sequences& shard_seqs) {
     if (cfg.query_single_key) {
         return make_key(0);
     }
@@ -313,17 +378,17 @@ static std::optional<bytes> next_key(test_config& cfg, const std::vector<uint64_
 // write does not put its partition in the logstor cache: only a read that misses it does. Read every
 // key once, so that a logstor read test measures the reads a warm cache serves, as the sstable one
 // does, rather than a mix of them and the first reads of the keys.
-static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, cql3::prepared_cache_key_type id) {
+static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, sharded<local_sequences>& shard_seqs,
+        cql3::prepared_cache_key_type id) {
     std::cout << "Warming the logstor cache..." << std::endl;
-    auto read = [&env, &cfg, id] (unsigned sequence) {
+    auto read = [&env, &cfg, id] (uint64_t sequence) {
         return env.execute_prepared(id, {{cql3::raw_value::make_value(make_key(sequence))}}, cfg.consistency_level).discard_result();
     };
-    auto sequences = std::views::iota(0u, cfg.partitions);
-    max_concurrent_for_each(sequences.begin(), sequences.end(), populate_concurrency, std::move(read)).get();
+    for_each_sequence_on_all_shards(cfg, shard_seqs, 0, cfg.partitions, read);
 }
 
-static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
-    create_partitions(env, cfg);
+static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
+    create_partitions(env, cfg, shard_seqs);
     sstring query = "select \"C0\", \"C1\", \"C2\", \"C3\", \"C4\"";
     if (cfg.collection > 0) {
         query += ", \"CC\"";
@@ -337,7 +402,7 @@ static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& 
     }
     auto id = env.prepare(query).get();
     if (cfg.logstor && !cfg.bypass_cache) {
-        warm_logstor_cache(env, cfg, id);
+        warm_logstor_cache(env, cfg, shard_seqs, id);
     }
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
@@ -350,7 +415,7 @@ static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& 
         }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, cfg.stop_on_error, query_stats_updater(env.db()));
 }
 
-static std::vector<query_perf_result> test_write(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static std::vector<query_perf_result> test_write(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     auto id = env.prepare(make_write_query(cfg, make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
@@ -363,8 +428,8 @@ static std::vector<query_perf_result> test_write(cql_test_env& env, test_config&
         }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, cfg.stop_on_error, query_stats_updater(env.db()));
 }
 
-static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
-    create_partitions(env, cfg);
+static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
+    create_partitions(env, cfg, shard_seqs);
     auto id = env.prepare(make_delete_query(cfg, make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
@@ -377,7 +442,7 @@ static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config
         }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, cfg.stop_on_error, query_stats_updater(env.db()));
 }
 
-static std::vector<query_perf_result> test_counter_update(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static std::vector<query_perf_result> test_counter_update(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     auto id = env.prepare(make_counter_update_query(make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
@@ -431,17 +496,12 @@ static std::vector<query_perf_result> do_cql_test(cql_test_env& env, test_config
         }).get();
     }
 
-    // Build the shard->sequences table once, then hand each shard its own slice
-    // so the hot path reads only NUMA-local memory.
-    auto table = build_shard_sequences(env, cfg);
-    sharded<std::vector<uint64_t>> shard_seqs;
+    sharded<local_sequences> shard_seqs;
     shard_seqs.start().get();
     auto stop_shard_seqs = defer([&shard_seqs] noexcept {
         shard_seqs.stop().get();
     });
-    shard_seqs.invoke_on_all([&table] (std::vector<uint64_t>& s) {
-        s = table[this_shard_id()];
-    }).get();
+    build_shard_sequences(env, cfg, shard_seqs);
 
     switch (cfg.mode) {
     case test_config::run_mode::read:
@@ -465,6 +525,9 @@ void write_json_result(std::string result_file, const test_config& cfg, const ag
     params["cpus"] = this_smp_shard_count();
     params["duration"] = cfg.duration_in_seconds;
     params["concurrency,partitions,cpus,duration"] = fmt::format("{},{},{},{}", cfg.concurrency, cfg.partitions, this_smp_shard_count(), cfg.duration_in_seconds);
+    if (cfg.tablets_per_shard) {
+        params["tablets_per_shard"] = *cfg.tablets_per_shard;
+    }
     if (cfg.initial_tablets) {
         params["initial_tablets"] = cfg.initial_tablets.value();
     }
@@ -507,6 +570,16 @@ static void set_from_cli(const char* name, app_template& app, utils::config_file
     }
 }
 
+// The tablet count for the table: \p tablets_per_shard times the shard count, rounded to the
+// nearest power of two in the logarithmic sense, since the tablet count is a power of two.
+static unsigned tablet_count_for(double tablets_per_shard) {
+    if (!(tablets_per_shard > 0)) {
+        throw std::invalid_argument(fmt::format("--initial-tablets-per-shard must be positive, got {}", tablets_per_shard));
+    }
+    const auto exponent = std::lround(std::log2(tablets_per_shard * this_smp_shard_count()));
+    return 1u << std::clamp(exponent, 0L, 31L);
+}
+
 namespace perf {
 
 int scylla_simple_query_main(int argc, char** argv) {
@@ -532,10 +605,11 @@ int scylla_simple_query_main(int argc, char** argv) {
         ("auto-compaction", bpo::value<bool>(), "run compaction during the measurement (defaults to on for --logstor, off otherwise)")
         ("strongly-consistent-tables", "use strongly consistent tables")
         ("consistency-level", bpo::value<std::string>()->default_value("QUORUM"), "consistency level used for read and write operations")
-        ("initial-tablets", bpo::value<unsigned>()->default_value(128), "initial number of tablets")
+        ("initial-tablets-per-shard", bpo::value<double>()->default_value(128),
+                "initial number of tablets per shard (the total is rounded to the nearest power of two)")
         ("sstable-summary-ratio", bpo::value<double>(), "Generate summary entry, so that summary file size / data file size ~= this ratio")
         ("sstable-format", bpo::value<std::string>(), "SSTable format name to use")
-        ("flush", "flush memtables before test")
+        ("flush", "with --memtable-partitions, also flush the partitions written after the last full memtable")
         ("memtable-partitions", bpo::value<unsigned>(), "apply this number of partitions to memtable, then flush")
         ("json-result", bpo::value<std::string>(), "name of the json result file")
         ("enable-cache", bpo::value<bool>()->default_value(true), "enable row cache")
@@ -583,9 +657,14 @@ int scylla_simple_query_main(int argc, char** argv) {
             const auto logstor = app.configuration().contains("logstor");
             // Logstor is only used with tablets, and its compaction groups are the tablets of the
             // table, so a logstor run is a tablets run.
+            std::optional<double> tablets_per_shard;
+            std::optional<unsigned> initial_tablets;
             if (app.configuration().contains("tablets") || logstor) {
+                tablets_per_shard = app.configuration()["initial-tablets-per-shard"].as<double>();
+                initial_tablets = tablet_count_for(*tablets_per_shard);
+                fmt::print("initial-tablets-per-shard={} initial-tablets={}\n", *tablets_per_shard, *initial_tablets);
                 cfg.db_config->tablets_mode_for_new_keyspaces.set(db::tablets_mode_t::mode::enabled);
-                cfg.initial_tablets = app.configuration()["initial-tablets"].as<unsigned>();
+                cfg.initial_tablets = *initial_tablets;
             }
             std::vector<enum_option<db::experimental_features_t>> experimental_features;
             if (app.configuration().contains("strongly-consistent-tables")) {
@@ -611,7 +690,7 @@ int scylla_simple_query_main(int argc, char** argv) {
             if (app.configuration().contains("audit-rules")) {
                 cfg.db_config->audit_rules(audit::parse_audit_rules_from_json(app.configuration()["audit-rules"].as<std::string>()));
             }
-          return do_with_cql_env_thread([&app] (auto&& env) {
+          return do_with_cql_env_thread([&app, tablets_per_shard, initial_tablets] (auto&& env) {
             auto cfg = test_config();
             cfg.partitions = app.configuration()["partitions"].as<unsigned>();
             cfg.duration_in_seconds = app.configuration()["duration"].as<unsigned>();
@@ -630,9 +709,8 @@ int scylla_simple_query_main(int argc, char** argv) {
             if (cfg.logstor && app.configuration().contains("strongly-consistent-tables")) {
                 throw std::invalid_argument("--strongly-consistent-tables and --logstor are mutually exclusive: logstor is not supported in strongly consistent keyspaces");
             }
-            if (app.configuration().contains("tablets") || cfg.logstor) {
-                cfg.initial_tablets = app.configuration()["initial-tablets"].as<unsigned>();
-            }
+            cfg.tablets_per_shard = tablets_per_shard;
+            cfg.initial_tablets = initial_tablets;
             if (app.configuration().contains("write")) {
                 cfg.mode = test_config::run_mode::write;
             } else if (app.configuration().contains("delete")) {
