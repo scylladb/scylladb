@@ -15,7 +15,6 @@
 #include "cql3/expr/expr-utils.hh"
 #include "raw/update_statement.hh"
 
-#include "unimplemented.hh"
 
 #include "cql3/operation_impl.hh"
 #include "cql3/lists.hh"
@@ -146,25 +145,6 @@ utils::chunked_vector<mutation> update_statement::apply_updates(
             execute_operations_for_key(m, prefix, params, spec.json_cache);
         }
     }
-
-    warn(unimplemented::cause::INDEXES);
-#if 0
-        SecondaryIndexManager indexManager = Keyspace.open(cfm.ksName).getColumnFamilyStore(cfm.cfId).indexManager;
-        if (indexManager.hasIndexes())
-        {
-            for (Cell cell : cf)
-            {
-                // Indexed values must be validated by any applicable index. See CASSANDRA-3057/4240/8081 for more details
-                if (!indexManager.validate(cell))
-                    throw new InvalidRequestException(String.format("Can't index column value of size %d for index %s on %s.%s",
-                                                                    cell.value().remaining(),
-                                                                    cfm.getColumnDefinition(cell.name()).getIndexName(),
-                                                                    cfm.ksName,
-                                                                    cfm.cfName));
-            }
-        }
-    }
-#endif
 
     return mutations;
 }
