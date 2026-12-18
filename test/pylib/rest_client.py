@@ -324,6 +324,15 @@ class ScyllaRESTAPIClient:
     async def disable_tablet_balancing(self, node_ip: str) -> None:
         await self.client.post(f"/storage_service/tablets/balancing", host=node_ip, params={"enabled": "false"})
 
+    async def enable_tablet_resize(self, node_ip: str) -> None:
+        await self.client.post(f"/storage_service/tablets/resize", host=node_ip, params={"enabled": "true"})
+
+    async def disable_tablet_resize(self, node_ip: str) -> None:
+        await self.client.post(f"/storage_service/tablets/resize", host=node_ip, params={"enabled": "false"})
+
+    async def get_tablet_resize_enabled(self, node_ip: str) -> bool:
+        return await self.client.get_json(f"/storage_service/tablets/resize", host=node_ip)
+
     async def keyspace_upgrade_sstables(self, node_ip: str, ks: str) -> None:
         await self.client.get(f"/storage_service/keyspace_upgrade_sstables/{ks}", host=node_ip)
 

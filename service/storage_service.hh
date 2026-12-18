@@ -1084,6 +1084,13 @@ public:
     future<> del_tablet_replica(table_id, dht::token, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
     future<> set_tablet_balancing_enabled(bool);
 
+    // Disabling also revokes the pending split and merge decisions, so the tablet count of every
+    // table stays fixed from the moment this returns.
+    future<> set_tablet_resize_enabled(bool enabled);
+
+    // Reflects every set_tablet_resize_enabled() which completed before the call, on any node.
+    future<bool> get_tablet_resize_enabled();
+
     future<> await_topology_quiesced();
     // Verifies topology is not busy, and also that topology version hasn't changed since the one provided
     // by the caller.
