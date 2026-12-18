@@ -26,8 +26,8 @@ using comparable_bytes_opt = std::optional<comparable_bytes>;
 // It wasn't always so: the encoding of such a value used to depend on its bits, which
 // ordered it differently than the comparator does. Sstable indexes were written with
 // those encodings, and an index can only be searched with the encoding which its keys
-// were written with. So `no` selects the old encoding. It is only meant for the sstable
-// indexes which were written with it, or still have to be for the nodes which only know it.
+// were written with. So `no` selects the old encoding, which the indexes of the `ms` and
+// `mt` formats keep (see index_keys_have_canonical_nans_and_varints()).
 using canonical_nans_and_varints = seastar::bool_class<struct canonical_nans_and_varints_tag>;
 
 class comparable_bytes {
