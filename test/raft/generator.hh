@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <unordered_set>
 #include <random>
 
@@ -51,18 +53,12 @@ thread_id some(const thread_set& s) {
     return *s.begin();
 }
 
-template <size_t... I>
-auto take_impl(const std::vector<thread_id>& vec, std::index_sequence<I...>) {
-    return std::make_tuple(vec[I]...);
-}
-
 template <size_t N>
-auto take(const thread_set& s) {
+std::array<thread_id, N> take(const thread_set& s) {
     SCYLLA_ASSERT(N <= s.size());
-    auto end = s.begin();
-    std::advance(end, N);
-    std::vector<thread_id> vec{s.begin(), end};
-    return take_impl(vec, std::make_index_sequence<N>{});
+    std::array<thread_id, N> ids;
+    std::copy_n(s.begin(), N, ids.begin());
+    return ids;
 }
 
 // Make a set of `n` threads.

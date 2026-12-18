@@ -483,16 +483,6 @@ decimal_type_impl::decimal_type_impl() : concrete_type{kind::decimal, decimal_ty
 counter_type_impl::counter_type_impl()
     : abstract_type{kind::counter, counter_type_name, {}} {}
 
-// TODO(jhaberku): Move this to Seastar.
-template <size_t... Ts, class Function>
-auto generate_tuple_from_index(std::index_sequence<Ts...>, Function&& f) {
-    // To ensure that tuple is constructed in the correct order (because the evaluation order of the arguments to
-    // `std::make_tuple` is unspecified), use braced initialization  (which does define the order). However, we still
-    // need to figure out the type.
-    using result_type = decltype(std::make_tuple(f(Ts)...));
-    return result_type{f(Ts)...};
-}
-
 duration_type_impl::duration_type_impl()
     : concrete_type(kind::duration, duration_type_name, {}) {}
 
@@ -510,7 +500,8 @@ static std::tuple<common_counter_type, common_counter_type, common_counter_type>
         return static_cast<common_counter_type>(d);
     };
 
-    return generate_tuple_from_index(std::make_index_sequence<3>(), std::move(deserialize_and_advance));
+    // Braced initialization deserializes the counters in order.
+    return {deserialize_and_advance(0), deserialize_and_advance(1), deserialize_and_advance(2)};
 }
 
 empty_type_impl::empty_type_impl()

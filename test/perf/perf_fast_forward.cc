@@ -275,16 +275,12 @@ std::array<sstring, std::tuple_size<stats_values>::value> stats_formats =
 class text_output_writer final
     : public output_writer {
 private:
-    template <std::size_t... Is>
-    inline sstring_vec stats_values_to_strings_impl(const stats_values& values, std::index_sequence<Is...> seq) {
-        static_assert(stats_formats.size() == seq.size());
-        sstring_vec result {seastar::format(fmt::runtime(stats_formats[Is].c_str()), std::get<Is>(values))...};
-        return result;
-    }
-
     template <typename ...Ts>
     sstring_vec stats_values_to_strings(const std::tuple<Ts...>& values) {
-        return stats_values_to_strings_impl(values, std::index_sequence_for<Ts...>{});
+        static_assert(stats_formats.size() == sizeof...(Ts));
+        const auto& [...format] = stats_formats;
+        const auto& [...value] = values;
+        return sstring_vec{seastar::format(fmt::runtime(format.c_str()), value)...};
     };
 public:
     void write_test_group(const test_group& group, const dataset& ds, bool running) override {
@@ -448,15 +444,12 @@ public:
         value = static_cast<Json::UInt64>(u);
     }
 
-    template <std::size_t... Is>
-    void write_test_values_impl(Json::Value& stats_value,
-            const output_items& stats_names, const stats_values& values, std::index_sequence<Is...>) {
-        (assign_to(stats_value[stats_names.at(Is).value], std::get<Is>(values)), ...);
-    }
     template <typename... Ts>
     void write_test_values_impl(Json::Value& stats_value,
             const output_items& stats_names, const std::tuple<Ts...>& values) {
-        write_test_values_impl(stats_value, stats_names, values, std::index_sequence_for<Ts...>{});
+        const auto& [...value] = values;
+        size_t i = 0;
+        (assign_to(stats_value[stats_names.at(i++).value], value), ...);
     }
 
     void write_test_values_common(const sstring_vec& params, const std::vector<stats_values>& values,
