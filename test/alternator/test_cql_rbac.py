@@ -951,14 +951,28 @@ def describe_unknown_export(client, table_arn):
         if e.response['Error']['Code'] != 'ExportNotFoundException':
             raise
 
-# Test that DescribeExport and ListExports, with or without a TableArn, need
-# just the SELECT permission on ALL OBJECT STORAGE, and none on the table.
-# MODIFY on ALL OBJECT STORAGE, which allows exporting, does not allow them.
+def describe_unknown_import(client, table_arn):
+    import_arn = f'{table_arn}/import/{int(time.time() * 1000):014}-0badf00d'
+    try:
+        client.describe_import(ImportArn=import_arn)
+        pytest.fail(f'DescribeImport found {import_arn}')
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ImportNotFoundException':
+            raise
+
+# Test that DescribeExport, ListExports, DescribeImport and ListImports, with
+# or without a TableArn, need just the SELECT permission on ALL OBJECT
+# STORAGE, and none on the table. MODIFY on ALL OBJECT STORAGE, which allows
+# exporting, does not allow them.
 @pytest.mark.parametrize('call', [describe_unknown_export,
         lambda client, table_arn: client.list_exports(TableArn=table_arn),
-        lambda client, table_arn: client.list_exports()],
-    ids=['DescribeExport', 'ListExports_TableArn', 'ListExports'])
-def test_rbac_exports(dynamodb, cql, test_table_s, call):
+        lambda client, table_arn: client.list_exports(),
+        describe_unknown_import,
+        lambda client, table_arn: client.list_imports(TableArn=table_arn),
+        lambda client, table_arn: client.list_imports()],
+    ids=['DescribeExport', 'ListExports_TableArn', 'ListExports',
+         'DescribeImport', 'ListImports_TableArn', 'ListImports'])
+def test_rbac_exports_imports(dynamodb, cql, test_table_s, call):
     table_arn = get_table_arn(test_table_s)
     with new_role(cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
