@@ -5015,3 +5015,91 @@ SEASTAR_THREAD_TEST_CASE(test_mutation_partition_v2_empty_and_nonfull_keys) {
     BOOST_REQUIRE_THROW(mp.append_clustered_row(*schema, position_in_partition_view::after_all_prefixed(ckey), is_dummy::no, is_continuous::no), std::runtime_error);
     BOOST_REQUIRE_THROW(mp.append_clustered_row(*schema, position_in_partition_view::for_static_row(), is_dummy::no, is_continuous::no), std::runtime_error);
 }
+
+static schema_ptr make_schema_with_column_order(schema::column_order order) {
+    auto list_type = list_type_impl::get_instance(int32_type, true);
+    auto map_type = map_type_impl::get_instance(int32_type, int32_type, true);
+    return schema_builder(this_smp_shard_count(), "ks", "cf", std::make_optional(table_id(utils::UUID("d23e1a6e-1d5e-11f0-8d5b-6e5b4c3f2a10"))))
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("s_list", list_type, column_kind::static_column)
+            .with_column("s_value", int32_type, column_kind::static_column)
+            .with_column("a_map", map_type, column_kind::regular_column)
+            .with_column("b_value", int32_type, column_kind::regular_column)
+            .with_column("c_frozen_map", map_type_impl::get_instance(int32_type, int32_type, false), column_kind::regular_column)
+            .with_column_order(order)
+            .build();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_column_order) {
+    auto by_name = make_schema_with_column_order(schema::column_order::by_name);
+    auto multi_cell_last = make_schema_with_column_order(schema::column_order::multi_cell_columns_last);
+
+    auto names = [] (const schema& s, column_kind kind) {
+        return s.columns(kind) | std::views::transform(&column_definition::name_as_text) | std::ranges::to<std::vector>();
+    };
+    using strings = std::vector<sstring>;
+    BOOST_REQUIRE_EQUAL(names(*by_name, column_kind::regular_column), (strings{"a_map", "b_value", "c_frozen_map"}));
+    BOOST_REQUIRE_EQUAL(names(*by_name, column_kind::static_column), (strings{"s_list", "s_value"}));
+    // A frozen collection is atomic, so it stays among the other atomic columns.
+    BOOST_REQUIRE_EQUAL(names(*multi_cell_last, column_kind::regular_column), (strings{"b_value", "c_frozen_map", "a_map"}));
+    BOOST_REQUIRE_EQUAL(names(*multi_cell_last, column_kind::static_column), (strings{"s_value", "s_list"}));
+
+    // SELECT * presents the columns in name order regardless.
+    auto select_order = [] (const schema& s) {
+        return s.all_columns_in_select_order() | std::views::transform(&column_definition::name_as_text) | std::ranges::to<std::vector>();
+    };
+    BOOST_REQUIRE_EQUAL(select_order(*by_name), select_order(*multi_cell_last));
+
+    // The order is part of the schema definition. (That a by_name schema keeps the digest it had
+    // before the order was introduced is checked by test_system_schema_version_is_stable.)
+    BOOST_REQUIRE(*by_name != *multi_cell_last);
+    BOOST_REQUIRE_NE(schema_builder(by_name).with_hash_version().build()->version(),
+            schema_builder(multi_cell_last).with_hash_version().build()->version());
+    BOOST_REQUIRE(schema_builder(by_name).build()->get_column_order() == schema::column_order::by_name);
+    BOOST_REQUIRE(schema_builder(multi_cell_last).build()->get_column_order() == schema::column_order::multi_cell_columns_last);
+    BOOST_REQUIRE_EQUAL(schema::parse_column_order(fmt::to_string(schema::column_order::multi_cell_columns_last)).value(), schema::column_order::multi_cell_columns_last);
+    BOOST_REQUIRE_EQUAL(schema::parse_column_order(fmt::to_string(schema::column_order::by_name)).value(), schema::column_order::by_name);
+    BOOST_REQUIRE(!schema::parse_column_order("no_such_order"));
+}
+
+// Data written with one column order must survive conversion to a schema with the other order,
+// and rows with identical contents must compare equal across the two orders.
+SEASTAR_THREAD_TEST_CASE(test_column_order_change_preserves_data) {
+    auto by_name = make_schema_with_column_order(schema::column_order::by_name);
+    auto multi_cell_last = make_schema_with_column_order(schema::column_order::multi_cell_columns_last);
+
+    // One list-element key for every mutation, so mutations built separately differ
+    // only where a test changes them.
+    const auto s_list_key = timeuuid_type->decompose(utils::UUID_gen::get_time_UUID());
+    auto make_mutation = [&] (schema_ptr s) {
+        mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(1)));
+        auto ck = clustering_key::from_single_value(*s, int32_type->decompose(2));
+        m.set_static_cell("s_value", data_value(10), 1);
+        m.set_static_cell(*s->get_column_definition("s_list"),
+                make_collection_mutation({}, s_list_key, make_collection_member(int32_type, 11)));
+        m.set_clustered_cell(ck, "b_value", data_value(20), 1);
+        m.set_clustered_cell(ck, *s->get_column_definition("a_map"),
+                make_collection_mutation({}, int32_type->decompose(21), make_collection_member(int32_type, 22)));
+        m.set_clustered_cell(ck, "c_frozen_map", make_map_value(map_type_impl::get_instance(int32_type, int32_type, false), {{23, 24}}), 1);
+        return m;
+    };
+
+    auto original = make_mutation(by_name);
+    auto upgraded = original;
+    upgraded.upgrade(multi_cell_last);
+    BOOST_REQUIRE(original.partition().equal(*by_name, upgraded.partition(), *multi_cell_last));
+    BOOST_REQUIRE(upgraded.partition().equal(*multi_cell_last, original.partition(), *by_name));
+
+    auto downgraded = upgraded;
+    downgraded.upgrade(by_name);
+    BOOST_REQUIRE_EQUAL(downgraded, original);
+
+    // A differing cell is detected across the two orders.
+    auto other = make_mutation(multi_cell_last);
+    BOOST_REQUIRE(original.partition().equal(*by_name, other.partition(), *multi_cell_last));
+    auto ck = clustering_key::from_single_value(*multi_cell_last, int32_type->decompose(2));
+    other.partition().clustered_row(*multi_cell_last, ck).cells().apply(*multi_cell_last->get_column_definition("b_value"),
+            atomic_cell::make_live(*int32_type, 2, int32_type->decompose(30)));
+    BOOST_REQUIRE(!original.partition().equal(*by_name, other.partition(), *multi_cell_last));
+}

@@ -199,6 +199,29 @@ get_column_types(const Sequence& column_definitions) {
     return result;
 }
 
+auto fmt::formatter<schema::column_order>::format(schema::column_order order, fmt::format_context& ctx) const
+        -> decltype(ctx.out()) {
+    std::string_view name;
+    switch (order) {
+    case schema::column_order::by_name:
+        name = "by_name";
+        break;
+    case schema::column_order::multi_cell_columns_last:
+        name = "multi_cell_columns_last";
+        break;
+    }
+    return fmt::format_to(ctx.out(), "{}", name);
+}
+
+std::optional<schema::column_order> schema::parse_column_order(std::string_view name) {
+    for (auto order : {column_order::by_name, column_order::multi_cell_columns_last}) {
+        if (name == fmt::to_string(order)) {
+            return order;
+        }
+    }
+    return std::nullopt;
+}
+
 auto fmt::formatter<column_mapping>::format(const column_mapping& cm, fmt::format_context& ctx) const
         -> decltype(ctx.out()) {
     column_id n_static = cm.n_static();
@@ -382,6 +405,32 @@ const utils::chunked_vector<column_definition>& v3_columns::all_columns() const 
     return _columns;
 }
 
+namespace {
+
+// Orders static or regular columns according to a schema::column_order.
+struct column_order_comparator {
+    schema::column_order order;
+    column_definition::name_comparator by_name;
+
+    column_order_comparator(schema::column_order order, data_type name_type)
+        : order(order), by_name(std::move(name_type)) {
+    }
+    bool operator()(const column_definition& a, const column_definition& b) const {
+        switch (order) {
+        case schema::column_order::by_name:
+            return by_name(a, b);
+        case schema::column_order::multi_cell_columns_last:
+            if (a.is_multi_cell() != b.is_multi_cell()) {
+                return b.is_multi_cell();
+            }
+            return by_name(a, b);
+        }
+        std::abort();
+    }
+};
+
+}
+
 void schema::rebuild() {
     _partition_key_type = make_lw_shared<compound_type<>>(get_column_types(partition_key_columns()));
     _clustering_key_type = make_lw_shared<compound_prefix>(get_column_types(clustering_key_columns()));
@@ -394,12 +443,11 @@ void schema::rebuild() {
         _columns_by_name[def.name()] = &def;
     }
 
-    static_assert(row_column_ids_are_ordered_by_name::value, "row columns don't need to be ordered by name");
-    if (!std::is_sorted(regular_columns().begin(), regular_columns().end(), column_definition::name_comparator(regular_column_name_type()))) {
-        throw std::runtime_error("Regular columns should be sorted by name");
+    if (!std::is_sorted(regular_columns().begin(), regular_columns().end(), column_order_comparator(_raw._column_order, regular_column_name_type()))) {
+        throw std::runtime_error(fmt::format("Regular columns should be sorted by {}", _raw._column_order));
     }
-    if (!std::is_sorted(static_columns().begin(), static_columns().end(), column_definition::name_comparator(static_column_name_type()))) {
-        throw std::runtime_error("Static columns should be sorted by name");
+    if (!std::is_sorted(static_columns().begin(), static_columns().end(), column_order_comparator(_raw._column_order, static_column_name_type()))) {
+        throw std::runtime_error(fmt::format("Static columns should be sorted by {}", _raw._column_order));
     }
 
     {
@@ -473,11 +521,11 @@ schema::schema(private_tag, const raw_schema& raw, const schema_static_props& pr
             _raw._columns.begin() + column_offset(column_kind::static_column),
             _raw._columns.begin()
                     + column_offset(column_kind::regular_column),
-            column_definition::name_comparator(static_column_name_type()));
+            column_order_comparator(_raw._column_order, static_column_name_type()));
     std::sort(
             _raw._columns.begin()
                     + column_offset(column_kind::regular_column),
-            _raw._columns.end(), column_definition::name_comparator(regular_column_name_type()));
+            _raw._columns.end(), column_order_comparator(_raw._column_order, regular_column_name_type()));
 
     std::stable_sort(_raw._columns.begin(),
               _raw._columns.begin() + column_offset(column_kind::clustering_key),
@@ -643,6 +691,7 @@ bool operator==(const schema& x, const schema& y)
         && x._raw._indices_by_name == y._raw._indices_by_name
         && x._raw._is_counter == y._raw._is_counter
         && x._raw._in_memory == y._raw._in_memory
+        && x._raw._column_order == y._raw._column_order
         && x._raw._props == y._raw._props
         ;
 }
@@ -735,6 +784,10 @@ table_schema_version schema::calculate_digest(const schema::raw_schema& r) {
 
     feed_hash(h, r._props.tablet_options);
     feed_hash(h, r._large_data_guardrails_enabled);
+    // Feed only a non-default order, so that the versions of existing schemas do not change.
+    if (r._column_order != schema::column_order::by_name) {
+        feed_hash(h, static_cast<uint8_t>(r._column_order));
+    }
 
     return table_schema_version(utils::UUID_gen::get_name_UUID(h.finalize()));
 }
@@ -934,6 +987,7 @@ auto fmt::formatter<schema>::format(const schema& s, fmt::format_context& ctx) c
     out = fmt::format_to(out, ",triggers=[]");
     out = fmt::format_to(out, ",isDense={}", s._raw._is_dense);
     out = fmt::format_to(out, ",in_memory={}", s._raw._in_memory);
+    out = fmt::format_to(out, ",column_order={}", s._raw._column_order);
     out = fmt::format_to(out, ",version={}", s.version());
 
     out = fmt::format_to(out, ",droppedColumns={{");
@@ -1104,7 +1158,7 @@ managed_string schema::get_create_statement(const schema_describe_helper& helper
             }
             else {
                 os << "    SELECT ";
-                for (auto& cdef : all_columns()) {
+                for (const column_definition& cdef : all_columns_in_name_order() | std::views::transform([] (auto* def) -> auto& { return *def; })) {
                     if (cdef.is_hidden_from_cql()) {
                         continue;
                     }
@@ -1122,7 +1176,7 @@ managed_string schema::get_create_statement(const schema_describe_helper& helper
         // Find the name of the per-row TTL column, if there is one, so we
         // can mark it with "TTL".
         std::optional<std::string> ttl_column = db::find_tag(*this, TTL_TAG_KEY);
-        for (auto& cdef : all_columns()) {
+        for (const column_definition& cdef : all_columns_in_name_order() | std::views::transform([] (auto* def) -> auto& { return *def; })) {
             if (with_internals && dropped_columns().contains(cdef.name_as_text())) {
                 // If the column has been re-added after a drop, we don't include it right away. Instead, we'll add the
                 // dropped one first below, then we'll issue the DROP and then the actual ADD for this column, thus
@@ -1417,7 +1471,6 @@ schema_builder::schema_builder(const schema_ptr s)
 schema_builder::schema_builder(const schema::raw_schema& raw)
     : _raw(raw)
 {
-    static_assert(schema::row_column_ids_are_ordered_by_name::value, "row columns don't need to be ordered by name");
     // Schema builder may add or remove columns and their ids need to be
     // recomputed in build().
     for (auto& def : _raw._columns | std::views::filter([] (auto& def) { return !def.is_primary_key(); })) {
@@ -2037,16 +2090,6 @@ schema::regular_end() const {
 }
 
 schema::const_iterator
-schema::regular_lower_bound(const bytes& name) const {
-    return std::ranges::lower_bound(regular_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
-}
-
-schema::const_iterator
-schema::regular_upper_bound(const bytes& name) const {
-    return std::ranges::upper_bound(regular_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
-}
-
-schema::const_iterator
 schema::static_begin() const {
     return static_columns().begin();
 }
@@ -2054,16 +2097,6 @@ schema::static_begin() const {
 schema::const_iterator
 schema::static_end() const {
     return static_columns().end();
-}
-
-schema::const_iterator
-schema::static_lower_bound(const bytes& name) const {
-    return std::ranges::lower_bound(static_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
-}
-
-schema::const_iterator
-schema::static_upper_bound(const bytes& name) const {
-    return std::ranges::upper_bound(static_columns(), name, std::ranges::less(), std::mem_fn(&column_definition::name));
 }
 data_type
 schema::column_name_type(const column_definition& def, const data_type& regular_column_name_type) {
@@ -2198,11 +2231,33 @@ void schema::compute_all_columns_in_select_order() {
                     _raw._columns.begin() + (is_static_compact_table ?
                                     column_offset(column_kind::clustering_key) :
                                     column_offset(column_kind::static_column)));
-    auto ck_v_range = no_non_pk_columns ? static_columns()
-                                        : const_iterator_range_type(static_columns().begin(), all_columns().end());
     auto to_addr = std::views::transform([] (const column_definition& x) { return &x; });
     std::ranges::copy(pk_range | to_addr, std::back_inserter(_all_columns_in_select_order));
-    std::ranges::copy(ck_v_range | to_addr, std::back_inserter(_all_columns_in_select_order));
+    // Static and regular columns are selected in name order, even if the column ids follow
+    // another order.
+    auto in_name_order = all_columns_in_name_order();
+    auto non_pk_columns = std::ranges::subrange(in_name_order.begin() + column_offset(column_kind::static_column), in_name_order.end());
+    for (const column_definition* def : non_pk_columns) {
+        if (no_non_pk_columns && def->is_regular()) {
+            continue;
+        }
+        _all_columns_in_select_order.push_back(def);
+    }
+}
+
+std::vector<const column_definition*> schema::all_columns_in_name_order() const {
+    auto columns = all_columns()
+            | std::views::transform([] (const column_definition& def) { return &def; })
+            | std::ranges::to<std::vector>();
+    auto sort_by_name = [&] (column_kind kind, const data_type& name_type) {
+        auto begin = columns.begin() + column_offset(kind);
+        auto end = begin + columns_count(kind);
+        auto less = column_definition::name_comparator(name_type);
+        std::sort(begin, end, [&] (const column_definition* a, const column_definition* b) { return less(*a, *b); });
+    };
+    sort_by_name(column_kind::static_column, static_column_name_type());
+    sort_by_name(column_kind::regular_column, regular_column_name_type());
+    return columns;
 }
 
 uint32_t

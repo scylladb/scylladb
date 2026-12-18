@@ -1509,13 +1509,30 @@ bool row::equal(column_kind kind, const schema& this_schema, const row& other, c
 
     auto cells_equal = [&] (column_id id1, const atomic_cell_or_collection& c1,
                             column_id id2, const atomic_cell_or_collection& c2) {
-        static_assert(schema::row_column_ids_are_ordered_by_name::value, "Relying on column ids being ordered by name");
         auto& at1 = *this_schema.column_at(kind, id1).type;
         auto& at2 = *other_schema.column_at(kind, id2).type;
         return at1 == at2
                && this_schema.column_at(kind, id1).name() == other_schema.column_at(kind, id2).name()
                && c1.equals(at1, c2);
     };
+
+    if (this_schema.version() != other_schema.version()) {
+        // Different schema versions need not order their columns the same way,
+        // so pair the cells by column name rather than by position.
+        // This looks up every cell's column by name. Comparing rows across schema
+        // versions is a slow path (mutation::operator== and test assertions), so
+        // the per-cell lookup is not amortized with a precomputed id translation.
+        bool all_equal = true;
+        for_each_cell_until([&] (column_id id1, const atomic_cell_or_collection& c1) {
+            const column_definition* other_def = other_schema.get_column_definition(this_schema.column_at(kind, id1).name());
+            const atomic_cell_or_collection* c2 = other_def && other_def->kind == this_schema.column_at(kind, id1).kind
+                    ? other.find_cell(other_def->id)
+                    : nullptr;
+            all_equal = c2 && cells_equal(id1, c1, other_def->id, *c2);
+            return stop_iteration(!all_equal);
+        });
+        return all_equal;
+    }
 
     auto i1 = _cells.begin();
     auto i1_end = _cells.end();

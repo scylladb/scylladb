@@ -89,4 +89,34 @@ SEASTAR_TEST_CASE(test_column_mapping_ttl_check) {
     });
 }
 
+// The history rows are keyed by column name, so a column mapping rebuilt from them must
+// restore the column id order when it differs from name order (multi_cell_columns_last),
+// and keep name order for schemas that use it.
+static void check_column_mapping_round_trip(cql_test_env& e, schema::column_order expected_order) {
+    cquery_nofail(e, "create table test (pk int, ck int, a_map map<int, int>, b_value int, s_list list<int> static, t_value int static, PRIMARY KEY (pk, ck))");
+    auto check = [&] {
+        auto schema = e.local_db().find_schema("ks", "test");
+        BOOST_REQUIRE_EQUAL(schema->get_column_order(), expected_order);
+        auto cm = db::schema_tables::get_column_mapping(e.get_system_keyspace().local(), schema->id(), schema->version()).get();
+        BOOST_REQUIRE_EQUAL(schema->get_column_mapping(), cm);
+    };
+    check();
+    cquery_nofail(e, "alter table test ADD (c_set set<int>, aa_value int)");
+    check();
+}
+
+SEASTAR_TEST_CASE(test_column_mapping_persistence_multi_cell_columns_last) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        check_column_mapping_round_trip(e, schema::column_order::multi_cell_columns_last);
+    });
+}
+
+SEASTAR_TEST_CASE(test_column_mapping_persistence_by_name) {
+    cql_test_config cfg;
+    cfg.disabled_features.insert("MULTI_CELL_COLUMNS_LAST");
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        check_column_mapping_round_trip(e, schema::column_order::by_name);
+    }, std::move(cfg));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

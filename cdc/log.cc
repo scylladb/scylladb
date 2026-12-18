@@ -742,6 +742,12 @@ static schema_ptr create_log_schema(const schema& s, const replica::database& db
 
     b.with_partitioner(cdc::cdc_partitioner::classname);
 
+    // The log is (re)created along with a new base schema, outside service::migration_manager,
+    // so give it the column order of new schemas here.
+    if (db.features().multi_cell_columns_last) {
+        b.with_column_order(schema::column_order::multi_cell_columns_last);
+    }
+
     if (old) {
         // If the user reattaches the log table, do not change its properties.
         b.set_properties(old->get_properties());

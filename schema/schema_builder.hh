@@ -264,6 +264,12 @@ public:
         _raw._large_data_guardrails_enabled = enabled;
         return *this;
     }
+    // Changing the order of an existing table's columns changes their ids in the
+    // new schema version; data is converted between versions by column name.
+    schema_builder& with_column_order(schema::column_order order) {
+        _raw._column_order = order;
+        return *this;
+    }
 
     schema_builder& set_tablet_options(std::map<sstring, sstring>&& hints);
 
