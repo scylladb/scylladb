@@ -727,7 +727,7 @@ void sstable_validate_fn(test_env& env) {
             auto r = row{};
             auto cdef = schema->static_column_at(0);
             auto ac = atomic_cell::make_live(*cdef.type, ts, cdef.type->decompose(data_value(1)));
-            r.apply(cdef, atomic_cell_or_collection{std::move(ac)});
+            r.apply(*schema, cdef, atomic_cell_or_collection{std::move(ac)});
             return mutation_fragment_v2(*schema, permit, static_row(*schema, std::move(r)));
         };
 
@@ -735,7 +735,7 @@ void sstable_validate_fn(test_env& env) {
             auto r = row{};
             auto cdef = schema->regular_column_at(0);
             auto ac = atomic_cell::make_live(*cdef.type, ts, cdef.type->decompose(data_value(1)));
-            r.apply(cdef, atomic_cell_or_collection{std::move(ac)});
+            r.apply(*schema, cdef, atomic_cell_or_collection{std::move(ac)});
             return mutation_fragment_v2(*schema, permit,
                     clustering_row(clustering_key::from_single_value(*schema, int32_type->decompose(data_value(int(i)))), {}, {}, std::move(r)));
         };
@@ -1285,7 +1285,7 @@ SEASTAR_THREAD_TEST_CASE(sstable_scrub_reader_test) {
         auto r = row{};
         auto cdef = schema->static_column_at(0);
         auto ac = atomic_cell::make_live(*cdef.type, ts, cdef.type->decompose(data_value(1)));
-        r.apply(cdef, atomic_cell_or_collection{std::move(ac)});
+        r.apply(*schema, cdef, atomic_cell_or_collection{std::move(ac)});
         return mutation_fragment_v2(*schema, permit, static_row(*schema, std::move(r)));
     };
 
@@ -1293,7 +1293,7 @@ SEASTAR_THREAD_TEST_CASE(sstable_scrub_reader_test) {
         auto r = row{};
         auto cdef = schema->regular_column_at(0);
         auto ac = atomic_cell::make_live(*cdef.type, ts, cdef.type->decompose(data_value(1)));
-        r.apply(cdef, atomic_cell_or_collection{std::move(ac)});
+        r.apply(*schema, cdef, atomic_cell_or_collection{std::move(ac)});
         return mutation_fragment_v2(*schema, permit,
                 clustering_row(clustering_key::from_single_value(*schema, int32_type->decompose(data_value(int(i)))), {}, {}, std::move(r)));
     };

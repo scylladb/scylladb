@@ -183,6 +183,21 @@ collection_mutation_compact_and_expire_result compact_and_expire(
         gc_clock::time_point gc_before,
         compaction_garbage_collector* collector);
 
+struct collection_mutation_view_compact_and_expire_result {
+    std::optional<collection_mutation> collection; // disengaged if the input needs no change
+    compact_and_expire_result result;
+};
+
+// Like the above, but for a collection that is not owned by the caller.
+collection_mutation_view_compact_and_expire_result compact_and_expire(
+        const collection_mutation_view& cmv,
+        column_id id,
+        row_tombstone base_tomb,
+        gc_clock::time_point query_time,
+        can_gc_fn& can_gc,
+        gc_clock::time_point gc_before,
+        compaction_garbage_collector* collector);
+
 collection_mutation merge(const abstract_type&, collection_mutation_view, collection_mutation_view);
 
 collection_mutation difference(const abstract_type&, collection_mutation_view, collection_mutation_view);

@@ -25,7 +25,7 @@ void virtual_table::set_cell(row& cr, const bytes& column_name, data_value value
         throw_with_backtrace<std::runtime_error>(format("column not found: {}", column_name));
     }
     if (!value.is_null()) {
-        cr.apply(*cdef, atomic_cell::make_live(*cdef->type, ts, value.serialize_nonnull()));
+        cr.apply(*schema(), *cdef, atomic_cell::make_live(*cdef->type, ts, value.serialize_nonnull()));
     }
 }
 

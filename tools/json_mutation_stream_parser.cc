@@ -356,13 +356,13 @@ private:
         }
         if (*_column->is_live) {
             if (_ttl) {
-                _row->apply(*_column->def, ::atomic_cell::make_live(*_column->def->type, *_column->timestamp, *_column->value,
+                _row->apply(*_schema, *_column->def, ::atomic_cell::make_live(*_column->def->type, *_column->timestamp, *_column->value,
                         *std::exchange(_expiry, {}), *std::exchange(_ttl, {})));
             } else {
-                _row->apply(*_column->def, ::atomic_cell::make_live(*_column->def->type, *_column->timestamp, *_column->value));
+                _row->apply(*_schema, *_column->def, ::atomic_cell::make_live(*_column->def->type, *_column->timestamp, *_column->value));
             }
         } else {
-            _row->apply(*_column->def, ::atomic_cell::make_dead(*_column->timestamp, *_column->deletion_time));
+            _row->apply(*_schema, *_column->def, ::atomic_cell::make_dead(*_column->timestamp, *_column->deletion_time));
         }
         _column.reset();
         return true;

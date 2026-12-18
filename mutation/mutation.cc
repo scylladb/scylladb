@@ -49,7 +49,7 @@ mutation::data::data(schema_ptr&& schema, dht::decorated_key&& key, mutation_par
 { }
 
 void mutation::set_static_cell(const column_definition& def, atomic_cell_or_collection&& value) {
-    partition().static_row().apply(def, std::move(value));
+    partition().static_row().apply(*schema(), def, std::move(value));
 }
 
 void mutation::set_static_cell(const bytes& name, const data_value& value, api::timestamp_type timestamp, ttl_opt ttl) {
@@ -60,7 +60,7 @@ void mutation::set_static_cell(const bytes& name, const data_value& value, api::
     if (!column_def->is_static()) {
         throw std::runtime_error(format("column '{}' is not static", name));
     }
-    partition().static_row().apply(*column_def, atomic_cell::make_live(*column_def->type, timestamp, column_def->type->decompose(value), ttl));
+    partition().static_row().apply(*schema(), *column_def, atomic_cell::make_live(*column_def->type, timestamp, column_def->type->decompose(value), ttl));
 }
 
 void mutation::set_clustered_cell(const clustering_key& key, const bytes& name, const data_value& value,
@@ -74,7 +74,7 @@ void mutation::set_clustered_cell(const clustering_key& key, const bytes& name, 
 
 void mutation::set_clustered_cell(const clustering_key& key, const column_definition& def, atomic_cell_or_collection&& value) {
     auto& row = partition().clustered_row(*schema(), key).cells();
-    row.apply(def, std::move(value));
+    row.apply(*schema(), def, std::move(value));
 }
 
 void mutation::set_cell(const clustering_key_prefix& prefix, const bytes& name, const data_value& value,
@@ -491,7 +491,7 @@ void mutation_partition_json_writer::write(collection_mutation_view cmv, data_ty
     _writer.EndObject();
 }
 
-void mutation_partition_json_writer::write(const atomic_cell_or_collection& cell, const column_definition& cdef, bool include_value) {
+void mutation_partition_json_writer::write(const atomic_cell_or_collection_view& cell, const column_definition& cdef, bool include_value) {
     if (cdef.is_atomic()) {
         write(cell.as_atomic_cell(cdef), cdef.type, include_value);
     } else if (cdef.type->is_collection() || cdef.type->is_user_type()) {
@@ -503,7 +503,7 @@ void mutation_partition_json_writer::write(const atomic_cell_or_collection& cell
 
 void mutation_partition_json_writer::write(const row& r, column_kind kind, bool include_value) {
     _writer.StartObject();
-    r.for_each_cell([this, kind, include_value] (column_id id, const atomic_cell_or_collection& cell) {
+    r.for_each_cell([this, kind, include_value] (column_id id, atomic_cell_or_collection_view cell) {
         auto cdef = _schema.column_at(kind, id);
         _writer.Key(cdef.name_as_text());
         write(cell, cdef, include_value);
