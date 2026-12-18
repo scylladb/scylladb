@@ -13,6 +13,7 @@
 #include "repair/row_level.hh"
 
 #include "locator/network_topology_strategy.hh"
+#include "locator/tablets.hh"
 #include "streaming/stream_reason.hh"
 #include "gms/inet_address.hh"
 #include "gms/gossiper.hh"
@@ -1374,6 +1375,11 @@ future<int> repair_service::do_repair_start(gms::gossip_address_map& addr_map, s
     if (cfs.empty()) {
         rlogger.info("repair[{}]: completed successfully: no tables to repair", id.uuid());
         co_return id.id;
+    }
+
+    if (locator::is_keyspace_undergoing_tablets_migration(db.get_token_metadata().tablets(), *db.find_keyspace(keyspace).metadata())) {
+        throw std::invalid_argument(fmt::format("Cannot repair keyspace '{}': the keyspace is undergoing vnodes-to-tablets migration."
+                " Finish the migration and retry.", keyspace));
     }
 
     {

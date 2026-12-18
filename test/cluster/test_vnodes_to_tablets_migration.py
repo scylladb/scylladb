@@ -1589,6 +1589,35 @@ async def test_migration_overlapping_migrations(manager: ScyllaClusterManager):
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks1)
 
 
+async def test_repair_rejected_during_migration(manager: ScyllaClusterManager):
+    """Verify that a keyspace cannot be repaired while it is migrating to tablets.
+
+    Both the vnode repair API and the tablet repair API must reject it, before
+    and after the node restarts into tablets. Once the migration is finalized,
+    the tablet repair API accepts the table.
+    """
+    server, cql = await setup_single_node(manager)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+
+        async def check_repair_rejected():
+            expected_error = "is undergoing vnodes-to-tablets migration"
+            with pytest.raises(HTTPError, match=expected_error):
+                await manager.api.repair(server.ip_addr, ks, "t")
+            with pytest.raises(HTTPError, match=expected_error):
+                await manager.api.tablet_repair(server.ip_addr, ks, "t", "all")
+
+        await check_repair_rejected()
+        await upgrade_node_storage_to_tablets(manager, [server], server)
+        await check_repair_rejected()
+
+        logger.info("Finalizing the migration")
+        await finalize_keyspace_migration(manager, server, ks, ["t"])
+        await manager.api.tablet_repair(server.ip_addr, ks, "t", "all")
+
+
 async def test_migration_finalize_before_upgrade(manager: ScyllaClusterManager):
     """Verify that finalizing migration before the node has finished upgrading fails."""
     server, cql = await setup_single_node(manager)

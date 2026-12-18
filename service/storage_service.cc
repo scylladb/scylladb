@@ -6018,6 +6018,15 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
         while (true) {
             auto guard = co_await get_guard_for_tablet_update();
 
+            auto table_schema = _db.local().find_schema(table);
+            auto ksm = _db.local().find_keyspace(table_schema->ks_name()).metadata();
+            if (locator::is_keyspace_undergoing_tablets_migration(get_token_metadata().tablets(), *ksm)) {
+                throw std::invalid_argument(::format(
+                    "Cannot repair table '{}'.'{}': the table is undergoing vnodes-to-tablets migration. "
+                    "Finish the migration and retry.",
+                    table_schema->ks_name(), table_schema->cf_name()));
+            }
+
             // we don't allow requesting repair on tablets of colocated tables, because the repair task info
             // is stored on the base table's tablet map which is shared by all the tables that are colocated with it.
             // we don't have a way currently to store the repair task info for a specific colocated table.
