@@ -419,6 +419,8 @@ future<> verify_permission(
     }
     // Test hook: let the deadline pass after the permission checks.
     co_await utils::get_local_injector().inject("alternator_timeout_after_permissions", test_hook_deadline(client_state));
+    // Test hook: hold the request after the permission checks until the client closes the connection.
+    co_await test_hook_client_gone("alternator_client_gone_after_permissions", client_state);
 }
 
 bool deadline_passed_before(const alternator::client_state& client_state, stats& stats,

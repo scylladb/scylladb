@@ -11,8 +11,11 @@ import json
 import time
 import urllib.parse
 
-from .util import (client_ssl_context, get_metric, get_signed_request, metrics, scylla_inject_error,
-                   wait_for_injection_enter)
+import pytest
+from botocore.exceptions import ClientError
+
+from .util import (client_headers, client_ssl_context, get_metric, get_signed_request, metrics, new_test_table,
+                   scylla_config_temporary, scylla_inject_error, wait_for_injection_enter)
 
 CANCELLED = 'scylla_alternator_requests_cancelled_client_gone'
 
@@ -48,3 +51,53 @@ def test_client_gone_before_execution(scylla_only, dynamodb, rest_api, metrics, 
     check_cancelled_when_client_gone(dynamodb, rest_api, metrics, 'PutItem',
         {'TableName': test_table_s.name, 'Item': {'p': {'S': key}}}, 'alternator_client_gone_before_execution')
     assert 'Item' not in test_table_s.get_item(Key={'p': key}, ConsistentRead=True)
+
+
+# When the client closes the connection before a write starts, the write
+# does not start. The test hook holds the request after the read before an
+# UNSAFE_RMW write or before a BatchWriteItem that sizes its items, and after
+# the permission checks before a plain write or an LWT write.
+@pytest.mark.parametrize('op,isolation,injection', [
+    ('UpdateItem', 'unsafe_rmw', 'alternator_client_gone_after_read'),
+    ('BatchWriteItem', 'unsafe_rmw', 'alternator_client_gone_after_read'),
+    ('PutItem', 'forbid_rmw', 'alternator_client_gone_after_permissions'),
+    ('PutItem', 'always_use_lwt', 'alternator_client_gone_after_permissions'),
+])
+def test_client_gone_before_write(scylla_only, dynamodb, rest_api, metrics, op, isolation, injection):
+    with new_test_table(dynamodb,
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+            Tags=[{'Key': 'system:write_isolation', 'Value': isolation}]) as table:
+        key = 'client_gone_before_write'
+        table.put_item(Item={'p': key, 'n': 0})
+        requests = {
+            'UpdateItem': {'TableName': table.name, 'Key': {'p': {'S': key}},
+                'UpdateExpression': 'ADD n :one', 'ExpressionAttributeValues': {':one': {'N': '1'}}},
+            'BatchWriteItem': {'RequestItems': {table.name: [
+                {'PutRequest': {'Item': {'p': {'S': key}, 'n': {'N': '1'}}}}]}},
+            'PutItem': {'TableName': table.name, 'Item': {'p': {'S': key}, 'n': {'N': '1'}}},
+        }
+        # With this option, BatchWriteItem reads each item to size it.
+        # The hook after the permission checks runs only when they run.
+        with scylla_config_temporary(dynamodb, 'alternator_enforce_authorization', 'true'), \
+                scylla_config_temporary(dynamodb, 'alternator_force_read_before_write', 'true', nop=op != 'BatchWriteItem'):
+            check_cancelled_when_client_gone(dynamodb, rest_api, metrics, op, requests[op], injection)
+        assert table.get_item(Key={'p': key}, ConsistentRead=True)['Item'] == {'p': key, 'n': 0}
+
+
+# The check before an LWT write also stops a request whose X-Scylla-Timeout
+# deadline passed. The test hook after the permission checks holds the request
+# until just after the deadline.
+def test_timeout_before_lwt_write(scylla_only, dynamodb, rest_api):
+    with new_test_table(dynamodb,
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+            Tags=[{'Key': 'system:write_isolation', 'Value': 'always_use_lwt'}]) as table:
+        key = 'timeout_before_lwt_write'
+        table.put_item(Item={'p': key, 'n': 0})
+        with scylla_config_temporary(dynamodb, 'alternator_enforce_authorization', 'true'), \
+                scylla_inject_error(rest_api, 'alternator_client_gone_after_permissions'):
+            with client_headers(table.meta.client, {'X-Scylla-Timeout': '1s'}):
+                with pytest.raises(ClientError, match='InternalServerError.*timed out before the write'):
+                    table.put_item(Item={'p': key, 'n': 1})
+        assert table.get_item(Key={'p': key}, ConsistentRead=True)['Item'] == {'p': key, 'n': 0}

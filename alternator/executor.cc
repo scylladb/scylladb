@@ -4154,6 +4154,8 @@ static future<std::variant<std::unique_ptr<rjson::value>, api_error>> get_previo
         }
         // Test hook: let the deadline pass after the read before the write.
         co_await utils::get_local_injector().inject("alternator_timeout_after_read", test_hook_deadline(client_state));
+        // Test hook: hold the request after the read until the client closes the connection.
+        co_await test_hook_client_gone("alternator_client_gone_after_read", client_state);
         auto previous_item = describe_single_item(schema, command->slice, *selection, *rqr.assume_value().query_result, {}, &item_length);
         if (previous_item) {
             co_return std::make_unique<rjson::value>(std::move(*previous_item));
@@ -4181,11 +4183,12 @@ static future<std::variant<uint64_t, api_error>> get_previous_item_size(
 
 // mutate() stores hints for dead replicas without a timeout check. Thus do not
 // start a write after the X-Scylla-Timeout deadline. The deadline can still
-// pass inside mutate(). deadline_passed_before() counts and traces these
-// timeouts, because no storage_proxy counter sees them.
-static bool write_deadline_passed(const alternator::client_state& client_state, stats& global_stats,
+// pass inside mutate(). cancelled_before() counts and traces these timeouts,
+// because no storage_proxy counter sees them. Do not start a write for a client
+// that closed the connection either: it does not get the reply.
+static std::optional<api_error> write_cancelled(const alternator::client_state& client_state, stats& global_stats,
         const tracing::trace_state_ptr& trace_state) {
-    return deadline_passed_before(client_state, global_stats, trace_state, "the write");
+    return cancelled_before(client_state, global_stats, trace_state, "the write");
 }
 
 future<executor::request_return_type> rmw_operation::execute(service::storage_proxy& proxy,
@@ -4226,8 +4229,8 @@ future<executor::request_return_type> rmw_operation::execute(service::storage_pr
                     return make_ready_future<executor::request_return_type>(api_error::conditional_check_failed("The conditional request failed", std::move(_return_attributes)));
                 }
                 // The preceding read may have used up the deadline.
-                if (write_deadline_passed(client_state, global_stats, trace_state)) {
-                    return make_ready_future<executor::request_return_type>(api_error::internal("Alternator request timed out"));
+                if (auto error = write_cancelled(client_state, global_stats, trace_state)) {
+                    return make_ready_future<executor::request_return_type>(std::move(*error));
                 }
                 return proxy.mutate(utils::chunked_vector<mutation>{std::move(*m)}, db::consistency_level::LOCAL_QUORUM,
                         executor::request_timeout(client_state), trace_state, std::move(permit), db::allow_per_partition_rate_limit::yes,
@@ -4240,8 +4243,8 @@ future<executor::request_return_type> rmw_operation::execute(service::storage_pr
         std::optional<mutation> m = apply(nullptr, api::new_timestamp(), cdc_opts);
         throwing_assert(m); // !needs_read_before_write, so apply() did not check a condition
         // Permission checks can consume the deadline before this plain write.
-        if (write_deadline_passed(client_state, global_stats, trace_state)) {
-            return make_ready_future<executor::request_return_type>(api_error::internal("Alternator request timed out"));
+        if (auto error = write_cancelled(client_state, global_stats, trace_state)) {
+            return make_ready_future<executor::request_return_type>(std::move(*error));
         }
         return proxy.mutate(utils::chunked_vector<mutation>{std::move(*m)}, db::consistency_level::LOCAL_QUORUM,
                 executor::request_timeout(client_state), trace_state, std::move(permit), db::allow_per_partition_rate_limit::yes,
@@ -4250,6 +4253,9 @@ future<executor::request_return_type> rmw_operation::execute(service::storage_pr
         });
     }
     throwing_assert(cas_shard);
+    if (auto error = write_cancelled(client_state, global_stats, trace_state)) {
+        return make_ready_future<executor::request_return_type>(std::move(*error));
+    }
     // If we're still here, we need to do this write using LWT:
     global_stats.write_using_lwt++;
     per_table_stats.write_using_lwt++;
@@ -4384,6 +4390,11 @@ future<executor::request_return_type> executor::put_item(client_state& client_st
     auto cas_shard = op->shard_for_execute(needs_read_before_write);
 
     if (cas_shard && !cas_shard->this_shard()) {
+        // The connection's abort_source does not go to the other shard, and an
+        // expired deadline would fail the move itself.
+        if (auto error = write_cancelled(client_state, _stats, trace_state)) {
+            co_return std::move(*error);
+        }
         _stats.api_operations.put_item--; // uncount on this shard, will be counted in other shard
         per_table_stats->api_operations.put_item--; // same, for the per-table counter
         _stats.shard_bounce_for_lwt++;
@@ -4499,6 +4510,11 @@ future<executor::request_return_type> executor::delete_item(client_state& client
     auto cas_shard = op->shard_for_execute(needs_read_before_write);
 
     if (cas_shard && !cas_shard->this_shard()) {
+        // The connection's abort_source does not go to the other shard, and an
+        // expired deadline would fail the move itself.
+        if (auto error = write_cancelled(client_state, _stats, trace_state)) {
+            co_return std::move(*error);
+        }
         _stats.api_operations.delete_item--; // uncount on this shard, will be counted in other shard
         per_table_stats->api_operations.delete_item--; // same, for the per-table counter
         _stats.shard_bounce_for_lwt++;
@@ -4642,6 +4658,9 @@ future<> executor::do_batch_write(
     if (mutation_builders.empty()) {
         return make_ready_future<>();
     }
+    // Permission checks and, with alternator_force_read_before_write, the
+    // item-size reads may have used up the deadline. Check once for the whole
+    // batch, just before its first write.
     // NOTE: technically, do_batch_write could be reworked to use LWT only for part
     // of the batched requests and not use it for others, but it's not considered
     // likely that a batch will contain both tables which always demand LWT and ones
@@ -4660,10 +4679,8 @@ future<> executor::do_batch_write(
             mutations.push_back(b.second.build(b.first, now));
             any_cdc_enabled |= b.first->cdc_options().enabled();
         }
-        // Permission checks and, with alternator_force_read_before_write, the
-        // item-size reads may have used up the deadline.
-        if (write_deadline_passed(client_state, _stats, trace_state)) {
-            return make_exception_future<>(api_error::internal("Alternator request timed out"));
+        if (auto error = write_cancelled(client_state, _stats, trace_state)) {
+            return make_exception_future<>(std::move(*error));
         }
         return _proxy.mutate(std::move(mutations),
                 db::consistency_level::LOCAL_QUORUM,
@@ -4677,7 +4694,10 @@ future<> executor::do_batch_write(
                     .alternator_streams_increased_compatibility = any_cdc_enabled && _proxy.data_dictionary().get_config().alternator_streams_increased_compatibility(),
                 });
     } else {
-        // Do the write via LWT:
+        // Do the write via LWT. Check before the first shard hop.
+        if (auto error = write_cancelled(client_state, _stats, trace_state)) {
+            return make_exception_future<>(std::move(*error));
+        }
         // Multiple mutations may be destined for the same partition, adding
         // or deleting different items of one partition. Join them together
         // because we can do them in one cas() call.
@@ -5754,6 +5774,11 @@ future<executor::request_return_type> executor::update_item(client_state& client
     auto cas_shard = op->shard_for_execute(needs_read_before_write);
 
     if (cas_shard && !cas_shard->this_shard()) {
+        // The connection's abort_source does not go to the other shard, and an
+        // expired deadline would fail the move itself.
+        if (auto error = write_cancelled(client_state, _stats, trace_state)) {
+            co_return std::move(*error);
+        }
         _stats.api_operations.update_item--; // uncount on this shard, will be counted in other shard
         per_table_stats->api_operations.update_item--; // same, for the per-table counter
         _stats.shard_bounce_for_lwt++;
