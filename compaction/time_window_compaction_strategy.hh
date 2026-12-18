@@ -122,18 +122,22 @@ private:
     compaction_mode(const time_window_compaction_strategy_state&, size_t run_count, api::timestamp_type bucket_key, api::timestamp_type now, size_t min_threshold) const;
 
     // Whether all data of the given sstables belongs to a single window.
-    bool is_single_window(const std::vector<sstables::shared_sstable>& sstables) const;
+    bool is_single_window(std::ranges::forward_range auto&& sstables) const;
 
     // Has the compaction described by desc write a run of _fragment_size fragments, so that it
     // can release its input incrementally, if its input belongs to a single window, and whole
     // sstables otherwise, see the definition.
     compaction_descriptor with_fragment_size(compaction_descriptor desc) const;
 
-    std::vector<sstables::shared_sstable>
+    // Makes the size-tiered job for the picked runs of a window: a splice if they're all disjoint,
+    // as ICS does, or else a compaction of the runs. Only data of a single window is spliced.
+    compaction_descriptor make_window_job(std::vector<sstables::frozen_sstable_run> runs) const;
+
+    compaction_descriptor
     get_next_non_expired_sstables(compaction_group_view& table_s, strategy_control& control, std::vector<sstables::frozen_sstable_run> non_expiring_runs,
         gc_clock::time_point compaction_time, time_window_compaction_strategy_state& state);
 
-    std::vector<sstables::shared_sstable> get_compaction_candidates(compaction_group_view& table_s, strategy_control& control,
+    compaction_descriptor get_compaction_candidates(compaction_group_view& table_s, strategy_control& control,
         std::vector<sstables::frozen_sstable_run> candidate_runs, time_window_compaction_strategy_state& state);
 public:
     // Find the lowest timestamp for window of given size
@@ -152,7 +156,7 @@ public:
     static std::pair<buckets_t, api::timestamp_type>
     get_buckets(std::vector<sstables::frozen_sstable_run> runs, const time_window_compaction_strategy_options& options);
 
-    std::vector<sstables::shared_sstable>
+    compaction_descriptor
     newest_bucket(compaction_group_view& table_s, strategy_control& control, buckets_t buckets,
         int min_threshold, int max_threshold, api::timestamp_type now, time_window_compaction_strategy_state& state);
 
