@@ -907,6 +907,7 @@ private:
 public:
     bool topology_global_queue_empty() const;
     future<bool> ongoing_rf_change(const group0_guard& guard, sstring ks) const;
+    future<> refresh_cluster_config();
     // The prepare_migration request which is queued or executing, for `ks` or, without it,
     // for any keyspace, if there is one.
     future<std::optional<utils::UUID>> ongoing_prepare_migration(const group0_guard& guard, std::optional<sstring> ks) const;

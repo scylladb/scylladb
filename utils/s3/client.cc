@@ -112,6 +112,14 @@ static group_connections resolve_group_connections(group_connections connections
     return connections;
 }
 
+static aws::aws_credentials_provider_chain make_credentials_provider_chain(const endpoint_config& cfg) {
+    aws::aws_credentials_provider_chain chain;
+    chain.add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
+        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>())
+        .add_credentials_provider(std::make_unique<aws::sts_assume_role_credentials_provider>(cfg.region, cfg.role_arn));
+    return chain;
+}
+
 client::client(std::string host, endpoint_config_ptr cfg, global_factory gf, private_tag, std::unique_ptr<http::retry_strategy> rs,
                std::unique_ptr<throttling_controller> tc)
         : _host(std::move(host))
@@ -126,10 +134,7 @@ client::client(std::string host, endpoint_config_ptr cfg, global_factory gf, pri
         , _request_limiter(std::move(tc))
         , _gf(std::move(gf))
         , _retry_strategy(std::move(rs)) {
-    _creds_provider_chain
-        .add_credentials_provider(std::make_unique<aws::environment_aws_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::instance_profile_credentials_provider>())
-        .add_credentials_provider(std::make_unique<aws::sts_assume_role_credentials_provider>(_cfg->region, _cfg->role_arn));
+    _creds_provider_chain = make_credentials_provider_chain(*_cfg);
 
     _group_connections = resolve_group_connections({}, *_cfg);
     _creds_update_timer.arm(lowres_clock::now());
@@ -153,7 +158,9 @@ void client::update_config_sync(std::string region, std::string ira) {
             s3l.info("Invalidating credentials");
             
             auto units = f.get();
-            _creds_provider_chain.invalidate_credentials();
+            // The STS provider holds the role and region it was made with. Every user of the
+            // chain holds _creds_sem, and the providers keep no connections between fetches.
+            _creds_provider_chain = make_credentials_provider_chain(*_cfg);
             _credentials = {};
             _creds_update_timer.rearm(lowres_clock::now());
         } catch (...) {

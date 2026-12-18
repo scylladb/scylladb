@@ -1357,11 +1357,14 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics, local_gcs_wrapper, *check_gc
     BOOST_REQUIRE_GE(bytes_after.read - bytes_before.read, object_size);
 }
 
-// A config update replaces the GCS client, and its counters start at zero, so
-// the wrapper carries what the replaced client moved. The replaced client is
-// closed in the background, and until that close completes the reported total
-// must not fall below what it already reported.
-SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics_across_config_update, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+// A config update gives the GCS client new credentials in place, so what holds the client
+// keeps working across it: a request in flight completes, a file opened before it still reads
+// (SCYLLADB-6469), and the counters go on from where they were.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_config_update_keeps_the_client, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
     auto& env = *this;
     auto ep = db::object_storage_endpoint_param(db::object_storage_endpoint_param::gs_storage{
         .endpoint = env.endpoint,
@@ -1384,9 +1387,8 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics_across_config_update, local_g
     auto written = gs_metric("total_write_bytes");
     BOOST_REQUIRE_GE(written, object_size);
 
-    // Hold a request in flight: the client's gate, which its close() waits on,
-    // cannot be closed while it runs, so the replaced client stays alive and
-    // the window this test is about stays open.
+    auto f = client->make_readable_file(sstables::object_name(env.bucket, name));
+
     utils::get_local_injector().enable("gcp_storage_stall_requests", true);
     auto stop_stalling = defer([]() noexcept {
         utils::get_local_injector().disable("gcp_storage_stall_requests");
@@ -1396,11 +1398,12 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics_across_config_update, local_g
 
     client->update_config_sync(ep);
 
-    // Sampled before the replaced client has drained, which is what makes this
-    // observable: nothing has yielded since update_config_sync() returned.
-    BOOST_REQUIRE_GE(gs_metric("total_write_bytes"), written);
-
     BOOST_REQUIRE(co_await std::move(stalled));
+
+    auto buf = temporary_buffer<char>::aligned(f.memory_dma_alignment(), 4096);
+    BOOST_REQUIRE_EQUAL(co_await f.dma_read(0, buf.get_write(), buf.size()), buf.size());
+    co_await f.close();
+
     BOOST_REQUIRE_GE(gs_metric("total_write_bytes"), written);
 
     co_await client->close();

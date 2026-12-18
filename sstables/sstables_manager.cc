@@ -513,9 +513,8 @@ storage_manager::config_updater_sync::config_updater_sync(const db::config& cfg,
         // Sync part: runs atomically in the current reactor turn 
         // Update _object_storage_endpoints so that any subsequent call to
         // get_endpoint_client() immediately sees the new configuration.
-        // Each client's update_config_sync() spawns its own async background
-        // work (credential refresh for S3, old client close for GCS) into a
-        // client-local gated fiber.
+        // Each client's update_config_sync() replaces its credentials; S3
+        // fetches the new ones in a client-local gated fiber.
         std::unordered_set<sstring> updates;
         std::unordered_set<sstring> addresses;
         for (auto& e : cfg.object_storage_endpoints()) {
@@ -525,7 +524,8 @@ storage_manager::config_updater_sync::config_updater_sync(const db::config& cfg,
             auto address = client_address(e);
             auto known = sstm._address_clients.find(address);
             if (addresses.insert(address).second && known != sstm._address_clients.end()) {
-                if (known->second.client) {
+                // An update drops the client's credentials and fetches them again.
+                if (known->second.client && !known->second.cfg.same_client_settings(e)) {
                     known->second.client->update_config_sync(e);
                 }
                 known->second.cfg = e;

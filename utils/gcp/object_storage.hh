@@ -207,10 +207,10 @@ namespace utils::gcp::storage {
          */
         void register_metrics(utils::object_storage_metrics_labels);
         /**
-         * Releases the metrics, so that a replacement client can register the same
-         * labels while this one is still closing.
+         * Replaces the credentials of the requests that start after it. Open files and
+         * upload sinks keep working.
          */
-        void unregister_metrics();
+        void update_credentials(std::optional<google_credentials>);
         /**
          * Destroys resources. Must be called before releasing object
          */
