@@ -8263,10 +8263,7 @@ static void execute_tablet_for_new_rf_test(calculate_tablet_replicas_for_new_rf_
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
     cfg.name = "RackInferringSnitch";
-    sharded<snitch_ptr> snitch;
-    snitch.start(cfg).get();
-    auto stop_snitch = defer([&snitch] noexcept { snitch.stop().get(); });
-    snitch.invoke_on_all(&snitch_ptr::start).get();
+    auto snitch = load_snitch(cfg).get();
 
     static constexpr size_t tablet_count = 8;
 
@@ -8274,7 +8271,7 @@ static void execute_tablet_for_new_rf_test(calculate_tablet_replicas_for_new_rf_
 
     locator::token_metadata::config tm_cfg;
     tm_cfg.topo_cfg.this_endpoint = test_config.ring_points[0].host;
-    tm_cfg.topo_cfg.local_dc_rack = { snitch.local()->get_datacenter(), snitch.local()->get_rack() };
+    tm_cfg.topo_cfg.local_dc_rack = snitch.location;
     tm_cfg.topo_cfg.this_host_id = test_config.ring_points[0].id;
     locator::shared_token_metadata stm([] () noexcept { return db::schema_tables::hold_merge_lock(); }, tm_cfg);
     auto stop_stm = deferred_stop(stm);

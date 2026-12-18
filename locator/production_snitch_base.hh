@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include "utils/assert.hh"
 #include <unordered_map>
 
 #include <seastar/core/sstring.hh>
@@ -55,45 +54,4 @@ future<snitch> load_ec2_multi_region_snitch(const snitch_config& cfg);
 future<snitch> load_gce_snitch(const snitch_config& cfg);
 future<snitch> load_azure_snitch(const snitch_config& cfg);
 
-class production_snitch_base : public snitch_base {
-public:
-    static constexpr const char* default_dc   = "UNKNOWN_DC";
-    static constexpr const char* default_rack = "UNKNOWN_RACK";
-
-    explicit production_snitch_base(snitch_config);
-
-    virtual void set_backreference(snitch_ptr& d) override;
-
-private:
-    virtual void set_my_dc_and_rack(const sstring& new_dc, const sstring& new_rack) override;
-    virtual void set_prefer_local(bool prefer_local) override;
-
-    virtual bool prefer_local() const noexcept override {
-        return _prefer_local;
-    }
-
-protected:
-    // Sets the datacenter, the rack and prefer_local on all shards.
-    future<> set_on_all_shards(const snitch& s);
-
-    sharded<snitch_ptr>& container() noexcept {
-        SCYLLA_ASSERT(_backreference != nullptr);
-        return _backreference->container();
-    }
-
-    snitch_ptr& local() noexcept {
-        SCYLLA_ASSERT(_backreference != nullptr);
-        return *_backreference;
-    }
-
-    const snitch_ptr& local() const noexcept {
-        SCYLLA_ASSERT(_backreference != nullptr);
-        return *_backreference;
-    }
-
-private:
-    snitch_ptr* _backreference = nullptr;
-protected:
-    bool _prefer_local = false;
-};
 } // namespace locator

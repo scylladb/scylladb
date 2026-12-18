@@ -216,7 +216,7 @@ private:
     cql3::query_processor& _qp;
     sharded<repair_service>& _repair;
     sharded<streaming::stream_manager>& _stream_manager;
-    sharded<locator::snitch_ptr>& _snitch;
+    const locator::snitch& _snitch;
     sharded<qos::service_level_controller>& _sl_controller;
     sharded<db::cluster_config_manager>& _cluster_config;
     auth::cache& _auth_cache;
@@ -279,7 +279,7 @@ public:
         sharded<streaming::stream_manager>& stream_manager,
         endpoint_lifecycle_notifier& elc_notif,
         sharded<db::batchlog_manager>& bm,
-        sharded<locator::snitch_ptr>& snitch,
+        const locator::snitch& snitch,
         sharded<service::tablet_allocator>& tablet_allocator,
         sharded<cdc::generation_service>& cdc_gs,
         sharded<db::view::view_builder>& view_builder,

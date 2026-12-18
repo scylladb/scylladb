@@ -11,12 +11,12 @@
 #include "api/api_init.hh"
 
 namespace locator {
-class snitch_ptr;
+struct snitch;
 }
 
 namespace api {
 
-void set_endpoint_snitch(http_context& ctx, httpd::routes& r, sharded<locator::snitch_ptr>&);
+void set_endpoint_snitch(http_context& ctx, httpd::routes& r, const locator::snitch&);
 void unset_endpoint_snitch(http_context& ctx, httpd::routes& r);
 
 }

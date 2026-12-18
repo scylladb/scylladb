@@ -23,41 +23,6 @@
 
 namespace locator {
 
-production_snitch_base::production_snitch_base(snitch_config cfg)
-        : snitch_base(cfg) {
-}
-
-void production_snitch_base::set_backreference(snitch_ptr& d) {
-    _backreference = &d;
-}
-
-void production_snitch_base::set_my_dc_and_rack(const sstring& new_dc, const sstring& new_rack) {
-    if (!new_dc.empty()) {
-        _my_dc = new_dc;
-    } else {
-        _my_dc = default_dc;
-        snitch_logger().warn("{} snitch attempted to set DC to an empty string, falling back to {}.", get_name(), default_dc);
-    }
-
-    if (!new_rack.empty()) {
-        _my_rack = new_rack;
-    } else {
-        _my_rack = default_rack;
-        snitch_logger().warn("{} snitch attempted to set rack to an empty string, falling back to {}.", get_name(), default_rack);
-    }
-}
-
-void production_snitch_base::set_prefer_local(bool prefer_local) {
-    _prefer_local = prefer_local;
-}
-
-future<> production_snitch_base::set_on_all_shards(const snitch& s) {
-    return container().invoke_on_all([dc = s.location.dc, rack = s.location.rack, prefer_local = s.prefer_local] (snitch_ptr& local_s) {
-        local_s->set_my_dc_and_rack(dc, rack);
-        local_s->set_prefer_local(prefer_local);
-    });
-}
-
 sstring property_file_name(const snitch_config& cfg) {
     if (!cfg.properties_file_name.empty()) {
         return cfg.properties_file_name;

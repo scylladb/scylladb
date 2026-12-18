@@ -8,40 +8,19 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include "locator/gossiping_property_file_snitch.hh"
+#include "locator/production_snitch_base.hh"
 
-#include "gms/versioned_value.hh"
-#include "gms/gossiper.hh"
+#include <seastar/core/coroutine.hh>
 
 namespace locator {
-gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_config& cfg)
-        : production_snitch_base(cfg)
-        , _listen_address(cfg.listen_address) {
-    if (_listen_address->addr().is_addr_any()) {
-        snitch_logger().warn("Not gossiping INADDR_ANY as internal IP");
-        _listen_address.reset();
-    }
-}
 
-future<> gossiping_property_file_snitch::start() {
-    if (this_shard_id() == 0) {
-        co_await set_on_all_shards(co_await load_gossiping_property_file_snitch(_cfg));
-    }
-}
-
-gms::application_state_map gossiping_property_file_snitch::get_app_states() const {
-    gms::application_state_map ret = {
-        {gms::application_state::DC, gms::versioned_value::datacenter(_my_dc)},
-        {gms::application_state::RACK, gms::versioned_value::rack(_my_rack)},
-    };
-    if (_listen_address.has_value()) {
-        sstring ip = format("{}", *_listen_address);
-        ret.emplace(gms::application_state::INTERNAL_IP, gms::versioned_value::internal_ip(std::move(ip)));
-    }
-    return ret;
-}
-
-// Takes dc, rack and prefer_local from the property file.
+// Takes dc, rack and prefer_local from the property file, which has the
+// following format:
+//
+// dc=<Data Center name>
+// rack=<Rack name>
+// prefer_local=<true|false>
+//
 // The node can't start without it.
 future<snitch> load_gossiping_property_file_snitch(const snitch_config& cfg) {
     try {
@@ -68,6 +47,12 @@ future<snitch> load_gossiping_property_file_snitch(const snitch_config& cfg) {
             } else {
                 file.throw_bad_format("prefer_local configuration is malformed");
             }
+        }
+
+        if (cfg.listen_address.addr().is_addr_any()) {
+            snitch_logger().warn("Not gossiping INADDR_ANY as internal IP");
+        } else {
+            s.internal_ip = format("{}", cfg.listen_address);
         }
 
         co_return s;

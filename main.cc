@@ -684,7 +684,7 @@ sharded<service::storage_service>* the_storage_service;
 sharded<streaming::stream_manager> *the_stream_manager;
 sharded<gms::feature_service> *the_feature_service;
 sharded<gms::gossiper> *the_gossiper;
-sharded<locator::snitch_ptr> *the_snitch;
+const locator::snitch *the_snitch;
 sharded<service::storage_proxy> *the_storage_proxy;
 }
 
@@ -694,7 +694,7 @@ sharded<service::storage_proxy> *the_storage_proxy;
 std::function<future<>(lw_shared_ptr<db::config>, sharded<abort_source>&)> after_init_func;
 
 static locator::host_id initialize_local_info_thread(sharded<db::system_keyspace>& sys_ks,
-        sharded<locator::snitch_ptr>& snitch,
+        const locator::snitch& snitch,
         const gms::inet_address& listen_address,
         const db::config& cfg,
         gms::inet_address broadcast_address,
@@ -706,7 +706,7 @@ static locator::host_id initialize_local_info_thread(sharded<db::system_keyspace
     } else if (linfo.cluster_name != cfg.cluster_name()) {
         throw exceptions::configuration_exception("Saved cluster name " + linfo.cluster_name + " != configured name " + cfg.cluster_name());
     }
-    const auto location = snitch.local()->get_location();
+    const auto& location = snitch.location;
     if (linfo.dc.empty()) {
         linfo.dc = location.dc;
     } else if (linfo.dc != location.dc) {
@@ -860,7 +860,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
     sharded<streaming::stream_manager> stream_manager;
     sharded<service::mapreduce_service> mapreduce_service;
     sharded<gms::gossiper> gossiper;
-    sharded<locator::snitch_ptr> snitch;
+    locator::snitch snitch;
     sharded<vector_search::vector_store_client> vector_store_client;
 
     // This worker wasn't designed to be used from multiple threads.
@@ -1174,24 +1174,18 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "creating snitch");
             debug::the_snitch = &snitch;
-            snitch_config snitch_cfg;
-            snitch_cfg.name = cfg->endpoint_snitch();
-            snitch_cfg.listen_address = utils::resolve(cfg->listen_address, family).get();
-            snitch_cfg.broadcast_address = broadcast_addr;
-            snitch.start(snitch_cfg).get();
-            auto stop_snitch = defer_verbose_shutdown("snitch", [&snitch] {
-                snitch.stop().get();
-            });
-            snitch.invoke_on_all(&locator::snitch_ptr::start).get();
-            // #293 - do not stop anything (unless snitch.on_all(start) fails)
-            stop_snitch->cancel();
+            snitch = locator::load_snitch({
+                .name = cfg->endpoint_snitch(),
+                .listen_address = utils::resolve(cfg->listen_address, family).get(),
+                .broadcast_address = broadcast_addr,
+            }).get();
 
             api::set_server_snitch(ctx, snitch).get();
             auto stop_snitch_api = defer_verbose_shutdown("snitch API", [&ctx] {
                 api::unset_server_snitch(ctx).get();
             });
 
-            if (auto opt_public_address = snitch.local()->get_public_address()) {
+            if (auto opt_public_address = snitch.public_address) {
                 // Use the Public IP as broadcast_address to other nodes
                 // and the broadcast_rpc_address (for client CQL connections).
                 //
@@ -1208,8 +1202,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             locator::token_metadata::config tm_cfg;
             tm_cfg.topo_cfg.this_endpoint = broadcast_addr;
             tm_cfg.topo_cfg.this_cql_address = broadcast_rpc_addr;
-            tm_cfg.topo_cfg.local_dc_rack = snitch.local()->get_location();
-            if (snitch.local()->get_name() == "org.apache.cassandra.locator.SimpleSnitch") {
+            tm_cfg.topo_cfg.local_dc_rack = snitch.location;
+            if (snitch.name == "org.apache.cassandra.locator.SimpleSnitch") {
                 //
                 // Simple snitch wants sort_by_proximity() not to reorder nodes anyhow
                 //
@@ -1761,7 +1755,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             mscfg.ssl_port = cfg->ssl_storage_port();
             mscfg.listen_on_broadcast_address = cfg->listen_on_broadcast_address();
             mscfg.rpc_memory_limit = std::max<size_t>(0.08 * memory::stats().total_memory(), mscfg.rpc_memory_limit);
-            if (snitch.local()->prefer_local()) {
+            if (snitch.prefer_local) {
                 mscfg.preferred_ips = sys_ks.local().get_preferred_ips().get();
             }
             mscfg.maintenance_mode = maintenance_mode_enabled{cfg->maintenance_mode()};

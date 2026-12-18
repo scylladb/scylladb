@@ -196,7 +196,7 @@ storage_service::storage_service(abort_source& abort_source,
     sharded<streaming::stream_manager>& stream_manager,
     endpoint_lifecycle_notifier& elc_notif,
     sharded<db::batchlog_manager>& bm,
-    sharded<locator::snitch_ptr>& snitch,
+    const locator::snitch& snitch,
     sharded<service::tablet_allocator>& tablet_allocator,
     sharded<cdc::generation_service>& cdc_gens,
     sharded<db::view::view_builder>& view_builder,
@@ -1649,7 +1649,7 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
         }
         ri = co_await prepare_replacement_info(initial_contact_nodes);
 
-        const auto& my_location = _snitch.local()->get_location();
+        const auto& my_location = _snitch.location;
         if (my_location != ri->dc_rack) {
             auto msg = fmt::format("Cannot replace node {} with a node on a different data center or rack. Current location={}/{}, new location={}/{}",
                     ri->host_id, ri->dc_rack.dc, ri->dc_rack.rack, my_location.dc, my_location.rack);
@@ -1663,7 +1663,7 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
     } else if (_sys_ks.local().bootstrap_complete()) {
         slogger.info("Performing gossip shadow round, initial_contact_nodes={}", initial_contact_nodes);
         co_await _gossiper.do_shadow_round(initial_contact_nodes, gms::gossiper::mandatory::no);
-        _gossiper.check_snitch_name_matches(_snitch.local()->get_name());
+        _gossiper.check_snitch_name_matches(sstring(_snitch.name));
         co_await _gossiper.reset_endpoint_state_map();
         for (const auto& [host_id, st] : loaded_endpoints) {
             // gossiping hasn't started yet
@@ -1715,12 +1715,14 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
     if (restarting_normal_node) {
         app_states.emplace(gms::application_state::STATUS, versioned_value::normal(my_tokens));
     }
-    app_states.emplace(gms::application_state::SNITCH_NAME, versioned_value::snitch_name(_snitch.local()->get_name()));
+    app_states.emplace(gms::application_state::SNITCH_NAME, versioned_value::snitch_name(sstring(_snitch.name)));
     app_states.emplace(gms::application_state::SHARD_COUNT, versioned_value::shard_count(this_smp_shard_count()));
     app_states.emplace(gms::application_state::IGNORE_MSB_BITS, versioned_value::ignore_msb_bits(_db.local().get_config().murmur3_partitioner_ignore_msb_bits()));
 
-    for (auto&& s : _snitch.local()->get_app_states()) {
-        app_states.emplace(s.first, std::move(s.second));
+    app_states.emplace(gms::application_state::DC, versioned_value::datacenter(_snitch.location.dc));
+    app_states.emplace(gms::application_state::RACK, versioned_value::rack(_snitch.location.rack));
+    if (_snitch.internal_ip) {
+        app_states.emplace(gms::application_state::INTERNAL_IP, versioned_value::internal_ip(*_snitch.internal_ip));
     }
 
     auto schema_change_announce = _db.local().observable_schema_version().observe([this] (table_schema_version schema_version) mutable {
@@ -1746,8 +1748,8 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
             .host_id = _group0->load_my_id(),
             .cluster_name = _db.local().get_config().cluster_name(),
             .snitch_name = _db.local().get_snitch_name(),
-            .datacenter = _snitch.local()->get_datacenter(),
-            .rack = _snitch.local()->get_rack(),
+            .datacenter = _snitch.location.dc,
+            .rack = _snitch.location.rack,
             .release_version = version::release(),
             .num_tokens = _db.local().get_config().join_ring() ? _db.local().get_config().num_tokens() : 0,
             .tokens_string = _db.local().get_config().join_ring() ? _db.local().get_config().initial_token() : sstring(),
@@ -1953,7 +1955,7 @@ future<> storage_service::on_change(gms::inet_address endpoint, locator::host_id
 }
 
 future<> storage_service::maybe_reconnect_to_preferred_ip(inet_address ep, inet_address local_ip, locator::host_id host_id) {
-    if (!_snitch.local()->prefer_local()) {
+    if (!_snitch.prefer_local) {
         co_return;
     }
 
@@ -2709,7 +2711,7 @@ cluster_info storage_service::describe_cluster() const {
     return cluster_info{
         .cluster_name = _gossiper.get_cluster_name(),
         .partitioner = _gossiper.get_partitioner_name(),
-        .snitch_name = _snitch.local()->get_name()
+        .snitch_name = sstring(_snitch.name)
     };
 }
 
@@ -3882,7 +3884,7 @@ future<> storage_service::removenode_with_stream(locator::host_id leaving_node,
             throw std::runtime_error("removenode_with_stream: abort_source is nullptr");
         }
         auto as_ptr_sub = utils::chain_abort_source(as, *as_ptr);
-        auto streamer = make_lw_shared<dht::range_streamer>(_stream_manager, tmptr, as, tmptr->get_my_id(), _snitch.local()->get_location(), "Removenode", streaming::stream_reason::removenode, topo_guard,
+        auto streamer = make_lw_shared<dht::range_streamer>(_stream_manager, tmptr, as, tmptr->get_my_id(), _snitch.location, "Removenode", streaming::stream_reason::removenode, topo_guard,
                 _db.local().get_config().consistent_rangemovement(), _db.local().get_config().stream_plan_ranges_fraction());
         removenode_add_ranges(streamer, leaving_node).get();
         try {
@@ -3896,7 +3898,7 @@ future<> storage_service::removenode_with_stream(locator::host_id leaving_node,
 
 future<>
 storage_service::stream_ranges(std::unordered_map<sstring, std::unordered_multimap<dht::token_range, locator::host_id>> ranges_to_stream_by_keyspace) {
-    auto streamer = dht::range_streamer(_stream_manager, get_token_metadata_ptr(), _abort_source, get_token_metadata_ptr()->get_my_id(), _snitch.local()->get_location(), "Unbootstrap", streaming::stream_reason::decommission, null_topology_guard,
+    auto streamer = dht::range_streamer(_stream_manager, get_token_metadata_ptr(), _abort_source, get_token_metadata_ptr()->get_my_id(), _snitch.location, "Unbootstrap", streaming::stream_reason::decommission, null_topology_guard,
             _db.local().get_config().consistent_rangemovement(), _db.local().get_config().stream_plan_ranges_fraction());
     for (auto& entry : ranges_to_stream_by_keyspace) {
         const auto& keyspace = entry.first;
@@ -5219,7 +5221,7 @@ future<raft_topology_cmd_result> storage_service::raft_topology_cmd_handler(raft
                                 co_await _repair.local().rebuild_with_repair(std::move(ks_erms), tmptr, std::move(sdc_param), session);
                             } else {
                                 auto streamer = make_lw_shared<dht::range_streamer>(_stream_manager, tmptr, _abort_source,
-                                        tmptr->get_my_id(), _snitch.local()->get_location(), "Rebuild", streaming::stream_reason::rebuild, session,
+                                        tmptr->get_my_id(), _snitch.location, "Rebuild", streaming::stream_reason::rebuild, session,
                                         _db.local().get_config().consistent_rangemovement(), _db.local().get_config().stream_plan_ranges_fraction());
                                 streamer->add_source_filter(std::make_unique<dht::range_streamer::failure_detector_source_filter>(_gossiper.get_unreachable_members()));
                                 if (source_dc != "") {
@@ -5703,7 +5705,7 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
             auto my_id = tm->get_my_id();
             auto streamer = make_lw_shared<dht::range_streamer>(_stream_manager, std::move(tm),
                                                                 guard.get_abort_source(),
-                                                                my_id, _snitch.local()->get_location(),
+                                                                my_id, _snitch.location,
                                                                 format("Tablet {}", transition),
                                                                 reason,
                                                                 topo_guard,
@@ -7892,7 +7894,7 @@ future<> storage_service::start_maintenance_mode() {
     set_mode(mode::MAINTENANCE);
 
     return mutate_token_metadata([this] (mutable_token_metadata_ptr token_metadata) -> future<> {
-        token_metadata->update_topology(my_host_id(), _snitch.local()->get_location(), locator::node::state::normal, this_smp_shard_count());
+        token_metadata->update_topology(my_host_id(), _snitch.location, locator::node::state::normal, this_smp_shard_count());
         return token_metadata->update_normal_tokens({ dht::token{} }, my_host_id());
     }, acquire_merge_lock::yes);
 }

@@ -37,50 +37,17 @@ future<> one_test(const std::string& property_fname, bool exp_result) {
     cfg.properties_file_name = fname.string();
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
-    auto snitch_i = std::make_unique<sharded<locator::snitch_ptr>>();
-    auto& snitch = *snitch_i;
-    return snitch.start(cfg).then([&snitch] () {
-        return snitch.invoke_on_all(&snitch_ptr::start);
-    }).then_wrapped([&snitch, exp_result] (auto&& f) {
-            try {
-                f.get();
-                if (!exp_result) {
-                    BOOST_ERROR("Failed to catch an error in a malformed "
-                                "configuration file");
-                    return snitch.stop();
-                }
-                auto cpu0_dc = make_lw_shared<sstring>();
-                auto cpu0_rack = make_lw_shared<sstring>();
-                auto res = make_lw_shared<bool>(true);
-
-                return snitch.invoke_on(0,
-                        [cpu0_dc, cpu0_rack,
-                         res] (snitch_ptr& inst) {
-                    *cpu0_dc =inst->get_datacenter();
-                    *cpu0_rack = inst->get_rack();
-                }).then([&snitch, cpu0_dc, cpu0_rack, res] {
-                    return snitch.invoke_on_all(
-                            [cpu0_dc, cpu0_rack,
-                             res] (snitch_ptr& inst) {
-                        if (*cpu0_dc != inst->get_datacenter() ||
-                            *cpu0_rack != inst->get_rack()) {
-                            *res = false;
-                        }
-                    }).then([&snitch, res] {
-                        if (!*res) {
-                            BOOST_ERROR("Data center or Rack do not match on "
-                                        "different shards");
-                        } else {
-                            BOOST_CHECK(true);
-                        }
-                        return snitch.stop();
-                    });
-                });
-            } catch (std::exception& e) {
-                BOOST_CHECK(!exp_result);
-                return make_ready_future<>();
+    return load_snitch(cfg).then_wrapped([exp_result] (auto&& f) {
+        try {
+            f.get();
+            if (!exp_result) {
+                BOOST_ERROR("Failed to catch an error in a malformed "
+                            "configuration file");
             }
-        }).finally([ snitch_i = std::move(snitch_i) ] {});
+        } catch (std::exception& e) {
+            BOOST_CHECK(!exp_result);
+        }
+    });
 }
 
 #define GOSSIPING_TEST_CASE(tag, exp_res) \

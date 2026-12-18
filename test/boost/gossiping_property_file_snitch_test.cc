@@ -30,32 +30,19 @@ future<> one_test(const std::string& property_fname, bool exp_result) {
 
     engine().set_strict_dma(false);
 
-    sharded<snitch_ptr> snitch;
     const auto my_address = gms::inet_address("localhost");
-    co_await snitch.start(snitch_config {
+    const snitch_config cfg {
         .name = "org.apache.cassandra.locator.GossipingPropertyFileSnitch",
         .properties_file_name = (std::filesystem::path(test_files_subdir) / property_fname).string(),
         .listen_address = my_address,
         .broadcast_address = my_address
-    });
-
-    auto start = [&]() {
-        return snitch.invoke_on_all(&snitch_ptr::start);
     };
-    if (exp_result) {
-        BOOST_CHECK_NO_THROW(co_await start());
 
-        std::vector<std::pair<sstring, sstring>> dc_racks(this_smp_shard_count());
-        co_await snitch.invoke_on_all([&] (snitch_ptr& inst) {
-            dc_racks[this_shard_id()] = {inst->get_datacenter(), inst->get_rack()};
-        });
-        for (unsigned i = 1; i < this_smp_shard_count(); ++i) {
-            BOOST_REQUIRE_EQUAL(dc_racks[i], dc_racks[0]);
-        }
+    if (exp_result) {
+        BOOST_CHECK_NO_THROW(co_await load_snitch(cfg));
     } else {
-        BOOST_CHECK_THROW(co_await start(), bad_property_file_error);
+        BOOST_CHECK_THROW(co_await load_snitch(cfg), bad_property_file_error);
     }
-    co_await snitch.stop();
 }
 
 #define GOSSIPING_TEST_CASE(tag, exp_res) \

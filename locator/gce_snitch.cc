@@ -12,6 +12,9 @@
 #include <seastar/core/seastar.hh>
 #include <seastar/core/coroutine.hh>
 #include "locator/gce_snitch.hh"
+#include "locator/production_snitch_base.hh"
+#include "utils/exponential_backoff_retry.hh"
+#include <seastar/http/response_parser.hh>
 #include <seastar/http/reply.hh>
 #include <seastar/util/closeable.hh>
 
@@ -22,8 +25,6 @@
 namespace locator {
 
 static future<sstring> gce_api_call(sstring addr, sstring cmd);
-
-gce_snitch::gce_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
 /**
  * Read GCE and property file configuration
@@ -58,12 +59,6 @@ future<snitch> load_gce_snitch(const snitch_config& cfg) {
     snitch s;
     s.location = endpoint_dc_rack{.dc = my_dc, .rack = my_rack};
     co_return s;
-}
-
-future<> gce_snitch::start() {
-    if (this_shard_id() == 0) {
-        co_await set_on_all_shards(co_await load_gce_snitch(_cfg));
-    }
 }
 
 static future<sstring> gce_api_call_once(sstring addr, sstring cmd);

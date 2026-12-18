@@ -8,7 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include "locator/ec2_multi_region_snitch.hh"
+#include "locator/ec2_snitch.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/gossiper.hh"
 
@@ -19,9 +19,6 @@ static constexpr const char* PUBLIC_IPV6_QUERY_REQ  = "/latest/meta-data/network
 static constexpr const char* PRIVATE_MAC_QUERY = "/latest/meta-data/network/interfaces/macs";
 
 namespace locator {
-ec2_multi_region_snitch::ec2_multi_region_snitch(const snitch_config& cfg)
-    : ec2_snitch(cfg)
-{}
 
 // Like load_ec2_snitch(), and also makes the node broadcast its public
 // address and gossip its private one.
@@ -66,23 +63,6 @@ future<snitch> load_ec2_multi_region_snitch(const snitch_config& cfg) {
     s.public_address = public_address;
     s.internal_ip = private_address;
     co_return s;
-}
-
-future<> ec2_multi_region_snitch::start() {
-    if (this_shard_id() == 0) {
-        auto s = co_await load_ec2_multi_region_snitch(_cfg);
-        _local_public_address = *s.public_address;
-        _local_private_address = *s.internal_ip;
-        co_await set_on_all_shards(s);
-    }
-}
-
-gms::application_state_map ec2_multi_region_snitch::get_app_states() const {
-    return {
-        {gms::application_state::DC, gms::versioned_value::datacenter(_my_dc)},
-        {gms::application_state::RACK, gms::versioned_value::rack(_my_rack)},
-        {gms::application_state::INTERNAL_IP, gms::versioned_value::internal_ip(_local_private_address)},
-    };
 }
 
 } // namespace locator

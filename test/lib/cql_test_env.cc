@@ -187,7 +187,7 @@ private:
     sharded<db::system_keyspace> _sys_ks;
     sharded<service::tablet_allocator> _tablet_allocator;
     sharded<db::system_distributed_keyspace> _sys_dist_ks;
-    sharded<locator::snitch_ptr> _snitch;
+    locator::snitch _snitch;
     sharded<compaction::compaction_manager> _cm;
     sharded<tasks::task_manager> _task_manager;
     sharded<netw::messaging_service> _ms;
@@ -679,17 +679,15 @@ private:
 
             auto my_address = cfg_in.broadcast_address;
 
-            locator::snitch_config snitch_config;
-            snitch_config.listen_address = my_address;
-            snitch_config.broadcast_address = my_address;
-            _snitch.start(snitch_config).get();
-            auto stop_snitch = defer_verbose_shutdown("snitch", [this] { _snitch.stop().get(); });
-            _snitch.invoke_on_all(&locator::snitch_ptr::start).get();
+            _snitch = locator::load_snitch({
+                .listen_address = my_address,
+                .broadcast_address = my_address,
+            }).get();
 
             locator::token_metadata::config tm_cfg;
             tm_cfg.topo_cfg.this_endpoint = my_address;
             tm_cfg.topo_cfg.this_cql_address = my_address;
-            tm_cfg.topo_cfg.local_dc_rack = { _snitch.local()->get_datacenter(), _snitch.local()->get_rack() };
+            tm_cfg.topo_cfg.local_dc_rack = _snitch.location;
             _token_metadata.start([] () noexcept { return db::schema_tables::hold_merge_lock(); }, tm_cfg).get();
             auto stop_token_metadata = defer_verbose_shutdown("token metadata", [this] { _token_metadata.stop().get(); });
 
@@ -881,7 +879,7 @@ private:
                 if (!linfo.host_id) {
                     linfo.host_id = locator::host_id::create_random_id();
                 }
-                const auto location = _snitch.local()->get_location();
+                const auto& location = _snitch.location;
                 linfo.dc = location.dc;
                 linfo.rack = location.rack;
                 host_id = linfo.host_id;

@@ -1,4 +1,7 @@
 #include "locator/ec2_snitch.hh"
+#include "utils/exponential_backoff_retry.hh"
+#include <seastar/http/response_parser.hh>
+#include <seastar/net/api.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
@@ -11,8 +14,6 @@
 #include "utils/assert.hh"
 
 namespace locator {
-
-ec2_snitch::ec2_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
 
 /**
  * Read AWS and property file configuration
@@ -45,12 +46,6 @@ future<snitch> load_ec2_snitch(const snitch_config& cfg) {
     snitch s;
     s.location = endpoint_dc_rack{.dc = my_dc, .rack = my_rack};
     co_return s;
-}
-
-future<> ec2_snitch::start() {
-    if (this_shard_id() == 0) {
-        co_await set_on_all_shards(co_await load_ec2_snitch(_cfg));
-    }
 }
 
 static future<sstring> aws_api_call_once(sstring addr, uint16_t port, sstring cmd, std::optional<sstring> token);

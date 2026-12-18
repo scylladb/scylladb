@@ -7,7 +7,8 @@
  * Copyright (C) 2021-present ScyllaDB
  */
 
-#include "locator/azure_snitch.hh"
+#include "locator/production_snitch_base.hh"
+#include "utils/exponential_backoff_retry.hh"
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/seastar.hh>
@@ -26,10 +27,16 @@ namespace locator {
 
 static future<sstring> azure_api_call(sstring path);
 
-const std::string azure_snitch::REGION_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "location");
-const std::string azure_snitch::ZONE_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "zone");
+namespace azure_snitch {
 
-azure_snitch::azure_snitch(const snitch_config& cfg) : production_snitch_base(cfg) {}
+static constexpr auto AZURE_SERVER_ADDR = "169.254.169.254";
+static constexpr auto AZURE_QUERY_PATH_TEMPLATE = "/metadata/instance/compute/{}?api-version=2020-09-01&format=text";
+static constexpr int AZURE_API_CALL_RETRIES = 10;
+
+static const std::string REGION_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "location");
+static const std::string ZONE_NAME_QUERY_PATH = fmt::format(AZURE_QUERY_PATH_TEMPLATE, "zone");
+
+} // namespace azure_snitch
 
 future<snitch> load_azure_snitch(const snitch_config& cfg) {
     sstring region = co_await azure_api_call(azure_snitch::REGION_NAME_QUERY_PATH);
@@ -48,12 +55,6 @@ future<snitch> load_azure_snitch(const snitch_config& cfg) {
     snitch s;
     s.location = endpoint_dc_rack{.dc = my_dc, .rack = my_rack};
     co_return s;
-}
-
-future<> azure_snitch::start() {
-    if (this_shard_id() == 0) {
-        co_await set_on_all_shards(co_await load_azure_snitch(_cfg));
-    }
 }
 
 static future<sstring> azure_api_call_once(sstring path);
