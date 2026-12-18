@@ -3350,17 +3350,30 @@ future<> compaction_manager::try_perform_cleanup(owned_ranges_ptr sorted_owned_r
 }
 
 // Submit a table to be upgraded and wait for its termination.
-future<> compaction_manager::perform_sstable_upgrade(owned_ranges_ptr sorted_owned_ranges, compaction_group_view& t, bool exclude_current_version, tasks::task_info info) {
-    auto get_sstables = [this, &t, exclude_current_version] () -> future<std::vector<sstables::shared_sstable>> {
+future<> compaction_manager::perform_sstable_upgrade(owned_ranges_ptr sorted_owned_ranges, compaction_group_view& t, sstable_upgrade_filter filter, tasks::task_info info) {
+    auto get_sstables = [this, &t, filter] () -> future<std::vector<sstables::shared_sstable>> {
         std::vector<sstables::shared_sstable> tables;
 
-        auto last_version = t.get_sstables_manager().get_preferred_sstable_version();
+        const auto last_version = t.get_sstables_manager().get_preferred_sstable_version();
+        const auto schema_version = t.schema()->version();
+
+        auto has_outdated_version = [&] (const sstables::sstable& sst) {
+            return sst.get_version() < last_version;
+        };
+        auto has_outdated_schema_version = [&] (const sstables::sstable& sst) {
+            const auto* md = sst.get_scylla_metadata();
+            const auto* sst_schema = md ? md->data.get<sstables::scylla_metadata_type::Schema, sstables::scylla_metadata::sstable_schema>() : nullptr;
+            return !sst_schema || sst_schema->version != schema_version;
+        };
+        auto needs_upgrade = [&] (const sstables::sstable& sst) {
+            return filter.all
+                    || (filter.outdated_sstable_version && has_outdated_version(sst))
+                    || (filter.outdated_schema_version && has_outdated_schema_version(sst))
+                    || (filter.outdated_features && !sst.has_all_features(last_version));
+        };
 
         for (auto& sst : co_await get_candidates(t)) {
-            // if we are a "normal" upgrade, we only care about
-            // tables with other versions, but potentially
-            // we are to actually rewrite everything. (-a)
-            if (!exclude_current_version || sst->get_version() < last_version) {
+            if (needs_upgrade(*sst)) {
                 tables.emplace_back(sst);
             }
         }

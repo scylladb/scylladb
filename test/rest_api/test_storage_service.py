@@ -857,6 +857,14 @@ def test_storage_service_keyspace_upgrade_sstables(cql, this_dc, rest_api):
                 resp = rest_api.send("GET", f"storage_service/keyspace_upgrade_sstables/{keyspace}", { "exclude_current_version": "true" })
                 resp.raise_for_status()
 
+                resp = rest_api.send("GET", f"storage_service/keyspace_upgrade_sstables/{keyspace}", { "include_outdated_sstable_version": "true" })
+                resp.raise_for_status()
+
+                # the legacy exclude_current_version cannot be combined with the include_outdated_* parameters
+                resp = rest_api.send("GET", f"storage_service/keyspace_upgrade_sstables/{keyspace}",
+                                     { "exclude_current_version": "true", "include_outdated_sstable_version": "true" })
+                assert resp.status_code == requests.codes.bad_request
+
                 resp = rest_api.send("GET", f"storage_service/keyspace_upgrade_sstables/{keyspace}", { "cf": f"{test_tables[1]}" })
                 resp.raise_for_status()
 
