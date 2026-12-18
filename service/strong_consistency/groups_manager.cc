@@ -44,6 +44,7 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/abort_source.hh>
+#include <seastar/coroutine/switch_to.hh>
 #include <seastar/util/defer.hh>
 
 namespace service::strong_consistency {
@@ -260,7 +261,8 @@ static std::chrono::milliseconds lease_duration(const db::config& db_config) {
 groups_manager::groups_manager(netw::messaging_service& ms, 
         raft_group_registry& raft_gr, cql3::query_processor& qp,
         replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
-        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker)
+        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker,
+        seastar::scheduling_group raft_servers_scheduling_group)
     : _ms(ms)
     , _raft_gr(raft_gr)
     , _qp(qp)
@@ -271,6 +273,7 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     , _gossiper(gossiper)
     , _raft_replay_buffer(raft_replay_buffer)
     , _resize_tracker(resize_tracker.local())
+    , _raft_servers_scheduling_group(raft_servers_scheduling_group)
 {
     // Construct the selected LeaseGuard clock backend eagerly, but only when
     // leader leases are enabled: the clockbound backend's constructor throws
@@ -1321,6 +1324,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
+        // The raft server's fibers, ticker and leader_info_updater keep the scheduling group they start in.
+        // update() runs in `gossip` in the group0 apply path and in `main` from start(), so switch to sl:default.
+        co_await coroutine::switch_to(_raft_servers_scheduling_group);
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
                 std::move(apply_stats), state.effective_priority_members());
         state.server = &_raft_gr.get_server(id);

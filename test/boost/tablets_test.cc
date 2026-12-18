@@ -8098,6 +8098,39 @@ SEASTAR_THREAD_TEST_CASE(test_strongly_consistent_tablets_move_between_nodes) {
     }, strongly_consistent_tablet_cql_test_config()).get();
 }
 
+// Reads that ran through the sl:default reader semaphore (successful or failed), summed over all shards.
+static uint64_t sl_default_semaphore_reads(cql_test_env& env, scheduling_group sl_default_group) {
+    return env.db().map_reduce0([sl_default_group] (replica::database& db) {
+        // get_reader_concurrency_semaphore() picks the semaphore of the current scheduling group.
+        return with_scheduling_group(sl_default_group, [&db] {
+            const auto& stats = db.get_reader_concurrency_semaphore().get_stats();
+            return stats.total_successful_reads + stats.total_failed_reads;
+        });
+    }, uint64_t(0), std::plus<uint64_t>()).get();
+}
+
+// The raft servers of strongly consistent tablets run in the sl:default scheduling group
+// (SCYLLADB-7012). Their reads of system.raft_groups must still use the system reader
+// semaphore: the sl:default semaphore rejects reads under overload, and a failed read stops the server or the node.
+SEASTAR_THREAD_TEST_CASE(test_strongly_consistent_raft_state_reads_avoid_sl_default_semaphore) {
+    // By default cql_test_env runs the body in sl:default. thread_attributes{default_scheduling_group()}
+    // below moves the body to `main`, so only a read of a raft server can go through the sl:default semaphore.
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        const auto sl_default_group = env.service_level_controller_service().local().get_default_scheduling_group();
+        const auto reads_before = sl_default_semaphore_reads(env, sl_default_group);
+        env.execute_cql("CREATE KEYSPACE sc_ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                " AND tablets = {'initial': 4} AND consistency = 'global'").get();
+        env.execute_cql("CREATE TABLE sc_ks.tbl (pk int PRIMARY KEY, v int)").get();
+        // Each write waits for the leader of its tablet. So after the writes, every raft server
+        // has loaded its state, and its leader_info_updater has read the truncate record.
+        for (int pk = 0; pk < 16; ++pk) {
+            env.execute_cql(fmt::format("INSERT INTO sc_ks.tbl (pk, v) VALUES ({}, {})", pk, pk),
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>())).get();
+        }
+        BOOST_REQUIRE_EQUAL(sl_default_semaphore_reads(env, sl_default_group), reads_before);
+    }, strongly_consistent_tablet_cql_test_config(), thread_attributes{default_scheduling_group()}).get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_tablet_range_splitter_for_reads) {
     simple_schema ss;
 
