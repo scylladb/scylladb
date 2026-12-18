@@ -660,6 +660,45 @@ async def test_alternator_enforce_authorization_true(manager: ScyllaClusterManag
     # We could further test how GRANT works, but this would be unnecessary
     # repeating of the tests in test/alternator/test_cql_rbac.py.
 
+async def test_alternator_auto_grant_with_allow_all_authorizer(manager: ScyllaClusterManager):
+    """Alternator authorization can be enforced while the authorizer is
+       still AllowAllAuthorizer, which doesn't need permissions and refuses
+       to GRANT them. Requests which give the role permissions on what they
+       create ("auto-grant") must still succeed: CreateTable with a GSI and
+       a stream, and UpdateTable adding a GSI or enabling a stream.
+    """
+    config = alternator_config | {
+        'alternator_enforce_authorization': True,
+        'authenticator': 'PasswordAuthenticator',
+        'authorizer': 'AllowAllAuthorizer',
+    }
+    servers = await manager.servers_add(1, config=config,
+        driver_connect_opts={'auth_provider': PlainTextAuthProvider(username='cassandra', password='cassandra')})
+    cql = manager.get_cql()
+    alternator = get_alternator(servers[0].ip_addr, 'cassandra', await get_secret_key(cql, 'cassandra'))
+    table = alternator.create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'},
+                              {'AttributeName': 'x', 'AttributeType': 'S'}],
+        GlobalSecondaryIndexes=[{'IndexName': 'gsi1',
+                                 'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
+                                 'Projection': {'ProjectionType': 'ALL'}}],
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+    alternator.meta.client.update_table(TableName=table.name,
+        AttributeDefinitions=[{'AttributeName': 'y', 'AttributeType': 'S'}],
+        GlobalSecondaryIndexUpdates=[{'Create': {'IndexName': 'gsi2',
+                                                 'KeySchema': [{'AttributeName': 'y', 'KeyType': 'HASH'}],
+                                                 'Projection': {'ProjectionType': 'ALL'}}}])
+    table.delete()
+    table = alternator.create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    alternator.meta.client.update_table(TableName=table.name,
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
+    table.delete()
+
 async def test_index_in_rf_rack_valid_keyspace_does_not_require_rf_rack_flag(manager: ScyllaClusterManager):
     """
     Verify that creating a table with GSI or LSI and adding GSI to an existing table works
@@ -1662,13 +1701,6 @@ async def test_alternator_mtls(manager: ScyllaClusterManager, tmp_path):
     servers = await manager.servers_add(1,
         config=alternator_config | {
             'alternator_enforce_authorization': True,
-            # CassandraAuthorizer is needed so that CQL roles can be used
-            # for Alternator authorization. We don't intend to check
-            # authorization in this test, but just doing CreateTable
-            # tries to auto-grant permissions to the table creator
-            # and refuses without CassandraAuthorizer: "GRANT operation
-            # is not supported by AllowAllAuthorizer".
-            'authorizer': 'CassandraAuthorizer',
         },
         cmdline=[
             '--alternator-https-port', '8043',
@@ -1782,13 +1814,6 @@ async def test_alternator_mtls_optional(manager: ScyllaClusterManager, tmp_path)
             # role will have a salted hash, to be used in the SigV4
             # case we want to check.
             'authenticator': 'PasswordAuthenticator',
-            # CassandraAuthorizer is needed so that CQL roles can be used
-            # for Alternator authorization. We don't intend to check
-            # authorization in this test, but just doing CreateTable
-            # tries to auto-grant permissions to the table creator
-            # and refuses without CassandraAuthorizer: "GRANT operation
-            # is not supported by AllowAllAuthorizer".
-            'authorizer': 'CassandraAuthorizer',
         },
         driver_connect_opts={'auth_provider': PlainTextAuthProvider(username='cassandra', password='cassandra')},
         cmdline=[
@@ -2114,13 +2139,6 @@ async def test_alternator_mtls_and_plain_http(manager: ScyllaClusterManager, tmp
         config=alternator_config | {
             'alternator_enforce_authorization': True,
             'authenticator': 'PasswordAuthenticator',
-            # CassandraAuthorizer is needed so that CQL roles can be used
-            # for Alternator authorization. We don't intend to check
-            # authorization in this test, but just doing CreateTable
-            # tries to auto-grant permissions to the table creator
-            # and refuses without CassandraAuthorizer: "GRANT operation
-            # is not supported by AllowAllAuthorizer".
-            'authorizer': 'CassandraAuthorizer',
         },
         driver_connect_opts={'auth_provider': PlainTextAuthProvider(username='cassandra', password='cassandra')},
         cmdline=[

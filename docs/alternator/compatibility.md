@@ -211,6 +211,15 @@ If you don't know the name of the table, you can try a forbidden operation
 and the AccessDeniedException error will contain the name of the table
 that was lacking permissions.
 
+When a role creates a table, it automatically gets all permissions on the
+table, its GSIs and LSIs, and its stream (CDC log). When a role adds a GSI
+or enables a stream with UpdateTable - which needs only the ALTER
+permission on the table - it also gets all permissions on the new GSI or
+stream. DeleteTable removes all permissions on the table, its indexes and
+its stream, so that a table re-created later with the same name doesn't
+inherit them. Disabling a stream doesn't remove permissions on it, because
+a disabled stream remains readable.
+
 ## Workload Isolation
 
 In DynamoDB read/write capacity of each table can be defined either to a fixed

@@ -17,14 +17,14 @@ import boto3
 from botocore.exceptions import ClientError
 import time
 from contextlib import contextmanager
-from functools import cache
 
 import re
 
 from test.pylib.skip_types import skip_env
-from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn
+from .util import new_role, new_dynamodb, unique_table_name, random_string, new_test_table, get_cert, get_table_arn, scylla_inject_error
 from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from .test_gsi import assert_index_query
+from .test_streams import wait_for_active_stream
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore, need_tablets_for_vector_search
 from .test_export import unknown_export_id
 
@@ -121,10 +121,6 @@ def unauthorized(fun, timeout=10):
         if e.response['Error']['Code'] == 'AccessDeniedException':
             return
         raise
-
-@cache
-def permissions_validity_in_ms(cql):
-    return 0.001 * int(list(cql.execute("SELECT value FROM system.config WHERE name = 'permissions_validity_in_ms'"))[0][0])
 
 # Convenience context manager for temporarily GRANTing some permission and
 # then revoking it.
@@ -1048,10 +1044,6 @@ def test_rbac_streams(dynamodb, cql):
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }],
         'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'},
-        # Work around issue #16137 that Alternator Streams doesn't work with
-        # tablets. When that issue is solved, the following Tags should be
-        # removed.
-        'Tags': [{'Key': 'system:initial_tablets', 'Value': 'none'}]
     }
     with new_test_table(dynamodb, **schema) as table:
         with new_role(cql) as (role, key):
@@ -1074,6 +1066,19 @@ def test_rbac_streams(dynamodb, cql):
                 with temporary_grant(cql, 'SELECT', cql_cdclog_name(table), role):
                     authorized(lambda: ds.get_records(ShardIterator=iter))
 
+# Wait until the stream of the given table is enabled and has shards, and
+# return its ARN and the ID of its first shard. With tablets, a stream enabled
+# by UpdateTable becomes active asynchronously, and may briefly be reported as
+# ENABLED before it has any shards (SCYLLADB-6446).
+def wait_for_stream_shard(dynamodbstreams, table, timeout=60):
+    arn, _ = wait_for_active_stream(dynamodbstreams, table, timeout)
+    deadline = time.time() + timeout
+    while not (shards := dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']['Shards']):
+        if time.time() > deadline:
+            pytest.fail(f'Stream of table {table.name} has no shards after {timeout} seconds')
+        time.sleep(0.05)
+    return arn, shards[0]['ShardId']
+
 # In the test above (test_rbac_streams), the superuser creates a table and
 # a stream, and grants a role the ability to read them. In this test, the role
 # itself creates the table and the stream, and we need to check that the
@@ -1083,16 +1088,11 @@ def test_rbac_streams(dynamodb, cql):
 # later in an already existing table.
 # Reproduces issue #19798 - which was fixed only for CQL - and SCYLLADB-5248
 # (the same missing auto-grant in Alternator).
-@pytest.mark.xfail(reason="SCYLLADB-5248")
 @pytest.mark.parametrize("during_creation", [True, False])
 def test_rbac_streams_autogrant(dynamodb, cql, during_creation):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }],
-        # Work around issue #16137 that Alternator Streams doesn't work with
-        # tablets. When that issue is solved, the following Tags should be
-        # removed.
-        'Tags': [{'Key': 'system:initial_tablets', 'Value': 'none'}]
     }
     enable_stream = {'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'}}
     if during_creation:
@@ -1107,39 +1107,75 @@ def test_rbac_streams_autogrant(dynamodb, cql, during_creation):
                 with new_named_table(d, table_name, **schema) as table:
                     if not during_creation:
                         authorized(lambda: table.update(**enable_stream))
-                    streams = ds.list_streams(TableName=table.name)
-                    arn = streams['Streams'][0]['StreamArn']
-                    desc = ds.describe_stream(StreamArn=arn)
-                    shard_id = desc['StreamDescription']['Shards'][0]['ShardId']
+                    arn, shard_id = wait_for_stream_shard(ds, table)
                     iter = ds.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
-                    # Note: use low timeout to avoid slow xfail
-                    authorized(lambda: ds.get_records(ShardIterator=iter), timeout=3*permissions_validity_in_ms(cql))
+                    authorized(lambda: ds.get_records(ShardIterator=iter))
+
+# In test_rbac_streams_autogrant above, the role which created a table with
+# a stream can read it. Check that this remains true after the stream is
+# disabled - a disabled stream remains readable (for 24 hours), so its
+# permissions shouldn't be revoked - and after the stream is enabled again,
+# which replaces the stream's CDC log table by a new one with the same name.
+# A second role, given SELECT on the stream by an administrator, checks that
+# enabling the stream again doesn't revoke permissions - the creating role
+# would get them back from the auto-grant anyway.
+# Reproduces SCYLLADB-5248.
+def test_rbac_streams_autogrant_disable_and_reenable(dynamodb, cql):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
+        'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'},
+    }
+    with new_role(cql) as (role, key), new_role(cql) as (reader, reader_key):
+        with new_dynamodb(dynamodb, role, key) as d, new_dynamodb_streams(dynamodb, role, key) as ds, \
+                new_dynamodb_streams(dynamodb, reader, reader_key) as reader_ds:
+            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
+                with new_named_table(d, unique_table_name(), **schema) as table, \
+                        temporary_grant(cql, 'SELECT', cql_cdclog_name(table), reader):
+                    def check_readable(arn, shard_id):
+                        iter = ds.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
+                        authorized(lambda: ds.get_records(ShardIterator=iter))
+                        authorized(lambda: reader_ds.get_records(ShardIterator=iter))
+                    arn, shard_id = wait_for_stream_shard(ds, table)
+                    check_readable(arn, shard_id)
+                    authorized(lambda: table.update(StreamSpecification={'StreamEnabled': False}))
+                    # The disabled stream, still with the same ARN and shard,
+                    # remains readable.
+                    check_readable(arn, shard_id)
+                    authorized(lambda: table.update(StreamSpecification=schema['StreamSpecification']))
+                    check_readable(*wait_for_stream_shard(ds, table))
 
 # Once autogrant works (tested in the above test, test_rbac_streams_autogrant)
-# we also need auto-revoke - i.e., when the stream is deleted the permissions
-# should be deleted - otherwise if role1 creates a table and a stream, deletes
-# it, and later role2 creates a table with the same name, role1 might be able
-# to read the new stream!
-def test_rbac_streams_autorevoke(dynamodb, cql):
+# we also need auto-revoke - i.e., when a table is deleted, the permissions on
+# its stream should be deleted too - otherwise if role1 creates a table with a
+# stream, deletes the table, and later role2 creates a table with the same
+# name, role1 might be able to read the new table's stream! Note that this
+# auto-revoke happens only when the whole table is deleted: Disabling the
+# stream doesn't revoke its permissions, because a disabled stream remains
+# readable (see test_rbac_streams_autogrant_disable_and_reenable).
+# As in test_rbac_streams_autogrant, role1 enables the stream either when
+# creating the table or later with UpdateTable.
+@pytest.mark.parametrize('during_creation', [True, False])
+def test_rbac_streams_autorevoke(dynamodb, cql, during_creation):
     schema = {
         'KeySchema': [ { 'AttributeName': 'p', 'KeyType': 'HASH' } ],
         'AttributeDefinitions': [ { 'AttributeName': 'p', 'AttributeType': 'S' }],
         'StreamSpecification': {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'},
-        # Work around issue #16137 that Alternator Streams doesn't work with
-        # tablets. When that issue is solved, the following Tags should be
-        # removed.
-        'Tags': [{'Key': 'system:initial_tablets', 'Value': 'none'}]
     }
+    role1_schema = schema if during_creation else {k: v for k, v in schema.items() if k != 'StreamSpecification'}
     table_name = unique_table_name()
     with new_role(cql) as (role1, key1), new_role(cql) as (role2, key2):
         with new_dynamodb(dynamodb, role1, key1) as d1, new_dynamodb(dynamodb, role2, key2) as d2, new_dynamodb_streams(dynamodb, role1, key1) as ds1:
             with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role1):
-                with new_named_table(d1, table_name, **schema) as table:
-                    # role1 created table_name, so autogrant will now give
-                    # it permissions to read the table and the CDC log.
-                    # we hope this permission is auto-revoked when the
-                    # table is deleted when this scope end.
-                    pass
+                with new_named_table(d1, table_name, **role1_schema) as table:
+                    if not during_creation:
+                        authorized(lambda: table.update(StreamSpecification=schema['StreamSpecification']))
+                    # role1 created table_name, so the auto-grant gave it
+                    # permissions to read the CDC log. Check this, so that
+                    # the check below shows that DeleteTable revoked them.
+                    arn, shard_id = wait_for_stream_shard(ds1, table)
+                    iter = ds1.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
+                    authorized(lambda: ds1.get_records(ShardIterator=iter))
                 # After role1 deleted the table table_name, let's have
                 # role2 create a table with the same name:
                 with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role2):
@@ -1148,12 +1184,38 @@ def test_rbac_streams_autorevoke(dynamodb, cql):
                         # be readable to role2 but NOT to role1. Let's check
                         # its indeed not reable to role1 (get_records will
                         # fail) - so auto-revoke worked:
-                        streams = ds1.list_streams(TableName=table.name)
-                        arn = streams['Streams'][0]['StreamArn']
-                        desc = ds1.describe_stream(StreamArn=arn)
-                        shard_id = desc['StreamDescription']['Shards'][0]['ShardId']
+                        arn, shard_id = wait_for_stream_shard(ds1, table)
                         iter = ds1.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
                         unauthorized(lambda: ds1.get_records(ShardIterator=iter))
+
+# With tablets, UpdateTable gives the role permissions on the stream's CDC
+# log table when it requests the stream, before the CDC log table exists. If
+# the table is deleted in this state, DeleteTable must still revoke these
+# permissions, otherwise the role can read the stream of a table re-created
+# later with the same name by another role. This test needs tablets, because
+# only with tablets is the stream created asynchronously.
+def test_rbac_streams_autorevoke_before_stream_is_active(dynamodb, cql, rest_api):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
+        'Tags': [{'Key': 'system:initial_tablets', 'Value': '0'}],
+    }
+    stream = {'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'}
+    table_name = unique_table_name()
+    with new_role(cql) as (role1, key1), new_role(cql) as (role2, key2):
+        with new_dynamodb(dynamodb, role1, key1) as d1, new_dynamodb(dynamodb, role2, key2) as d2, new_dynamodb_streams(dynamodb, role1, key1) as ds1:
+            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role1):
+                # Keep the stream in the ENABLING state until the table is
+                # deleted.
+                with scylla_inject_error(rest_api, 'delay_cdc_stream_finalization'):
+                    with new_named_table(d1, table_name, **schema) as table:
+                        authorized(lambda: table.update(StreamSpecification=stream))
+                        assert 'LatestStreamArn' not in table.meta.client.describe_table(TableName=table_name)['Table']
+            with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role2):
+                with new_named_table(d2, table_name, StreamSpecification=stream, **schema) as table:
+                    arn, shard_id = wait_for_stream_shard(ds1, table)
+                    iter = ds1.get_shard_iterator(StreamArn=arn, ShardId=shard_id, ShardIteratorType='LATEST')['ShardIterator']
+                    unauthorized(lambda: ds1.get_records(ShardIterator=iter))
 
 # Test that the ability to read from *any* system table through Alternator
 # requires permissions for this specific table. This is different from the
