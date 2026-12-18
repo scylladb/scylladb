@@ -337,6 +337,10 @@ public:
         return _gossiper.is_alive(ep);
     }
 
+    bool is_replica_ready(const locator::host_id& ep) const noexcept {
+        return _gossiper.is_replica_ready(ep);
+    }
+
     db::system_keyspace& system_keyspace() {
         return _sys_ks.local();
     }
@@ -7462,7 +7466,7 @@ storage_proxy::filter_replicas_for_read(
 }
 
 bool storage_proxy::is_alive(const locator::effective_replication_map& erm, const locator::host_id& ep) const {
-    return is_me(erm, ep) || (_remote ? _remote->is_alive(ep) : false);
+    return is_me(erm, ep) || (_remote ? _remote->is_alive(ep) && _remote->is_replica_ready(ep) : false);
 }
 
 host_id_vector_replica_set storage_proxy::intersection(const host_id_vector_replica_set& l1, const host_id_vector_replica_set& l2) {

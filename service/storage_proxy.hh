@@ -271,6 +271,8 @@ public:
     query::max_result_size get_max_result_size(const query::partition_slice& slice) const;
     query::tombstone_limit get_tombstone_limit() const;
     host_id_vector_replica_set get_live_endpoints(const locator::effective_replication_map& erm, const dht::token& token) const;
+    // Whether this node can send storage proxy RPCs to the given replica: the replica is alive
+    // and ready to serve them, see application_state::REPLICA_READY.
     bool is_alive(const locator::effective_replication_map& erm, const locator::host_id&) const;
 
     void update_view_update_backlog();

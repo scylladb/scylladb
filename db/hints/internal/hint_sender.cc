@@ -106,7 +106,7 @@ bool hint_sender::can_send() noexcept {
 
     if (_gossiper.is_alive(_ep_key)) {
         _state.remove(state::ep_state_left_the_ring);
-        return true;
+        return _gossiper.is_replica_ready(_ep_key);
     } else {
         if (!_state.contains(state::ep_state_left_the_ring)) {
             _state.set_if<state::ep_state_left_the_ring>(!tmptr->is_normal_token_owner(_ep_key));
