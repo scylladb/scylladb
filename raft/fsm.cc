@@ -94,6 +94,8 @@ fsm::fsm(server_id id, sstring tag, term_t current_term, server_id voted_for, lo
     if (start_as_candidate) {
         become_candidate(false);
     }
+    // The loaded log may hold entries the snapshot covers.
+    drop_replicated_entries();
 }
 
 future<fsm::memory_permit> fsm::wait_for_memory_permit(seastar::abort_source* as, size_t size) {
@@ -378,6 +380,8 @@ void fsm::become_follower(server_id leader) {
         _ping_leader = false;
         _last_election_time = _clock.now();
     }
+    // A former leader drops what it kept for the other members.
+    drop_replicated_entries();
 }
 
 void fsm::become_candidate(bool is_prevote, bool is_leadership_transfer) {
@@ -693,6 +697,7 @@ void fsm::maybe_commit() {
             _log.emplace_back(seastar::make_lw_shared<log_entry>(
                     {_current_term, _log.next_idx(), std::move(cfg), lease_time_now()}));
             leader_state().tracker.set_configuration(_log.get_configuration(), _log.last_idx());
+            drop_replicated_entries();
             // Leaving joint configuration may commit more entries
             // even if we had no new acks. Imagine the cluster is
             // in joint configuration {{A, B}, {A, B, C, D, E}}.
@@ -1326,6 +1331,7 @@ void fsm::append_entries_reply(server_id from, append_reply&& reply) {
             _tag, from, progress.match_idx, last_idx);
 
         progress.accepted(last_idx);
+        drop_replicated_entries();
 
         progress.become_pipeline();
 
@@ -1750,8 +1756,39 @@ bool fsm::apply_snapshot(snapshot_descriptor snp, size_t max_trailing_entries, s
         send_to(current_leader(), append_reply{_current_term, _commit_idx,
                 append_reply::rejected{index_t{0}, index_t{0}}, _clock_ok, log_full});
     }
+    drop_replicated_entries();
     _sm_events.signal();
     return true;
+}
+
+void fsm::drop_replicated_entries() {
+    if (!_config.drop_replicated_entries) {
+        return;
+    }
+    auto idx = _log.get_snapshot().idx;
+    if (idx == index_t{0}) {
+        return;
+    }
+    // Keep the last applied entry. A member elected leader reads it to tell
+    // whether the deposed leader may still hold a lease, see become_leader().
+    idx = idx - index_t{1};
+    if (is_leader()) {
+        // The tracker holds every member: voters, non-voters, the leader
+        // itself and, in a joint configuration, both member sets.
+        auto min_match_idx = _log.get_snapshot().idx;
+        for (const auto& [id, progress] : leader_state().tracker) {
+            min_match_idx = std::min(min_match_idx, progress.match_idx);
+        }
+        if (min_match_idx == index_t{0}) {
+            return;
+        }
+        idx = min_match_idx - index_t{1};
+    }
+    const auto units = _log.drop_trailing(idx);
+    if (units && is_leader()) {
+        logger.trace("drop_replicated_entries[{}]: dropped up to {}, signal {} available units", _tag, idx, units);
+        leader_state().log_limiter_semaphore->signal(units);
+    }
 }
 
 void fsm::transfer_leadership(logical_clock::duration timeout, server_id target) {

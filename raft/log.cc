@@ -146,12 +146,31 @@ std::pair<bool, term_t> log::match_term(index_t idx, term_t term) const {
     return my_term == term ? std::make_pair(true, term_t(0)) : std::make_pair(false, my_term);
 }
 
+size_t log::drop_trailing(index_t idx) {
+    SCYLLA_ASSERT(idx <= _snapshot.idx);
+    if (idx < _first_idx) {
+        return 0;
+    }
+    const auto entries_to_remove = (idx - _first_idx).value() + 1;
+    const auto released_memory = range_memory_usage(_log.begin(), _log.begin() + entries_to_remove);
+    _log.erase(_log.begin(), _log.begin() + entries_to_remove);
+    _memory_usage -= released_memory;
+    _first_idx = idx + index_t{1};
+    return released_memory;
+}
+
 std::optional<term_t> log::term_for(index_t idx) const {
     if (!_log.empty() && idx >= _first_idx) {
         return _log[(idx - _first_idx).value()]->term;
     }
     if (idx == _snapshot.idx) {
         return _snapshot.term;
+    }
+    // Index 0 has term 0. Report it only while the log is continuous from
+    // index 0, so nothing was truncated from its start. Otherwise callers
+    // could not send the entries after it and need the empty result.
+    if (idx == index_t{0} && _first_idx == index_t{1}) {
+        return term_t{0};
     }
     return {};
 }
@@ -270,6 +289,10 @@ std::tuple<size_t, index_t> log::apply_snapshot(snapshot_descriptor&& snp, size_
         _log.clear();
         _log.shrink_to_fit();
         _first_idx = idx + index_t{1};
+    } else if (max_trailing_bytes == std::numeric_limits<size_t>::max()
+            && max_trailing_entries >= _log.size() - (last_idx() - idx).value()) {
+        // Every entry up to the snapshot stays as a trailing one.
+        released_memory = 0;
     } else {
         auto entries_to_remove = _log.size() - (last_idx() - idx).value();
         size_t trailing_bytes = 0;

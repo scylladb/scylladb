@@ -408,6 +408,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         .max_log_size = raft_max_log_size,
         .enable_forwarding = false,
         .max_command_size = raft_max_command_size,
+        .drop_replicated_entries = true,
         // A stopped fiber leaves the group voting and acking without applying, and a
         // committed entry cannot be skipped, so the node goes down instead.
         .on_background_error = [tablet, group_id](std::exception_ptr e) {
