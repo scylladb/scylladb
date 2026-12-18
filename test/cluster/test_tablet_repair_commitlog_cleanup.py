@@ -13,7 +13,7 @@ from cassandra.cluster import ConsistencyLevel  # type: ignore
 from cassandra.metadata import Murmur3Token  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
-from test.cluster.util import new_test_keyspace, reconnect_driver
+from test.cluster.util import new_test_keyspace, reconnect_driver, wait_for_no_pending_topology_transition
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
@@ -254,6 +254,11 @@ async def test_tablet_metadata_reload_keeps_cleanup_records(manager: ScyllaClust
 
         # Step 5: a repair time loaded before the tablet had a flushed position
         # gets its record on the first reload after the tablet flushed.
+        # tablet_repair returns before the tablet's transition ends. Wait for it
+        # to end: otherwise the restart interrupts it, the restarted coordinator
+        # finishes it later, and that reloads the tablet's row and saves its
+        # record in a separate write, before the reload below (SCYLLADB-7534).
+        await wait_for_no_pending_topology_transition(manager, time.time() + 60)
         await manager.server_restart(servers[0].server_id)
         cql = await reconnect_driver(manager)
         hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 120)
