@@ -58,7 +58,9 @@ def make_blob(size_bytes):
 
 def test_hard_limit_rejects_large_row_insert(cql, test_table):
     insert = cql.prepare(f"INSERT INTO {test_table} (pk, v) VALUES (?, ?)")
-    with config_value_context(cql, "large_row_fail_threshold_mb", "1"):
+    # Disable the cell limit so only the row limit can reject.
+    with config_value_context(cql, "large_row_fail_threshold_mb", "1"), \
+         config_value_context(cql, "large_cell_fail_threshold_mb", "0"):
         cql.execute(insert, [1, b"\x00"])
         with pytest.raises(InvalidRequest, match="(?i)large data guardrail"):
             cql.execute(insert, [2, make_blob(1048576 + 1)])
@@ -80,7 +82,8 @@ def test_hard_limit_rejects_batch(cql, test_table):
 
 def test_hard_limit_disabled_when_zero(cql, test_table):
     insert = cql.prepare(f"INSERT INTO {test_table} (pk, v) VALUES (?, ?)")
-    with config_value_context(cql, "large_row_fail_threshold_mb", "0"):
+    with config_value_context(cql, "large_row_fail_threshold_mb", "0"), \
+         config_value_context(cql, "large_cell_fail_threshold_mb", "0"):
         cql.execute(insert, [1, make_blob(2 * 1024 * 1024)])
 
 
