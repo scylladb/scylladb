@@ -953,11 +953,25 @@ namespace {
 struct to_lua_visitor {
     lua_State* l;
 
-    void operator()(const varint_type_impl& t, const emptyable<utils::multiprecision_int>* v) {
+    // An empty value of a type for which the empty value is meaningless (see
+    // abstract_type::is_empty_value_meaningless()), such as an empty int, is
+    // passed to the function as nil, like a null. user_function::execute()
+    // does this for the function's arguments themselves, and this for the
+    // values nested in them, such as list elements or tuple components.
+    template <typename Type, typename T>
+    void operator()(const Type& t, const emptyable<T>* v) {
+        if (v->empty()) {
+            lua_pushnil(l);
+        } else {
+            (*this)(t, &v->get());
+        }
+    }
+
+    void operator()(const varint_type_impl& t, const utils::multiprecision_int* v) {
         push_cpp_int(l, *v);
     }
 
-    void operator()(const decimal_type_impl& t, const emptyable<big_decimal>* v) {
+    void operator()(const decimal_type_impl& t, const big_decimal* v) {
         push_big_decimal(l, *v);
     }
 
@@ -983,6 +997,13 @@ struct to_lua_visitor {
         lua_createtable(l, 0, v->size());
         for (const auto& p : *v) {
             push_argument(l, p.first);
+            if (lua_isnil(l, -1)) {
+                // An empty key, e.g., an empty int, becomes nil (see the
+                // emptyable overload above), which can't be a key of a Lua
+                // table, so this entry is left out.
+                lua_pop(l, 1);
+                continue;
+            }
             push_argument(l, p.second);
             lua_rawset(l, -3);
         }
@@ -1003,6 +1024,13 @@ struct to_lua_visitor {
         lua_createtable(l, 0, v->size());
         for (const data_value& dv : *v) {
             push_argument(l, dv);
+            if (lua_isnil(l, -1)) {
+                // An empty element, e.g., an empty int, becomes nil (see the
+                // emptyable overload above), which can't be a key of a Lua
+                // table, so it is left out.
+                lua_pop(l, 1);
+                continue;
+            }
             lua_pushboolean(l, true);
             lua_rawset(l, -3);
         }
@@ -1019,18 +1047,18 @@ struct to_lua_visitor {
         }
     }
 
-    void operator()(const boolean_type_impl& t, const emptyable<bool>* v) {
+    void operator()(const boolean_type_impl& t, const bool* v) {
         lua_pushboolean(l, *v);
     }
 
     template <typename T>
-    void operator()(const floating_type_impl<T>& t, const emptyable<T>* v) {
+    void operator()(const floating_type_impl<T>& t, const T* v) {
         // floats are converted to double
         lua_pushnumber(l, *v);
     }
 
     template <typename T>
-    void operator()(const integer_type_impl<T>& t, const emptyable<T>* v) {
+    void operator()(const integer_type_impl<T>& t, const T* v) {
         // Integers are converted to 64 bits
         lua_pushinteger(l, *v);
     }
@@ -1044,24 +1072,24 @@ struct to_lua_visitor {
         push_sstring(l, *v);
     }
 
-    void operator()(const time_type_impl& t, const emptyable<int64_t>* v) {
+    void operator()(const time_type_impl& t, const int64_t* v) {
         // nanoseconds since midnight
         lua_pushinteger(l, *v);
     }
 
-    void operator()(const timestamp_date_base_class& t, const timestamp_date_base_class::native_type* v) {
+    void operator()(const timestamp_date_base_class& t, const db_clock::time_point* v) {
         // milliseconds since epoch
-        lua_pushinteger(l, v->get().time_since_epoch().count());
+        lua_pushinteger(l, v->time_since_epoch().count());
     }
 
-    void operator()(const simple_date_type_impl& t, const emptyable<uint32_t>* v) {
+    void operator()(const simple_date_type_impl& t, const uint32_t* v) {
         // number of days since epoch + 2^31
         lua_pushinteger(l, *v);
     }
 
-    void operator()(const duration_type_impl& t, const emptyable<cql_duration>* v) {
+    void operator()(const duration_type_impl& t, const cql_duration* v) {
         // returns the table { months = v1, days = v2, nanoseconds = v3 }
-        const cql_duration& d = v->get();
+        const cql_duration& d = *v;
         lua_createtable(l, 3, 0);
 
         lua_pushinteger(l, d.months);
@@ -1074,15 +1102,15 @@ struct to_lua_visitor {
         lua_setfield(l, -2, "nanoseconds");
     }
 
-    void operator()(const inet_addr_type_impl& t, const emptyable<seastar::net::inet_address>* v) {
+    void operator()(const inet_addr_type_impl& t, const seastar::net::inet_address* v) {
         // returns a string
-        sstring s = fmt::to_string(v->get());
+        sstring s = fmt::to_string(*v);
         push_sstring(l, s);
     }
 
-    void operator()(const concrete_type<utils::UUID>&, const emptyable<utils::UUID>* v) {
+    void operator()(const concrete_type<utils::UUID>&, const utils::UUID* v) {
         // returns a string
-        push_sstring(l, fmt::to_string(v->get())) ;
+        push_sstring(l, fmt::to_string(*v)) ;
     }
 };
 }
