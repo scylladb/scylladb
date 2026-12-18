@@ -164,6 +164,49 @@ async def test_alternator_request_timeout_waiting_for_memory(manager: ScyllaClus
         resource.meta.client.close()
 
 
+@pytest.mark.parametrize('header', [None, '30s'])
+async def test_alternator_client_gone_waiting_for_memory(manager: ScyllaClusterManager, header):
+    """A request that waits for request memory stops when its client closes the
+    connection, with or without a deadline."""
+    server = await manager.server_add(config=alternator_config, cmdline=['--smp', '1', '-m', '1G'])
+    resource = get_alternator(server.ip_addr)
+    table = resource.create_table(TableName=unique_table_name(), BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+
+    async def metric(name):
+        return (await manager.metrics.query(server.ip_addr)).get(name) or 0
+
+    async def increased(name, value):
+        async def check():
+            return True if await metric(name) > value else None
+        await wait_for(check, deadline=time.time() + 10)
+
+    blocked = 'scylla_alternator_requests_blocked_memory'
+    cancelled = 'scylla_alternator_requests_cancelled_client_gone'
+    try:
+        blocked_before = await metric(blocked)
+        # With one 1-GiB shard, four unfinished bodies fill the limiter.
+        async with held_request_memory(server.ip_addr, 4):
+            await increased(blocked, blocked_before)
+            blocked_before = await metric(blocked)
+            cancelled_before = await metric(cancelled)
+            payload = json.dumps({'TableName': table.name, 'Key': {'p': {'S': 'client_gone'}}})
+            req = get_signed_request(resource, 'GetItem', payload, {'X-Scylla-Timeout': header} if header else None)
+            connection = http.client.HTTPConnection(server.ip_addr, 8000, timeout=5)
+            try:
+                connection.request('POST', '/', body=req.body, headers=req.headers)
+                await increased(blocked, blocked_before)
+            finally:
+                connection.close()
+            # The memory is still held, so only the close ends the wait.
+            await increased(cancelled, cancelled_before)
+            assert await metric(cancelled) == cancelled_before + 1
+    finally:
+        table.delete()
+        resource.meta.client.close()
+
+
 async def test_alternator_request_timeout_releases_concurrency_slot(manager: ScyllaClusterManager):
     """A request that times out waiting for memory gives back its concurrency slot (#31652)."""
     server = await manager.server_add(config={**alternator_config, 'max_concurrent_requests_per_shard': 8},

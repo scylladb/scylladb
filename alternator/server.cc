@@ -23,6 +23,8 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/try_future.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/core/abort_on_expiry.hh>
+#include "utils/chain_abort_source.hh"
 #include "seastarx.hh"
 #include "error.hh"
 #include "service/client_state.hh"
@@ -183,11 +185,12 @@ protected:
     void generate_error_reply(reply& rep, const api_error& err) {
         // Count HTTP 400 errors as UserErrors (matching DynamoDB's UserErrors
         // metric), but exclude ConditionalCheckFailedException which DynamoDB
-        // does not count in UserErrors.
+        // does not count in UserErrors. Do not count the reply to a request
+        // whose client closed the connection: the client does not get it.
         if (err._http_code == http::reply::status_type::bad_request &&
                 err._type != "ConditionalCheckFailedException") {
             _stats.user_errors++;
-        } else if (err._http_code == http::reply::status_type::internal_server_error) {
+        } else if (err._http_code == http::reply::status_type::internal_server_error && !err.is_client_gone()) {
             _stats.system_errors++;
         }
         rjson::value results = rjson::empty_object();
@@ -861,25 +864,45 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
     // the largest possible request (request_content_length_limit, i.e., 16 MB)
     // and after reading the request we return_units() the excess.
     size_t mem_estimate = (req->content_length ? req->content_length : request_content_length_limit) * 2 + 8000;
-    // A timed wait gives back the concurrency slot at the deadline. Its expired
-    // queue entry holds no units, but stays allocated until the waiters ahead
-    // of it are served.
-    auto units_fut = request_deadline
-            ? get_units(*_memory_limiter, mem_estimate, *request_deadline - db::timeout_clock::now())
-            : get_units(*_memory_limiter, mem_estimate);
-    if (_memory_limiter->waiters()) {
+    // Like the deadline, the client's departure stops only the data operations.
+    abort_source* client_gone = std::ranges::contains(timed_operations, op) ? req->client_gone : nullptr;
+    auto units_opt = try_get_units(*_memory_limiter, mem_estimate);
+    if (!units_opt) {
         ++_executor._stats.requests_blocked_memory;
-    }
-    auto units_result = co_await coroutine::as_future(std::move(units_fut));
-    if (units_result.failed()) {
-        auto ex = units_result.get_exception();
-        if (!try_catch<semaphore_timed_out>(ex)) {
-            std::rethrow_exception(ex);
+        // The wait gives back the concurrency slot at the deadline, or when the
+        // client closes the connection. Its aborted queue entry holds no units,
+        // but stays allocated until the waiters ahead of it are served.
+        std::optional<abort_on_expiry<db::timeout_clock>> deadline_abort;
+        optimized_optional<abort_source::subscription> forward_client_gone;
+        abort_source* wait_abort = client_gone;
+        if (request_deadline) {
+            wait_abort = &deadline_abort.emplace(*request_deadline).abort_source();
+            forward_client_gone = utils::chain_abort_source(*wait_abort, client_gone);
         }
-        ++_executor._stats.requests_timed_out_before_execution;
-        co_return co_await drain_and_reply(*req, request_content_length_limit, api_error::internal("Alternator request timed out before execution"));
+        auto units_result = co_await coroutine::as_future(wait_abort
+                ? get_units(*_memory_limiter, mem_estimate, *wait_abort)
+                : get_units(*_memory_limiter, mem_estimate));
+        if (units_result.failed()) {
+            auto ex = units_result.get_exception();
+            if (!wait_abort || !wait_abort->abort_requested()) {
+                std::rethrow_exception(ex);
+            }
+            if (client_gone && client_gone->abort_requested()) {
+                // The connection is not used again, so do not read the rest of the body.
+                ++_executor._stats.requests_cancelled_client_gone;
+                co_return api_error::client_gone();
+            }
+            ++_executor._stats.requests_timed_out_before_execution;
+            co_return co_await drain_and_reply(*req, request_content_length_limit, api_error::internal("Alternator request timed out before execution"));
+        }
+        units_opt = units_result.get();
     }
-    auto units = units_result.get();
+    auto units = std::move(*units_opt);
+    // Do not read the body and verify its signature for a client that is gone.
+    if (client_gone && client_gone->abort_requested()) {
+        ++_executor._stats.requests_cancelled_client_gone;
+        co_return api_error::client_gone();
+    }
     throwing_assert(req->content_stream);
     chunked_content content = co_await read_entire_stream(*req->content_stream, request_content_length_limit);
     // If the request had no Content-Length, we reserved too many units
@@ -938,6 +961,7 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
     if (request_deadline) {
         client_state.set_request_deadline(*request_deadline);
     }
+    client_state.set_client_gone(client_gone);
     if (!username.empty()) {
         client_state.set_login(auth::authenticated_user(username));
     }
@@ -950,8 +974,10 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
     auto f = [this, content = std::move(content), &callback = callback_it->second,
             client_state = std::move(client_state), trace_state = std::move(trace_state),
             units = std::move(units), req = std::move(req)] () mutable -> future<executor::request_return_type> {
-        if (deadline_passed_before(client_state, _executor._stats, trace_state, "execution")) {
-            co_return api_error::internal("Alternator request timed out before execution");
+        // Test hook: hold the request until the client closes the connection.
+        co_await test_hook_client_gone("alternator_client_gone_before_execution", client_state);
+        if (auto error = cancelled_before(client_state, _executor._stats, trace_state, "execution")) {
+            co_return std::move(*error);
         }
         rjson::value json_request = co_await _json_parser.parse(std::move(content));
         if (!json_request.IsObject()) {
@@ -960,8 +986,8 @@ future<executor::request_return_type> server::handle_api_request(std::unique_ptr
         // Test hook: wait until just after the request deadline, or 200 ms
         // without one.
         co_await utils::get_local_injector().inject("alternator_timeout_before_execution", test_hook_deadline(client_state));
-        if (deadline_passed_before(client_state, _executor._stats, trace_state, "execution")) {
-            co_return api_error::internal("Alternator request timed out before execution");
+        if (auto error = cancelled_before(client_state, _executor._stats, trace_state, "execution")) {
+            co_return std::move(*error);
         }
         std::unique_ptr<audit::audit_info_alternator> audit_info;
 
@@ -1213,6 +1239,9 @@ future<> server::init(net::inet_address addr, std::optional<uint16_t> port, std:
         };
         apply_server_header(cfg.alternator_http_response_server_header());
         apply_date_header(cfg.alternator_http_response_disable_date_header());
+        // Lets a request stop its work when its client closes the connection.
+        _http_server.set_client_gone_detection(true);
+        _https_server.set_client_gone_detection(true);
         _server_header_observer = cfg.alternator_http_response_server_header.observe(std::move(apply_server_header));
         _date_header_observer = cfg.alternator_http_response_disable_date_header.observe(std::move(apply_date_header));
 

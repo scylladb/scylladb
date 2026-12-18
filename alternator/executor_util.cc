@@ -431,6 +431,43 @@ bool deadline_passed_before(const alternator::client_state& client_state, stats&
     return true;
 }
 
+bool client_gone_before(const alternator::client_state& client_state, stats& stats,
+        const tracing::trace_state_ptr& trace_state, std::string_view step) {
+    if (!client_state.client_gone()) {
+        return false;
+    }
+    ++stats.requests_cancelled_client_gone;
+    tracing::trace(trace_state, "Client closed the connection before {}", step);
+    return true;
+}
+
+std::optional<api_error> cancelled_before(const alternator::client_state& client_state, stats& stats,
+        const tracing::trace_state_ptr& trace_state, std::string_view step) {
+    if (client_gone_before(client_state, stats, trace_state, step)) {
+        return api_error::client_gone();
+    }
+    if (deadline_passed_before(client_state, stats, trace_state, step)) {
+        return api_error::internal(fmt::format("Alternator request timed out before {}", step));
+    }
+    return std::nullopt;
+}
+
+future<> test_hook_client_gone(std::string_view injection, const alternator::client_state& client_state) {
+    auto* client_gone = client_state.client_gone_source();
+    if (!client_gone) {
+        return make_ready_future<>();
+    }
+    // The hold ends when the client closes the connection, just after the
+    // request deadline, or after 30 s, whichever comes first.
+    auto hold = std::chrono::milliseconds(30000);
+    if (auto deadline = client_state.request_deadline()) {
+        hold = std::min(hold, std::chrono::ceil<std::chrono::milliseconds>(*deadline - db::timeout_clock::now()) + std::chrono::milliseconds(1));
+    }
+    // The sleep fails with sleep_aborted when the client closes the connection.
+    return utils::get_local_injector().inject(injection, hold, *client_gone)
+            .handle_exception_type([] (const sleep_aborted&) {});
+}
+
 db::timeout_clock::time_point test_hook_deadline(const alternator::client_state& client_state) {
     return client_state.request_deadline().value_or(db::timeout_clock::now() + std::chrono::milliseconds(199))
             + std::chrono::milliseconds(1);
