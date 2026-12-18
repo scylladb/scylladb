@@ -12,7 +12,6 @@
 # test/unit/org/apache/cassandra/auth directory.
 
 from contextlib import contextmanager
-import time
 from ..porting import *
 from ...util import unique_name, cql_session
 from cassandra.protocol import InvalidRequest, SyntaxException
@@ -54,22 +53,6 @@ def assertInvalidMessage(cql, message, cmd):
 # Cassandra and Scylla word this error differently.
 MUTUALLY_EXCLUSIVE = "Options 'password' and 'hashed password' are mutually exclusive|Only one of the options: PASSWORD, HASHED PASSWORD can be provided"
 
-# Cassandra refuses to change a role's password more often than every 5
-# seconds. The Java test disables this limit through an internal API
-# (CassandraRoleManager.updatePasswordUpdateMinInterval(0)), which we can't
-# do, so we retry a password change which fails because of it. Scylla has no
-# such limit, so this doesn't slow down the test on Scylla.
-def change_password(cql, cmd):
-    deadline = time.time() + 10
-    while True:
-        try:
-            cql.execute(cmd)
-            return
-        except Exception as e:
-            if 'can only be changed every' not in str(e) or time.time() > deadline:
-                raise
-            time.sleep(0.5)
-
 # Reproduces SCYLLADB-5229: Scylla doesn't validate the hashed password,
 # and ALTER ROLE with a hashed password fails.
 @pytest.mark.xfail(reason="SCYLLADB-5229")
@@ -95,8 +78,9 @@ def testcreateAlterRoleWithHashedPassword(cql):
         assertInvalidMessage(cql, MUTUALLY_EXCLUSIVE,
                                "ALTER ROLE %s WITH password='%s' AND hashed password='%s'" %
                                    (user1, plainTextPwd2, hashedPassword2))
-        change_password(cql, "ALTER ROLE %s WITH password='%s'" % (user1, plainTextPwd2))
-        change_password(cql, "ALTER ROLE %s WITH hashed password='%s'" % (user2, hashedPassword2))
+        # The Java test disables the password-change rate limit; run-cassandra does too.
+        cql.execute("ALTER ROLE %s WITH password='%s'" % (user1, plainTextPwd2))
+        cql.execute("ALTER ROLE %s WITH hashed password='%s'" % (user2, hashedPassword2))
 
         with use_user(cql, user1, plainTextPwd2) as session:
             session.execute("SELECT key FROM system.local")
@@ -123,8 +107,8 @@ def testcreateAlterUserWithHashedPassword(cql):
         with use_user(cql, user2, plainTextPwd) as session:
             session.execute("SELECT key FROM system.local")
 
-        change_password(cql, "ALTER USER %s WITH password '%s'" % (user1, plainTextPwd2))
-        change_password(cql, "ALTER USER %s WITH hashed password '%s'" % (user2, hashedPassword2))
+        cql.execute("ALTER USER %s WITH password '%s'" % (user1, plainTextPwd2))
+        cql.execute("ALTER USER %s WITH hashed password '%s'" % (user2, hashedPassword2))
 
         with use_user(cql, user1, plainTextPwd2) as session:
             session.execute("SELECT key FROM system.local")
