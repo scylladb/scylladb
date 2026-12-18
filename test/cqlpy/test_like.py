@@ -633,11 +633,39 @@ def test_like_operator_on_clustering_key(cql, test_keyspace, new_to_cassandra_6)
         cql.execute(f"insert into {t} (p, s) values (2, 'acd')")
         assert sorted_result_rows(cql.execute(f"select s from {t} where p = 2 and s like '%c' allow filtering")) == [["acc"]]
 
+# Several LIKE restrictions in one query, on different columns and on the
+# same column, with patterns Cassandra 6 supports too. The row 'xbc'
+# doesn't match 'a%', but matches the other patterns of the checks that
+# return a row, so these checks also fail if 'a%' is ignored.
+# Not ported from cql_query_like_test.cc: this is a Cassandra-compatible
+# counterpart of the ported
+# test_like_operator_conjunction_underscore_match_all_and_equal.
+def test_like_operator_conjunction(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, 's1 text primary key, s2 text') as t:
+        cql.execute(f"insert into {t} (s1, s2) values ('abc', 'ABC')")
+        cql.execute(f"insert into {t} (s1, s2) values ('a', 'A')")
+        cql.execute(f"insert into {t} (s1, s2) values ('xbc', 'XBC')")
+        # Check LIKE on two different columns.
+        assert sorted_result_rows(cql.execute(f"select * from {t} where s1 like 'a%' and s2 like '%C' allow filtering")) == [['abc', 'ABC']]
+        # Check two LIKE restrictions on the same column.
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%c' allow filtering")) == [['abc']]
+        # Check that a row must match both LIKE restrictions on the same
+        # column - matching is case sensitive, so nothing matches '%C'.
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%C' allow filtering")) == []
+        # Check three LIKE restrictions on the same column.
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%b%' and s1 like '%c' allow filtering")) == [['abc']]
+
+# Several LIKE restrictions in one query, with patterns which use Scylla
+# extensions, and LIKE combined with = on the same column.
 # Scylla-only because Cassandra does not treat '_' as a wildcard in LIKE
 # patterns (only '%'), rejects the pattern '%' with "LIKE value can't be
 # empty", and rejects combining LIKE with = on the same column with "s1
 # cannot be restricted by more than one relation if it includes an Equal".
-def test_like_operator_conjunction(cql, test_keyspace, scylla_only):
+# The last one is not specific to LIKE: Cassandra doesn't allow any other
+# restriction together with = on the same column, while Scylla allows
+# several restrictions on the same column (see
+# test_filtering.py::test_multiple_restrictions_on_same_column).
+def test_like_operator_conjunction_underscore_match_all_and_equal(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "s1 text primary key, s2 text") as t:
         cql.execute(f"insert into {t} (s1, s2) values ('abc', 'ABC')")
         cql.execute(f"insert into {t} (s1, s2) values ('a', 'A')")
