@@ -223,13 +223,37 @@ def test_like_invalid_queries(cql, basic_tables, scylla_only):
         with pytest.raises(InvalidRequest, match=message):
             cql.execute(query)
 
-# Test two LIKE restrictions on the same column.
+# Test two LIKE restrictions on the same column, on the partition key, the
+# clustering key and a regular column.
+# Translated from scylla-dtest's like_operator_test.py::TestLikeOperatorForBaseTable::
+# test_multiple_like_operator_on_same_column, except its checks with the
+# pattern '%', which are in test_like_twice_on_same_column_match_all below;
+# the checks here with 'test%' replace them.
+def test_like_twice_on_same_column(cql, basic_tables, new_to_cassandra_6):
+    table = basic_tables['text']
+    # Check that the row whose partition key matches both patterns is
+    # returned.
+    assert select(cql, table, "pk LIKE '%4' AND pk LIKE 'test%'") == [BASIC_ROWS[4]]
+    # Check that rows whose clustering key matches only one of the patterns
+    # are not returned.
+    assert select(cql, table, "ck LIKE '%4%' AND ck LIKE '1teststring'") == []
+    # Check that the row whose regular column matches both patterns is
+    # returned.
+    assert select(cql, table, "test LIKE '%4%' AND test LIKE 'test%'") == [BASIC_ROWS[4]]
+
+# Test two LIKE restrictions on the same column, where one of them is the
+# pattern '%', which matches any value.
 # Translated from scylla-dtest's like_operator_test.py::TestLikeOperatorForBaseTable::
 # test_multiple_like_operator_on_same_column.
-def test_like_twice_on_same_column(cql, basic_tables, scylla_only):
+# Scylla-only because Cassandra rejects the pattern '%' with "LIKE value
+# can't be empty". Scylla follows SQL, where '%' matches any string.
+def test_like_twice_on_same_column_match_all(cql, basic_tables, scylla_only):
     table = basic_tables['text']
+    # Check that adding the pattern '%' on the partition key doesn't change
+    # the result.
     assert select(cql, table, "pk LIKE '%4' AND pk LIKE '%'") == [BASIC_ROWS[4]]
-    assert select(cql, table, "ck LIKE '%4%' AND ck LIKE '1teststring'") == []
+    # Check that adding the pattern '%' on a regular column doesn't change
+    # the result.
     assert select(cql, table, "test LIKE '%4%' AND test LIKE '%'") == [BASIC_ROWS[4]]
 
 # Types on which LIKE isn't allowed, with three values of each type.
