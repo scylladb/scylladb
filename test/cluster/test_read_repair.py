@@ -345,8 +345,9 @@ async def write_with_others_down(manager: ScyllaClusterManager, nodes: list[Serv
     await manager.servers_see_each_other(nodes)
 
 
-async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterManager):
-    """A replica holding a row tombstone must not receive the older row the
+@pytest.mark.parametrize("deleted", ["pk = 0 AND ck = 0", "pk = 0 AND ck >= 0", "pk = 0"], ids=["row", "range", "partition"])
+async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterManager, deleted: str):
+    """A replica holding a tombstone must not receive the older row the
     tombstone shadows, only the replica missing the tombstone gets repaired.
 
     Otherwise the shadowed row lands in the tombstone holder's memtable, apart
@@ -362,7 +363,7 @@ async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterMan
         await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
 
         await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 0, 0) USING TIMESTAMP 1"])
-        await write_with_others_down(manager, nodes, node1, [f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = 0 AND ck = 0"])
+        await write_with_others_down(manager, nodes, node1, [f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE {deleted}"])
 
         await manager.driver_connect()
         cql = manager.get_cql()
@@ -371,20 +372,22 @@ async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterMan
         rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE pk = 0", consistency_level=ConsistencyLevel.ALL))
         assert list(rows) == []
 
-        def clustering_rows(host: Host) -> list[tuple[dict, dict]]:
-            return [(json.loads(r.metadata), json.loads(r.value))
-                    for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host)
-                    if r.partition_region == 2]
+        def fragments(host: Host) -> list[tuple[dict, dict]]:
+            return [(json.loads(r.metadata or "{}"), json.loads(r.value or "{}"))
+                    for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host)]
 
-        node1_rows = clustering_rows(host1)
-        logger.info(f"node1 clustering rows: {node1_rows}")
-        assert node1_rows, "node1 lost its row tombstone"
-        for metadata, value in node1_rows:
+        def has_tombstone(fragments: list[tuple[dict, dict]]) -> bool:
+            return any((metadata.get("tombstone") or {}).get("timestamp") == 2 for metadata, _ in fragments)
+
+        node1_fragments = fragments(host1)
+        logger.info(f"node1 fragments: {node1_fragments}")
+        assert has_tombstone(node1_fragments), "node1 lost its tombstone"
+        for metadata, value in node1_fragments:
             assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
 
-        node2_rows = clustering_rows(host2)
-        logger.info(f"node2 clustering rows: {node2_rows}")
-        assert any((metadata.get("tombstone") or {}).get("timestamp") == 2 for metadata, _ in node2_rows), "node2 did not receive the row tombstone"
+        node2_fragments = fragments(host2)
+        logger.info(f"node2 fragments: {node2_fragments}")
+        assert has_tombstone(node2_fragments), "node2 did not receive the tombstone"
 
 
 @pytest.mark.parametrize("limit, live_ck, shadowed_ck", [("LIMIT 1", 0, 1), ("PER PARTITION LIMIT 1", 0, 1), ("ORDER BY ck DESC LIMIT 1", 1, 0)],
