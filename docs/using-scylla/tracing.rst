@@ -228,7 +228,16 @@ With these tables, one may get the relevant traces using a query like the one be
 Storing 
 ^^^^^^^
 
-Slow query logging results are stored in the ``node_slow_log`` table for 24 hours. This setting cannot be changed.
+Slow query logging results are stored in the ``node_slow_log`` and ``node_slow_log_time_idx`` tables.
+By default, the records expire after 24 hours (86400 seconds). To change this TTL, set the ``ttl`` parameter
+(in seconds) in the ``slow_query`` REST API call shown above.
+
+The same TTL applies to the ``sessions``, ``sessions_time_idx``, and ``events`` records of a slow query.
+If the query is also traced for another reason, for example, by probabilistic tracing, these records are kept
+for 24 hours or for the slow query TTL, whichever is longer.
+
+The ``ttl`` setting applies only to the node where you call the REST API. When the node restarts, the TTL
+returns to the default of 24 hours.
 
 ``node_slow_log`` table column descriptions
 ===========================================
