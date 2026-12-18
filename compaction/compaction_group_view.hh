@@ -15,6 +15,7 @@
 #include <optional>
 
 #include <seastar/core/condition-variable.hh>
+#include <seastar/core/loop.hh>
 
 #include "schema/schema_fwd.hh"
 #include "sstables/open_info.hh"
@@ -51,8 +52,16 @@ public:
     virtual unsigned effective_compaction_min_threshold() const noexcept = 0;
     virtual future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const = 0;
     virtual future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const = 0;
+    // Calls `func` for each sstable of this view (main or maintenance) until it returns stop_iteration::yes,
+    // and returns whether it did; need not materialize the view's sets. Whether an sstable belongs to the view
+    // may be decided as it is visited, so one whose classification changes during the scan may be missed. The
+    // default body captures the two sets separately, so an sstable that moves between them in between may be
+    // visited twice.
+    virtual future<stop_iteration> for_each_sstable_until(std::function<stop_iteration(const sstables::shared_sstable&)> func) const;
     // True iff any sstable of this view (main or maintenance) satisfies `pred`; need not materialize the view's sets.
-    virtual future<bool> has_sstable(std::function<bool(const sstables::shared_sstable&)> pred) const;
+    future<bool> has_sstable(std::function<bool(const sstables::shared_sstable&)> pred) const;
+    // Calls `func` for every sstable of this view (main or maintenance), as for_each_sstable_until() does.
+    future<> for_each_sstable(std::function<void(const sstables::shared_sstable&)> func) const;
     // The sstable set tombstone gc consults, and whether it has to consult the memtables at
     // all: not when it considers only the repaired sstable set, whose data is always newer
     // than any GC-eligible tombstone. Both depend on the tombstone_gc mode, hence the schema

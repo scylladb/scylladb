@@ -3048,20 +3048,34 @@ private:
     }
 };
 
-future<bool> compaction_group_view::has_sstable(std::function<bool(const sstables::shared_sstable&)> pred) const {
+future<stop_iteration> compaction_group_view::for_each_sstable_until(std::function<stop_iteration(const sstables::shared_sstable&)> func) const {
     // Maintenance first: offstrategy moves sstables to main, so a concurrent move can't hide one from both captures.
     auto maintenance_set = co_await maintenance_sstable_set();
     auto main_set = co_await main_sstable_set();
     std::array lists{maintenance_set->all(), main_set->all()};
     for (auto& list : lists) {
         for (auto& sst : *list) {
-            if (pred(sst)) {
-                co_return true;
+            if (func(sst)) {
+                co_return stop_iteration::yes;
             }
             co_await coroutine::maybe_yield();
         }
     }
-    co_return false;
+    co_return stop_iteration::no;
+}
+
+future<bool> compaction_group_view::has_sstable(std::function<bool(const sstables::shared_sstable&)> pred) const {
+    auto stopped = co_await for_each_sstable_until([&pred] (const sstables::shared_sstable& sst) {
+        return stop_iteration(pred(sst));
+    });
+    co_return bool(stopped);
+}
+
+future<> compaction_group_view::for_each_sstable(std::function<void(const sstables::shared_sstable&)> func) const {
+    co_await for_each_sstable_until([&func] (const sstables::shared_sstable& sst) {
+        func(sst);
+        return stop_iteration::no;
+    });
 }
 
 static future<std::vector<sstables::shared_sstable>> get_all_sstables(compaction_group_view& t) {
