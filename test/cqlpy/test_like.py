@@ -13,19 +13,20 @@
 # supports only patterns of the form "abc%", "%abc", "%abc%" or "abc" -
 # with a "%" in the middle of the pattern, or with "_", it silently matches
 # nothing, and it rejects the pattern "%" - and doesn't support escapes.
-# Most tests in this file check Scylla's more general patterns, so they are
-# scylla_only. test_like_common_patterns checks the patterns supported by
-# both.
+# Many tests in this file check Scylla's more general patterns, so they are
+# scylla_only. test_like_common_patterns, and a few other tests, check
+# patterns supported by both.
 #
-# Except test_like_common_patterns, these tests were translated from
-# scylla-dtest's like_operator_test.py.
+# Except test_like_common_patterns, and the test_like_operator* tests at the
+# end of the file, which were ported from test/boost/cql_query_like_test.cc,
+# these tests were translated from scylla-dtest's like_operator_test.py.
 #############################################################################
 
 import pytest
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, SyntaxException
 
 from .test_secondary_index import wait_for_index
-from .util import new_materialized_view, new_test_table, unique_name
+from .util import is_scylla, new_materialized_view, new_test_table, unique_name
 
 
 # The rows of the "basic" table used by many tests below, with columns
@@ -222,13 +223,37 @@ def test_like_invalid_queries(cql, basic_tables, scylla_only):
         with pytest.raises(InvalidRequest, match=message):
             cql.execute(query)
 
-# Test two LIKE restrictions on the same column.
+# Test two LIKE restrictions on the same column, on the partition key, the
+# clustering key and a regular column.
+# Translated from scylla-dtest's like_operator_test.py::TestLikeOperatorForBaseTable::
+# test_multiple_like_operator_on_same_column, except its checks with the
+# pattern '%', which are in test_like_twice_on_same_column_match_all below;
+# the checks here with 'test%' replace them.
+def test_like_twice_on_same_column(cql, basic_tables, new_to_cassandra_6):
+    table = basic_tables['text']
+    # Check that the row whose partition key matches both patterns is
+    # returned.
+    assert select(cql, table, "pk LIKE '%4' AND pk LIKE 'test%'") == [BASIC_ROWS[4]]
+    # Check that rows whose clustering key matches only one of the patterns
+    # are not returned.
+    assert select(cql, table, "ck LIKE '%4%' AND ck LIKE '1teststring'") == []
+    # Check that the row whose regular column matches both patterns is
+    # returned.
+    assert select(cql, table, "test LIKE '%4%' AND test LIKE 'test%'") == [BASIC_ROWS[4]]
+
+# Test two LIKE restrictions on the same column, where one of them is the
+# pattern '%', which matches any value.
 # Translated from scylla-dtest's like_operator_test.py::TestLikeOperatorForBaseTable::
 # test_multiple_like_operator_on_same_column.
-def test_like_twice_on_same_column(cql, basic_tables, scylla_only):
+# Scylla-only because Cassandra rejects the pattern '%' with "LIKE value
+# can't be empty". Scylla follows SQL, where '%' matches any string.
+def test_like_twice_on_same_column_match_all(cql, basic_tables, scylla_only):
     table = basic_tables['text']
+    # Check that adding the pattern '%' on the partition key doesn't change
+    # the result.
     assert select(cql, table, "pk LIKE '%4' AND pk LIKE '%'") == [BASIC_ROWS[4]]
-    assert select(cql, table, "ck LIKE '%4%' AND ck LIKE '1teststring'") == []
+    # Check that adding the pattern '%' on a regular column doesn't change
+    # the result.
     assert select(cql, table, "test LIKE '%4%' AND test LIKE '%'") == [BASIC_ROWS[4]]
 
 # Types on which LIKE isn't allowed, with three values of each type.
@@ -256,7 +281,15 @@ UNSUPPORTED_TYPES_AND_VALUES = {
 # partition key (of type bigint) and on regular columns of all other types.
 # Translated from scylla-dtest's like_operator_test.py::TestLikeOperatorForBaseTable::
 # test_unsupported_data_types.
-def test_like_unsupported_types(cql, test_keyspace, scylla_only):
+# Cassandra before version 6 also rejects LIKE on these columns. Cassandra 6
+# accepts LIKE on a column of any type, and matches the column's serialized
+# bytes against the pattern - which we consider a Cassandra 6 bug,
+# CASSANDRA-21992 (see test_like_operator_fails_on_counter). Cassandra 6
+# does reject the queries of this test, but only because the patterns '%'
+# and '_' are not valid values of the column's type ("Invalid STRING
+# constant (%) for "cl_int" of type int"), not because LIKE isn't allowed
+# there.
+def test_like_unsupported_types(cql, test_keyspace, cassandra_6_bug):
     types = list(UNSUPPORTED_TYPES_AND_VALUES)
     columns = [f'pk_{types[0]}'] + [f'cl_{t}' for t in types[1:]]
     schema = ', '.join(f'{c} {t}' for c, t in zip(columns, types)) + f', PRIMARY KEY ({columns[0]})'
@@ -265,7 +298,9 @@ def test_like_unsupported_types(cql, test_keyspace, scylla_only):
         cql.execute(f'INSERT INTO {table} ({", ".join(columns)}) VALUES ({", ".join(values)})')
         for column in columns:
             for pattern in ['%', '_']:
-                with pytest.raises(InvalidRequest, match='LIKE is allowed only on string type'):
+                # Check that LIKE is rejected - with Scylla's message only
+                # on Scylla.
+                with pytest.raises(InvalidRequest, match='LIKE is allowed only on string type' if is_scylla(cql) else None):
                     cql.execute(f"SELECT {column} FROM {table} WHERE {column} LIKE '{pattern}'")
 
 # Test that LIKE on a column of a non-string type is rejected also when the
@@ -276,7 +311,13 @@ def test_like_unsupported_types(cql, test_keyspace, scylla_only):
 # separate table for each non-string type; this test uses one table with a
 # column of each non-string type, to be faster, and runs the queries that
 # don't involve those columns only once.
-def test_like_unsupported_and_supported_types(cql, test_keyspace, scylla_only):
+# Like test_like_unsupported_types, this is a Cassandra 6 bug
+# (CASSANDRA-21992): Cassandra 6 rejects the LIKE on a non-string column
+# only because the pattern is not a valid value of the column's type, and
+# accepts LIKE on such a column with a valid value of its type. The test
+# also needs Cassandra 6, because it checks LIKE in filtering on the text
+# columns.
+def test_like_unsupported_and_supported_types(cql, test_keyspace, new_to_cassandra_6, cassandra_6_bug):
     types = list(UNSUPPORTED_TYPES_AND_VALUES)
     schema = 'pk text PRIMARY KEY, cl_text text, ' + ', '.join(f'cl_{t} {t}' for t in types)
     with new_test_table(cql, test_keyspace, schema) as table:
@@ -543,3 +584,197 @@ def test_like_local_index(cql, test_keyspace, scylla_only):
         cql.execute(f'CREATE INDEX {local_index} ON {table} ((name), city)')
         wait_for_index(cql, test_keyspace, local_index)
         check_like_on_indexed_city(cql, table)
+
+#############################################################################
+# The following tests were ported from test/boost/cql_query_like_test.cc,
+# except a few Cassandra-compatible counterparts of ported tests, which say
+# so. Tests which depend on a difference between Scylla's and Cassandra's
+# LIKE are scylla_only, and each explains why; most others need Cassandra 6,
+# the first version to support LIKE with ALLOW FILTERING (CASSANDRA-17198).
+#############################################################################
+
+# Result rows sorted, since results spanning several partitions come back
+# in token order.
+def sorted_result_rows(result):
+    return sorted(list(row) for row in result)
+
+def test_like_operator(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "p int primary key, s text") as t:
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'abc' allow filtering")) == []
+        cql.execute(f"insert into {t} (p, s) values (1, 'abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'abc' allow filtering")) == [["abc"]]
+        cql.execute(f"insert into {t} (p, s) values (2, 'abb')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == [["abc"]]
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'aaa' allow filtering")) == []
+
+# Scylla-only because Cassandra does not treat '_' as a wildcard in LIKE
+# patterns (only '%'), so the '_' patterns below match nothing there.
+def test_like_operator_underscore_wildcard(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int primary key, s text") as t:
+        cql.execute(f"insert into {t} (p, s) values (1, 'abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'ab_' allow filtering")) == [["abc"]]
+        cql.execute(f"insert into {t} (p, s) values (2, 'abb')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'ab_' allow filtering")) == [["abb"], ["abc"]]
+
+# LIKE on the whole partition key, with a pattern Cassandra 6 supports too.
+# Not ported from cql_query_like_test.cc: this is a Cassandra-compatible
+# counterpart of the ported
+# test_like_operator_on_single_column_partition_key_underscore_wildcard.
+def test_like_operator_on_single_column_partition_key(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, 's text primary key') as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        cql.execute(f"insert into {t} (s) values ('bac')")
+        # Check that only the value starting with 'a' matches.
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a%' allow filtering")) == [['abc']]
+        cql.execute(f"insert into {t} (s) values ('acc')")
+        # Check that a newly inserted matching value is found too.
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a%' allow filtering")) == [['abc'], ['acc']]
+
+# LIKE on the whole partition key, with '_' wildcards.
+# Scylla-only because Cassandra does not treat '_' as a wildcard in LIKE
+# patterns (only '%'), so the '_' patterns below match nothing there.
+def test_like_operator_on_single_column_partition_key_underscore_wildcard(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "s text primary key") as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a__' allow filtering")) == [["abc"]]
+        cql.execute(f"insert into {t} (s) values ('acc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like 'a__' allow filtering")) == [["abc"], ["acc"]]
+
+# LIKE on one column of a composite partition key.
+def test_like_operator_on_partition_key_component(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "s1 text, s2 text, primary key((s1, s2))") as t:
+        cql.execute(f"insert into {t} (s1, s2) values ('abc', 'abc')")
+        assert sorted_result_rows(cql.execute(f"select s2 from {t} where s2 like 'a%' allow filtering")) == [["abc"]]
+        cql.execute(f"insert into {t} (s1, s2) values ('aba', 'aba')")
+        assert sorted_result_rows(cql.execute(f"select s2 from {t} where s2 like 'a%' allow filtering")) == [["aba"], ["abc"]]
+
+def test_like_operator_on_clustering_key(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "p int, s text, primary key(p, s)") as t:
+        cql.execute(f"insert into {t} (p, s) values (1, 'abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == [["abc"]]
+        cql.execute(f"insert into {t} (p, s) values (2, 'acc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == [["abc"], ["acc"]]
+        cql.execute(f"insert into {t} (p, s) values (2, 'acd')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where p = 2 and s like '%c' allow filtering")) == [["acc"]]
+
+# Several LIKE restrictions in one query, on different columns and on the
+# same column, with patterns Cassandra 6 supports too. The row 'xbc'
+# doesn't match 'a%', but matches the other patterns of the checks that
+# return a row, so these checks also fail if 'a%' is ignored.
+# Not ported from cql_query_like_test.cc: this is a Cassandra-compatible
+# counterpart of the ported
+# test_like_operator_conjunction_underscore_match_all_and_equal.
+def test_like_operator_conjunction(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, 's1 text primary key, s2 text') as t:
+        cql.execute(f"insert into {t} (s1, s2) values ('abc', 'ABC')")
+        cql.execute(f"insert into {t} (s1, s2) values ('a', 'A')")
+        cql.execute(f"insert into {t} (s1, s2) values ('xbc', 'XBC')")
+        # Check LIKE on two different columns.
+        assert sorted_result_rows(cql.execute(f"select * from {t} where s1 like 'a%' and s2 like '%C' allow filtering")) == [['abc', 'ABC']]
+        # Check two LIKE restrictions on the same column.
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%c' allow filtering")) == [['abc']]
+        # Check that a row must match both LIKE restrictions on the same
+        # column - matching is case sensitive, so nothing matches '%C'.
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%C' allow filtering")) == []
+        # Check three LIKE restrictions on the same column.
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%b%' and s1 like '%c' allow filtering")) == [['abc']]
+
+# Several LIKE restrictions in one query, with patterns which use Scylla
+# extensions, and LIKE combined with = on the same column.
+# Scylla-only because Cassandra does not treat '_' as a wildcard in LIKE
+# patterns (only '%'), rejects the pattern '%' with "LIKE value can't be
+# empty", and rejects combining LIKE with = on the same column with "s1
+# cannot be restricted by more than one relation if it includes an Equal".
+# The last one is not specific to LIKE: Cassandra doesn't allow any other
+# restriction together with = on the same column, while Scylla allows
+# several restrictions on the same column (see
+# test_filtering.py::test_multiple_restrictions_on_same_column).
+def test_like_operator_conjunction_underscore_match_all_and_equal(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "s1 text primary key, s2 text") as t:
+        cql.execute(f"insert into {t} (s1, s2) values ('abc', 'ABC')")
+        cql.execute(f"insert into {t} (s1, s2) values ('a', 'A')")
+        assert sorted_result_rows(cql.execute(f"select * from {t} where s1 like 'a%' and s2 like '__C' allow filtering")) == [["abc", "ABC"]]
+        assert sorted_result_rows(cql.execute(f"select * from {t} where s1 like 'a%' and s1 like '__C' allow filtering")) == []
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '_' allow filtering")) == [["a"]]
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '%' allow filtering")) == [["a"], ["abc"]]
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 like '_b_' and s1 like '%c' allow filtering")) == [["abc"]]
+        assert sorted_result_rows(cql.execute(f"select s1 from {t} where s1 like 'a%' and s1 = 'abc' allow filtering")) == [["abc"]]
+
+def test_like_operator_static_column(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "p int, c text, s text static, primary key(p, c)") as t:
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == []
+        cql.execute(f"insert into {t} (p, s) values (1, 'abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == [["abc"]]
+
+# A partition with only a static row has no clustering key value, so even
+# the pattern '%', which matches any string, does not match it.
+# Scylla-only because Cassandra rejects the pattern '%' with "LIKE value
+# can't be empty". Scylla follows SQL, where '%' matches any string, so
+# this is a Scylla extension.
+def test_like_operator_match_all_pattern_skips_static_row(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int, c text, s text static, primary key(p, c)") as t:
+        cql.execute(f"insert into {t} (p, s) values (1, 'abc')")
+        assert sorted_result_rows(cql.execute(f"select * from {t} where c like '%' allow filtering")) == []
+
+def test_like_operator_bind_marker(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "s text primary key") as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        stmt = cql.prepare(f"select s from {t} where s like ? allow filtering")
+        assert sorted_result_rows(cql.execute(stmt, ["%g"])) == []
+        assert sorted_result_rows(cql.execute(stmt, ["%c"])) == [["abc"]]
+
+# Scylla-only because Cassandra does not treat '_' as a wildcard in LIKE
+# patterns (only '%'), so the '_b_' pattern below matches nothing there.
+def test_like_operator_bind_marker_underscore_wildcard(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "s text primary key") as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        stmt = cql.prepare(f"select s from {t} where s like ? allow filtering")
+        assert sorted_result_rows(cql.execute(stmt, ["_b_"])) == [["abc"]]
+
+# Scylla-only because Cassandra rejects the empty pattern with "LIKE value
+# can't be empty".
+def test_like_operator_blank_pattern(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int primary key, s text") as t:
+        cql.execute(f"insert into {t} (p, s) values (1, 'abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '' allow filtering")) == []
+        cql.execute(f"insert into {t} (p, s) values (2, '')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '' allow filtering")) == [[""]]
+
+def test_like_operator_ascii(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "s ascii primary key") as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == [["abc"]]
+
+def test_like_operator_varchar(cql, test_keyspace, new_to_cassandra_6):
+    with new_test_table(cql, test_keyspace, "s varchar primary key") as t:
+        cql.execute(f"insert into {t} (s) values ('abc')")
+        assert sorted_result_rows(cql.execute(f"select s from {t} where s like '%c' allow filtering")) == [["abc"]]
+
+# A counter column cannot be the LHS of the LIKE operator, like a column of
+# any other non-string type. test_like_unsupported_types checks the other
+# non-string types, but not counter, since a counter can't share a table
+# with non-counter regular columns.
+# Cassandra before version 6 also rejects LIKE on a column of a non-string
+# type, with a different error message: it supports LIKE only with a SASI
+# index, and SASI supports LIKE only on string columns. Cassandra 6, which
+# also supports LIKE in filtering, accepts LIKE on a column of any type, and
+# matches the column's serialized bytes against the pattern: "i LIKE 1" on
+# an int works like "i = 1", and "i LIKE 37" also matches 0 and 1, because
+# 37's last byte is 0x25, '%', which makes it a prefix match on 00 00 00.
+# We consider this a Cassandra 6 bug - CASSANDRA-21992.
+def test_like_operator_fails_on_counter(cql, test_keyspace, cassandra_6_bug):
+    with new_test_table(cql, test_keyspace, "p int primary key, k counter") as t:
+        # Check that LIKE on a counter is rejected - with Scylla's message
+        # only on Scylla.
+        with pytest.raises(InvalidRequest, match='only on string types' if is_scylla(cql) else None):
+            cql.execute(f"select * from {t} where k like 123 allow filtering")
+
+# LIKE on token() is an error in both Scylla and Cassandra, but a different
+# one: Scylla rejects it with an InvalidRequest, while Cassandra's grammar
+# does not allow it, so it fails with a SyntaxException.
+def test_like_operator_on_token(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "s text primary key") as t:
+        with pytest.raises((InvalidRequest, SyntaxException)) as excinfo:
+            cql.execute(f"select * from {t} where token(s) like 'abc' allow filtering")
+        if excinfo.type is InvalidRequest:
+            assert "token function" in str(excinfo.value)
