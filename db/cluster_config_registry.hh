@@ -94,6 +94,15 @@ enum class option_kind : uint8_t {
     db_config,
 };
 
+// Who may set a table-oriented option at KEYSPACE or TABLE scope.
+//   restricted: only a role with the CONFIGURE permission for the option.
+//   owner_settable: also a role with ALTER on the keyspace or table.
+// At every other scope CONFIGURE is always required.
+enum class option_access : uint8_t {
+    restricted,
+    owner_settable,
+};
+
 // Inclusive bounds on the value of an integer option.
 struct integer_range {
     int64_t min;
@@ -149,6 +158,7 @@ struct option {
     // emits the option ahead of the schema and not with the config rows, which a restore may
     // apply late or skip.
     bool schema_prerequisite = false;
+    option_access access = option_access::restricted;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());
