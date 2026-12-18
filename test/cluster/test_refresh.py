@@ -24,7 +24,8 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.object_storage import format_tuples
 from test.cluster.object_store.test_backup import topo, take_snapshot, do_test_streaming_scopes
 from test.cluster.util import new_test_keyspace
-from test.pylib.rest_client import read_barrier
+from test.pylib.rest_client import HTTPError, inject_error, read_barrier
+from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import unique_name, wait_for, wait_for_view
 
 logger = logging.getLogger(__name__)
@@ -380,4 +381,61 @@ async def test_refresh_does_not_claim_sstables_created_by_another_shard(manager:
         await manager.api.disable_injection(server.ip_addr, scan_done)
 
         assert {row.pk for row in cql.execute(f"SELECT pk FROM {ks}.{cf}")} == set(keys)
+        await wait_for_upload_dir_empty(upload_dir)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_refresh_keeps_sstables_when_a_later_tablet_fails(manager: ScyllaClusterManager):
+    '''
+    Reproduces SCYLLADB-7351: an uploaded sstable spanning two tablets streams to the first
+    and fails on the second. It must stay in the upload dir, so that a retry loads all of it.
+    '''
+    servers = await manager.servers_add(2, cmdline=['--smp=1'])
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    servers_by_host = {await manager.get_host_id(s.server_id): s for s in servers}
+    cf = 'cf'
+    keys = range(256)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 1}") as src_ks, \
+               new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                                          "AND tablets = {'initial': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {src_ks}.{cf} (pk int PRIMARY KEY, c int)")
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} (pk int PRIMARY KEY, c int)")
+        insert_stmt = cql.prepare(f"INSERT INTO {src_ks}.{cf} (pk, c) VALUES (?, ?)")
+        await asyncio.gather(*(cql.run_async(insert_stmt, (k, k)) for k in keys))
+
+        # The first tablet streams to the sender itself, the second to the receiver, which fails it.
+        sender_host, _ = await get_tablet_replica(manager, servers[0], ks, cf, -2**62)
+        sender = servers_by_host[sender_host]
+        receiver_host, receiver = next((h, s) for h, s in servers_by_host.items() if h != sender_host)
+        second_tablet_token = 2**62
+        replica_host, replica_shard = await get_tablet_replica(manager, servers[0], ks, cf, second_tablet_token)
+        if replica_host != receiver_host:
+            await manager.api.move_tablet(servers[0].ip_addr, ks, cf, replica_host, replica_shard, receiver_host, 0, second_tablet_token)
+
+        src_host, _ = await get_tablet_replica(manager, servers[0], src_ks, cf, 0)
+        src_server = servers_by_host[src_host]
+        snap_name, _ = await take_snapshot(src_ks, [src_server], manager, logger)
+        src_workdir = await manager.server_get_workdir(src_server.server_id)
+        snapshot_dir = os.path.join(f'{src_workdir}/data/{src_ks}', os.listdir(f'{src_workdir}/data/{src_ks}')[0], 'snapshots', snap_name)
+        workdir = await manager.server_get_workdir(sender.server_id)
+        upload_dir = os.path.join(f'{workdir}/data/{ks}', os.listdir(f'{workdir}/data/{ks}')[0], 'upload')
+        os.makedirs(upload_dir, exist_ok=True)
+        for item in os.listdir(snapshot_dir):
+            if item not in ['manifest.json', 'schema.cql']:
+                shutil.copy2(os.path.join(snapshot_dir, item), os.path.join(upload_dir, item))
+        uploaded = sorted(os.listdir(upload_dir))
+        logger.info(f'Uploaded to {upload_dir}: {uploaded}')
+
+        async with inject_error(manager.api, receiver.ip_addr, 'stream_mutation_fragments_rx_error'):
+            with pytest.raises(HTTPError):
+                await manager.api.load_new_sstables(sender.ip_addr, ks, cf, load_and_stream=True)
+        assert sorted(os.listdir(upload_dir)) == uploaded
+        loaded = {row.pk for row in await cql.run_async(f"SELECT pk FROM {ks}.{cf}")}
+        assert loaded and loaded < set(keys)
+
+        await manager.api.load_new_sstables(sender.ip_addr, ks, cf, load_and_stream=True)
+        assert {row.pk for row in await cql.run_async(f"SELECT pk FROM {ks}.{cf}")} == set(keys)
         await wait_for_upload_dir_empty(upload_dir)
