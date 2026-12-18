@@ -619,6 +619,19 @@ SEASTAR_THREAD_TEST_CASE(lookup_with_wrong_slice_drops) {
         .no_evictions();
 }
 
+SEASTAR_THREAD_TEST_CASE(lookup_with_different_selected_columns_drops) {
+    test_querier_cache t;
+
+    const auto entry = t.produce_first_page_and_save_data_querier(1);
+    auto slice = entry.expected_slice;
+    BOOST_REQUIRE(!slice.regular_columns.empty());
+    slice.regular_columns.clear();
+    t.assert_cache_lookup_data_querier(entry.key, *t.get_schema(), entry.expected_range, slice)
+        .no_misses()
+        .drops()
+        .no_evictions();
+}
+
 SEASTAR_THREAD_TEST_CASE(lookup_with_different_schema_version_drops) {
     test_querier_cache t;
 

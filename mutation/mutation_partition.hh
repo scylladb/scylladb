@@ -14,6 +14,7 @@
 #include <seastar/util/optimized_optional.hh>
 
 #include <ranges>
+#include <span>
 
 #include "schema/schema_fwd.hh"
 #include "tombstone.hh"
@@ -194,9 +195,19 @@ public:
     void apply_monotonically(const schema& our_schema, const schema& their_schema, column_kind, row&& src, db::large_data_cache_tracker* tracker = nullptr);
     void apply_monotonically(const schema& our_schema, const schema& their_schema, column_kind, const row& src, db::large_data_cache_tracker* tracker = nullptr);
 
+    // For a data query: compact_and_expire() erases the collections of columns the query does not select,
+    // keeping only what the row's liveness and the tombstone-limit paging need from them.
+    struct unselected_columns {
+        std::span<const column_id> selected; // ids of the selected columns
+        bool row_is_live; // already known, so the erased collections need no liveness check
+        bool any_unpurged = false; // out: compaction would have kept part of an erased collection
+    };
+
     // Expires cells based on query_time. Expires tombstones based on gc_before
     // and max_purgeable. Removes cells covered by tomb.
     // Returns true iff there are any live cells left.
+    // With `unselected`, collections of columns it does not select are erased; their elements are
+    // counted in the result only while the row's liveness is undecided.
     compact_and_expire_result compact_and_expire(
             const schema& s,
             column_kind kind,
@@ -205,7 +216,8 @@ public:
             can_gc_fn&,
             gc_clock::time_point gc_before,
             const row_marker& marker,
-            compaction_garbage_collector* collector = nullptr);
+            compaction_garbage_collector* collector = nullptr,
+            unselected_columns* unselected = nullptr);
 
     compact_and_expire_result compact_and_expire(
             const schema& s,

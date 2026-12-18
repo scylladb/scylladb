@@ -27,6 +27,7 @@
 #include <seastar/core/do_with.hh>
 #include <seastar/core/thread.hh>
 #include "schema/schema_builder.hh"
+#include "types/set.hh"
 #include "partition_slice_builder.hh"
 #include "readers/from_mutations.hh"
 #include "mutation/mutation_rebuilder.hh"
@@ -564,6 +565,62 @@ SEASTAR_THREAD_TEST_CASE(test_result_size_calculation) {
     data_query(s, semaphore.make_permit(), source, query::full_partition_range, slice, result_and_digest_builder);
 
     BOOST_REQUIRE_EQUAL(digest_only_builder.memory_accounter().used_memory(), result_and_digest_builder.memory_accounter().used_memory());
+}
+
+// Two replicas that differ only in unselected columns return the same row and digest, so no read repair
+// is triggered. Checked with atomic columns and with an unselected collection.
+SEASTAR_THREAD_TEST_CASE(test_digest_ignores_divergence_in_unselected_columns) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    query::result_memory_limiter l(std::numeric_limits<ssize_t>::max());
+    for (bool with_collection : {false, true}) {
+        auto builder = schema_builder(this_smp_shard_count(), "ks", "cf");
+        builder
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("a", int32_type)
+            .with_column("b", int32_type)
+            .with_column("v", int32_type);
+        if (with_collection) {
+            builder.with_column("s", set_type_impl::get_instance(int32_type, true));
+        }
+        auto s = builder.build();
+        const auto slice = partition_slice_builder(*s).with_regular_column("v").build();
+        const auto pk = partition_key::from_single_value(*s, int32_type->decompose(0));
+        const auto ck = clustering_key::from_single_value(*s, int32_type->decompose(0));
+
+        // Each replica has one column live at timestamp 1 and the other deleted at timestamp 2.
+        auto write = [&] (mutation& m, const char* name, bool live) {
+            const auto& def = *s->get_column_definition(name);
+            if (def.is_atomic()) {
+                m.set_clustered_cell(ck, def,
+                        live ? atomic_cell::make_live(*int32_type, 1, int32_type->decompose(7)) : atomic_cell::make_dead(2, gc_clock::now()));
+                return;
+            }
+            collection_mutation_writer w(live ? tombstone() : tombstone(2, gc_clock::now()));
+            const auto key = int32_type->decompose(7);
+            if (live) {
+                w.push_back(bytes_view(key), atomic_cell::make_live(*empty_type, 1, bytes_view()));
+            }
+            m.set_clustered_cell(ck, def, std::move(w).finish());
+        };
+        auto replica = [&] (const char* live, const char* dead) {
+            mutation m(s, pk);
+            write(m, live, true);
+            write(m, dead, false);
+            query::result::builder rb(slice, query::result_options{query::result_request::result_and_digest, query::digest_algorithm::xxHash},
+                    l.new_data_read(query::max_result_size(query::result_memory_limiter::maximum_result_size), query::short_read::yes).get(), query::max_tombstones);
+            data_query(s, semaphore.make_permit(), make_source({m}), query::full_partition_range, slice, rb);
+            return rb.build();
+        };
+        // In the collection round, one replica's row is live only through the unselected set.
+        const char* other = with_collection ? "s" : "b";
+        const auto r1 = replica("a", other);
+        const auto r2 = replica(other, "a");
+
+        BOOST_REQUIRE_EQUAL(query::result_set::from_raw_result(s, slice, r1).rows().size(), 1);
+        BOOST_REQUIRE_EQUAL(query::result_set::from_raw_result(s, slice, r2).rows().size(), 1);
+        BOOST_REQUIRE(*r1.digest() == *r2.digest());
+    }
 }
 
 SEASTAR_THREAD_TEST_CASE(test_frozen_mutation_consumer) {
