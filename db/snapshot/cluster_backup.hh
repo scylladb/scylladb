@@ -33,6 +33,10 @@ namespace replica {
     class table;
 }
 
+namespace sstables {
+    class storage_manager;
+}
+
 namespace db::snapshot {
 
 std::string sstables_location(std::string_view prefix);
@@ -66,5 +70,22 @@ backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_
 // the tag is unknown, or when a snapshot or a backup of it is in progress.
 future<tasks::task_id>
 start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name);
+
+struct backup_manifest_info {
+    snapshot_table_entry table_info;
+    std::unordered_set<std::string> datacenters;
+
+    uint64_t size;
+    uint64_t num_sstables;
+    uint64_t num_nodes;
+};
+
+struct backup_location_info {
+    snapshot_dc_location location;
+    std::vector<backup_manifest_info> manifests;
+};
+
+future<std::vector<backup_location_info>>
+list_backups(sstables::storage_manager&, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<snapshot_dc_location> locations, abort_source* as = nullptr);
 
 }
