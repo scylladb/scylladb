@@ -103,7 +103,8 @@ future<std::optional<tasks::virtual_task_hint>> tablet_virtual_task::contains(ta
             auto task_type = maybe_get_task_type(info.repair_task_info ? *info.repair_task_info : empty_task_info, task_id).or_else([&] () {
                 return maybe_get_task_type(info.pending_repair_request ? *info.pending_repair_request : empty_task_info, task_id);
             }).or_else([&] () {
-                return maybe_get_task_type(info.migration_task_info ? *info.migration_task_info : empty_task_info, task_id);
+                auto* trinfo = tmap.get_tablet_transition_info(*tid);
+                return maybe_get_task_type(trinfo && trinfo->migration_task_info ? *trinfo->migration_task_info : empty_task_info, task_id);
             });
             if (task_type.has_value()) {
                 co_return tasks::virtual_task_hint{
@@ -181,8 +182,8 @@ future<std::optional<tasks::task_status>> tablet_virtual_task::wait(tasks::task_
             co_return tmap.resize_task_info().tablet_task_id.uuid() != id.uuid();
         }
         if (is_migration_task(task_type)) {
-            auto& mti = tmap.get_tablet_info(tablet_id_opt.value()).migration_task_info;
-            co_return !mti || mti->tablet_task_id.uuid() != id.uuid();
+            auto* trinfo = tmap.get_tablet_transition_info(tablet_id_opt.value());
+            co_return !trinfo || !trinfo->migration_task_info || trinfo->migration_task_info->tablet_task_id.uuid() != id.uuid();
         }
         on_internal_error(tasks::tmlogger, fmt::format("tablet_virtual_task::wait: unhandled tablet task type {}", task_type));
     };
@@ -275,7 +276,8 @@ future<std::vector<tasks::task_stats>> tablet_virtual_task::get_stats() {
                 user_requests[pending_stats->task_id] = std::move(pending_stats.value());
             }
 
-            auto migration_stats = maybe_make_task_stats(info.migration_task_info ? *info.migration_task_info : empty_task_info, schema);
+            auto* trinfo = tmap.get_tablet_transition_info(tid);
+            auto migration_stats = maybe_make_task_stats(trinfo && trinfo->migration_task_info ? *trinfo->migration_task_info : empty_task_info, schema);
             if (migration_stats) {
                 res.push_back(std::move(migration_stats.value()));
             }
@@ -358,7 +360,7 @@ future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(task
         // The migration may have ended since the task was looked up.
         if (auto* trinfo = tmap.get_tablet_transition_info(tablet_id)) {
             res.pending_replica = trinfo->pending_replica;
-            auto& task_info = tmap.get_tablet_info(tablet_id).migration_task_info;
+            auto& task_info = trinfo->migration_task_info;
             if (task_info && task_info->tablet_task_id.uuid() == id.uuid()) {
                 update_status(*task_info, res.status, sched_nr);
                 no_tablets_processed = false;
