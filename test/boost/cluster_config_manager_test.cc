@@ -22,6 +22,7 @@
 #include <seastar/util/defer.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/core/sharded.hh>
+#include <seastar/json/json_elements.hh>
 
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
@@ -32,6 +33,8 @@
 #include "backlog_controller.hh"
 #include "compaction/compaction_manager.hh"
 #include "replica/database.hh"
+#include "types/types.hh"
+#include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "utils/logalloc.hh"
@@ -1681,6 +1684,174 @@ SEASTAR_TEST_CASE(test_registration_stop_resolves_when_callback_fails) {
         cb.release.set_exception(std::runtime_error("injected callback failure"));
         stopped.get();
         BOOST_REQUIRE(!cb.returned);
+    });
+}
+
+namespace {
+
+bytes_opt text_cell(const std::optional<sstring>& v) {
+    return v ? bytes_opt(utf8_type->decompose(*v)) : bytes_opt();
+}
+
+// Checks the value and source system.cluster_config shows for one object.
+void require_effective(cql_test_env& e, std::string_view name, std::string_view scope, std::string_view parent, std::string_view scope_name,
+        std::optional<sstring> value, std::optional<sstring> source) {
+    auto msg = e.execute_cql(fmt::format("SELECT value, source FROM system.cluster_config"
+            " WHERE name = '{}' AND scope = '{}' AND scope_parent = '{}' AND scope_name = '{}'", name, scope, parent, scope_name)).get();
+    assert_that(msg).is_rows().with_rows({{text_cell(value), text_cell(source)}});
+}
+
+void require_no_row(cql_test_env& e, std::string_view name, std::string_view scope, std::string_view parent, std::string_view scope_name) {
+    auto msg = e.execute_cql(fmt::format("SELECT value FROM system.cluster_config"
+            " WHERE name = '{}' AND scope = '{}' AND scope_parent = '{}' AND scope_name = '{}'", name, scope, parent, scope_name)).get();
+    assert_that(msg).is_rows().is_empty();
+}
+
+}
+
+// system.cluster_config lists every registered option with its type, and the registered
+// default at cluster scope while nothing is stored.
+SEASTAR_TEST_CASE(test_cluster_config_table_lists_every_option) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto clear_test_options = inject_text_test_option(e);
+        size_t options = 0;
+        for (const auto& opt : db::cluster_config_registry::options()) {
+            ++options;
+            sstring type;
+            switch (opt.type()) {
+            case db::cluster_config_registry::value_type::text: type = "text"; break;
+            case db::cluster_config_registry::value_type::integer: type = "integer"; break;
+            case db::cluster_config_registry::value_type::floating_point: type = "floating_point"; break;
+            case db::cluster_config_registry::value_type::boolean: type = "boolean"; break;
+            }
+            auto msg = e.execute_cql(fmt::format("SELECT type, source FROM system.cluster_config"
+                    " WHERE name = '{}' AND scope = 'cluster'", opt.name)).get();
+            assert_that(msg).is_rows().with_rows({{text_cell(type), text_cell("default")}});
+        }
+        auto msg = e.execute_cql("SELECT name FROM system.cluster_config WHERE scope = 'cluster' ALLOW FILTERING").get();
+        assert_that(msg).is_rows().with_size(options);
+        require_effective(e, "test_text_option", "cluster", "", "", "", "default");
+        require_effective(e, "max_type_nesting", "cluster", "", "", "32", "default");
+    });
+}
+
+// The table-oriented chain as system.cluster_config shows it. Each SELECT follows its ALTER
+// directly, without an explicit refresh of the manager.
+SEASTAR_TEST_CASE(test_cluster_config_table_shows_table_oriented_chain) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const std::string_view opt = "auto_repair_enabled";
+        e.execute_cql("CREATE KEYSPACE ks_vt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("CREATE TABLE ks_vt.tbl (pk int PRIMARY KEY, v int)").get();
+        e.execute_cql("CREATE MATERIALIZED VIEW ks_vt.mv AS SELECT * FROM ks_vt.tbl WHERE v IS NOT NULL PRIMARY KEY (v, pk)").get();
+
+        require_effective(e, opt, "cluster", "", "", "false", "default");
+        require_effective(e, opt, "keyspace", "", "ks_vt", "false", "default");
+        require_effective(e, opt, "table", "ks_vt", "tbl", "false", "default");
+
+        e.execute_cql("ALTER CLUSTER WITH auto_repair_enabled = true").get();
+        require_effective(e, opt, "cluster", "", "", "true", "cluster");
+        require_effective(e, opt, "keyspace", "", "ks_vt", "true", "cluster");
+        require_effective(e, opt, "table", "ks_vt", "tbl", "true", "cluster");
+
+        e.execute_cql("ALTER KEYSPACE ks_vt WITH auto_repair_enabled = false").get();
+        require_effective(e, opt, "cluster", "", "", "true", "cluster");
+        require_effective(e, opt, "keyspace", "", "ks_vt", "false", "keyspace");
+        require_effective(e, opt, "table", "ks_vt", "tbl", "false", "keyspace");
+        // A view cannot store the option but inherits it.
+        require_effective(e, opt, "table", "ks_vt", "mv", "false", "keyspace");
+
+        e.execute_cql("ALTER TABLE ks_vt.tbl WITH auto_repair_enabled = true").get();
+        require_effective(e, opt, "table", "ks_vt", "tbl", "true", "table");
+        require_effective(e, opt, "table", "ks_vt", "mv", "false", "keyspace");
+
+        e.execute_cql("ALTER TABLE ks_vt.tbl WITH auto_repair_enabled = null").get();
+        require_effective(e, opt, "table", "ks_vt", "tbl", "false", "keyspace");
+        e.execute_cql("ALTER KEYSPACE ks_vt WITH auto_repair_enabled = null").get();
+        require_effective(e, opt, "table", "ks_vt", "tbl", "true", "cluster");
+        e.execute_cql("ALTER CLUSTER WITH auto_repair_enabled = null").get();
+        require_effective(e, opt, "table", "ks_vt", "tbl", "false", "default");
+
+        // No rows for scopes the option does not support, nor for a dropped table.
+        const auto& topo = e.shared_token_metadata().local().get()->get_topology();
+        require_no_row(e, opt, "datacenter", "", topo.get_datacenter());
+        e.execute_cql("DROP MATERIALIZED VIEW ks_vt.mv").get();
+        e.execute_cql("DROP TABLE ks_vt.tbl").get();
+        require_no_row(e, opt, "table", "ks_vt", "tbl");
+    });
+}
+
+// The node-oriented chain as system.cluster_config shows it.
+SEASTAR_TEST_CASE(test_cluster_config_table_shows_node_oriented_chain) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto clear_test_options = inject_node_oriented_test_option(e);
+        const std::string_view opt = "test_node_only_option";
+
+        const auto& topo = e.shared_token_metadata().local().get()->get_topology();
+        const sstring dc = topo.get_datacenter();
+        const sstring rack = topo.get_rack();
+        const sstring node = fmt::to_string(topo.my_host_id());
+
+        auto require_chain = [&] (sstring cluster, sstring cluster_source, sstring dc_value, sstring dc_source,
+                sstring rack_value, sstring rack_source, sstring node_value, sstring node_source) {
+            require_effective(e, opt, "cluster", "", "", cluster, cluster_source);
+            require_effective(e, opt, "datacenter", "", dc, dc_value, dc_source);
+            require_effective(e, opt, "rack", dc, rack, rack_value, rack_source);
+            require_effective(e, opt, "node", "", node, node_value, node_source);
+        };
+
+        require_chain("0", "default", "0", "default", "0", "default", "0", "default");
+        e.execute_cql("ALTER CLUSTER WITH test_node_only_option = 1").get();
+        require_chain("1", "cluster", "1", "cluster", "1", "cluster", "1", "cluster");
+        e.execute_cql(seastar::format("ALTER DATACENTER \"{}\" WITH test_node_only_option = 2", dc)).get();
+        require_chain("1", "cluster", "2", "datacenter", "2", "datacenter", "2", "datacenter");
+        e.execute_cql(seastar::format("ALTER RACK \"{}\" \"{}\" WITH test_node_only_option = 3", dc, rack)).get();
+        require_chain("1", "cluster", "2", "datacenter", "3", "rack", "3", "rack");
+        e.execute_cql(seastar::format("ALTER NODE {} WITH test_node_only_option = 4", node)).get();
+        require_chain("1", "cluster", "2", "datacenter", "3", "rack", "4", "node");
+        e.execute_cql(seastar::format("ALTER RACK \"{}\" \"{}\" WITH test_node_only_option = null", dc, rack)).get();
+        require_chain("1", "cluster", "2", "datacenter", "2", "datacenter", "4", "node");
+
+        require_no_row(e, opt, "keyspace", "", "system");
+    });
+}
+
+// With no stored override, an option whose fallback is a db::config entry shows this
+// node's value of that entry.
+SEASTAR_TEST_CASE(test_cluster_config_table_shows_node_configuration_fallback) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        using config_source = utils::config_file::config_source;
+        auto& cfg = e.db_config();
+        e.execute_cql("CREATE KEYSPACE ks_vt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("CREATE TABLE ks_vt.tbl (pk int PRIMARY KEY)").get();
+
+        smp::invoke_on_all([&] {
+            cfg.tablets_per_shard_goal.restore(50, config_source::SettingsFile);
+            cfg.auto_repair_enabled_default(true, config_source::SettingsFile);
+            cfg.auto_repair_threshold_default_in_seconds(1234, config_source::CommandLine);
+        }).get();
+
+        require_effective(e, "tablets_per_shard_goal", "cluster", "", "", "50", "local_config");
+        e.execute_cql("ALTER CLUSTER WITH tablets_per_shard_goal = 200").get();
+        require_effective(e, "tablets_per_shard_goal", "cluster", "", "", "200", "cluster");
+        e.execute_cql("ALTER CLUSTER WITH tablets_per_shard_goal = null").get();
+        require_effective(e, "tablets_per_shard_goal", "cluster", "", "", "50", "local_config");
+
+        require_effective(e, "auto_repair_enabled", "table", "ks_vt", "tbl", "true", "local_config");
+        require_effective(e, "auto_repair_threshold_in_seconds", "table", "ks_vt", "tbl", "1234", "local_config");
+        e.execute_cql("ALTER KEYSPACE ks_vt WITH auto_repair_enabled = false").get();
+        require_effective(e, "auto_repair_enabled", "table", "ks_vt", "tbl", "false", "keyspace");
+        require_effective(e, "auto_repair_enabled", "cluster", "", "", "true", "local_config");
+
+        // A text option whose db::config entry is a list shows the JSON of system.config.
+        auto& endpoints = cfg.object_storage_endpoints;
+        const sstring list = R"([{"name": "store", "type": "gs", "uri": "http://yaml"}])";
+        smp::invoke_on_all([&] {
+            endpoints.restore(db::object_storage_endpoint_param::parse_list(list), config_source::SettingsFile);
+        }).get();
+        require_effective(e, "object_storage_endpoints", "cluster", "", "", endpoints.value_as_json()._res, "local_config");
+        const sstring override_list = R"([{"name":"store","type":"gs","uri":"http://cluster"}])";
+        e.execute_cql(seastar::format("ALTER CLUSTER WITH object_storage_endpoints = '{}'", override_list)).get();
+        require_effective(e, "object_storage_endpoints", "cluster", "", "", override_list, "cluster");
     });
 }
 
