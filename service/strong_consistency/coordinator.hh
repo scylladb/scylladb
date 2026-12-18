@@ -23,6 +23,12 @@ class gossiper;
 
 }
 
+namespace raft {
+
+struct not_a_leader;
+
+}
+
 namespace service::strong_consistency {
 
 class groups_manager;
@@ -62,6 +68,7 @@ struct stats {
     uint64_t write_retries_stale_leader = 0;
     uint64_t write_retries_not_a_leader = 0;
     uint64_t write_retries_dropped_entry = 0;
+    uint64_t write_retries_child_not_a_leader = 0;
     uint64_t write_node_bounces = 0;
     uint64_t write_shard_bounces = 0;
 
@@ -74,6 +81,7 @@ struct stats {
     uint64_t read_errors_other = 0;
     uint64_t read_retries_wait_for_leader = 0;
     uint64_t read_retries_stale_leader = 0;
+    uint64_t read_retries_child_not_a_leader = 0;
     uint64_t read_node_bounces = 0;
     uint64_t read_shard_bounces = 0;
 
@@ -107,6 +115,20 @@ private:
         abort_source& as,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
+    // Hands the request off to the child of its group which covers `token`, during a split of the
+    // group. `replicas` and `server` become those of the child, and `parent` gets the server of the
+    // group. `request` names the kind of the request in the logs.
+    future<> hand_off(std::optional<replica_selector>& replicas, std::optional<raft_server>& server,
+        std::optional<raft_server>& parent, const schema& schema, dht::token token, std::string_view request,
+        const tracing::trace_state_ptr& trace_state, abort_source& as);
+    // Takes a handed-off request which the child turned away back from the child, counting it in
+    // `retries`, and waits until the request may be retried. Resets `server` and `parent`, and selects
+    // the `replicas` of `token` again from the current tablet map, so that the request resolves its
+    // group again.
+    future<> hand_back(std::optional<replica_selector>& replicas, std::optional<raft_server>& server,
+        std::optional<raft_server>& parent, const raft::not_a_leader& not_a_leader, const schema& schema,
+        dht::token token, std::string_view request, uint64_t& retries, const tracing::trace_state_ptr& trace_state,
+        abort_source& as);
 public:
     coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
         scheduling_group_key stats_key);
