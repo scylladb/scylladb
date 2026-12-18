@@ -6657,9 +6657,12 @@ class scylla_repairs(gdb.Command):
             for row in row_list:
                 mem += repair_row_size
 
-                fm_opt = std_optional(row['_fm'])
-                if fm_opt:
-                    mem += int(fm_opt.get()['_bytes']['_size'])
+                fm = std_variant(row['_fm'])
+                if fm.index() == 1:
+                    mem += int(fm.get()['_bytes']['_size'])
+                elif fm.index() == 2:
+                    # Unfrozen row from disk: its _mf is off the permit, so count the size it is charged as.
+                    mem += int(fm.get())
 
                 dk_with_hash_ptr = seastar_lw_shared_ptr(row['_dk_with_hash'])
                 if dk_with_hash_ptr:
