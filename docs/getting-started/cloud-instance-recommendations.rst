@@ -387,6 +387,105 @@ ScyllaDB needs local SSDs, so use the ``-lssd`` machine types
 which come with Titanium local SSD attached. Do not pass ``--local-ssd`` when you
 create these instances; see :doc:`Launch ScyllaDB on GCP </getting-started/install-scylla/launch-on-gcp>`.
 
+.. _system-requirements-gcp-z4d:
+
+Z4D machine series
+^^^^^^^^^^^^^^^^^^
+
+The ScyllaDB GCE image supports the
+`Z4D machine series <https://cloud.google.com/compute/docs/storage-optimized-machines#z4d_machine_types>`_,
+in both its ``-highlssd`` and ``-standardlssd`` machine types. The image includes
+measured I/O settings for each Z4D machine type, so ``scylla_io_setup`` does not need
+to run iotune on them.
+
+Z4D machine types come with Titanium local SSD attached. Do not pass ``--local-ssd``
+when you create these instances; see :doc:`Launch ScyllaDB on GCP </getting-started/install-scylla/launch-on-gcp>`.
+
+.. list-table::
+   :widths: 30 20 20 30
+   :header-rows: 1
+
+   * - Model
+     - vCPU
+     - Mem (GB)
+     - Storage (GiB)
+   * - z4d-highmem-8-highlssd
+     - 8
+     - 63
+     - 3,500
+   * - z4d-highmem-16-highlssd
+     - 16
+     - 126
+     - 7,000
+   * - z4d-highmem-32-highlssd
+     - 32
+     - 252
+     - 14,000
+   * - z4d-highmem-48-highlssd
+     - 48
+     - 378
+     - 21,000
+   * - z4d-highmem-64-highlssd
+     - 64
+     - 504
+     - 28,000
+   * - z4d-highmem-96-highlssd
+     - 96
+     - 756
+     - 42,000
+   * - z4d-highmem-192-highlssd
+     - 192
+     - 1,512
+     - 84,000
+
+.. list-table::
+   :widths: 30 20 20 30
+   :header-rows: 1
+
+   * - Model
+     - vCPU
+     - Mem (GB)
+     - Storage (GiB)
+   * - z4d-highmem-16-standardlssd
+     - 16
+     - 126
+     - 3,500
+   * - z4d-highmem-32-standardlssd
+     - 32
+     - 252
+     - 7,000
+   * - z4d-highmem-48-standardlssd
+     - 48
+     - 378
+     - 10,500
+   * - z4d-highmem-64-standardlssd
+     - 64
+     - 504
+     - 14,000
+   * - z4d-highmem-96-standardlssd
+     - 96
+     - 756
+     - 21,000
+   * - z4d-highmem-192-standardlssd
+     - 192
+     - 1,512
+     - 42,000
+   * - z4d-highmem-384-standardlssd
+     - 384
+     - 3,024
+     - 84,000
+   * - z4d-highmem-384-standardlssd-metal
+     - 384
+     - 3,072
+     - 84,000
+
+* Storage: Each Z4D instance supports up to 84,000 GiB of local Titanium SSD.
+  ``z4d-highmem-384-standardlssd-metal`` is the bare-metal machine type.
+* Network: Z4D does not use Tier 1 networking, and the 384 vCPU machine types
+  need two vNICs for their full bandwidth; see
+  :ref:`Z4D networking <launch-on-gcp-z4d-networking>`.
+* Z4D Processor: AMD EPYC Turin
+
 .. _system-requirements-azure:
 
 Microsoft Azure
