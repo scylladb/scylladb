@@ -653,6 +653,14 @@ compaction_strategy::get_reshaping_job(std::vector<sstables::shared_sstable> inp
     return _compaction_strategy_impl->get_reshaping_job(std::move(input), schema, cfg);
 }
 
+int64_t compaction_strategy::get_resharding_group(const sstables::stats_metadata& stats) const {
+    return _compaction_strategy_impl->get_resharding_group(stats);
+}
+
+uint64_t compaction_strategy::get_resharding_max_sstable_bytes() const {
+    return _compaction_strategy_impl->get_resharding_max_sstable_bytes();
+}
+
 uint64_t compaction_strategy::adjust_partition_estimate(const mutation_source_metadata& ms_meta, uint64_t partition_estimate, schema_ptr schema) const {
     return _compaction_strategy_impl->adjust_partition_estimate(ms_meta, partition_estimate, std::move(schema));
 }
@@ -736,10 +744,14 @@ compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, 
     return compaction_strategy(std::move(impl));
 }
 
+future<uint64_t> free_space_per_shard(const sstables::storage& storage) {
+    co_return co_await storage.free_space() / this_smp_shard_count();
+}
+
 future<reshape_config> make_reshape_config(const sstables::storage& storage, reshape_mode mode) {
     co_return reshape_config{
         .mode = mode,
-        .free_storage_space = co_await storage.free_space() / this_smp_shard_count(),
+        .free_storage_space = co_await free_space_per_shard(storage),
     };
 }
 
