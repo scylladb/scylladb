@@ -347,11 +347,40 @@ sstables::shared_sstable table::make_streaming_staging_sstable() {
     return newtab;
 }
 
+// A stream with no deletion time and no dropped column has nothing to purge or expire, so skip compacting it.
+// The stats are a snapshot and only a hint: data they miss is streamed uncompacted, which is still correct.
+static bool may_need_compaction_for_streaming(const schema& s, const utils::chunked_vector<storage_group_ptr>& memtables_of,
+        const sstables::sstable_set& sstables, const dht::partition_range* range) {
+    if (!s.dropped_columns().empty()) {
+        return true;
+    }
+    for (auto& sg : memtables_of) {
+        bool found = false;
+        sg->for_each_compaction_group([&] (const compaction_group_ptr& cg) {
+            found = found || cg->memtables_may_have_deletions();
+        });
+        if (found) {
+            return true;
+        }
+    }
+    auto may_have_deletions = [] (const sstables::shared_sstable& sst) {
+        return sst->get_version() < sstables::sstable_version_types::mc
+                || sst->get_stats_metadata().min_local_deletion_time != std::numeric_limits<int32_t>::max();
+    };
+    if (!range) {
+        return sstables.for_each_sstable_until([&] (const sstables::shared_sstable& sst) {
+            return stop_iteration(may_have_deletions(sst));
+        }) == stop_iteration::yes;
+    }
+    return std::ranges::any_of(sstables.select(*range), may_have_deletions);
+}
+
 static mutation_reader maybe_compact_for_streaming(mutation_reader underlying, tombstone_gc_state gc_state,
-        gc_clock::time_point compaction_time, bool compaction_enabled, bool compaction_can_gc) {
+        gc_clock::time_point compaction_time, bool compaction_enabled, bool compaction_can_gc, bool compaction_needed) {
     utils::get_local_injector().set_parameter("maybe_compact_for_streaming", "compaction_enabled", fmt::to_string(compaction_enabled));
     utils::get_local_injector().set_parameter("maybe_compact_for_streaming", "compaction_can_gc", fmt::to_string(compaction_can_gc));
-    if (!compaction_enabled) {
+    utils::get_local_injector().set_parameter("streaming_compaction_needed", "needed", fmt::to_string(compaction_needed));
+    if (!compaction_enabled || !compaction_needed) {
         return underlying;
     }
     return make_compacting_reader(
@@ -369,7 +398,7 @@ static mutation_reader maybe_compact_for_streaming(mutation_reader underlying, t
 // replicas never converge.
 static mutation_reader maybe_compact_logstor_for_streaming(mutation_reader underlying, tombstone_gc_state gc_state,
         gc_clock::time_point compaction_time, bool compaction_enabled) {
-    return maybe_compact_for_streaming(std::move(underlying), std::move(gc_state), compaction_time, compaction_enabled, false);
+    return maybe_compact_for_streaming(std::move(underlying), std::move(gc_state), compaction_time, compaction_enabled, false, true);
 }
 
 mutation_reader
@@ -392,6 +421,16 @@ table::make_streaming_reader(schema_ptr s, reader_permit permit,
                 _config.enable_compacting_data_for_streaming_and_repair());
     }
 
+    const bool compaction_enabled = _config.enable_compacting_data_for_streaming_and_repair();
+    bool compaction_needed = false;
+    if (compaction_enabled && !ranges.empty()) {
+        // The ranges are sorted and disjoint, so the one range from the first to the last covers them all.
+        const auto hull = dht::partition_range(ranges.front().start(), ranges.back().end());
+        auto next_token_range = [it = ranges.cbegin(), end = ranges.cend()] () mutable -> std::optional<dht::token_range> {
+            return it == end ? std::nullopt : std::optional(dht::to_token_range(*it++));
+        };
+        compaction_needed = may_need_compaction_for_streaming(*s, storage_groups_for_token_ranges(next_token_range), *_sstables, &hull);
+    }
     auto source = mutation_source([this, &ranges] (schema_ptr s, reader_permit permit, const dht::partition_range& range, const query::partition_slice& slice,
                                       tracing::trace_state_ptr trace_state, streamed_mutation::forwarding fwd, mutation_reader::forwarding fwd_mr) {
         std::vector<mutation_reader> readers;
@@ -407,8 +446,9 @@ table::make_streaming_reader(schema_ptr s, reader_permit permit,
             make_multi_range_reader(s, std::move(permit), std::move(source), ranges, slice, nullptr, mutation_reader::forwarding::no),
             get_tombstone_gc_state(),
             compaction_time,
-            _config.enable_compacting_data_for_streaming_and_repair(),
-            _config.enable_tombstone_gc_for_streaming_and_repair());
+            compaction_enabled,
+            _config.enable_tombstone_gc_for_streaming_and_repair(),
+            compaction_needed);
 }
 
 mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
@@ -424,6 +464,10 @@ mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit pe
                 _config.enable_compacting_data_for_streaming_and_repair());
     }
 
+    const bool compaction_enabled = _config.enable_compacting_data_for_streaming_and_repair();
+    // A forwarding reader may read sstables of any range later, so check them all.
+    const bool compaction_needed = compaction_enabled && may_need_compaction_for_streaming(*schema,
+            storage_groups_for_token_range(dht::to_token_range(range)), *_sstables, fwd_mr ? nullptr : &range);
     std::vector<mutation_reader> readers;
     add_memtables_to_reader_list(readers, schema, permit, range, slice, trace_state, fwd, fwd_mr, [&] (size_t memtable_count) {
         readers.reserve(memtable_count + 1);
@@ -434,8 +478,9 @@ mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit pe
             make_combined_reader(std::move(schema), std::move(permit), std::move(readers), fwd, fwd_mr),
             get_tombstone_gc_state(),
             compaction_time,
-            _config.enable_compacting_data_for_streaming_and_repair(),
-            _config.enable_tombstone_gc_for_streaming_and_repair());
+            compaction_enabled,
+            _config.enable_tombstone_gc_for_streaming_and_repair(),
+            compaction_needed);
 }
 
 mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
@@ -448,13 +493,16 @@ mutation_reader table::make_streaming_reader(schema_ptr schema, reader_permit pe
     auto trace_state = tracing::trace_state_ptr();
     const auto fwd = streamed_mutation::forwarding::no;
     const auto fwd_mr = mutation_reader::forwarding::no;
+    const bool compaction_enabled = _config.enable_compacting_data_for_streaming_and_repair();
+    const bool compaction_needed = compaction_enabled && may_need_compaction_for_streaming(*schema, {}, *sstables, &range);
     return maybe_compact_for_streaming(
             sstables->make_range_sstable_reader(std::move(schema), std::move(permit), range, slice,
                     std::move(trace_state), fwd, fwd_mr, sstables::default_read_monitor_generator(), sstables::integrity_check::yes),
             get_tombstone_gc_state(),
             compaction_time,
-            _config.enable_compacting_data_for_streaming_and_repair(),
-            _config.enable_tombstone_gc_for_streaming_and_repair());
+            compaction_enabled,
+            _config.enable_tombstone_gc_for_streaming_and_repair(),
+            compaction_needed);
 }
 
 mutation_reader table::make_nonpopulating_cache_reader(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
@@ -473,6 +521,12 @@ future<std::vector<locked_cell>> table::lock_counter_cells(const mutation& m, db
 void table::for_each_active_memtable(noncopyable_function<void(memtable&)> action) {
     for_each_compaction_group([&] (compaction_group& cg) {
         action(cg.memtables()->active_memtable());
+    });
+}
+
+bool compaction_group::memtables_may_have_deletions() const {
+    return std::ranges::any_of(*_memtables, [] (const shared_memtable& m) {
+        return m->get_encoding_stats().min_local_deletion_time != gc_clock::time_point::max();
     });
 }
 
