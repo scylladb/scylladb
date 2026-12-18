@@ -10,6 +10,7 @@
 #include "bytes.hh"
 #include <iostream>
 #include <fmt/ranges.h>
+#include <seastar/core/memory.hh>
 #include <seastar/core/thread.hh>
 #include <utility>
 #undef SEASTAR_TESTING_MAIN
@@ -1254,5 +1255,68 @@ SEASTAR_TEST_CASE(test_schema_load_clamps_too_big_ttl_properties) {
         BOOST_REQUIRE_EQUAL(stored_paxos_grace_seconds(*reloaded), gc_clock::as_int32(too_big));
     });
 }
+
+// Reproduces SCYLLADB-3215
+// A schema change in a tablets keyspace prepares the replication maps of all
+// tables on each shard. With 3600 tables, it must not allocate a block above
+// 128 KiB on a shard that does not run the load balancer. 3600 is above the
+// smallest table count at which an absl hash map of all tables needs more
+// than 128 KiB.
+#ifndef SEASTAR_DEFAULT_ALLOCATOR // large allocations are counted only by the seastar allocator
+SEASTAR_TEST_CASE(test_create_table_with_many_tables_has_no_large_allocation) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // The load balancer runs on shard 0 and has large allocations of its own.
+        // The schema change runs on each shard, so count the allocations on shard 1.
+        if (smp::count < 2) {
+            testlog.warn("The test needs at least 2 shards, skipping it");
+            return;
+        }
+        constexpr shard_id shard = 1;
+        cquery_nofail(e, "CREATE KEYSPACE many WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                " AND tablets = {'enabled': true, 'initial': 1}");
+        auto& mm = e.migration_manager().local();
+        const auto ksm = e.local_db().find_keyspace("many").metadata();
+        // Create the tables in batches. One CREATE TABLE statement for each table is too slow.
+        constexpr size_t nr_tables = 3600;
+        constexpr size_t batch_size = 400;
+        size_t next_table = 0;
+        while (e.local_db().get_tables_metadata().size() < nr_tables) {
+            std::vector<schema_ptr> schemas;
+            for (size_t i = 0; i < batch_size; ++i) {
+                schemas.push_back(schema_builder(this_smp_shard_count(), "many", format("t{}", next_table++))
+                        .with_column("p", int32_type, column_kind::partition_key)
+                        .build());
+            }
+            auto group0_guard = mm.start_group0_operation().get();
+            const auto ts = group0_guard.write_timestamp();
+            utils::chunked_vector<mutation> muts;
+            service::prepare_new_column_families_announcement(muts, mm.get_storage_proxy(), *ksm, std::move(schemas), ts).get();
+            mm.announce(std::move(muts), std::move(group0_guard), "").get();
+        }
+
+        const size_t old_threshold = smp::submit_to(shard, [] {
+            const auto old = memory::get_large_allocation_warning_threshold();
+            memory::set_large_allocation_warning_threshold(128 * 1024 + 1);
+            return old;
+        }).get();
+        auto restore_threshold = defer([old_threshold] () noexcept {
+            smp::submit_to(shard, [old_threshold] {
+                if (old_threshold) {
+                    memory::set_large_allocation_warning_threshold(old_threshold);
+                } else {
+                    memory::disable_large_allocation_warning();
+                }
+            }).get();
+        });
+        auto large_allocations = [] {
+            return smp::submit_to(shard, [] { return memory::stats().large_allocations(); }).get();
+        };
+        const auto large_allocations_before = large_allocations();
+        cquery_nofail(e, "CREATE TABLE many.last (p int PRIMARY KEY)");
+        const auto large_allocations_after = large_allocations();
+        BOOST_CHECK_EQUAL(large_allocations_after, large_allocations_before);
+    });
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()
