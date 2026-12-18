@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <vector>
 
+#include <absl/container/btree_map.h>
 #include <absl/container/flat_hash_map.h>
 
 #include <seastar/core/abort_source.hh>
@@ -158,7 +159,13 @@ private:
     // A callback invocation target: (keyspace, table) for a table-oriented option, a single
     // empty key for a node-oriented one (whose only target is the local node).
     using callback_target_key = std::tuple<sstring, sstring>;
-    using callback_values = absl::flat_hash_map<callback_target_key, std::optional<sstring>, utils::tuple_hash>;
+    // A tree, not a flat hash map: it holds one entry per table, and a flat slot array for
+    // thousands of tables is an oversized contiguous allocation.
+    using callback_values = absl::btree_map<callback_target_key, std::optional<sstring>>;
+    // Trees: one entry per keyspace or table with an override, and apply_refresh() copies
+    // them to every shard, so a flat slot array would be an oversized allocation.
+    using keyspace_scope_map = absl::btree_map<sstring, config_map>;
+    using table_scope_map = absl::btree_map<table_key, config_map>;
 
     // One refresh pass's fully loaded view of every config table. Loaded once per pass on
     // the coordinating shard (load_caches) and then copied onto each shard (apply_refresh),
@@ -168,8 +175,8 @@ private:
         absl::flat_hash_map<sstring, config_map> dc_configs;
         absl::flat_hash_map<rack_key, config_map, utils::tuple_hash> rack_configs;
         absl::flat_hash_map<utils::UUID, config_map> node_configs;
-        absl::flat_hash_map<sstring, config_map> keyspace_configs;
-        absl::flat_hash_map<table_key, config_map, utils::tuple_hash> table_configs;
+        keyspace_scope_map keyspace_configs;
+        table_scope_map table_configs;
     };
 
     // Listens for schema merges that touched a cluster-config table. Registered on shard 0
@@ -285,8 +292,8 @@ private:
     absl::flat_hash_map<sstring, config_map> _dc_configs;
     absl::flat_hash_map<rack_key, config_map, utils::tuple_hash> _rack_configs;
     absl::flat_hash_map<utils::UUID, config_map> _node_configs;
-    absl::flat_hash_map<sstring, config_map> _keyspace_configs;
-    absl::flat_hash_map<table_key, config_map, utils::tuple_hash> _table_configs;
+    keyspace_scope_map _keyspace_configs;
+    table_scope_map _table_configs;
     uint64_t _next_callback_id = 0;
     // True while run_config_callbacks() is invoking this shard's callbacks; a
     // callback that unregisters itself mid-pass defers the sweep until the pass ends.
