@@ -908,7 +908,6 @@ async def test_boot_recovery_after_failed_resharding(manager: ScyllaClusterManag
         await verify_data_integrity(cql, ks, "test", num_keys)
 
 
-@pytest.mark.xfail(reason="SCYLLADB-5816: the forward reshard fails on data outside the node's tablets")
 async def test_migration_with_uncleaned_data(manager: ScyllaClusterManager):
     """Verify that a node holding data outside its own ranges can be upgraded to tablets.
 
