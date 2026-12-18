@@ -45,6 +45,7 @@
 #include "replica/tablet_mutation_builder.hh"
 #include "locator/tablets.hh"
 #include "cql3/query_options.hh"
+#include "cql3/untyped_result_set.hh"
 #include "service/tablet_allocator.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/tablet_sharder.hh"
@@ -1220,6 +1221,7 @@ SEASTAR_TEST_CASE(test_tablet_metadata_update) {
                 );
                 builder.set_stage(token, tablet_transition_stage::streaming);
                 builder.set_transition(token, tablet_transition_kind::rebuild);
+                builder.set_migration_task_info(token, tablet_task_info::make_migration_request(), db.features());
 
                 muts.emplace_back(builder.build());
             }
@@ -1250,6 +1252,16 @@ SEASTAR_TEST_CASE(test_tablet_metadata_update) {
             }
 
             verify_tablet_metadata_update(e, tm, std::move(muts));
+
+            for (auto&& info : tm.get_tablet_map(table2).tablets()) {
+                BOOST_REQUIRE(!info.migration_task_info);
+            }
+            auto rows = e.local_qp().execute_internal("select migration_task_info from system.tablets where table_id = ?",
+                    db::consistency_level::ONE, {data_value(table2.uuid())}, cql3::query_processor::cache_internal::no).get();
+            BOOST_REQUIRE(!rows->empty());
+            for (const auto& row : *rows) {
+                BOOST_REQUIRE(!row.has("migration_task_info"));
+            }
         }
 
         // Drop table2

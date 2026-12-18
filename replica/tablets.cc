@@ -498,6 +498,10 @@ tablet_mutation_builder::del_transition(dht::token last_token, const gms::featur
         auto cancel_col = _s->get_column_definition("cancel");
         _m.set_clustered_cell(ck, *cancel_col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
+    if (features.tablet_migration_virtual_task) {
+        auto migration_task_info_col = _s->get_column_definition("migration_task_info");
+        _m.set_clustered_cell(ck, *migration_task_info_col, atomic_cell::make_dead(_ts, gc_clock::now()));
+    }
     return *this;
 }
 
@@ -622,15 +626,6 @@ tablet_mutation_builder&
 tablet_mutation_builder::set_migration_task_info(dht::token last_token, locator::tablet_task_info migration_task_info, const gms::feature_service& features) {
     if (features.tablet_migration_virtual_task) {
         _m.set_clustered_cell(get_ck(last_token), "migration_task_info", tablet_task_info_to_data_value(migration_task_info), _ts);
-    }
-    return *this;
-}
-
-tablet_mutation_builder&
-tablet_mutation_builder::del_migration_task_info(dht::token last_token, const gms::feature_service& features) {
-    if (features.tablet_migration_virtual_task) {
-        auto col = _s->get_column_definition("migration_task_info");
-        _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
     return *this;
 }
