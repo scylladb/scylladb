@@ -908,6 +908,141 @@ async def test_boot_recovery_after_failed_resharding(manager: ScyllaClusterManag
         await verify_data_integrity(cql, ks, "test", num_keys)
 
 
+async def test_migration_with_uncleaned_data(manager: ScyllaClusterManager):
+    """Verify that a node holding data outside its own ranges can be upgraded to tablets.
+
+    Reproducer for https://scylladb.atlassian.net/browse/SCYLLADB-5816.
+
+    Bootstrapping a node leaves the previous owners with sstables for the ranges
+    that moved. Automatic vnode cleanup only marks those nodes as needing cleanup;
+    the cleanup itself runs when a later decommission or removenode request
+    arrives, or when requested through the API. Until then, every node carries
+    data outside its vnode ranges, and the tablet map built from vnode ownership
+    gives it no tablets for that data. The forward reshard must drop it, as
+    cleanup would, instead of failing the boot with
+    "Got 0 shards for token ..." when finding no shard for that data.
+
+    Node 1 ends up with two kinds of sstables holding such data: ones that mix
+    it with data node 1 keeps, and one that holds nothing else.
+
+    Steps:
+    1. Start node 1 with a vnode keyspace (RF=1) and populate it with several sstables.
+       Create one more single-key sstable, so that node 1 also has an sstable
+       that belongs entirely to node 2 after the bootstrap.
+    2. Bootstrap node 2 with the token of that key among its tokens, so that it takes
+       over that key along with part of every other sstable.
+       Verify that cleanup did not run on node 1 and that its sstables are untouched.
+    3. Prepare the keyspace for migration and mark node 1 for upgrade.
+    4. Restart node 1, which reshards its data into tablets.
+    5. Verify that node 1 is up, uses tablets, and all data is still readable.
+    6. Upgrade node 2 and verify that the sstables of the two nodes share no key.
+    """
+    num_shards = 2
+    num_keys = 5000
+    extra_key = num_keys
+
+    # The tokens of both nodes are fixed, so that none of them can collide with
+    # the token of the extra key, which node 2 also gets.
+    s1_tokens = [(2 * i + 1) * 2**59 for i in range(-8, 8)]
+    s2_tokens = [i * 2**60 for i in range(-7, 8)]
+
+    cfg = {'initial_token': ','.join(str(t) for t in s1_tokens)}
+    cmdline = ['--smp', str(num_shards), '--logger-log-level', 'compaction=debug']
+
+    logger.info("Starting node 1")
+    s1 = await manager.server_add(cmdline=cmdline, property_file={"dc": "dc1", "rack": "rack1"}, config=cfg)
+    s1_host_id = await manager.get_host_id(s1.server_id)
+    cql, _ = await manager.get_ready_cql([s1])
+
+    logger.info("Creating keyspace and table with vnodes")
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int) WITH compaction = {{'class': 'IncrementalCompactionStrategy', 'enabled': false}}")
+
+        logger.info("Populating table in batches, flushing after each batch to produce multiple SSTables")
+        stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, c) VALUES (?, ?)")
+        num_flushes = 5
+        keys_per_sstable = num_keys // num_flushes
+        for batch_start in range(0, num_keys, keys_per_sstable):
+            batch_end = min(batch_start + keys_per_sstable, num_keys)
+            await asyncio.gather(*(cql.run_async(stmt, [k, k]) for k in range(batch_start, batch_end)))
+            await manager.api.keyspace_flush(s1.ip_addr, ks, "test")
+
+        node_workdir = await manager.server_get_workdir(s1.server_id)
+        table_data_dir = glob.glob(os.path.join(node_workdir, "data", ks, "test-*"))[0]
+        assert len(glob.glob(os.path.join(table_data_dir, "*-Data.db"))) == num_shards * num_flushes
+
+        logger.info("Creating a single-key sstable, which will belong entirely to node 2")
+        await cql.run_async(stmt, [extra_key, extra_key])
+        await manager.api.keyspace_flush(s1.ip_addr, ks, "test")
+        rows = await cql.run_async(f"SELECT token(pk) FROM {ks}.test WHERE pk = {extra_key}")
+        extra_key_token = rows[0][0]
+        assert extra_key_token not in s1_tokens + s2_tokens
+        pre_bootstrap_sstables = set(glob.glob(os.path.join(table_data_dir, "*-Data.db")))
+
+        logger.info("Bootstrapping node 2; node 1 keeps its sstables for the ranges that move")
+        s1_log = await manager.server_open_log(s1.server_id)
+        s1_mark = await s1_log.mark()
+        s2 = await manager.server_add(cmdline=cmdline, property_file={"dc": "dc1", "rack": "rack1"},
+                                      config={'initial_token': ','.join(str(t) for t in s2_tokens + [extra_key_token])})
+        s2_host_id = await manager.get_host_id(s2.server_id)
+        cql, _ = await manager.get_ready_cql([s1, s2])
+
+        logger.info("Verifying that cleanup did not run on node 1")
+        await read_barrier(manager.api, s1.ip_addr)
+        host1 = cql.cluster.metadata.get_host(s1.ip_addr)
+        rows = await cql.run_async(f"SELECT cleanup_status FROM system.topology WHERE key = 'topology' AND host_id = {s1_host_id}", host=host1)
+        assert len(rows) == 1 and rows[0].cleanup_status == 'needed', \
+            f"Expected node 1 to be marked as needing cleanup, got {rows[0].cleanup_status if rows else 'no row'}"
+        cleanup_runs = await s1_log.grep("start vnodes_cleanup", from_mark=s1_mark)
+        assert not cleanup_runs, f"Cleanup ran on node 1: {[line.strip() for line, _ in cleanup_runs]}"
+        post_bootstrap_sstables = set(glob.glob(os.path.join(table_data_dir, "*-Data.db")))
+        assert post_bootstrap_sstables == pre_bootstrap_sstables, \
+            f"Node 1 sstables changed across the bootstrap: before {pre_bootstrap_sstables}, after {post_bootstrap_sstables}"
+
+        logger.info("Starting vnodes-to-tablets migration (creating a tablet map)")
+        await manager.api.create_vnode_tablet_migration(s1.ip_addr, ks)
+        await verify_migration_status(manager, s1, ks,
+            expected_status='migrating_to_tablets',
+            expected_node_statuses={s1_host_id: ('vnodes', 'vnodes'), s2_host_id: ('vnodes', 'vnodes')})
+
+        logger.info("Marking node 1 for tablets migration and restarting it to trigger resharding")
+        await manager.api.upgrade_node_to_tablets(s1.ip_addr)
+        await manager.server_restart(s1.server_id)
+        await reconnect_driver(manager)
+        cql, _ = await manager.get_ready_cql([s1, s2])
+
+        logger.info("Verifying migration status after node 1 restart (node 1 should now use tablets)")
+        await verify_migration_status(manager, s1, ks,
+            expected_status='migrating_to_tablets',
+            expected_node_statuses={s1_host_id: ('tablets', 'tablets'), s2_host_id: ('vnodes', 'vnodes')})
+
+        logger.info("Verifying data integrity after resharding node 1")
+        await verify_data_integrity(cql, ks, "test", num_keys + 1)
+
+        logger.info("Upgrading node 2")
+        await upgrade_node_storage_to_tablets(manager, [s1, s2], s2)
+
+        logger.info("Verifying that the sstables of the two nodes share no key")
+        scylla_path = await manager.server_get_exe(s1.server_id)
+
+        async def get_sstable_keys(server):
+            workdir = await manager.server_get_workdir(server.server_id)
+            sstables = glob.glob(os.path.join(workdir, "data", ks, "test-*", "*-Data.db"))
+            output = subprocess.check_output([scylla_path, "sstable", "query",
+                                              "--scylla-yaml-file", os.path.join(workdir, "conf", "scylla.yaml"),
+                                              "--output-format", "json", "--sstables"] + sstables)
+            return {row["pk"] for row in json.loads(output)}
+
+        s1_keys = await get_sstable_keys(s1)
+        s2_keys = await get_sstable_keys(s2)
+        assert extra_key in s2_keys
+        assert not s1_keys & s2_keys, f"Both nodes hold keys {sorted(s1_keys & s2_keys)[:10]}"
+        assert s1_keys | s2_keys == set(range(num_keys + 1))
+
+        logger.info("Finalizing the migration")
+        await finalize_keyspace_migration(manager, s1, ks, ["test"], wait_for_convergence=False)
+
+
 async def test_migration_multinode(manager: ScyllaClusterManager, scale_timeout):
     """Verify vnodes-to-tablets migration for a single table on a multi-node cluster with rolling restarts.
 
