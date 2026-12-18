@@ -29,6 +29,24 @@ def align_up(ptr, alignment):
     return ptr + alignment - res
 
 
+def lookup_symbol(name, defined_with=None):
+    """The symbol `name`, or None if there is no such symbol.
+
+    `defined_with` optionally names a function defined in the same compilation
+    unit as the symbol. gdb then looks for the symbol in that compilation unit
+    first, and in all others only if it isn't there. gdb 18.1 looks up a name
+    in all compilation units by reading the debug info of every one that
+    mentions the name (https://sourceware.org/bugzilla/show_bug.cgi?id=34990),
+    which can take many GB. For example, a static data member of a class is
+    mentioned in every compilation unit with the definition of the class.
+    """
+    if defined_with is not None:
+        function = gdb.lookup_global_symbol(defined_with) or gdb.lookup_static_symbol(defined_with)
+        if function is not None:
+            return gdb.lookup_symbol(name, function.symtab.static_block())[0]
+    return gdb.lookup_global_symbol(name) or gdb.lookup_static_symbol(name)
+
+
 # Note: this workaround was AI-generated without much thought put into it.
 # It was tested at the time of this writing.
 # It doesn't deserve more effort than that.
@@ -131,7 +149,7 @@ class thread_local_storage:
     def _block_address(self):
         """Address of the selected thread's block of thread-local variables."""
         for name in [self._anchor] if self._anchor else self.anchor_candidates:
-            symbol = self._lookup_symbol(name)
+            symbol = lookup_symbol(name)
             if symbol is None:
                 continue
             try:
@@ -144,18 +162,10 @@ class thread_local_storage:
         raise gdb.error('Cannot locate thread-local variables: gdb could not locate any of {}'
                         .format(', '.join(self.anchor_candidates)))
 
-    @staticmethod
-    def _lookup_symbol(name, defined_with=None):
-        if defined_with is not None:
-            function = gdb.lookup_global_symbol(defined_with) or gdb.lookup_static_symbol(defined_with)
-            if function is not None:
-                return gdb.lookup_symbol(name, function.symtab.global_block())[0]
-        return gdb.lookup_global_symbol(name) or gdb.lookup_static_symbol(name)
-
     def get(self, name, defined_with=None):
         """The selected thread's instance of the thread-local variable `name`."""
         name = name.lstrip(':')
-        symbol = self._lookup_symbol(name, defined_with)
+        symbol = lookup_symbol(name, defined_with)
         # parse_and_eval expands many CUs; a symbol lookup is far cheaper.
         if symbol is not None:
             try:
@@ -194,10 +204,32 @@ def thread_local_var(name, defined_with=None):
     on a release build. For example, a static data member is declared in
     every compilation unit that has its class's definition. `defined_with`
     avoids that: it names a function defined in the same compilation unit as
-    the variable, and the variable is then looked up only in that
-    compilation unit.
+    the variable, and the variable is then looked up in that compilation
+    unit first.
     """
     return _thread_local_storage.get(name, defined_with)
+
+
+def global_var(name, defined_with=None):
+    """The value of the global variable or constant `name`.
+
+    Use this instead of `gdb.parse_and_eval()`. gdb evaluates an expression by
+    looking up each of its names, in several ways, and gdb 18.1 looks up a name
+    by reading the debug info of every compilation unit that mentions it
+    (https://sourceware.org/bugzilla/show_bug.cgi?id=34990), which can take
+    many GB. Looking up the symbol directly is cheaper, and `defined_with`
+    makes it cheaper still, see `lookup_symbol()`.
+    """
+    name = name.lstrip(':')
+    symbol = lookup_symbol(name, defined_with)
+    if symbol is not None:
+        try:
+            value = symbol.value()
+            if not value.is_optimized_out:
+                return value
+        except (gdb.error, TypeError):
+            pass
+    return gdb.parse_and_eval("'{}'".format(name))
 
 
 def template_arguments(gdb_type):
@@ -208,6 +240,21 @@ def template_arguments(gdb_type):
             n += 1
         except RuntimeError:
             return
+
+
+def enum_value(enum_type, name):
+    """The value of the enumerator `name` (without the enum's scope) of `enum_type`.
+
+    Use this instead of `gdb.parse_and_eval()` of the enumerator's qualified
+    name: gdb 18.1 looks up a name by reading the debug info of every
+    compilation unit that mentions it
+    (https://sourceware.org/bugzilla/show_bug.cgi?id=34990), while the
+    enumerators are right there in the enum's type.
+    """
+    for field in enum_type.strip_typedefs().fields():
+        if field.name.split('::')[-1] == name:
+            return field.enumval
+    raise gdb.error('{} has no enumerator {}'.format(enum_type, name))
 
 
 def get_template_arg_with_prefix(gdb_type, prefix):
@@ -485,11 +532,23 @@ class intrusive_btree:
                 yield r
 
 
+def bplus_node_flags(tree):
+    """The NODE_LEAF and NODE_RIGHTMOST flags of the nodes of the bplus::tree `tree`."""
+    # Don't evaluate tree.type.name + "::node::NODE_LEAF" with
+    # gdb.parse_and_eval(): gdb 18.1 looks up each name in the expression,
+    # including the long names of the tree and node classes, by reading the
+    # debug info of every compilation unit that mentions it
+    # (https://sourceware.org/bugzilla/show_bug.cgi?id=34990). Read the static
+    # members through a pointer to a node instead, which makes gdb look up only
+    # the members themselves. That doesn't read the node, so a null pointer will do.
+    node = gdb.Value(0).cast(tree['_left'].type).dereference()
+    return int(node['NODE_LEAF']), int(node['NODE_RIGHTMOST'])
+
+
 class bplus_tree:
     def __init__(self, ref):
         self.tree = ref
-        self.leaf_node_flag = int(gdb.parse_and_eval(self.tree.type.name + "::node::NODE_LEAF"))
-        self.rightmost_leaf_flag = int(gdb.parse_and_eval(self.tree.type.name + "::node::NODE_RIGHTMOST"))
+        self.leaf_node_flag, self.rightmost_leaf_flag = bplus_node_flags(self.tree)
 
     def __len__(self):
         i = 0
@@ -516,8 +575,7 @@ class bplus_tree:
 class double_decker:
     def __init__(self, ref):
         self.tree = ref['_tree']
-        self.leaf_node_flag = int(gdb.parse_and_eval(self.tree.type.name + "::node::NODE_LEAF"))
-        self.rightmost_leaf_flag = int(gdb.parse_and_eval(self.tree.type.name + "::node::NODE_RIGHTMOST"))
+        self.leaf_node_flag, self.rightmost_leaf_flag = bplus_node_flags(self.tree)
         self.max_conflicting_partitions = 128
 
     def __iter__(self):
@@ -720,12 +778,41 @@ def deref_libcpp_hashtable_nodes_data_member(ptr):
             libcpp_hashtables_nodes_have_data_member = False
     return ptr['_M_storage']['_M_storage']
 
+
+def hashtable_node_and_value_types(ht):
+    """The node and value types of the std::_Hashtable `ht`, or None if not found.
+
+    Take them from the template arguments of the _Hashtable_alloc base class
+    of the type of `ht`, instead of looking up a _Hash_node<...> type by name.
+    gdb 18.1 looks up a type name by reading the debug info of every
+    compilation unit that mentions it
+    (https://sourceware.org/bugzilla/show_bug.cgi?id=34990), and the type it
+    finds may come from a compilation unit with only a declaration of the
+    value type, so using it makes gdb look that up by name too.
+    """
+    for field in ht.type.strip_typedefs().fields():
+        base_type = field.type.strip_typedefs()
+        if field.is_base_class and base_type.name.startswith('std::__detail::_Hashtable_alloc<'):
+            try:
+                node_type = base_type.template_argument(0).template_argument(0)
+                if not node_type.name.startswith('std::__detail::_Hash_node<'):
+                    return None
+                return node_type, node_type.template_argument(0)
+            except (RuntimeError, AttributeError):
+                return None
+    return None
+
+
 class std_unordered_set:
     def __init__(self, ref):
         self.ht = ref['_M_h']
-        value_type = ref.type.template_argument(0)
-        _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
-                                    for cache in ('false', 'true')])
+        types = hashtable_node_and_value_types(self.ht)
+        if types is not None:
+            node_type, value_type = types
+        else:
+            value_type = ref.type.template_argument(0)
+            _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
+                                        for cache in ('false', 'true')])
         self.node_ptr_type = node_type.pointer()
         self.value_ptr_type = value_type.pointer()
 
@@ -751,11 +838,15 @@ class std_unordered_set:
 class std_unordered_map:
     def __init__(self, ref):
         self.ht = ref['_M_h']
-        kt = ref.type.template_argument(0)
-        vt = ref.type.template_argument(1)
-        value_type = gdb.lookup_type('::std::pair<{} const, {} >'.format(str(kt), str(vt)))
-        _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
-                                    for cache in ('false', 'true')])
+        types = hashtable_node_and_value_types(self.ht)
+        if types is not None:
+            node_type, value_type = types
+        else:
+            kt = ref.type.template_argument(0)
+            vt = ref.type.template_argument(1)
+            value_type = gdb.lookup_type('::std::pair<{} const, {} >'.format(str(kt), str(vt)))
+            _, node_type = lookup_type(['::std::__detail::_Hash_node<{}, {}>'.format(value_type.name, cache)
+                                        for cache in ('false', 'true')])
         self.node_ptr_type = node_type.pointer()
         self.value_ptr_type = value_type.pointer()
 
@@ -1664,6 +1755,17 @@ class sharded:
         return self.instance()
 
 
+# shard_tracker() is defined in utils/logalloc.cc, like segment.
+@functools.cache
+def lsa_segment_size():
+    return int(global_var('logalloc::segment::size', defined_with='logalloc::shard_tracker'))
+
+
+@functools.cache
+def lsa_segment_size_mask():
+    return int(global_var('logalloc::segment::size_mask', defined_with='logalloc::shard_tracker'))
+
+
 def get_lsa_segment_pool():
     try:
         tracker = thread_local_var('logalloc::tracker_instance')
@@ -1673,16 +1775,49 @@ def get_lsa_segment_pool():
         return gdb.parse_and_eval('\'logalloc::shard_segment_pool\'')
 
 
+@functools.cache
+def complete_type(type_name, defined_with):
+    """The complete definition of the class `type_name`, or None if not found.
+
+    `defined_with` names a function defined in a compilation unit that has the
+    definition of the class, and the class is looked up in that compilation
+    unit first. Use this for a pointer whose debug info has only a declaration
+    of its class (an opaque type): using such a pointer makes gdb look up the
+    definition of the class by name in all compilation units, and gdb 18.1
+    does that by reading the debug info of every one that mentions the class
+    (https://sourceware.org/bugzilla/show_bug.cgi?id=34990), which takes many
+    GB for a widely used class like replica::database.
+    """
+    function = lookup_symbol(defined_with)
+    if function is None:
+        return None
+    try:
+        return gdb.lookup_type(type_name, function.symtab.static_block())
+    except gdb.error:
+        return None
+
+
 def find_db(shard=None):
     try:
-        db = gdb.parse_and_eval('::debug::the_database')
+        db = global_var('debug::the_database')
     except Exception as e:
         try:
             db = gdb.parse_and_eval('::debug::db')
         except:
             return None
 
-    return sharded(db).instance(shard)
+    db = sharded(db).instance(shard)
+    if db is None:
+        return None
+    # debug.cc, which defines debug::the_database, has only a declaration of
+    # replica::database, so db may point to an opaque type. Cast it to the
+    # complete type, see complete_type(). Cast it from an integer: a cast from
+    # one class pointer to another also needs the opaque class's definition.
+    # stop() is defined in replica/database.cc.
+    database_type = complete_type('replica::database', 'replica::database::stop')
+    if database_type is None:
+        return db
+    return gdb.Value(int(db)).cast(database_type.pointer())
 
 
 def find_dbs():
@@ -2232,7 +2367,7 @@ def find_single_sstable_readers():
 
     types = []
     try:
-        return intrusive_list(gdb.parse_and_eval('sstables::_reader_tracker._readers'), link='_tracker_link')
+        return intrusive_list(thread_local_var('sstables::_reader_tracker')['_readers'], link='_tracker_link')
     except gdb.error:
         try:
             # for Scylla <= 4.5
@@ -2383,7 +2518,7 @@ class lsa_region():
     def __init__(self, region):
         impl_ptr_type = gdb.lookup_type('logalloc::region_impl').pointer()
         self.region = seastar_shared_ptr(region['_impl']).get().cast(impl_ptr_type)
-        self.segment_size = int(gdb.parse_and_eval('\'logalloc::segment::size\''))
+        self.segment_size = lsa_segment_size()
 
     def total(self):
         size = int(self.region['_closed_occupancy']['_total_space'])
@@ -2671,7 +2806,6 @@ class scylla_memory(gdb.Command):
         for sg, sem in unordered_map(db["_view_update_read_concurrency_semaphores_group"]["_semaphores"]):
             per_service_level_vu_sem.append(scylla_memory.format_semaphore_stats(sem["sem"]))
 
-        database_typename = lookup_type(['replica::database', 'database'])[1].name
         gdb.write('Replica:\n')
         gdb.write('  Read Concurrency Semaphores:\n    {}\n    {}\n    {}\n    {}\n'.format(
                 '\n    '.join(per_service_level_sem),
@@ -2721,7 +2855,7 @@ class scylla_memory(gdb.Command):
                   .format(used_mem=total_mem - free_mem, free_mem=free_mem, total_mem=total_mem))
 
         lsa = get_lsa_segment_pool()
-        segment_size = int(gdb.parse_and_eval('\'logalloc::segment::size\''))
+        segment_size = lsa_segment_size()
         lsa_free = int(lsa['_free_segments']) * segment_size
         lsa_used = int(lsa['_segments_in_use']) * segment_size
         lsa_allocated = lsa_used + lsa_free
@@ -3195,7 +3329,7 @@ class scylla_ptr(gdb.Command):
         # FIXME: handle debug-mode build
         segment_pool = get_lsa_segment_pool()
         segments_base = get_segment_base(segment_pool)
-        segment_size = int(gdb.parse_and_eval('\'logalloc::segment\'::size'))
+        segment_size = lsa_segment_size()
         index = int((int(ptr) - segments_base) / segment_size)
         desc = std_vector(segment_pool["_segments"])[index]
         ptr_meta.is_lsa = bool(desc['_region'])
@@ -3229,8 +3363,7 @@ class segment_descriptor:
         return bool(self.ref['_region'])
 
     def free_space(self):
-        return int(gdb.parse_and_eval('%d & (\'logalloc\'::segment::size_mask)'
-                                      % (self.ref['_free_space'])))
+        return int(self.ref['_free_space']) & lsa_segment_size_mask()
 
     @property
     def address(self):
@@ -3242,7 +3375,7 @@ class scylla_segment_descs(gdb.Command):
         gdb.Command.__init__(self, 'scylla segment-descs', gdb.COMMAND_USER, gdb.COMPLETE_COMMAND)
 
     def invoke(self, arg, from_tty):
-        segment_size = int(gdb.parse_and_eval('\'logalloc\'::segment::size'))
+        segment_size = lsa_segment_size()
         segment_pool = get_lsa_segment_pool()
         base = get_segment_base(segment_pool)
 
@@ -3282,7 +3415,7 @@ class scylla_lsa_check(gdb.Command):
         gdb.Command.__init__(self, 'scylla lsa-check', gdb.COMMAND_USER, gdb.COMPLETE_COMMAND)
 
     def invoke(self, arg, from_tty):
-        segment_size = int(gdb.parse_and_eval('\'logalloc\'::segment::size'))
+        segment_size = lsa_segment_size()
 
         db = find_db()
 
@@ -3336,7 +3469,7 @@ class scylla_lsa(gdb.Command):
 
     def invoke(self, arg, from_tty):
         lsa = get_lsa_segment_pool()
-        segment_size = int(gdb.parse_and_eval('\'logalloc::segment::size\''))
+        segment_size = lsa_segment_size()
 
         lsa_mem = int(lsa['_segments_in_use']) * segment_size
         gdb.write('Log Structured Allocator\n\nLSA memory in use: {lsa_mem:>16}\n'
@@ -3471,8 +3604,8 @@ class scylla_lsa_segment(gdb.Command):
         logalloc_alignment_mask = logalloc_alignment - 1
 
         ptr = int(arg, 0)
-        seg = gdb.parse_and_eval('(char*)(%d & ~(\'logalloc\'::segment::size - 1))' % (ptr))
-        segment_size = int(gdb.parse_and_eval('\'logalloc\'::segment::size'))
+        seg = gdb.parse_and_eval('(char*)%d' % (ptr & ~(lsa_segment_size() - 1)))
+        segment_size = lsa_segment_size()
         seg_end = seg + segment_size
         while seg < seg_end:
             desc = lsa_object_descriptor.decode(seg)
@@ -5293,7 +5426,8 @@ class scylla_smp_queues(gdb.Command):
         self.queues = set()
 
     def _init(self):
-        qs = gdb.parse_and_eval('seastar::smp::_qs')
+        # cleanup() is defined in seastar/src/core/reactor.cc, like _qs.
+        qs = thread_local_var('seastar::smp::_qs', defined_with='seastar::smp::cleanup')
         if qs.type.code != gdb.TYPE_CODE_PTR:
             # older Seastar use std::unique_ptr for this variable
             qs = std_unique_ptr(qs).get()
@@ -5684,9 +5818,11 @@ class scylla_large_objects(gdb.Command):
         self._object_size = None
 
     def init_parser(self):
+        # stats() is defined in seastar/src/core/memory.cc, like max_small_allocation.
+        max_small_allocation = int(global_var('seastar::memory::max_small_allocation', defined_with='seastar::memory::stats'))
         parser = argparse.ArgumentParser(description="scylla large-objects")
         parser.add_argument("-o", "--object-size", action="store", type=int, required=True,
-                            help="Object size, valid sizes are powers of two, above {}".format(int(gdb.parse_and_eval("seastar::memory::max_small_allocation"))))
+                            help="Object size, valid sizes are powers of two, above {}".format(max_small_allocation))
         parser.add_argument("-p", "--page", action="store", type=int, default=0, help="Page to show.")
         parser.add_argument("-s", "--page-size", action="store", type=int, default=20,
                 help="Number of objects in a page. A page size of 0 turns off paging.")
@@ -6031,7 +6167,7 @@ class scylla_sstable_summary(gdb.Command):
             sst = shared_sstable_get(arg).dereference()
         else:
             sst = arg
-        ms_version = int(gdb.parse_and_eval('sstables::sstable_version_types::ms'))
+        ms_version = enum_value(sst['_version'].type, 'ms')
         if int(sst['_version']) >= ms_version:
             footer_opt = std_optional(sst['_partitions_db_footer'])
             if not footer_opt:
