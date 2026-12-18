@@ -1334,7 +1334,7 @@ future<> compaction_group::split(compaction::compaction_type_options::split opt,
         }
     }
 
-    if (_t.uses_logstor()) {
+    if (uses_logstor()) {
         co_await get_logstor_compaction_manager().submit_split_compaction(as_logstor_group(), opt.classifier,
                 [this] (logstor::log_segment_id seg_id, dht::token first_token, dht::token last_token) -> logstor::logstor_group& {
                     return _t.get_logstor_group(seg_id, first_token, last_token);
@@ -1354,6 +1354,7 @@ public:
 
     ::table_id table_id() const noexcept override;
     bool automatic_compaction_disabled() const noexcept override;
+    bool table_stopped() const noexcept override;
 
     logstor::primary_index& logstor_index() noexcept override;
     const logstor::primary_index& logstor_index() const noexcept override;
@@ -1399,12 +1400,19 @@ bool compaction_group_logstor_state::automatic_compaction_disabled() const noexc
     return _cg->is_auto_compaction_disabled_by_user();
 }
 
+bool compaction_group_logstor_state::table_stopped() const noexcept {
+    return _cg->table_stopped();
+}
+
 logstor::compaction_manager& compaction_group_logstor_state::logstor_compaction_manager() noexcept {
     return _cg->get_logstor_compaction_manager();
 }
 
 future<> compaction_group::flush_separator() {
-    return _logstor_state->flush_separator();
+    // The caller already waited for the writes in flight.
+    return get_logstor_compaction_manager().flush_group_separator(as_logstor_group(), [] {
+        return make_ready_future<>();
+    });
 }
 
 future<utils::chunked_vector<logstor::segment_snapshot>> compaction_group::take_logstor_snapshot() {
@@ -1916,11 +1924,9 @@ future<utils::chunked_vector<sstables::shared_sstable>> table::take_sstable_set_
 }
 
 future<utils::chunked_vector<logstor::segment_snapshot>> table::take_logstor_snapshot(dht::token_range tr) {
-    co_await _logstor->flush_to_separator();
-
     utils::chunked_vector<logstor::segment_snapshot> snp;
     for (auto& sg : storage_groups_for_token_range(tr)) {
-        co_await sg->flush_separator();
+        co_await sg->flush();
 
         auto deletion_guard = co_await get_sstable_list_permit();
 
@@ -2686,7 +2692,7 @@ size_t compaction_group::live_sstable_count() const noexcept {
 }
 
 size_t compaction_group::logstor_disk_space_used() const noexcept {
-    if (!_t.uses_logstor()) {
+    if (!uses_logstor()) {
         return 0;
     }
     return logstor_segments().segment_count() * _t.get_logstor_segment_manager().get_segment_size();
@@ -2697,7 +2703,7 @@ uint64_t compaction_group::live_disk_space_used() const noexcept {
 }
 
 uint64_t compaction_group::logstor_live_record_bytes() const noexcept {
-    return _t.uses_logstor() ? logstor_segments().live_record_bytes() : 0;
+    return uses_logstor() ? logstor_segments().live_record_bytes() : 0;
 }
 
 uint64_t compaction_group::data_size() const noexcept {
@@ -2963,7 +2969,7 @@ compaction_group::merge_sstables_from(compaction_group& group) {
 
 future<>
 compaction_group::merge_logstor_segments_from(compaction_group& group) {
-    if (!_t.uses_logstor()) {
+    if (!uses_logstor()) {
         co_return;
     }
     auto permit = co_await _t.get_sstable_list_permit();
@@ -3276,13 +3282,17 @@ void compaction_group::trigger_compaction() {
 }
 
 void compaction_group::trigger_logstor_compaction() {
-    if (!_async_gate.is_closed() && _t.uses_logstor()) {
+    if (!_async_gate.is_closed() && uses_logstor()) {
         get_logstor_compaction_manager().submit(as_logstor_group());
     }
 }
 
 bool compaction_group::is_auto_compaction_disabled_by_user() const noexcept {
     return _t.is_auto_compaction_disabled_by_user();
+}
+
+bool compaction_group::table_stopped() const noexcept {
+    return _t.async_gate().is_closed();
 }
 
 void table::trigger_offstrategy_compaction() {
@@ -3880,7 +3890,7 @@ compaction_group::compaction_group(table& t, size_t group_id, dht::token_range t
     // the registration done by table::set_compaction_strategy().
     register_backlog_tracker(t.get_compaction_strategy().make_backlog_tracker());
 
-    if (_t.uses_logstor()) {
+    if (uses_logstor()) {
         get_logstor_compaction_manager().add(as_logstor_group());
     }
 }
@@ -3940,9 +3950,14 @@ future<> compaction_group::stop(sstring reason) noexcept {
     // restarts. A logstor group writes nothing to the commitlog, and its flush is of
     // the separator buffers, not of memtables.
     const auto drop_memtables = [this] { return _t.is_dropped() && !_logstor_state; };
-    auto flush_future = co_await seastar::coroutine::as_future(drop_memtables() ? make_ready_future<>() : flush());
+    // The drain of the gate waited for the logstor writes of the group, because each write holds the
+    // gate until its record is in a separator buffer. So the stop flushes only the separator buffers
+    // of the group, and it does not wait for the writes of the other groups of the shard.
+    auto flush_future = co_await seastar::coroutine::as_future(uses_logstor()
+            ? futurize_invoke([this] { return flush_separator(); })
+            : drop_memtables() ? make_ready_future<>() : flush());
 
-    if (_t.uses_logstor()) {
+    if (uses_logstor()) {
         co_await get_logstor_compaction_manager().remove(as_logstor_group());
     }
 
@@ -3965,13 +3980,18 @@ future<> compaction_group::stop(sstring reason) noexcept {
     }
 
     if (flush_future.failed()) {
-        co_await seastar::coroutine::return_exception_ptr(flush_future.get_exception());
+        auto ex = flush_future.get_exception();
+        // At a stop of the table, the separator flush logged its failure and kept the segments of
+        // its records, and a failure here would make table::stop() skip the rest of its teardown.
+        if (!uses_logstor() || !table_stopped()) {
+            co_await seastar::coroutine::return_exception_ptr(std::move(ex));
+        }
     }
 }
 
 bool compaction_group::empty() const noexcept {
     return _memtables->empty() && live_sstable_count() == 0 && _sstable_add_gate.get_count() == 0
-        && (!_logstor_state || _logstor_state->empty());
+        && (!uses_logstor() || _logstor_state->empty());
 }
 
 const schema_ptr& compaction_group::schema() const noexcept {
@@ -3984,7 +4004,7 @@ void compaction_group::clear_sstables() {
 }
 
 void compaction_group::clear_logstor_segments() {
-    if (_logstor_state) {
+    if (uses_logstor()) {
         _logstor_state->clear_segments();
     }
 }
@@ -5198,7 +5218,11 @@ future<> compaction_group::flush_memtables(std::optional<db::replay_position> po
 }
 
 future<> compaction_group::flush() noexcept {
-    return _logstor_state ? flush_separator() : flush_memtables();
+    if (uses_logstor()) {
+        return get_logstor().flush_group(as_logstor_group());
+    } else {
+        return flush_memtables();
+    }
 }
 
 future<> storage_group::flush_memtables() noexcept {
@@ -5207,9 +5231,14 @@ future<> storage_group::flush_memtables() noexcept {
     }
 }
 
-future<> storage_group::flush_separator() noexcept {
-    for (auto& cg : compaction_groups_immediate()) {
-        co_await cg->flush_separator();
+future<> storage_group::flush() noexcept {
+    if (uses_logstor()) {
+        co_await _main_cg->get_logstor().flush_to_separator();
+        for (auto& cg : compaction_groups_immediate()) {
+            co_await cg->flush_separator();
+        }
+    } else {
+        co_await flush_memtables();
     }
 }
 
@@ -6350,6 +6379,10 @@ const compaction::compaction_manager& compaction_group::get_compaction_manager()
     return _t.get_compaction_manager();
 }
 
+logstor::logstor& compaction_group::get_logstor() noexcept {
+    return *_t._logstor;
+}
+
 logstor::segment_manager& compaction_group::get_logstor_segment_manager() noexcept {
     return _t.get_logstor_segment_manager();
 }
@@ -6537,7 +6570,7 @@ future<> compaction_group::cleanup() {
     _t._cache.refresh_snapshot();
     _t.rebuild_statistics();
 
-    if (_t.uses_logstor()) {
+    if (uses_logstor()) {
         co_await _t.logstor_index().erase(token_range());
         co_await discard_logstor_segments();
     }

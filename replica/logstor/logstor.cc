@@ -212,6 +212,7 @@ future<> logstor::stop() {
     }
     logstor_logger.info("Stopping logstor");
 
+    _segment_manager.begin_stop();
     co_await _async_gate.close();
     co_await _flush_to_separator_action.join();
     co_await _write_buffer.stop();
@@ -251,6 +252,12 @@ future<> logstor::flush_to_separator() {
 
 void logstor::drop_table_state(table_id table) noexcept {
     _segment_manager.drop_table_state(table);
+}
+
+future<> logstor::flush_group(logstor_group& group) noexcept {
+    return get_compaction_manager().flush_group_separator(group, [this] {
+        return flush_to_separator();
+    });
 }
 
 future<> logstor::do_flush_to_separator() {
