@@ -56,7 +56,7 @@ namespace locator {
 
 class token_metadata;
 class shared_token_metadata;
-class snitch_ptr;
+struct snitch;
 
 } // namespace locator
 
@@ -123,7 +123,7 @@ struct http_context {
 future<> set_server_init(http_context& ctx);
 future<> set_server_config(http_context& ctx, db::config& cfg);
 future<> unset_server_config(http_context& ctx);
-future<> set_server_snitch(http_context& ctx, sharded<locator::snitch_ptr>& snitch);
+future<> set_server_snitch(http_context& ctx, const locator::snitch& snitch);
 future<> unset_server_snitch(http_context& ctx);
 future<> set_server_storage_service(http_context& ctx, sharded<service::storage_service>& ss, sharded<db::snapshot_ctl>&, service::raft_group0_client&);
 future<> unset_server_storage_service(http_context& ctx);

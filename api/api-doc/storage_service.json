@@ -1946,62 +1946,6 @@
          ]
       },
       {
-         "path":"/storage_service/update_snitch",
-         "operations":[
-            {
-               "method":"POST",
-               "summary":"Change endpointsnitch class and dynamic-ness (and dynamic attributes) at runtime",
-               "type":"void",
-               "nickname":"update_snitch",
-               "produces":[
-                  "application/json"
-               ],
-               "parameters":[
-                  {
-                     "name":"ep_snitch_class_name",
-                     "description":"The canonical path name for a class implementing IEndpointSnitch",
-                     "required":true,
-                     "allowMultiple":false,
-                     "type":"string",
-                     "paramType":"query"
-                  },
-                  {
-                     "name":"dynamic",
-                     "description":"When true dynamicsnitch is used",
-                     "required":true,
-                     "allowMultiple":false,
-                     "type":"boolean",
-                     "paramType":"query"
-                  },
-                  {
-                     "name":"dynamic_update_interval",
-                     "description":"interval in ms (default 100)",
-                     "required":false,
-                     "allowMultiple":false,
-                     "type":"long",
-                     "paramType":"query"
-                  },
-                  {
-                     "name":"dynamic_reset_interval",
-                     "description":"interval in ms (default 600,000)",
-                     "required":false,
-                     "allowMultiple":false,
-                     "type":"long",
-                     "paramType":"query"
-                  },
-                  {
-                     "name":"dynamic_badness_threshold",
-                     "description":"Dynamic badness threshold, (default 0.0)",
-                     "required":false,
-                     "allowMultiple":false,
-                     "type":"double",
-                     "paramType":"query"
-                  }
-               ]
-            }
-         ]
-      },
-      {
          "path":"/storage_service/gossiping",
          "operations":[
             {

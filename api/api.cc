@@ -213,7 +213,7 @@ future<> unset_server_token_metadata(http_context& ctx) {
     return ctx.http_server.set_routes([&ctx] (routes& r) { unset_token_metadata(ctx, r); });
 }
 
-future<> set_server_snitch(http_context& ctx, sharded<locator::snitch_ptr>& snitch) {
+future<> set_server_snitch(http_context& ctx, const locator::snitch& snitch) {
     return register_api(ctx, "endpoint_snitch_info", "The endpoint snitch info API", [&snitch] (http_context& ctx, routes& r) {
         set_endpoint_snitch(ctx, r, snitch);
     });

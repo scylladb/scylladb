@@ -19,7 +19,7 @@
 #include <seastar/core/shard_id.hh>
 #include "utils/log.hh"
 #include "locator/topology.hh"
-#include "locator/production_snitch_base.hh"
+#include "locator/snitch_base.hh"
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
@@ -51,8 +51,8 @@ namespace locator {
 static logging::logger tlogger("topology");
 
 thread_local const endpoint_dc_rack endpoint_dc_rack::default_location = {
-    .dc = locator::production_snitch_base::default_dc,
-    .rack = locator::production_snitch_base::default_rack,
+    .dc = locator::snitch::default_dc,
+    .rack = locator::snitch::default_rack,
 };
 
 node::node(const locator::topology* topology, locator::host_id id, endpoint_dc_rack dc_rack, state state, shard_id shard_count, flag_set flags, this_node is_this_node, node::idx_type idx)
@@ -264,10 +264,10 @@ void topology::update_node(node& node, std::optional<host_id> opt_id, std::optio
         }
     }
     if (opt_dr) {
-        if (opt_dr->dc.empty() || opt_dr->dc == production_snitch_base::default_dc) {
+        if (opt_dr->dc.empty() || opt_dr->dc == snitch::default_dc) {
             opt_dr->dc = node.dc_rack().dc;
         }
-        if (opt_dr->rack.empty() || opt_dr->rack == production_snitch_base::default_rack) {
+        if (opt_dr->rack.empty() || opt_dr->rack == snitch::default_rack) {
             opt_dr->rack = node.dc_rack().rack;
         }
         if (*opt_dr != node.dc_rack()) {

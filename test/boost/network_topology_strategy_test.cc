@@ -270,14 +270,11 @@ void simple_test() {
     cfg.name = "RackInferringSnitch";
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
-    sharded<snitch_ptr> snitch;
-    snitch.start(cfg).get();
-    auto stop_snitch = defer([&snitch] noexcept { snitch.stop().get(); });
-    snitch.invoke_on_all(&snitch_ptr::start).get();
+    auto snitch = load_snitch(cfg).get();
 
     locator::token_metadata::config tm_cfg;
     tm_cfg.topo_cfg.this_endpoint = my_address;
-    tm_cfg.topo_cfg.local_dc_rack = { snitch.local()->get_datacenter(), snitch.local()->get_rack() };
+    tm_cfg.topo_cfg.local_dc_rack = snitch.location;
     locator::shared_token_metadata stm([] () noexcept { return db::schema_tables::hold_merge_lock(); }, tm_cfg);
     auto stop_stm = deferred_stop(stm);
 
@@ -355,10 +352,7 @@ void heavy_origin_test() {
     cfg.name = "RackInferringSnitch";
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
-    sharded<snitch_ptr> snitch;
-    snitch.start(cfg).get();
-    auto stop_snitch = defer([&snitch] noexcept { snitch.stop().get(); });
-    snitch.invoke_on_all(&snitch_ptr::start).get();
+    auto snitch = load_snitch(cfg).get();
 
     locator::shared_token_metadata stm([] () noexcept { return db::schema_tables::hold_merge_lock(); },
      locator::token_metadata::config{locator::topology::config{ .local_dc_rack = locator::endpoint_dc_rack::default_location }});
@@ -438,14 +432,11 @@ SEASTAR_THREAD_TEST_CASE(NetworkTopologyStrategy_tablets_test) {
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
     cfg.name = "RackInferringSnitch";
-    sharded<snitch_ptr> snitch;
-    snitch.start(cfg).get();
-    auto stop_snitch = defer([&snitch] noexcept { snitch.stop().get(); });
-    snitch.invoke_on_all(&snitch_ptr::start).get();
+    auto snitch = load_snitch(cfg).get();
 
     locator::token_metadata::config tm_cfg;
     tm_cfg.topo_cfg.this_endpoint = my_address;
-    tm_cfg.topo_cfg.local_dc_rack = { snitch.local()->get_datacenter(), snitch.local()->get_rack() };
+    tm_cfg.topo_cfg.local_dc_rack = snitch.location;
 
     // Generate a random cluster
     auto& random_engine = seastar::testing::local_random_engine;
@@ -531,14 +522,14 @@ SEASTAR_THREAD_TEST_CASE(NetworkTopologyStrategy_tablets_test) {
 }
 
 // Called in a seastar thread
-static void test_random_balancing(sharded<snitch_ptr>& snitch, gms::inet_address my_address) {
+static void test_random_balancing(const locator::snitch& snitch, gms::inet_address my_address) {
     auto seed = tests::random::get_int<int64_t>();
     testlog.info("test_random_balancing: seed={}", seed);
     std::default_random_engine rand(seed);
 
     locator::token_metadata::config tm_cfg;
     tm_cfg.topo_cfg.this_endpoint = my_address;
-    tm_cfg.topo_cfg.local_dc_rack = { snitch.local()->get_datacenter(), snitch.local()->get_rack() };
+    tm_cfg.topo_cfg.local_dc_rack = snitch.location;
 
     // Generate a random cluster
     auto shard_count = tests::random::get_int(1, 5, rand);
@@ -648,10 +639,7 @@ SEASTAR_THREAD_TEST_CASE(NetworkTopologyStrategy_tablet_allocation_balancing_tes
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
     cfg.name = "RackInferringSnitch";
-    sharded<snitch_ptr> snitch;
-    snitch.start(cfg).get();
-    auto stop_snitch = defer([&snitch] noexcept { snitch.stop().get(); });
-    snitch.invoke_on_all(&snitch_ptr::start).get();
+    auto snitch = load_snitch(cfg).get();
 
     for (auto i = 0; i < 100; ++i) {
         test_random_balancing(snitch, my_address);
@@ -1553,14 +1541,11 @@ SEASTAR_THREAD_TEST_CASE(tablets_simple_rack_aware_view_pairing_test) {
     cfg.listen_address = my_address;
     cfg.broadcast_address = my_address;
     cfg.name = "RackInferringSnitch";
-    sharded<snitch_ptr> snitch;
-    snitch.start(cfg).get();
-    auto stop_snitch = defer([&snitch] noexcept { snitch.stop().get(); });
-    snitch.invoke_on_all(&snitch_ptr::start).get();
+    auto snitch = load_snitch(cfg).get();
 
     locator::token_metadata::config tm_cfg;
     tm_cfg.topo_cfg.this_endpoint = my_address;
-    tm_cfg.topo_cfg.local_dc_rack = { snitch.local()->get_datacenter(), snitch.local()->get_rack() };
+    tm_cfg.topo_cfg.local_dc_rack = snitch.location;
 
     std::map<sstring, size_t> node_count_per_dc;
     std::map<sstring, std::map<sstring, size_t>> node_count_per_rack;

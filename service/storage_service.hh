@@ -216,7 +216,7 @@ private:
     cql3::query_processor& _qp;
     sharded<repair_service>& _repair;
     sharded<streaming::stream_manager>& _stream_manager;
-    sharded<locator::snitch_ptr>& _snitch;
+    const locator::snitch& _snitch;
     sharded<qos::service_level_controller>& _sl_controller;
     sharded<db::cluster_config_manager>& _cluster_config;
     auth::cache& _auth_cache;
@@ -279,7 +279,7 @@ public:
         sharded<streaming::stream_manager>& stream_manager,
         endpoint_lifecycle_notifier& elc_notif,
         sharded<db::batchlog_manager>& bm,
-        sharded<locator::snitch_ptr>& snitch,
+        const locator::snitch& snitch,
         sharded<service::tablet_allocator>& tablet_allocator,
         sharded<cdc::generation_service>& cdc_gs,
         sharded<db::view::view_builder>& view_builder,
@@ -396,7 +396,6 @@ private:
     future<> update_topology_change_info(sstring reason, acquire_merge_lock aml = acquire_merge_lock::yes);
     future<> keyspace_changed(const sstring& ks_name);
     void register_metrics();
-    future<> snitch_reconfigured();
 
 public:
     future<std::unordered_map<table_id, uint64_t>> collect_table_sizes_for_migration(
@@ -682,7 +681,6 @@ private:
     future<> replicate_to_all_cores(mutable_token_metadata_ptr tmptr) noexcept;
     sharded<db::system_keyspace>& _sys_ks;
     sharded<db::system_distributed_keyspace>& _sys_dist_ks;
-    locator::snitch_signal_slot_t _snitch_reconfigure;
     sharded<service::tablet_allocator>& _tablet_allocator;
     sharded<cdc::generation_service>& _cdc_gens;
     sharded<db::view::view_builder>& _view_builder;
