@@ -189,8 +189,6 @@ static inline int calculate_weight(const compaction_descriptor& descriptor) {
     return calculate_weight(descriptor.sstables_size());
 }
 
-static future<std::vector<sstables::shared_sstable>> get_all_sstables(compaction_group_view& t);
-
 static bool automatic_scrub_enabled(const compaction_group_view& t) noexcept {
     return t.scrub_period().has_value();
 }
@@ -2971,7 +2969,7 @@ compaction_manager::rewrite_sstables_component(compaction_group_view& t,
     std::vector<sstables::shared_sstable> sstables;
     compacting_sstable_registration compacting(*this, get_compaction_state(&t));
     co_await run_with_compaction_disabled(t, [&t, &sstables, &compacting, &filter] () -> future<> {
-        auto candidates = co_await get_all_sstables(t);
+        auto candidates = co_await t.all_sstables();
         for (auto& sst : candidates) {
             if (filter(sst)) {
                 sstables.push_back(sst);
@@ -3064,10 +3062,10 @@ future<bool> compaction_group_view::has_sstable(std::function<bool(const sstable
     co_return false;
 }
 
-static future<std::vector<sstables::shared_sstable>> get_all_sstables(compaction_group_view& t) {
-    // Maintenance first: offstrategy moves sstables to main, so a concurrent move can't hide one from both captures.
-    auto maintenance_set = co_await t.maintenance_sstable_set();
-    auto main_set = co_await t.main_sstable_set();
+future<std::vector<sstables::shared_sstable>> compaction_group_view::all_sstables() const {
+    // For views whose sstables don't move between the sets. The two captures are not atomic.
+    auto maintenance_set = co_await maintenance_sstable_set();
+    auto main_set = co_await main_sstable_set();
     auto s = *main_set->all() | std::ranges::to<std::vector>();
     auto maintenance_sstables = maintenance_set->all();
     s.insert(s.end(), maintenance_sstables->begin(), maintenance_sstables->end());
@@ -3086,7 +3084,7 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_sst
     compacting_sstable_registration compacting(*this, get_compaction_state(&t));
     co_await run_with_compaction_disabled(t, [&all_sstables, &compacting, &t] () -> future<> {
         // All sstables must be included.
-        all_sstables = co_await get_all_sstables(t);
+        all_sstables = co_await t.all_sstables();
         compacting.register_compacting(all_sstables);
     }, "disabling compaction to run scrub validate");
     if (all_sstables.empty()) {
@@ -3453,7 +3451,7 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_sst
     owned_ranges_ptr owned_ranges_ptr = {};
     sstring option_desc = fmt::format("mode: {};\nquarantine_mode: {}\n", opts.operation_mode, opts.quarantine_operation_mode);
     co_return co_await rewrite_sstables(t, compaction_type_options::make_scrub(scrub_mode, opts.quarantine_sstables, opts.drop_unfixable), std::move(owned_ranges_ptr), [&t, opts] -> future<std::vector<sstables::shared_sstable>> {
-        auto all_sstables = co_await get_all_sstables(t);
+        auto all_sstables = co_await t.all_sstables();
         std::vector<sstables::shared_sstable> sstables = all_sstables
                 | std::views::filter([&opts] (const sstables::shared_sstable& sst) {
             if (sst->requires_view_building()) {
