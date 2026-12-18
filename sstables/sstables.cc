@@ -1264,14 +1264,24 @@ thread_local std::array<std::vector<int>, downsampling::BASE_SAMPLING_LEVEL> dow
 
 future<> sstable::do_read_simple(component_type type,
                                  noncopyable_function<future<> (version_types, file&&, uint64_t sz)> read_component) {
+    _metadata_size_on_disk += co_await do_read_component(type, std::move(read_component));
+}
+
+future<uint64_t> sstable::do_read_component(component_type type,
+                                 noncopyable_function<future<> (version_types, file&&, uint64_t sz)> read_component) const {
     auto component_name = filename(type);
     sstlog.trace("Reading {} file {}", sstable_version_constants::get_component_map(_version).at(type), component_name);
     try {
         file fi = co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
-        uint64_t size = co_await fi.size();
+        auto size_fut = co_await coroutine::as_future(fi.size());
+        if (size_fut.failed()) {
+            co_await fi.close();
+            std::rethrow_exception(size_fut.get_exception());
+        }
+        uint64_t size = size_fut.get();
 
         co_await read_component(_version, std::move(fi), size);
-        _metadata_size_on_disk += size;
+        co_return size;
     }  catch (std::system_error& e) {
         if (e.code() == std::error_code(ENOENT, std::system_category())) {
             throw_missing_sstable_component_exception(component_name);
@@ -1298,8 +1308,8 @@ future<> sstable::do_read_simple(component_type type,
 }
 
 template <component_type Type, typename T>
-future<> sstable::read_simple(T& component) {
-    return do_read_simple(Type, [&] (version_types v, file&& f, uint64_t size) -> future<> {
+future<uint64_t> sstable::read_component(T& component) const {
+    return do_read_component(Type, [&] (version_types v, file&& f, uint64_t size) -> future<> {
         std::exception_ptr ex;
         auto r = file_random_access_reader(std::move(f), size, sstable_buffer_size);
         try {
@@ -1314,13 +1324,21 @@ future<> sstable::read_simple(T& component) {
 }
 
 template <component_type Type, typename T>
-future<std::optional<uint32_t>> sstable::read_simple_with_digest(T& component) {
+future<> sstable::read_simple(T& component) {
+    _metadata_size_on_disk += co_await read_component<Type>(component);
+}
+
+template <component_type Type, typename T>
+future<uint64_t> sstable::read_component_and_verify_digest(T& comp) const {
+    if (!get_component_digest(Type)) {
+        co_return co_await read_component<Type>(comp);
+    }
     std::optional<uint32_t> digest;
-    co_await do_read_simple(Type, [&] (version_types v, file&& f, uint64_t size) -> future<> {
+    auto size = co_await do_read_component(Type, [&] (version_types v, file&& f, uint64_t size) -> future<> {
         std::exception_ptr ex;
         auto r = digest_file_random_access_reader(f, size, sstable_buffer_size);
         try {
-            co_await parse(*_schema, v, r, component);
+            co_await parse(*_schema, v, r, comp);
             digest = r.digest();
         } catch (...) {
             ex = std::current_exception();
@@ -1329,24 +1347,16 @@ future<std::optional<uint32_t>> sstable::read_simple_with_digest(T& component) {
 
         maybe_rethrow_exception(std::move(ex));
     });
-    co_return digest;
+    if (!digest) {
+        digest = co_await compute_component_file_digest(Type);
+    }
+    validate_component_digest(Type, *digest);
+    co_return size;
 }
 
 template <component_type Type, typename T>
 future<> sstable::read_simple_and_verify_digest(T& comp) {
-    auto component_digest = get_component_digest(Type);
-    if (component_digest) {
-        auto computed_digest_opt = co_await read_simple_with_digest<Type>(comp);
-        uint32_t computed_digest;
-        if (computed_digest_opt) {
-            computed_digest = *computed_digest_opt;
-        } else {
-            computed_digest = co_await compute_component_file_digest(Type);
-        }
-        validate_component_digest(Type, computed_digest);
-    } else {
-        co_await read_simple<Type>(comp);
-    }
+    _metadata_size_on_disk += co_await read_component_and_verify_digest<Type>(comp);
 }
 
 void sstable::do_write_simple(file_writer& writer,
@@ -1751,8 +1761,18 @@ double sstable::estimate_droppable_tombstone_ratio(const gc_clock::time_point& c
     return 0.0f;
 }
 
-future<> sstable::read_statistics() {
+// The 1KiB cardinality sketch is only needed by size estimates; read_compaction_metadata() reloads it.
+static bool drop_cardinality_sketch(statistics& s) {
+    if (auto it = s.contents.find(metadata_type::Compaction); it != s.contents.end()) {
+        static_cast<compaction_metadata&>(*it->second).cardinality.elements = {};
+        return true;
+    }
+    return false;
+}
+
+future<> sstable::read_statistics(sstable_open_config cfg) {
     co_await read_simple_and_verify_digest<component_type::Statistics>(_components->statistics);
+    _cardinality_sketch_dropped = !cfg.keep_cardinality_sketch && drop_cardinality_sketch(_components->statistics);
 }
 
 future<> sstable::read_partitions_db_footer() {
@@ -1766,8 +1786,13 @@ future<> sstable::read_partitions_db_footer() {
 }
 
 void sstable::write_statistics() {
+    // The sketch is dropped after each write; persisting again without reloading it would lose it.
+    if (_cardinality_sketch_dropped) {
+        on_internal_error(sstlog, format("Refusing to write {} without its cardinality sketch", get_filename(component_type::Statistics)));
+    }
     auto digest = write_simple_with_digest<component_type::Statistics>(_components->statistics);
     _components_digests.map[component_type::Statistics] = digest;
+    _cardinality_sketch_dropped = drop_cardinality_sketch(_components->statistics);
 }
 
 void sstable::mark_as_being_repaired(const service::session_id& id) {
@@ -1903,6 +1928,12 @@ future<shared_sstable> sstable::link_with_rewritten_component(std::function<shar
         }
 
         new_sst->_components->statistics = _components->statistics;
+        new_sst->_cardinality_sketch_dropped = _cardinality_sketch_dropped;
+        if (component == component_type::Statistics && _components->statistics.contents.contains(metadata_type::Compaction)) {
+            // The in-memory copy lacks the cardinality sketch; carry it over from disk.
+            new_sst->_components->statistics.contents[metadata_type::Compaction] = std::make_unique<compaction_metadata>(read_compaction_metadata().get());
+            new_sst->_cardinality_sketch_dropped = false;
+        }
         new_sst->_components->digest = _components->digest;
         new_sst->_components->checksum = _components->checksum;
 
@@ -2218,6 +2249,38 @@ void sstable::write_filter() {
     _components_digests.map[component_type::Filter] = digest;
 }
 
+// Takes the Compaction metadata out of a Statistics component read from disk.
+static compaction_metadata take_compaction_metadata(statistics& s, component_name filename) {
+    auto it = s.contents.find(metadata_type::Compaction);
+    if (it == s.contents.end()) {
+        throw_malformed_sstable_exception("Compaction metadata not available", std::move(filename));
+    }
+    return std::move(static_cast<compaction_metadata&>(*it->second));
+}
+
+future<compaction_metadata> sstable::read_compaction_metadata() const {
+    statistics s;
+    co_await read_component_and_verify_digest<component_type::Statistics>(s);
+    co_return take_compaction_metadata(s, get_filename(component_type::Statistics));
+}
+
+future<std::optional<hll::HyperLogLog>> sstable::read_cardinality_estimator() const {
+    // A sketch written before the full-hash fix ranks keys differently, so it can't be merged with a fixed one.
+    if (!has_feature(sstable_feature::CorrectCardinalityEstimator)) {
+        co_return std::nullopt;
+    }
+    statistics s;
+    {
+        // Read under the lock: a concurrent change_state()/unlink() would make the open abort (see read_digest()).
+        auto lock = co_await get_units(_mutate_sem, 1);
+        if (_unlinked_at) {
+            co_return std::nullopt;
+        }
+        co_await read_component<component_type::Statistics>(s);
+    }
+    co_return hll::HyperLogLog::from_bytes(take_compaction_metadata(s, get_filename(component_type::Statistics)).cardinality.elements);
+}
+
 void sstable::maybe_rebuild_filter_from_index(uint64_t num_partitions) {
     if (!has_component(component_type::Filter)) {
         return;
@@ -2429,7 +2492,7 @@ future<> sstable::load_metadata(sstable_open_config cfg) noexcept {
     co_await read_scylla_metadata();
     // Read statistics ahead of others - if summary is missing
     // we'll attempt to re-generate it and we need statistics for that
-    co_await read_statistics();
+    co_await read_statistics(cfg);
     co_await coroutine::all(
             [&] { return read_compression(); },
             [&] { return read_filter(cfg); },
