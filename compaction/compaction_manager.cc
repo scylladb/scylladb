@@ -2230,7 +2230,9 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
             | std::ranges::to<std::unordered_set>());
     };
     const auto injected_threshold = utils::get_local_injector().inject_parameter<size_t>("set_sstable_count_reduction_threshold");
-    const auto threshold = injected_threshold.value_or(size_t(std::max(schema->max_compaction_threshold(), 32)));
+    // Either threshold can be the larger.
+    const auto threshold = injected_threshold.value_or(size_t(std::max({schema->min_compaction_threshold(),
+            schema->max_compaction_threshold(), 32})));
 
     auto count = co_await num_runs_for_compaction();
     if (count <= threshold) {

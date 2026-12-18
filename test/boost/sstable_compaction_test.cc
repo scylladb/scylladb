@@ -354,6 +354,53 @@ SEASTAR_TEST_CASE(sstable_count_reduction_wait_waits_for_job_with_filtered_sstab
     });
 }
 
+// With min_threshold raised above max_threshold and enforced, ICS never compacts a tier on its own,
+// so flushed runs pile up until a cross-tier job, which isn't capped at max_threshold, compacts them.
+// The runs min_threshold lets pile up are expected, so a flush doesn't wait on such a job. Here a
+// space amplification job of 40 small flushed runs and a large one spans 41 runs, under a
+// min_threshold of 64.
+// Refs https://scylladb.atlassian.net/browse/SCYLLADB-7228
+SEASTAR_TEST_CASE(sstable_count_reduction_wait_skips_ics_cross_tier_job_below_min_threshold_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto builder = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family)
+                    .with_column("p1", utf8_type, column_kind::partition_key)
+                    .with_column("r1", bytes_type);
+        builder.set_compaction_strategy(compaction::compaction_strategy_type::incremental);
+        builder.set_compaction_strategy_options({
+            {"space_amplification_goal", "1.75"},
+            // Small runs would otherwise all fall into the same tier.
+            {"min_sstable_size", "0"},
+        });
+        builder.set_min_compaction_threshold(64);
+        builder.set_compressor_params(compression_parameters::no_compression());
+        auto s = builder.build();
+        auto cf = env.make_table_for_tests(s);
+        auto close_cf = deferred_stop(cf);
+        auto sst_gen = env.make_sst_factory(s);
+        auto& cm = cf->get_compaction_manager();
+
+        const column_definition& r1_col = *s->get_column_definition("r1");
+        auto make_mutation = [&] (const dht::decorated_key& key, size_t value_size) {
+            mutation m(s, key);
+            m.set_clustered_cell(clustering_key::make_empty(), r1_col, make_atomic_cell(bytes_type, bytes(value_size, int8_t(1))));
+            return m;
+        };
+        const auto keys = tests::generate_partition_keys(41, s);
+        for (size_t i = 0; i < keys.size(); i++) {
+            const size_t value_size = i < 1 ? 20 * 1024 : 1024;
+            column_family_test(cf).add_sstable(make_sstable_containing(sst_gen, {make_mutation(keys[i], value_size)}).get()).get();
+        }
+
+        auto desc = cf->get_compaction_strategy().get_sstables_for_compaction(cf.as_compaction_group_view(), cm.get_strategy_control()).get();
+        BOOST_REQUIRE_EQUAL(desc.sstables.size(), keys.size());
+
+        cm.maybe_wait_for_sstable_count_reduction(cf.as_compaction_group_view(),
+                [] (const sstables::shared_sstable&) { return true; }, [] {}).get();
+
+        BOOST_REQUIRE(!compaction_started(cm));
+    });
+}
+
 // ICS and TWCS cap a job at max_threshold runs, which is never above the threshold of
 // maybe_wait_for_sstable_count_reduction(), so a flush doesn't wait on them even when every
 // sstable of the job was flushed. 40 overlapping runs of similar size make a capped job.
