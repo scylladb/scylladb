@@ -38,6 +38,8 @@
 #include "test/lib/data_model.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/log.hh"
+#include "test/lib/error_injection.hh"
+#include "test/lib/exception_utils.hh"
 
 #include "readers/from_fragments.hh"
 
@@ -1658,6 +1660,48 @@ SEASTAR_TEST_CASE(test_reversed_read_io_does_not_scale_with_row_count) {
             BOOST_REQUIRE_LT(reads, rows / 10);
         }
     });
+}
+
+// SCYLLADB-6534: a corrupt prev_unfiltered_size must fail a reversed read of a mu
+// sstable, not make it read into earlier partitions or allocate the corrupt size.
+SEASTAR_TEST_CASE(test_reversed_read_corrupt_prev_row_size) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    std::cerr << "Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n";
+    co_return;
+#else
+    co_await test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto pks = ss.make_pkeys(2);
+        utils::chunked_vector<mutation> muts;
+        for (const auto& pk : pks) {
+            mutation m(s, pk);
+            // Writing reads the last partition reversed, so it has one row: a reversed read
+            // ignores a single row's size.
+            const uint32_t rows = muts.empty() ? 100 : 1;
+            for (uint32_t i = 0; i < rows; ++i) {
+                ss.add_row(m, ss.make_ckey(i), "v");
+            }
+            muts.push_back(m);
+        }
+        auto sst = [&] {
+            scoped_error_injection corrupt("sstable_writer_corrupt_prev_row_size");
+            return make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), muts, validate::no).get();
+        }();
+        BOOST_REQUIRE(sst->uses_physical_positions());
+
+        // The corrupt size would reach before the start of the first partition.
+        auto pr = dht::partition_range::make_singular(pks[0]);
+        auto rev_s = s->make_reversed();
+        auto slice = partition_slice_builder(*rev_s, rev_s->full_slice())
+                .with_option<query::partition_slice::option::reversed>()
+                .build();
+        auto rd = sst->make_reader(rev_s, env.make_reader_permit(), pr, slice);
+        BOOST_REQUIRE_EXCEPTION(read_mutation_from_mutation_reader(rd).get(), malformed_sstable_exception,
+                exception_predicate::message_contains("starts before the partition start"));
+        rd.close().get();
+    });
+#endif
 }
 
 // Returns the decompressed data component of `sst`, read with a full scan.

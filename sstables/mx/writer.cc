@@ -18,6 +18,7 @@
 #include "sstables/mx/index_position_resolver.hh"
 #include "mutation/atomic_cell.hh"
 #include "utils/assert.hh"
+#include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/overloaded_functor.hh"
 #include "db/large_data_handler.hh"
@@ -1794,6 +1795,10 @@ void writer::write_clustered(const clustering_row& clustered_row, uint64_t prev_
 
     write_clustering_prefix(_sst.get_version(), *_data_writer, _schema, clustered_row.key(), ephemerally_full_prefix{_schema.is_compact_table()});
 
+    // Lets tests exercise readers' handling of a corrupt size.
+    if (utils::get_local_injector().enter("sstable_writer_corrupt_prev_row_size")) {
+        prev_row_size = uint64_t(1) << 40;
+    }
     write_vint(_tmp_bufs, prev_row_size);
     write_row_body(_tmp_bufs, clustered_row, has_complex_deletion);
 
