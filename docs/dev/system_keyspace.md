@@ -6,6 +6,8 @@ This section describes the layouts and usage of `system.*` tables.
 
 - [System Table Categories](#system-table-categories)
 - [system.IndexInfo](#systemindexinfo)
+- [system.alternator_export_client_tokens](#systemalternator_export_client_tokens)
+- [system.alternator_exports](#systemalternator_exports)
 - [system.batchlog](#systembatchlog)
 - [system.batchlog_v2](#systembatchlog_v2)
 - [system.built_views](#systembuilt_views)
@@ -84,6 +86,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Service Levels (QoS)** | [service_levels_v2](#systemservice_levels_v2) |
 | **Role-Based Access Control (RBAC)** | [roles](#systemroles), [role_members](#systemrole_members), [role_attributes](#systemrole_attributes), [role_permissions](#systemrole_permissions) |
 | **Storage** | [snapshots](#systemsnapshots), [size_estimates](#systemsize_estimates), [sstables](#systemsstables), [sstables_registry](#systemsstables_registry), [dicts](#systemdicts) |
+| **Alternator** | [alternator_exports](#systemalternator_exports), [alternator_export_client_tokens](#systemalternator_export_client_tokens) |
 | **Legacy/Compatibility** | [IndexInfo](#systemindexinfo) |
 
 ---
@@ -102,6 +105,80 @@ CREATE TABLE system."IndexInfo" (
 ```
 
 **Note:** This table name requires quoting due to the capital letters.
+
+---
+
+## system.alternator_export_client_tokens
+
+The ClientToken values of the Alternator exports to S3, one row for each token. A request of ExportTableToPointInTime with a known token returns the export of the token. Only group0 commands write the table. A row expires 8 hours after the request, as in DynamoDB.
+
+Schema:
+```cql
+CREATE TABLE system.alternator_export_client_tokens (
+    client_token text PRIMARY KEY,
+    export_id timeuuid,
+    request text
+);
+```
+
+**Columns:**
+- `client_token`: The ClientToken of the request
+- `export_id`: The export that the token started
+- `request`: The parameters of the request that Alternator supports, as JSON, without the ClientToken. `ExportTime` is in milliseconds since the epoch, not in seconds
+
+**Related tables:** [alternator_exports](#systemalternator_exports)
+
+---
+
+## system.alternator_exports
+
+The Alternator exports to S3, one row for each export. The ExportArn holds the key. Thus DescribeExport reads one row, and ListExports with a TableArn reads one partition. Only group0 commands write the table. A row expires 90 days after its export ends.
+
+The export of the table does not run yet. Each request records an export with the status `FAILED` and the failure code `NotImplemented`. The columns `phase`, `backup_bucket`, `backup_prefix` and `backup_endpoint` hold an empty string. The columns `tablet_count`, `export_manifest`, `item_count` and `billed_size_bytes` have no value.
+
+Schema:
+```cql
+CREATE TABLE system.alternator_exports (
+    table_name text,
+    export_id timeuuid,
+    client_token text,
+    request text,
+    table_id uuid,
+    dc text,
+    export_status text,
+    phase text,
+    backup_bucket text,
+    backup_prefix text,
+    backup_endpoint text,
+    tablet_count int,
+    export_time timestamp,
+    accepted_at timestamp,
+    completed_at timestamp,
+    export_manifest text,
+    item_count bigint,
+    billed_size_bytes bigint,
+    failure_code text,
+    failure_message text,
+    PRIMARY KEY (table_name, export_id)
+);
+```
+
+**Columns:**
+- `table_name`: The name of the exported table. The table `T` is in the keyspace `alternator_T`
+- `export_id`: The export. The last part of the ExportArn shows it in the format of DynamoDB
+- `client_token`: The ClientToken of the request
+- `request`: The parameters of the request that Alternator supports, as JSON, without the ClientToken. `ExportTime` is in milliseconds since the epoch, not in seconds
+- `table_id`: The id of the exported table
+- `dc`: The datacenter of the node that accepted the request. Only the nodes of this datacenter take part in the export
+- `export_status`: `FAILED` in this version. The export will also write `IN_PROGRESS`, `ABORTING` and `COMPLETED`. DescribeExport shows `ABORTING` as `IN_PROGRESS`
+- `phase`, `backup_bucket`, `backup_prefix`, `backup_endpoint`, `tablet_count`: Empty in this version. The export will write its phase, the location of its backup, and the number of tablets of its snapshot
+- `export_time`: The ExportTime
+- `accepted_at`: The StartTime
+- `completed_at`: The EndTime
+- `export_manifest`, `item_count`, `billed_size_bytes`: Set when the export completes. `billed_size_bytes` is the size of the data files
+- `failure_code`, `failure_message`: Set when the export fails
+
+**Related tables:** [alternator_export_client_tokens](#systemalternator_export_client_tokens)
 
 ---
 
