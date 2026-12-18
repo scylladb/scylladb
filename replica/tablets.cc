@@ -174,13 +174,17 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //                   superseded entry copies without consulting terms. Frozen, so
 //                   one release sets the whole history as one cell
 //   start_resize,   the resize markers this group has applied, if a split or merge
-//   end_resize      is replacing it. Written by apply(), not by a release: a marker's
-//                   write time is the timestamp the leader stamped it with. The kind
-//                   of the resize in progress comes from the tablet metadata
+//   end_resize      is replacing it: the timestamp the leader stamped each with.
+//                   Written by apply(), not by a release. The kind of the resize in
+//                   progress comes from the tablet metadata
 //   truncated_at, last_truncate_request_id, truncate_index
 //                   the last truncate_command the group applied: its write
 //                   timestamp, the topology request that issued it and its log
 //                   index; see raft_groups_storage::truncate_record
+//   seals           index -> timestamp of each seal: the points of the log at which
+//                   the tablet's data is cut. One cell per seal
+//   promoted_seal   (index, timestamp) of the newest seal every replica has reached.
+//                   Promoting a seal takes it and every older one out of seals
 schema_ptr make_tablet_raft_groups_schema(sstring name) {
     if (!strongly_consistent_tables_enabled) {
         on_internal_error(tablet_logger, "Can't create raft table for strongly consistent tablets when the feature is disabled");
@@ -206,12 +210,14 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
                         // between them surfaces on the first row read.
                         tuple_type_impl::get_instance({long_type, long_type, long_type}), false))
         // the resize markers
-        .with_column("start_resize", boolean_type)
-        .with_column("end_resize", boolean_type)
+        .with_column("start_resize", long_type)
+        .with_column("end_resize", long_type)
         // the last truncate the group applied
         .with_column("truncated_at", long_type)
         .with_column("last_truncate_request_id", uuid_type)
         .with_column("truncate_index", long_type)
+        .with_column("seals", map_type_impl::get_instance(long_type, long_type, true))
+        .with_column("promoted_seal", tuple_type_impl::get_instance({long_type, long_type}))
         .with_hash_version()
         .set_caching_options(caching_options::get_disabled_caching_options())
         .set_comment("Persisted RAFT votes and snapshot info for strongly consistent tablets")

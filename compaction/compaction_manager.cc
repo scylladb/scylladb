@@ -2080,6 +2080,8 @@ protected:
 
             if (descriptor.sstables.empty() || !can_proceed() || t.is_auto_compaction_disabled_by_user()) {
                 cmlog.debug("{}: sstables={} can_proceed={} auto_compaction={}", *this, descriptor.sstables.size(), can_proceed(), t.is_auto_compaction_disabled_by_user());
+                // The sstables a flush waits for may have left this view, e.g. at a seal.
+                _compaction_state.notify_compaction_done();
                 co_return std::nullopt;
             }
             if (descriptor.splice) {
