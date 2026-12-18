@@ -91,20 +91,10 @@ protected:
 private:
     snitch_ptr* _backreference = nullptr;
 protected:
-    /*
-     * @note Currently in order to be backward compatible we are mimicking the C*
-     *       behavior, which is a bit strange: while allowing the change of
-     *       prefer_local value during the same run it won't actually trigger
-     *       disconnect from all remote nodes as would be logical (in order to
-     *       connect using a new configuration). On the contrary, if the new
-     *       prefer_local value is TRUE, it will trigger the reconnect only when
-     *       there is a corresponding gossip event (e.g. on_change()) from the
-     *       corresponding node has been accepted. If the new value is FALSE
-     *       then it won't trigger disconnect at all! And in any case a remote
-     *       node will be reconnected using the PREFERED_IP value stored in the
-     *       system_table.peer.
-     */
-
+    // Tells this node to use the internal addresses of the peers in its DC.
+    // Applied when the node starts, from the addresses saved in system.peers,
+    // and when a peer's INTERNAL_IP gossip state arrives, see
+    // storage_service::maybe_reconnect_to_preferred_ip().
     bool _prefer_local = false;
 };
 } // namespace locator

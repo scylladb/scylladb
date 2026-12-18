@@ -84,17 +84,6 @@ public:
     }
 
     // noop by default
-    virtual future<> pause_io() {
-        _state = snitch_state::io_paused;
-        return make_ready_future<>();
-    };
-
-    // noop by default
-    virtual void resume_io() {
-        _state = snitch_state::running;
-    };
-
-    // noop by default
     virtual future<> start() {
         _state = snitch_state::running;
         return make_ready_future<>();
@@ -141,9 +130,6 @@ protected:
     enum class snitch_state {
         initializing,
         running,
-        io_pausing,
-        io_paused,
-        stopping,
         stopped
     } _state = snitch_state::initializing;
 };
@@ -209,13 +195,10 @@ private:
  *  2) Start the new snitches above - this will initialize the snitches objects
  *     and will make them ready to be used.
  *  3) Stop() the current global per-shard snitch objects.
- *  4) Pause the per-shard snitch objects from (1) - this will stop the async
- *     I/O parts of the snitches if any.
- *  5) Assign the per-shard snitch_ptr's from new distributed from (1) to the
+ *  4) Assign the per-shard snitch_ptr's from new distributed from (1) to the
  *     global one and update the sharded<> pointer in the new snitch
  *     instances.
- *  6) Start the new snitches.
- *  7) Stop() the temporary sharded<snitch_ptr> from (1).
+ *  5) Stop() the temporary sharded<snitch_ptr> from (1).
  */
 inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, snitch_config cfg) {
     return seastar::async([cfg = std::move(cfg), &snitch] {
@@ -241,16 +224,7 @@ inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, sni
         }).get();
 
         //
-        // (4) If we've got here - the new snitch has been successfully created
-        // and initialized. We may pause its I/O it now and start moving
-        // pointers...
-        //
-        tmp_snitch.invoke_on_all([] (snitch_ptr& local_inst) {
-            return local_inst->pause_io();
-        }).get();
-
-        //
-        // (5) move the pointers - this would ensure the atomicity on a
+        // (4) move the pointers - this would ensure the atomicity on a
         // per-shard level (since users are holding snitch_ptr objects only)
         //
         tmp_snitch.invoke_on_all([&snitch] (snitch_ptr& local_inst) {
@@ -260,12 +234,7 @@ inline future<> i_endpoint_snitch::reset_snitch(sharded<snitch_ptr>& snitch, sni
             return make_ready_future<>();
         }).get();
 
-        // (6) re-start I/O on the new snitches
-        snitch.invoke_on_all([] (snitch_ptr& local_inst) {
-            local_inst->resume_io();
-        }).get();
-
-        // (7) stop the temporary from (1)
+        // (5) stop the temporary from (1)
         tmp_snitch.stop().get();
     });
 }

@@ -10,29 +10,10 @@
 
 #include "locator/gossiping_property_file_snitch.hh"
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
 #include "gms/versioned_value.hh"
 #include "gms/gossiper.hh"
 
 namespace locator {
-future<bool> gossiping_property_file_snitch::property_file_was_modified() {
-    try {
-        auto f = co_await open_file_dma(_prop_file_name, open_flags::ro);
-        auto st = co_await f.stat();
-        if (!_last_file_mod ||
-            _last_file_mod->tv_sec != st.st_mtim.tv_sec) {
-            _last_file_mod = st.st_mtim;
-            co_return true;
-        } else {
-            co_return false;
-        }
-    } catch (...) {
-        logger().error("Failed to open {} for read or to get stats", _prop_file_name);
-        throw;
-    }
-}
-
 gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_config& cfg)
         : production_snitch_base(cfg)
         , _file_reader_cpu_id(cfg.io_cpu_id)
@@ -47,47 +28,13 @@ gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_conf
 }
 
 future<> gossiping_property_file_snitch::start() {
-    using namespace std::chrono_literals;
-
     _state = snitch_state::initializing;
 
-    reset_io_state();
-
-    // Run a timer only on specific CPU
     if (this_shard_id() == _file_reader_cpu_id) {
-        //
-        // Here we will create a timer that will read the properties file every
-        // minute and load its contents into the gossiper.endpoint_state_map
-        //
-        _file_reader.set_callback([this] {
-            (void)periodic_reader_callback();
-        });
-
         co_await read_property_file();
-        start_io();
     }
 
     set_snitch_ready();
-}
-
-future<> gossiping_property_file_snitch::periodic_reader_callback() {
-    _file_reader_runs = true;
-    try {
-        bool was_modified = co_await property_file_was_modified();
-        if (was_modified) {
-            co_await read_property_file();
-        }
-    } catch (...) {
-        logger().error("Exception has been thrown when parsing the property file.");
-    }
-
-    if (_state == snitch_state::stopping || _state == snitch_state::io_pausing) {
-        this->set_stopped();
-    } else if (_state != snitch_state::stopped) {
-        _file_reader.arm(reload_property_file_period());
-    }
-
-    _file_reader_runs = false;
 }
 
 gms::application_state_map gossiping_property_file_snitch::get_app_states() const {
@@ -103,29 +50,16 @@ gms::application_state_map gossiping_property_file_snitch::get_app_states() cons
 }
 
 future<> gossiping_property_file_snitch::read_property_file() {
-    std::exception_ptr ex;
     try {
         co_await load_property_file();
-        co_await reload_configuration();
+        co_await load_configuration();
     } catch (...) {
-        ex = std::current_exception();
-    }
-    if (ex) {
-        //
-        // In case of an error:
-        //    - Halt if in the constructor.
-        //    - Print an error when reloading.
-        //
-        if (_state == snitch_state::initializing) {
-            logger().error("Failed to parse a properties file ({}). Halting...", _prop_file_name);
-            co_await coroutine::return_exception_ptr(std::move(ex));
-        } else {
-            logger().warn("Failed to reload a properties file ({}). Using previous values.", _prop_file_name);
-        }
+        logger().error("Failed to parse a properties file ({}). Halting...", _prop_file_name);
+        throw;
     }
 }
 
-future<> gossiping_property_file_snitch::reload_configuration() {
+future<> gossiping_property_file_snitch::load_configuration() {
     // "prefer_local" is FALSE by default
     bool new_prefer_local = false;
     sstring new_dc;
@@ -149,70 +83,10 @@ future<> gossiping_property_file_snitch::reload_configuration() {
         }
     }
 
-    if (_state == snitch_state::initializing || _my_dc != new_dc || _my_rack != new_rack || _prefer_local != new_prefer_local) {
-        co_await container().invoke_on_all([new_dc, new_rack, new_prefer_local] (snitch_ptr& local_s) {
-            local_s->set_my_dc_and_rack(new_dc, new_rack);
-            local_s->set_prefer_local(new_prefer_local);
-        });
-    }
-}
-
-void gossiping_property_file_snitch::set_stopped() {
-    if (_state == snitch_state::stopping) {
-        _state = snitch_state::stopped;
-    } else {
-        _state = snitch_state::io_paused;
-    }
-
-    _io_is_stopped.set_value();
-}
-
-future<> gossiping_property_file_snitch::stop_io() {
-    if (this_shard_id() == _file_reader_cpu_id) {
-        _file_reader.cancel();
-
-        // If timer is not running then set the STOPPED state right away.
-        if (!_file_reader_runs) {
-            set_stopped();
-        }
-    } else {
-        set_stopped();
-    }
-
-    return _io_is_stopped.get_future();
-}
-
-void gossiping_property_file_snitch::resume_io() {
-    reset_io_state();
-    start_io();
-    set_snitch_ready();
-}
-
-void gossiping_property_file_snitch::start_io() {
-    // Run a timer only on specific CPU
-    if (this_shard_id() == _file_reader_cpu_id) {
-        _file_reader.arm(reload_property_file_period());
-    }
-}
-
-future<> gossiping_property_file_snitch::stop() {
-    if (_state == snitch_state::stopped || _state == snitch_state::io_paused) {
-        co_return;
-    }
-
-    _state = snitch_state::stopping;
-
-    co_await stop_io();
-}
-
-future<> gossiping_property_file_snitch::pause_io() {
-    if (_state == snitch_state::stopped || _state == snitch_state::io_paused) {
-        co_return;
-    }
-
-    _state = snitch_state::io_pausing;
-
-    co_await stop_io();
+    co_await container().invoke_on_all([new_dc, new_rack, new_prefer_local] (snitch_ptr& local_s) {
+        local_s->set_my_dc_and_rack(new_dc, new_rack);
+        local_s->set_prefer_local(new_prefer_local);
+    });
 }
 
 } // namespace locator
