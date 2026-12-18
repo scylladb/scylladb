@@ -25,6 +25,7 @@ import re
 import shutil
 import uuid
 from . import nodetool
+from . import rest_api
 from . import util
 import stat
 from typing import Iterable, Type, Union
@@ -1911,14 +1912,19 @@ def test_scylla_sstable_format_version(cql, test_keyspace, scylla_data_dir):
                                 (?P<id>[^-]+)-          # sstable identifier
                                 (?P<format>\w+)-        # format: 'big'
                                 (?P<component>.*)       # component: e.g., 'Data'""", re.X)
+    # Expect the format the server chose for new sstables, instead of
+    # hard-coding the default, which changes over time and can be overridden
+    # when running against an existing Scylla installation. The chosen
+    # format can also differ from the configured sstable_format, depending
+    # on the enabled cluster features.
+    expected_version = rest_api.get_request(cql, "system", "chosen_sstable_version")
     with scylla_sstable(simple_clustering_table, cql, test_keyspace, scylla_data_dir) as (_, _, sstables):
         for fn in sstables:
             stem = pathlib.Path(fn).stem
             matched = sstable_re.match(stem)
             assert matched is not None, f"unmatched sstable component path: {fn}"
             sstable_version = matched["version"]
-            # "mt" is currently the default sstable format version.
-            assert sstable_version == "mt", f"unexpected sstable format: {sstable_version}"
+            assert sstable_version == expected_version, f"unexpected sstable format: {sstable_version}, expected: {expected_version}"
 
 def test_create_local_key_file(scylla_path):
     with tempfile.TemporaryDirectory() as dir:
