@@ -240,6 +240,7 @@ def get_current_version_description(path: str) -> ScyllaVersionDescription:
 # the version and build id below.
 PINNED_SCYLLA_2025_1 = ("2025.1", "2025.1.17-0.20261111.ba0acfcb6d74")
 PINNED_SCYLLA_2026_1 = ("2026.1", "2026.1.16-0.20261110.086ce53c1894")
+PINNED_SCYLLA_2026_4 = ("2026.4", "2026.4.2-0.20261213.705a2350e407")
 
 
 def fetch_and_install_pinned_scylla_version(pinned_release: tuple[str, str], build_mode: str) -> str:
@@ -277,6 +278,17 @@ async def get_scylla_2026_1_executable(build_mode: str) -> str:
 async def get_scylla_2026_1_description(build_mode: str) -> ScyllaVersionDescription:
     return ScyllaVersionDescription(
         path=str(await get_scylla_2026_1_executable(build_mode)),
+        config={'experimental_features': list(EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS)},
+        argv=[],
+    )
+
+async def get_scylla_2026_4_executable(build_mode: str) -> str:
+    return fetch_and_install_pinned_scylla_version(PINNED_SCYLLA_2026_4, build_mode)
+
+
+async def get_scylla_2026_4_description(build_mode: str) -> ScyllaVersionDescription:
+    return ScyllaVersionDescription(
+        path=str(await get_scylla_2026_4_executable(build_mode)),
         config={'experimental_features': list(EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS)},
         argv=[],
     )
