@@ -469,6 +469,7 @@ std::vector<sstables::shared_sstable> load_sstables_of_storage(schema_ptr schema
             sstables::sstable_state::normal, default_io_error_handler_gen());
     auto flags = sstables::sstable_directory::process_flags::read_only();
     flags.skip_vanished_sstables = ignore_incomplete_sstables;
+    flags.sstable_open_config.keep_cardinality_sketch = true;
     sst_dir.scan_sstable_dir().get();
     try {
         sst_dir.process_sstable_dir(flags).get();
@@ -677,6 +678,7 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
             auto open_cfg = sstables::sstable_open_config{
                 .load_first_and_last_position_metadata = false,
                 .keep_sharding_metadata = true,
+                .keep_cardinality_sketch = true,
             };
             co_await sst->load(schema->get_sharder(), open_cfg);
         } catch (...) {
@@ -1777,6 +1779,7 @@ public:
                 {sstables::sstable_feature::CorrectEmptyCounters, "CorrectEmptyCounters"},
                 {sstables::sstable_feature::CorrectUDTsInCollections, "CorrectUDTsInCollections"},
                 {sstables::sstable_feature::CorrectLastPiBlockWidth, "CorrectLastPiBlockWidth"},
+                {sstables::sstable_feature::CorrectCardinalityEstimator, "CorrectCardinalityEstimator"},
         };
         _writer.StartObject();
         _writer.Key("mask");

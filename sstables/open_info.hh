@@ -88,6 +88,9 @@ struct sstable_open_config {
     bool keep_sharding_metadata = false;
     // Allows unsealed sstable to be loaded, since it must read components from temporary TOC instead.
     bool unsealed_sstable = false;
+    // Keep the cardinality sketch of the Compaction metadata in memory, instead of
+    // dropping it after reading Statistics (see sstable::read_compaction_metadata()).
+    bool keep_cardinality_sketch = false;
 };
 
 }
