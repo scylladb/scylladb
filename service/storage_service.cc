@@ -241,11 +241,6 @@ storage_service::storage_service(abort_source& abort_source,
         , _batchlog_manager(bm)
         , _sys_ks(sys_ks)
         , _sys_dist_ks(sys_dist_ks)
-        , _snitch_reconfigure([this] {
-            return container().invoke_on(0, [] (auto& ss) {
-                return ss.snitch_reconfigured();
-            });
-        })
         , _tablet_allocator(tablet_allocator)
         , _cdc_gens(cdc_gens)
         , _view_builder(view_builder)
@@ -274,10 +269,6 @@ storage_service::storage_service(abort_source& abort_source,
     _listeners.emplace_back(make_lw_shared(bs2::scoped_connection(general_disk_error.connect([this] { do_isolate_on_error(disk_error::regular); }))));
     _listeners.emplace_back(make_lw_shared(bs2::scoped_connection(commit_error.connect([this] { do_isolate_on_error(disk_error::commit); }))));
     _listeners.emplace_back(make_lw_shared(bs2::scoped_connection(logstor_error.connect([this] { do_isolate_on_error(disk_error::logstor); }))));
-
-    if (_snitch.local_is_initialized()) {
-        _listeners.emplace_back(make_lw_shared(_snitch.local()->when_reconfigured(_snitch_reconfigure)));
-    }
 
     init_messaging_service();
     _migration_manager.local().plug_storage_service(*this);
@@ -4775,20 +4766,6 @@ void storage_service::start_tablet_split_monitor() {
     }
     slogger.info("Starting the tablet split monitor...");
     _tablet_split_monitor = run_tablet_split_monitor();
-}
-
-future<> storage_service::snitch_reconfigured() {
-    SCYLLA_ASSERT(this_shard_id() == 0);
-    auto& snitch = _snitch.local();
-    co_await mutate_token_metadata([&snitch] (mutable_token_metadata_ptr tmptr) -> future<> {
-        // re-read local rack and DC info
-        tmptr->update_topology(tmptr->get_my_id(), snitch->get_location());
-        return make_ready_future<>();
-    });
-
-    if (_gossiper.is_enabled()) {
-        co_await _gossiper.add_local_application_state(snitch->get_app_states());
-    }
 }
 
 // Decides whether a topology barrier should evict (abort) user repairs

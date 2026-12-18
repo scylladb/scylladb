@@ -11,8 +11,6 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <boost/signals2/signal_type.hpp>
-#include <boost/signals2/dummy_mutex.hpp>
 
 #include "gms/endpoint_state.hh"
 #include "locator/types.hh"
@@ -29,10 +27,6 @@ enum class application_state;
 }
 
 namespace locator {
-
-using snitch_signal_t = boost::signals2::signal_type<void (), boost::signals2::keywords::mutex_type<boost::signals2::dummy_mutex>>::type;
-using snitch_signal_slot_t = std::function<future<>()>;
-using snitch_signal_connection_t = boost::signals2::scoped_connection;
 
 struct snitch_ptr;
 
@@ -125,11 +119,6 @@ public:
     virtual future<> reload_gossiper_state() {
         // noop by default
         return make_ready_future<>();
-    }
-
-    virtual snitch_signal_connection_t when_reconfigured(snitch_signal_slot_t& slot) {
-        // no updates by default
-        return snitch_signal_connection_t();
     }
 
     // tells whether the INTERNAL_IP address should be preferred over endpoint address

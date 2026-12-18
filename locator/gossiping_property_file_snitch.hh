@@ -42,13 +42,6 @@ public:
 
     gossiping_property_file_snitch(const snitch_config&);
 
-    virtual snitch_signal_connection_t when_reconfigured(snitch_signal_slot_t& slot) override {
-        return _reconfigured.connect([slot = std::move(slot)] () mutable {
-            // the signal is fired inside thread context
-            slot().get();
-        });
-    }
-
 private:
     future<> periodic_reader_callback();
 
@@ -87,7 +80,6 @@ private:
     std::istringstream _istrm;
     bool _file_reader_runs = false;
     unsigned _file_reader_cpu_id;
-    snitch_signal_t _reconfigured;
     promise<> _io_is_stopped;
     std::optional<gms::inet_address> _listen_address;
 

@@ -154,9 +154,6 @@ future<> gossiping_property_file_snitch::reload_configuration() {
             local_s->set_my_dc_and_rack(new_dc, new_rack);
             local_s->set_prefer_local(new_prefer_local);
         });
-        co_await seastar::async([this] {
-            _reconfigured();
-        });
     }
 }
 
