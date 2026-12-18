@@ -189,7 +189,11 @@ async def test_balance_by_live_bytes(manager: ScyllaClusterManager):
     heavy_keys_per_tablet = 12
     light_keys_per_tablet = 4
     # The capacity of a node is its free space plus its pool, not the raw disk.
-    balancing_cfg = cfg | {'force_effective_capacity_to_raw_disk_capacity': False}
+    # The live data is a few MiB, so on a test disk the nodes differ by a tiny fraction of their
+    # capacity. Only the size-based balancer balances that; the pressure balancer leaves node
+    # utilization within its tolerance.
+    balancing_cfg = cfg | {'force_effective_capacity_to_raw_disk_capacity': False,
+                           'tablet_load_balancer_algorithm': 'size-based'}
 
     servers = await manager.servers_add(2, cmdline=cmdline, config=balancing_cfg, property_file={'dc': 'dc1', 'rack': 'r1'})
     cql = manager.get_cql()

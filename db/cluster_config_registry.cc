@@ -69,6 +69,7 @@ config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
+config_value parse_tablet_load_balancer_algorithm(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -249,6 +250,33 @@ constexpr std::array registry_options = {
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
+    },
+    // The tablet load balancer reads these on the group0 leader and applies them to the whole
+    // cluster, so only the CLUSTER scope makes sense.
+    option{
+        .name = "tablet_load_balancer_algorithm",
+        .description = "Tablet load balancing algorithm for the inter-node and intra-node balancing phases: 'size-based' or 'pressure'. The pressure balancer is used only with enforce_rack_list",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("size-based"),
+        .custom_parser = parse_tablet_load_balancer_algorithm,
+        .custom_expected_description = "'size-based' or 'pressure'",
+        .kind = option_kind::db_config,
+    },
+    option{
+        .name = "tablet_load_balancer_safety_threshold",
+        .description = "Safety threshold of the pressure tablet balancer: a node above this utilization is relieved",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 0.90,
+        .kind = option_kind::db_config,
+        .valid_range = floating_point_range::make({0, false}, {1}),
+    },
+    option{
+        .name = "tablet_load_balancer_utilization_tolerance",
+        .description = "Utilization tolerance of the pressure tablet balancer: how far from the mean a node's utilization may be before bytes are balanced",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 0.05,
+        .kind = option_kind::db_config,
+        .valid_range = floating_point_range::make({0, false}, {1, false}),
     },
 };
 
@@ -431,6 +459,15 @@ config_value parse_compaction_controller(std::string_view value) {
         throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
     }
     return value;
+}
+
+config_value parse_tablet_load_balancer_algorithm(std::string_view value) {
+    for (std::string_view name : {"size-based", "pressure"}) {
+        if (value == name) {
+            return name;
+        }
+    }
+    throw marshal_exception("expected 'size-based' or 'pressure'");
 }
 
 static std::optional<seastar::sstring> validate_with_custom_parser(const option& opt, std::string_view value) {
