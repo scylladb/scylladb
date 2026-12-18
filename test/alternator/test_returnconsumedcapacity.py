@@ -6,7 +6,7 @@
 
 import pytest
 from botocore.exceptions import ClientError
-from test.alternator.util import random_string, random_bytes, new_test_table
+from test.alternator.util import random_string, random_bytes, new_test_table, is_aws, scylla_config_temporary
 from decimal import Decimal
 KB = 1024
 
@@ -128,8 +128,10 @@ def test_long_put(test_table):
 # over an existing item, the longer of the items is the
 # limit calculation
 # By default, Alternator does not perform a read-before-write.
-# To force it to, we need to request the old value.
-def test_short_after_long_put(test_table):
+# To force it to, we need to request the old value, or enable
+# alternator_force_read_before_write.
+@pytest.mark.parametrize('read_old_item', ['ReturnValues', 'force_read_before_write'])
+def test_short_after_long_put(dynamodb, test_table, read_old_item):
     p = random_string()
     c = random_string()
     val = random_string()
@@ -140,7 +142,10 @@ def test_short_after_long_put(test_table):
     assert 'ConsumedCapacity' in response
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
-    response = test_table.put_item(Item={'p': p, 'c': c, 'att': val, 'another': 'a'}, ReturnConsumedCapacity='TOTAL', ReturnValues='ALL_OLD')  # Perform a put_item with total length < 1KB
+    return_values = {'ReturnValues': 'ALL_OLD'} if read_old_item == 'ReturnValues' else {}
+    with scylla_config_temporary(dynamodb, 'alternator_force_read_before_write', 'true',
+            nop=read_old_item == 'ReturnValues' or is_aws(dynamodb)):
+        response = test_table.put_item(Item={'p': p, 'c': c, 'att': val, 'another': 'a'}, ReturnConsumedCapacity='TOTAL', **return_values)  # Perform a put_item with total length < 1KB
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
 # This test validate that attribute names that are longer than one byte
@@ -227,12 +232,12 @@ def test_delete_missing_item(test_table_sb):
     assert 'ConsumedCapacity' in response
     assert 1 == response['ConsumedCapacity']["CapacityUnits"]
 
-# Validates that when the old value is returned the WCU takes
-# Its size into account in the WCU calculation.
+# Validates that the WCU takes the size of the old item into account.
 # WCU is calculated based on 1KB block size.
-# The test uses Return value so that the API
-# would take the previous item length into account
-def test_long_delete(test_table):
+# Alternator reads the old item, and thus knows its size, when the request
+# asks for ReturnValues, or when alternator_force_read_before_write is enabled.
+@pytest.mark.parametrize('read_old_item', ['ReturnValues', 'force_read_before_write'])
+def test_long_delete(dynamodb, test_table, read_old_item):
     p = random_string()
     c = random_string()
     val = random_string()
@@ -241,7 +246,10 @@ def test_long_delete(test_table):
 
     val2 = 'a' * (1 + 2*KB - total_length)  # val2 is a string that makes the total message length equals to 2KB+1
     test_table.put_item(Item={'p': p, 'c': c, 'att': val, 'another': val2}, ReturnConsumedCapacity='TOTAL')
-    response = test_table.delete_item(Key={'p': p, 'c': c}, ReturnConsumedCapacity='TOTAL', ReturnValues='ALL_OLD')
+    return_values = {'ReturnValues': 'ALL_OLD'} if read_old_item == 'ReturnValues' else {}
+    with scylla_config_temporary(dynamodb, 'alternator_force_read_before_write', 'true',
+            nop=read_old_item == 'ReturnValues' or is_aws(dynamodb)):
+        response = test_table.delete_item(Key={'p': p, 'c': c}, ReturnConsumedCapacity='TOTAL', **return_values)
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
 # The simple update item validates that when updating a short item in a table
@@ -288,12 +296,12 @@ def test_update_item_long_attr(test_table_sb):
     assert 'ConsumedCapacity' in response
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
-# Validates that when the old value is returned the WCU takes
-# Its size into account in the WCU calculation.
+# Validates that the WCU takes the size of the old item into account.
 # WCU is calculated based on 1KB block size.
-# The test uses Return value so that the API
-# would take the previous item length into account
-def test_long_update(test_table):
+# Alternator reads the old item, and thus knows its size, when the request
+# asks for ReturnValues, or when alternator_force_read_before_write is enabled.
+@pytest.mark.parametrize('read_old_item', ['ReturnValues', 'force_read_before_write'])
+def test_long_update(dynamodb, test_table, read_old_item):
     p = random_string()
     c = random_string()
     val = random_string()
@@ -303,9 +311,12 @@ def test_long_update(test_table):
     val2 = 'a' * (1 + 2*KB - total_length)  # val2 is a string that makes the total message length equals to 2KB+1
     test_table.put_item(Item={'p': p, 'c': c, 'att': val, 'another': val2})
     val1 = 'a' # we replace the long string of val2 with a short string
-    response = test_table.update_item(Key={'p': p, 'c': c}, UpdateExpression='SET another = :val1',
-        ExpressionAttributeValues={':val1': val1},
-        ReturnConsumedCapacity='TOTAL', ReturnValues='ALL_OLD')
+    return_values = {'ReturnValues': 'ALL_OLD'} if read_old_item == 'ReturnValues' else {}
+    with scylla_config_temporary(dynamodb, 'alternator_force_read_before_write', 'true',
+            nop=read_old_item == 'ReturnValues' or is_aws(dynamodb)):
+        response = test_table.update_item(Key={'p': p, 'c': c}, UpdateExpression='SET another = :val1',
+            ExpressionAttributeValues={':val1': val1},
+            ReturnConsumedCapacity='TOTAL', **return_values)
     assert 3 == response['ConsumedCapacity']["CapacityUnits"]
 
 # A simple batch getItem test
