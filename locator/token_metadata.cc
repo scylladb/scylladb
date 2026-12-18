@@ -183,6 +183,8 @@ public:
     // Is any node being replaced by another node
     bool is_any_node_being_replaced() const;
 
+    std::optional<host_id> get_replaced_node(host_id replacing_node) const;
+
     void add_replacing_endpoint(host_id existing_node, host_id replacing_node);
 
     void del_replacing_endpoint(host_id existing_node);
@@ -600,6 +602,15 @@ bool token_metadata_impl::is_being_replaced(host_id endpoint) const {
 
 bool token_metadata_impl::is_any_node_being_replaced() const {
     return !_replacing_endpoints.empty();
+}
+
+std::optional<host_id> token_metadata_impl::get_replaced_node(host_id replacing_node) const {
+    for (const auto& [replace_from, replace_to] : _replacing_endpoints) {
+        if (replace_to == replacing_node) {
+            return replace_from;
+        }
+    }
+    return std::nullopt;
 }
 
 void token_metadata_impl::remove_endpoint(host_id endpoint) {
@@ -1091,6 +1102,11 @@ token_metadata::is_being_replaced(host_id endpoint) const {
 bool
 token_metadata::is_any_node_being_replaced() const {
     return _impl->is_any_node_being_replaced();
+}
+
+std::optional<host_id>
+token_metadata::get_replaced_node(host_id replacing_node) const {
+    return _impl->get_replaced_node(replacing_node);
 }
 
 void token_metadata::add_replacing_endpoint(host_id existing_node, host_id replacing_node) {

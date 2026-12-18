@@ -1816,6 +1816,9 @@ protected:
     // calls in helper methods in a convenient way. Since we hope this will be empty most of the time
     // it should not be a huge burden. (flw)
     host_id_vector_topology_change _dead_endpoints;
+    // Replicas whose acks and failures do not count toward CL. Live replicas in _not_counted_toward_cl stay in
+    // _targets and still get the write.
+    host_id_vector_topology_change _not_counted_toward_cl;
     size_t _cl_acks = 0;
     db::consistency_level _cl;
     db::write_type _type;
@@ -1841,9 +1844,14 @@ protected:
 
 protected:
     virtual bool waited_for(locator::host_id from) = 0;
+    // Check counts_toward_cl() before waited_for(): datacenter_sync_write_response_handler::waited_for()
+    // increments the DC ack count as a side effect.
+    bool counts_toward_cl(locator::host_id replica) const {
+        return !std::ranges::contains(_not_counted_toward_cl, replica);
+    }
     void signal(locator::host_id from) {
         _mutation_holder->reply(from);
-        if (waited_for(from)) {
+        if (counts_toward_cl(from) && waited_for(from)) {
             signal();
         }
     }
@@ -1854,11 +1862,12 @@ public:
             db::consistency_level cl, db::write_type type,
             std::unique_ptr<mutation_holder> mh, host_id_vector_replica_set targets, tracing::trace_state_ptr trace_state,
             storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, size_t pending_endpoints = 0,
-            host_id_vector_topology_change dead_endpoints = {}, is_cancellable cancellable = is_cancellable::no)
+            host_id_vector_topology_change dead_endpoints = {}, is_cancellable cancellable = is_cancellable::no,
+            host_id_vector_topology_change not_counted_toward_cl = {})
             : _id(p->get_next_response_id()), _proxy(std::move(p))
             , _effective_replication_map_ptr(std::move(erm))
             , _trace_state(trace_state), _mutation_holder(std::move(mh)), _targets(std::move(targets)),
-              _dead_endpoints(std::move(dead_endpoints)), _cl(cl), _type(type), _stats(stats), _expire_timer([this] { timeout_cb(); }), _permit(std::move(permit)),
+              _dead_endpoints(std::move(dead_endpoints)), _not_counted_toward_cl(std::move(not_counted_toward_cl)), _cl(cl), _type(type), _stats(stats), _expire_timer([this] { timeout_cb(); }), _permit(std::move(permit)),
               _rate_limit_info(rate_limit_info), _view_backlog(max_backlog()) {
         // original comment from cassandra:
         // during bootstrap, include pending endpoints in the count
@@ -1956,7 +1965,7 @@ public:
     }
 
     bool failure(locator::host_id from, size_t count, error err, exceptions::request_failure_reason reason, std::optional<sstring> msg) {
-        if (waited_for(from)) {
+        if (counts_toward_cl(from) && waited_for(from)) {
             _failed += count;
             _failed_replicas.add(from, reason);
             if (_total_block_for + _failed > _total_endpoints) {
@@ -2158,11 +2167,13 @@ public:
             db::consistency_level cl, db::write_type type,
             std::unique_ptr<mutation_holder> mh, host_id_vector_replica_set targets,
             const host_id_vector_topology_change& pending_endpoints, host_id_vector_topology_change dead_endpoints, tracing::trace_state_ptr tr_state,
-            storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable) :
+            storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable,
+            host_id_vector_topology_change not_counted_toward_cl) :
                 abstract_write_response_handler(p, ermp, cl, type, std::move(mh), // can't move ermp, it's used below
                         std::move(targets), std::move(tr_state), stats, std::move(permit), rate_limit_info,
-                        ermp->get_topology().count_local_endpoints(pending_endpoints), std::move(dead_endpoints), cancellable) {
-        _total_endpoints = _effective_replication_map_ptr->get_topology().count_local_endpoints(_targets);
+                        ermp->get_topology().count_local_endpoints(pending_endpoints), std::move(dead_endpoints), cancellable, std::move(not_counted_toward_cl)) {
+        const auto in_local_dc = _effective_replication_map_ptr->get_topology().get_local_dc_filter();
+        _total_endpoints = std::ranges::count_if(_targets, [&] (locator::host_id replica) { return counts_toward_cl(replica) && in_local_dc(replica); });
     }
 };
 
@@ -2176,10 +2187,12 @@ public:
             db::consistency_level cl, db::write_type type,
             std::unique_ptr<mutation_holder> mh, host_id_vector_replica_set targets,
             const host_id_vector_topology_change& pending_endpoints, host_id_vector_topology_change dead_endpoints, tracing::trace_state_ptr tr_state,
-            storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable) :
+            storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable,
+            host_id_vector_topology_change not_counted_toward_cl) :
                 abstract_write_response_handler(std::move(p), std::move(ermp), cl, type, std::move(mh),
-                        std::move(targets), std::move(tr_state), stats, std::move(permit), rate_limit_info, pending_endpoints.size(), std::move(dead_endpoints), cancellable) {
-        _total_endpoints = _targets.size();
+                        std::move(targets), std::move(tr_state), stats, std::move(permit), rate_limit_info, pending_endpoints.size(), std::move(dead_endpoints), cancellable,
+                        std::move(not_counted_toward_cl)) {
+        _total_endpoints = std::ranges::count_if(_targets, [this] (locator::host_id replica) { return counts_toward_cl(replica); });
     }
 };
 
@@ -2266,8 +2279,9 @@ public:
     datacenter_sync_write_response_handler(shared_ptr<storage_proxy> p, locator::effective_replication_map_ptr ermp, db::consistency_level cl, db::write_type type,
             std::unique_ptr<mutation_holder> mh, host_id_vector_replica_set targets, const host_id_vector_topology_change& pending_endpoints,
             host_id_vector_topology_change dead_endpoints, tracing::trace_state_ptr tr_state, storage_proxy::write_stats& stats, service_permit permit,
-            db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable) :
-        abstract_write_response_handler(std::move(p), std::move(ermp), cl, type, std::move(mh), targets, std::move(tr_state), stats, std::move(permit), rate_limit_info, 0, dead_endpoints, cancellable) {
+            db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable, host_id_vector_topology_change not_counted_toward_cl) :
+        abstract_write_response_handler(std::move(p), std::move(ermp), cl, type, std::move(mh), targets, std::move(tr_state), stats, std::move(permit), rate_limit_info, 0, dead_endpoints, cancellable,
+                std::move(not_counted_toward_cl)) {
         auto* erm = _effective_replication_map_ptr.get();
         auto& topology = erm->get_topology();
 
@@ -2278,8 +2292,8 @@ public:
                 auto pending_for_dc = std::ranges::count_if(pending_endpoints, [&topology, &dc] (const locator::host_id& ep){
                     return topology.get_datacenter(ep) == dc;
                 });
-                size_t total_endpoints_for_dc = std::ranges::count_if(targets, [&topology, &dc] (const locator::host_id& ep){
-                    return topology.get_datacenter(ep) == dc;
+                size_t total_endpoints_for_dc = std::ranges::count_if(targets, [this, &topology, &dc] (const locator::host_id& replica){
+                    return counts_toward_cl(replica) && topology.get_datacenter(replica) == dc;
                 });
                 _dc_responses.emplace(dc, dc_info{0, db::local_quorum_for(*erm, dc) + pending_for_dc, total_endpoints_for_dc, 0});
                 _total_block_for += pending_for_dc;
@@ -2287,6 +2301,9 @@ public:
         }
     }
     bool failure(locator::host_id from, size_t count, error err, exceptions::request_failure_reason reason) override {
+        if (!counts_toward_cl(from)) {
+            return false;
+        }
         auto& topology = _effective_replication_map_ptr->get_topology();
         const sstring& dc = topology.get_datacenter(from);
         auto dc_resp = _dc_responses.find(dc);
@@ -3023,17 +3040,21 @@ future<result<>> storage_proxy::response_wait(storage_proxy::response_id_type id
 result<storage_proxy::response_id_type> storage_proxy::make_write_response_handler(locator::effective_replication_map_ptr ermp,
                              db::consistency_level cl, db::write_type type, std::unique_ptr<mutation_holder> m,
                              host_id_vector_replica_set targets, const host_id_vector_topology_change& pending_endpoints, host_id_vector_topology_change dead_endpoints, tracing::trace_state_ptr tr_state,
-                             storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable, bool skip_large_data_guardrails, db::large_data_violation_type* violations_out)
+                             storage_proxy::write_stats& stats, service_permit permit, db::per_partition_rate_limit::info rate_limit_info, is_cancellable cancellable, bool skip_large_data_guardrails, db::large_data_violation_type* violations_out,
+                             host_id_vector_topology_change not_counted_toward_cl)
 {
     shared_ptr<abstract_write_response_handler> h;
     auto& rs = ermp->get_replication_strategy();
 
     if (db::is_datacenter_local(cl)) {
-        h = ::make_shared<datacenter_write_response_handler>(shared_from_this(), std::move(ermp), cl, type, std::move(m), std::move(targets), pending_endpoints, std::move(dead_endpoints), std::move(tr_state), stats, std::move(permit), rate_limit_info, cancellable);
+        h = ::make_shared<datacenter_write_response_handler>(shared_from_this(), std::move(ermp), cl, type, std::move(m), std::move(targets), pending_endpoints, std::move(dead_endpoints), std::move(tr_state), stats, std::move(permit), rate_limit_info, cancellable,
+                std::move(not_counted_toward_cl));
     } else if (cl == db::consistency_level::EACH_QUORUM && rs.get_type() == locator::replication_strategy_type::network_topology){
-        h = ::make_shared<datacenter_sync_write_response_handler>(shared_from_this(), std::move(ermp), cl, type, std::move(m), std::move(targets), pending_endpoints, std::move(dead_endpoints), std::move(tr_state), stats, std::move(permit), rate_limit_info, cancellable);
+        h = ::make_shared<datacenter_sync_write_response_handler>(shared_from_this(), std::move(ermp), cl, type, std::move(m), std::move(targets), pending_endpoints, std::move(dead_endpoints), std::move(tr_state), stats, std::move(permit), rate_limit_info, cancellable,
+                std::move(not_counted_toward_cl));
     } else {
-        h = ::make_shared<write_response_handler>(shared_from_this(), std::move(ermp), cl, type, std::move(m), std::move(targets), pending_endpoints, std::move(dead_endpoints), std::move(tr_state), stats, std::move(permit), rate_limit_info, cancellable);
+        h = ::make_shared<write_response_handler>(shared_from_this(), std::move(ermp), cl, type, std::move(m), std::move(targets), pending_endpoints, std::move(dead_endpoints), std::move(tr_state), stats, std::move(permit), rate_limit_info, cancellable,
+                std::move(not_counted_toward_cl));
     }
     h->set_skip_large_data_guardrails(skip_large_data_guardrails);
     h->set_violations_out(std::move(violations_out));
@@ -3908,6 +3929,37 @@ storage_proxy::mutate_counter_on_leader_and_replicate(schema_ptr s, const frozen
     });
 }
 
+// Returns {replaced, replacing} if the only pending replica of `token` replaces a natural replica which
+// will never acknowledge a write again: a vnode replica being replaced, or a leaving tablet replica on an
+// excluded node (for example a tablet rebuild after replace or removenode). Otherwise returns an empty vector.
+static host_id_vector_topology_change replaced_and_replacing_replicas(const locator::effective_replication_map& erm, const dht::token& token,
+        const host_id_vector_replica_set& natural, const host_id_vector_topology_change& pending) {
+    if (pending.size() != 1) {
+        return {};
+    }
+    const auto replacing = pending.front();
+    if (erm.get_replication_strategy().uses_tablets()) {
+        // Check is_excluded() first because is_leaving() allocates. Every write to a migrating tablet runs
+        // this loop, and an excluded replica is rare.
+        const auto& topology = erm.get_topology();
+        for (const auto replica : natural) {
+            const auto* node = topology.find_node(replica);
+            if (node && node->is_excluded() && erm.is_leaving(replica, token)) {
+                return {replica, replacing};
+            }
+        }
+        return {};
+    }
+    // A vnode replace gives all tokens of the replaced node to the replacing node in the same rack, so the new replica
+    // set is `natural` with the replaced node swapped for the replacing node, unless another node leaves the ring.
+    const auto& token_meta = erm.get_token_metadata();
+    const auto replaced = token_meta.get_replaced_node(replacing);
+    if (!replaced || !std::ranges::contains(natural, *replaced) || !token_meta.get_leaving_endpoints().empty()) {
+        return {};
+    }
+    return {*replaced, replacing};
+}
+
 result<storage_proxy::response_id_type>
 storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::token& token, std::unique_ptr<mutation_holder> mh,
         db::consistency_level cl, db::write_type type, tracing::trace_state_ptr tr_state, service_permit permit, db::allow_per_partition_rate_limit allow_limit, is_cancellable cancellable, coordinator_mutate_options options) {
@@ -3991,10 +4043,25 @@ storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::tok
     slogger.trace("creating write handler with live: {} dead: {}", live_endpoints, dead_endpoints);
     tracing::trace(tr_state, "Creating write handler with live: {} dead: {}", live_endpoints, dead_endpoints);
 
-    db::assure_sufficient_live_nodes(cl, *erm, live_endpoints, pending_endpoints);
+    // When the only pending replica replaces a replica that never acks again, neither of them counts toward CL and
+    // pending_endpoints is cleared, so block_for stays at CL. The other replicas are in both the old and the new replica
+    // set, so CL acks from them satisfy CL in both sets (SCYLLADB-3211). CL=ANY keeps CL + #pending: hints bypass
+    // counts_toward_cl(), so a hint for the replaced or the replacing replica would satisfy ANY on its own.
+    auto not_counted_toward_cl = cl == db::consistency_level::ANY ? host_id_vector_topology_change{}
+            : replaced_and_replacing_replicas(*erm, token, natural_endpoints, pending_endpoints);
+    if (not_counted_toward_cl.empty()) {
+        db::assure_sufficient_live_nodes(cl, *erm, live_endpoints, pending_endpoints);
+    } else {
+        const auto live_for_cl = live_endpoints
+                | std::views::filter([&] (locator::host_id replica) { return !std::ranges::contains(not_counted_toward_cl, replica); })
+                | std::ranges::to<host_id_vector_replica_set>();
+        db::assure_sufficient_live_nodes(cl, *erm, live_for_cl, host_id_vector_topology_change{});
+        pending_endpoints.clear();
+    }
 
     return make_write_response_handler(std::move(erm), cl, type, std::move(mh), std::move(live_endpoints), pending_endpoints,
-            std::move(dead_endpoints), std::move(tr_state), get_stats(), std::move(permit), rate_limit_info, cancellable, options.bypass_large_data_guardrails, std::move(options.violations_out));
+            std::move(dead_endpoints), std::move(tr_state), get_stats(), std::move(permit), rate_limit_info, cancellable, options.bypass_large_data_guardrails, std::move(options.violations_out),
+            std::move(not_counted_toward_cl));
 }
 
 /**
