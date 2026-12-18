@@ -449,6 +449,35 @@ Implemented by `cluster_status_table` in `db/system_keyspace.cc`.
 
 ---
 
+## system.cluster_config
+
+Virtual table holding the effective value of every cluster config option at every object the option can be set on, as this node applies it. One partition per option, one row per object. Read-only. See [cluster_config.md](cluster_config.md).
+
+Schema:
+```cql
+CREATE TABLE system.cluster_config (
+    name text,
+    scope text,
+    parent_scope_name text,
+    scope_name text,
+    type text,
+    value text,
+    source text,
+    PRIMARY KEY (name, scope, parent_scope_name, scope_name)
+);
+```
+
+**Columns:**
+- `name`: Name of the option
+- `scope`: Kind of the object, one of `cluster`, `datacenter`, `rack`, `node`, `keyspace`, `table`
+- `parent_scope_name`: Keyspace of a table, datacenter of a rack, empty for the other scopes. Part of the key because table and rack names are unique only within it
+- `scope_name`: Name of the table, keyspace, datacenter or rack, host id of the node, empty for the cluster
+- `type`: Type of the option, one of `text`, `integer`, `floating_point`, `boolean`
+- `value`: The effective value at this object. Null, like `source`, where the queried node does not know it; see [The `system.cluster_config` Table](cluster_config.md#the-systemcluster_config-table)
+- `source`: Where the value comes from: the scope that stores it (same values as `scope`), `default` for the built-in default, or `local_config` for the queried node's own configuration (`scylla.yaml`, command line or `system.config`)
+
+Implemented by `cluster_config_table` in `db/virtual_tables.cc`.
+
 ## system.commitlog_cleanups
 
 Tracks commitlog cleanup operations, used to ensure durability guarantees are met.
@@ -1984,6 +2013,7 @@ Virtual tables behave just like regular tables from the user's point of view. Th
 The following system tables are virtual tables:
 - [cluster_status](#systemcluster_status)
 - [clients](#systemclients)
+- [cluster_config](#systemcluster_config)
 - [config](#systemconfig)
 - [custom_indexes](#systemcustom_indexes)
 - [load_per_node](#systemload_per_node)
