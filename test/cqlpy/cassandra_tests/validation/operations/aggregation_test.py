@@ -1837,7 +1837,9 @@ def testInfinity(cql, test_keyspace):
 
             assert_rows(execute(cql, table, "select avg(v1), avg(v2) from %s where bucket in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10);"),
                        row(FLOAT_INFINITY, DOUBLE_INFINITY))
-            assert_rows(execute(cql, table, "select sum(v1), avg(v2) from %s where bucket in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10);"),
+            # The original Java test has "sum(v1), avg(v2)" here, which checks
+            # avg(v2) again instead of sum(v2), apparently by mistake.
+            assert_rows(execute(cql, table, "select sum(v1), sum(v2) from %s where bucket in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10);"),
                        row(FLOAT_INFINITY, DOUBLE_INFINITY))
 
             execute(cql, table, "truncate %s")
