@@ -747,7 +747,7 @@ std::optional<shard_id> groups_manager::find_shard_for_tablet(global_tablet_id t
     }
     auto erm = _db.find_column_family(tablet.table).get_effective_replication_map();
     const auto& tm = erm->get_token_metadata();
-    const auto& tablet_map = tm.tablets().get_tablet_map(tablet.table);
+    const auto& tablet_map = erm->get_tablet_map();
     // The caller entered the topology session, so this map is the one the coordinator resolved
     // expected_gid from, not an older one; a tablet naming another group here is a bug.
     if (!tablet_map.has_raft_info() || tablet.tablet.value() >= tablet_map.tablet_count()
@@ -823,7 +823,7 @@ future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UU
 future<> groups_manager::wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
     auto& cf = _db.find_column_family(table);
     auto erm = cf.get_effective_replication_map();
-    auto& tmap = erm->get_token_metadata().tablets().get_tablet_map(table);
+    auto& tmap = erm->get_tablet_map();
     if (!tmap.has_raft_info()) {
         on_internal_error(logger, format("Table {} does not have raft info", table));
     }
