@@ -28,6 +28,7 @@
 #include "utils/s3/creds.hh"
 #include "utils/memory_data_sink.hh"
 #include "utils/lister.hh"
+#include "utils/chain_abort_source.hh"
 #include "utils/http.hh"
 #include "utils/object_storage_metrics.hh"
 
@@ -164,6 +165,9 @@ public:
         auto lc = _cf();
         return lc ? dynamic_pointer_cast<s3_client_wrapper>(lc)->_client : shared_ptr<s3::client>{};
     }
+    const shared_ptr<s3::client>& client() const noexcept {
+        return _client;
+    }
 
     future<> put_object(object_name name, ::memory_data_sink_buffers bufs, object_storage_attributes attributes, abort_source* as) override {
         return _client->put_object(name.str(), std::move(bufs), std::move(attributes), as);
@@ -196,8 +200,8 @@ public:
         auto info = co_await _client->get_object_info(name.str(), as);
         co_return std::move(info.metadata);
     }
-    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter) override {
-        return abstract_lister::make<s3::client::bucket_lister>(_client, std::move(bucket), std::move(prefix), std::move(filter));
+    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as) override {
+        return abstract_lister::make<s3::client::bucket_lister>(_client, std::move(bucket), std::move(prefix), std::move(filter), as);
     }
     future<> upload_file(std::filesystem::path path, object_name name, utils::upload_progress& up, seastar::abort_source* as) override {
         return _client->upload_file(std::move(path), name.str(), up, as);
@@ -213,6 +217,11 @@ public:
         return _client->close();
     }
 };
+
+shared_ptr<s3::client> sstables::get_s3_client(const shared_ptr<object_storage_client>& c) {
+    auto s3c = dynamic_pointer_cast<s3_client_wrapper>(c);
+    return s3c ? s3c->client() : shared_ptr<s3::client>{};
+}
 
 static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage_endpoint_param& ep, semaphore& memory) {
     auto& epc = ep.get_gs_storage();
@@ -313,7 +322,7 @@ public:
         auto info = co_await _client->get_object_info(name.bucket(), name.object(), as);
         co_return make_attributes(info.metadata);
     }
-    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter) override {
+    abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as) override {
         class list_impl : public abstract_lister::impl {
             shared_ptr<gcp::storage::client> _client;
             std::string _bucket, _prefix;
@@ -321,16 +330,19 @@ public:
             utils::gcp::storage::bucket_paging _paging;
             utils::chunked_vector<utils::gcp::storage::object_info> _info;
             size_t _pos;
+            // close() aborts it, and so does an abort of the abort source of the caller.
             seastar::abort_source _as;
+            optimized_optional<abort_source::subscription> _caller_abort;
 
         public:
-            list_impl(shared_ptr<gcp::storage::client> client, std::string bucket, std::string prefix, lister::filter_type filter)
+            list_impl(shared_ptr<gcp::storage::client> client, std::string bucket, std::string prefix, lister::filter_type filter, abort_source* as)
                 : _client(std::move(client))
                 , _bucket(std::move(bucket))
                 , _prefix(std::move(prefix))
                 , _filter(std::move(filter))
                 , _paging(1000)
                 , _pos(0)
+                , _caller_abort(utils::chain_abort_source(_as, as))
             {}
             future<std::optional<directory_entry>> get() override {
                 std::filesystem::path dir(_prefix);
@@ -358,7 +370,7 @@ public:
                 co_return;
             }
         };
-        return abstract_lister::make<list_impl>(_client, std::move(bucket), std::move(prefix), std::move(filter));
+        return abstract_lister::make<list_impl>(_client, std::move(bucket), std::move(prefix), std::move(filter), as);
     }
     future<> upload_file(std::filesystem::path path, object_name name, utils::upload_progress& up, seastar::abort_source* as) override {
         auto f = co_await open_file_dma(path.string(), open_flags::ro);

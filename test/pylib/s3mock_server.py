@@ -67,6 +67,24 @@ class S3MockServer:
     # is picked by the container runtime, see DockerizedServer.
     IMAGE_PORT = 7070
     STARTED_MESSAGE = 'Admin/S3 service listening on'
+    # The arguments of the container runtime. Other users can see a command
+    # line, so "-e" gets only the name of each variable: the runtime takes the
+    # value from its own environment.
+    DOCKER_ARGS = ['-e', 'ROOT_ACCESS_KEY', '-e', 'ROOT_SECRET_KEY']
+    # The arguments of the gateway.
+    IMAGE_ARGS = [
+        # The gateway accepts only SigV4 signatures for its own region, so it
+        # must have the region that Scylla and the tests sign with.
+        '--region', DEFAULT_REGION,
+        # Without this option, the gateway closes each connection after one
+        # reply (see SCYLLADB-4576).
+        '--keep-alive',
+        # The backend: a bucket is a directory, and an object is a file.
+        'posix',
+        # The top directory of the backend, in the container. The data goes
+        # away with the container.
+        '/tmp',
+    ]
 
     def __init__(self, log_dir, logger):
         """
@@ -141,18 +159,10 @@ class S3MockServer:
         server = DockerizedServer(self.IMAGE,
                                   self.log_dir,
                                   logfilenamebase='s3mock',
-                                  # The gateway verifies SigV4 signatures: the root account must
-                                  # be the pair the tests sign with, and the region the one they
-                                  # sign for.  /tmp is the image's writable scratch space.  The
-                                  # gateway closes every connection after one reply unless told
-                                  # otherwise, while dozens of tests share it at once and keep
-                                  # theirs alive (see SCYLLADB-4576).
-                                  # Key-only -e: podman takes the values from its own environment,
-                                  # so a real key pair inherited from CI is never on a command line.
-                                  docker_args=['-e', 'ROOT_ACCESS_KEY', '-e', 'ROOT_SECRET_KEY'],
+                                  docker_args=self.DOCKER_ARGS,
                                   env={**os.environ, 'ROOT_ACCESS_KEY': self.access_key,
                                        'ROOT_SECRET_KEY': self.secret_key},
-                                  image_args=['--region', self.DEFAULT_REGION, '--keep-alive', 'posix', '/tmp'],
+                                  image_args=self.IMAGE_ARGS,
                                   success_string=self.STARTED_MESSAGE,
                                   failure_string='address already in use',
                                   port=self.IMAGE_PORT)
