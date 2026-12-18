@@ -54,7 +54,7 @@ snitch_ptr::snitch_ptr(const snitch_config cfg)
         return cfg.name == snitch_class.qualified_name || cfg.name == snitch_class.short_name;
     });
     if (it == std::ranges::end(snitch_classes)) {
-        snitch_base::logger().error("Can't create snitch {}: not supported", cfg.name);
+        snitch_logger().error("Can't create snitch {}: not supported", cfg.name);
         throw std::invalid_argument(fmt::format("Snitch {} is not supported", cfg.name));
     }
     auto s = it->construct(cfg);

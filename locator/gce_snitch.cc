@@ -58,7 +58,7 @@ future<> gce_snitch::load_config() {
         sstring my_dc = az.substr(0, az.size() - 1 - my_rack.size());
 
         my_dc += (co_await load_property_file(_cfg)).dc_suffix();
-        logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
+        snitch_logger().info("GCESnitch using region: {}, zone: {}.", my_dc, my_rack);
         co_await container().invoke_on_all([my_dc, my_rack] (snitch_ptr& local_s) {
             local_s->set_my_dc_and_rack(my_dc, my_rack);
         });
@@ -83,10 +83,10 @@ static future<sstring> gce_api_call(sstring addr, sstring cmd) {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
                     if (i >= gce_snitch::GCE_API_CALL_RETRIES - 1) {
-                        snitch_base::logger().error("GCE API call failed: {}. Maximum number of retries exceeded", e.what());
+                        snitch_logger().error("GCE API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        snitch_base::logger().error("GCE API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
+                        snitch_logger().error("GCE API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
                 return backoff.retry().then([] {

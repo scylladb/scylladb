@@ -42,6 +42,11 @@ struct snitch_config {
     sstring gce_meta_server_url = "";
 };
 
+inline logging::logger& snitch_logger() {
+    static logging::logger logger("snitch_logger");
+    return logger;
+}
+
 class snitch_base {
 public:
     using ptr_type = std::unique_ptr<snitch_base>;
@@ -97,11 +102,6 @@ public:
     // tells whether the INTERNAL_IP address should be preferred over endpoint address
     virtual bool prefer_local() const noexcept {
         return false;
-    }
-
-    static logging::logger& logger() {
-        static logging::logger snitch_logger("snitch_logger");
-        return snitch_logger;
     }
 
 protected:

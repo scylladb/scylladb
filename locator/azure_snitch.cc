@@ -43,7 +43,7 @@ future<> azure_snitch::load_config() {
 
     sstring azure_region = region + datacenter_suffix;
 
-    logger().info("AzureSnitch using region: {}, zone: {}.", azure_region, azure_zone);
+    snitch_logger().info("AzureSnitch using region: {}, zone: {}.", azure_region, azure_zone);
 
     // Zoneless regions return empty zone
     sstring my_rack = (azure_zone != "" ? azure_zone : azure_region);
@@ -72,10 +72,10 @@ static future<sstring> azure_api_call(sstring path) {
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
                     if (i >= azure_snitch::AZURE_API_CALL_RETRIES - 1) {
-                        snitch_base::logger().error("Azure API call failed: {}. Maximum number of retries exceeded", e.what());
+                        snitch_logger().error("Azure API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        snitch_base::logger().error("Azure API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
+                        snitch_logger().error("Azure API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
                 return backoff.retry().then([] {

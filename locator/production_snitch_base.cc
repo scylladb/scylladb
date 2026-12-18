@@ -36,14 +36,14 @@ void production_snitch_base::set_my_dc_and_rack(const sstring& new_dc, const sst
         _my_dc = new_dc;
     } else {
         _my_dc = default_dc;
-        logger().warn("{} snitch attempted to set DC to an empty string, falling back to {}.", get_name(), default_dc);
+        snitch_logger().warn("{} snitch attempted to set DC to an empty string, falling back to {}.", get_name(), default_dc);
     }
 
     if (!new_rack.empty()) {
         _my_rack = new_rack;
     } else {
         _my_rack = default_rack;
-        logger().warn("{} snitch attempted to set rack to an empty string, falling back to {}.", get_name(), default_rack);
+        snitch_logger().warn("{} snitch attempted to set rack to an empty string, falling back to {}.", get_name(), default_rack);
     }
 }
 
@@ -65,19 +65,19 @@ sstring property_file::dc_suffix() const {
 
 [[noreturn]]
 static void throw_double_declaration(const property_file& file, const sstring& key) {
-    snitch_base::logger().warn("double \"{}\" declaration in {}", key, file.name);
+    snitch_logger().warn("double \"{}\" declaration in {}", key, file.name);
     throw bad_property_file_error();
 }
 
 [[noreturn]]
 void property_file::throw_bad_format(const sstring& line) const {
-    snitch_base::logger().warn("Bad format in properties file {}: {}", name, line);
+    snitch_logger().warn("Bad format in properties file {}: {}", name, line);
     throw bad_property_file_error();
 }
 
 [[noreturn]]
 void property_file::throw_incomplete_file() const {
-    snitch_base::logger().warn("Property file {} is incomplete. Some obligatory fields are missing.", name);
+    snitch_logger().warn("Property file {} is incomplete. Some obligatory fields are missing.", name);
     throw bad_property_file_error();
 }
 

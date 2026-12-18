@@ -18,7 +18,7 @@ gossiping_property_file_snitch::gossiping_property_file_snitch(const snitch_conf
         : production_snitch_base(cfg)
         , _listen_address(cfg.listen_address) {
     if (_listen_address->addr().is_addr_any()) {
-        logger().warn("Not gossiping INADDR_ANY as internal IP");
+        snitch_logger().warn("Not gossiping INADDR_ANY as internal IP");
         _listen_address.reset();
     }
 }
@@ -46,7 +46,7 @@ future<> gossiping_property_file_snitch::read_property_file() {
         const auto file = co_await load_property_file(_cfg);
         co_await load_configuration(file);
     } catch (...) {
-        logger().error("Failed to parse a properties file ({}). Halting...", property_file_name(_cfg));
+        snitch_logger().error("Failed to parse a properties file ({}). Halting...", property_file_name(_cfg));
         throw;
     }
 }

@@ -43,7 +43,7 @@ future<> ec2_snitch::load_config(bool prefer_local) {
 
         auto datacenter_suffix = (co_await load_property_file(_cfg)).dc_suffix();
         my_dc += datacenter_suffix;
-        logger().info("Ec2Snitch using region: {}, zone: {}.", my_dc, my_rack);
+        snitch_logger().info("Ec2Snitch using region: {}, zone: {}.", my_dc, my_rack);
         co_await container().invoke_on_all([prefer_local, my_dc, my_rack] (snitch_ptr& local_s) {
             local_s->set_my_dc_and_rack(my_dc, my_rack);
             local_s->set_prefer_local(prefer_local);
@@ -69,10 +69,10 @@ future<sstring> aws_api_call(sstring addr, uint16_t port, sstring cmd, std::opti
                     std::rethrow_exception(ep);
                 } catch (const std::system_error &e) {
                     if (i >= ec2_snitch::AWS_API_CALL_RETRIES - 1) {
-                        snitch_base::logger().error("EC2 API call failed: {}. Maximum number of retries exceeded", e.what());
+                        snitch_logger().error("EC2 API call failed: {}. Maximum number of retries exceeded", e.what());
                         throw e;
                     } else {
-                        snitch_base::logger().error("EC2 API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
+                        snitch_logger().error("EC2 API call failed: {}. Will retry in {} seconds", e.what(), std::chrono::duration_cast<std::chrono::seconds>(backoff.sleep_time()).count());
                     }
                 }
                 return backoff.retry().then([] {

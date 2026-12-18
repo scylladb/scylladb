@@ -38,7 +38,7 @@ future<> ec2_multi_region_snitch::start() {
                 auto i = macs.find('/');
                 auto mac = macs.substr(0, i);
                 if (i != std::string::npos && ++i != macs.size()) {
-                    logger().warn("Ec2MultiRegionSnitch (ipv6): more than one MAC address listed ({}). Will use first.", macs);
+                    snitch_logger().warn("Ec2MultiRegionSnitch (ipv6): more than one MAC address listed ({}). Will use first.", macs);
                 }
                 auto ipv6 = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, format(PUBLIC_IPV6_QUERY_REQ, mac), token);
                 _local_public_address = inet_address(ipv6);
@@ -50,7 +50,7 @@ future<> ec2_multi_region_snitch::start() {
         } catch (...) {
             std::throw_with_nested(exceptions::configuration_exception("Failed to get a Public IP. Public IP is a requirement for Ec2MultiRegionSnitch. Consider using a different snitch if your instance doesn't have it"));
         }
-        logger().info("Ec2MultiRegionSnitch using publicIP as identifier: {}", _local_public_address);
+        snitch_logger().info("Ec2MultiRegionSnitch using publicIP as identifier: {}", _local_public_address);
 
         if (!_local_public_address.addr().is_ipv6()) {
             sstring priv_addr = co_await aws_api_call(AWS_QUERY_SERVER_ADDR, AWS_QUERY_SERVER_PORT, PRIVATE_IP_QUERY_REQ, token);
