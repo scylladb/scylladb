@@ -6,8 +6,9 @@
 
 """Tests for what server_add() and servers_add() do around add_server().
 
-add_server() and the driver calls are stubbed: no Scylla process is involved,
-only the arguments the cluster passes on and the caller-side work around them.
+add_server(), the driver calls and extend_system_keyspaces() are stubbed: no
+Scylla process is involved, only the arguments the cluster passes on and the
+caller-side work around them.
 """
 
 import asyncio
@@ -37,6 +38,8 @@ class Calls:
     added: list[dict[str, Any]] = field(default_factory=list)
     connected: list[dict[str, Any]] = field(default_factory=list)
     updated: int = 0
+    # One entry per extend_system_keyspaces() call: whether the driver was connected or refreshed before it.
+    extended: list[bool] = field(default_factory=list)
     events: list[str] = field(default_factory=list)
     fail: Exception | None = None
     hang: bool = False
@@ -66,6 +69,9 @@ async def cluster(tmp_path: pathlib.Path) -> AsyncIterator[tuple[ScyllaCluster, 
     def driver_update() -> None:
         calls.updated += 1
 
+    async def extend_system_keyspaces() -> None:
+        calls.extended.append(bool(calls.connected or calls.updated))
+
     async def get_host_ip(server_id: ServerNum) -> IPAddress:
         return IPAddress(f"10.0.0.{server_id}")
 
@@ -75,6 +81,7 @@ async def cluster(tmp_path: pathlib.Path) -> AsyncIterator[tuple[ScyllaCluster, 
     cluster.add_server = add_server  # type: ignore[method-assign]
     cluster.driver_connect = driver_connect  # type: ignore[method-assign]
     cluster._driver_update = driver_update  # type: ignore[method-assign]
+    cluster.extend_system_keyspaces = extend_system_keyspaces  # type: ignore[method-assign]
     cluster.get_host_ip = get_host_ip  # type: ignore[method-assign]
     cluster.others_not_see_server = others_not_see_server  # type: ignore[method-assign]
     try:
@@ -157,6 +164,40 @@ async def test_connected_driver_is_refreshed(cluster, method: str) -> None:
 
     assert calls.updated == 1
     assert not calls.connected
+
+
+@BOTH
+@pytest.mark.parametrize("connected", [False, True])
+async def test_system_keyspaces_are_extended_once_the_driver_is_ready(cluster, method: str, connected: bool) -> None:
+    cluster, calls = cluster
+    if connected:
+        cluster.cql = object()  # type: ignore[assignment]
+    await add_one(cluster, method)
+
+    assert calls.extended == [True]
+
+
+@BOTH
+@pytest.mark.parametrize("kwargs", [
+    {"manage_system_keyspaces": False},
+    {"connect_driver": False},
+    {"start": False},
+    {"expected_error": "bad (thing)"},
+])
+async def test_system_keyspaces_are_not_extended(cluster, method: str, kwargs: dict[str, Any]) -> None:
+    cluster, calls = cluster
+    await add_one(cluster, method, **kwargs)
+
+    assert not calls.extended
+
+
+@BOTH
+async def test_system_keyspaces_are_not_extended_when_the_cluster_does_not_manage_them(cluster, method: str) -> None:
+    cluster, calls = cluster
+    cluster.manage_system_keyspaces = False
+    await add_one(cluster, method)
+
+    assert not calls.extended
 
 
 @BOTH

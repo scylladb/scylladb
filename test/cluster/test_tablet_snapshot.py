@@ -142,7 +142,11 @@ async def test_tablet_snapshot_taken_after_replace_before_rebuild(manager: Scyll
     In that window the topology model must still list the replaced node as a replica, while
     system.topology already has it as left and the joining node as normal.
     """
-    servers = await manager.servers_add(3, auto_rack_dc="dc1")
+    # Keep the system keyspaces on vnodes. The test leaves the replace waiting for the replaced
+    # node's tablet replicas, which lets go only when the test keyspace is dropped. Tablets of
+    # the system keyspaces on that node would keep it waiting.
+    cfg = {"tablets_mode_for_new_keyspaces": "disabled"}
+    servers = await manager.servers_add(3, config=cfg, auto_rack_dc="dc1")
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 3}"
@@ -168,7 +172,7 @@ async def test_tablet_snapshot_taken_after_replace_before_rebuild(manager: Scyll
 
         logger.info("Replacing the node, which blocks in await_tablets_rebuilt()")
         replace_cfg = ReplaceConfig(replaced_id=replaced_server.server_id, reuse_ip_addr=False, use_host_id=True)
-        joining_server = await manager.server_add(replace_cfg, start=False,
+        joining_server = await manager.server_add(replace_cfg, start=False, config=cfg,
                                                   property_file=replaced_server.property_file())
         joining_log = await manager.server_open_log(joining_server.server_id)
         replace_task = asyncio.create_task(manager.server_start(joining_server.server_id))

@@ -22,6 +22,7 @@
 #include <seastar/coroutine/exception.hh>
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
+#include "service/rack_list_system_keyspaces.hh"
 #include "service/topology_mutation.hh"
 #include "db/system_keyspace.hh"
 #include "data_dictionary/data_dictionary.hh"
@@ -227,6 +228,17 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config());
         utils::chunked_vector<mutation> muts;
         std::vector<sstring> warnings;
+
+        // Checked against the current schema and topology. An RF change of a tablets keyspace which is
+        // queued but not applied yet is not seen, so two concurrent statements can each pass the check.
+        if (!_attrs->get_replication_options().empty()) {
+            if (auto problem = service::check_system_keyspace_racks(qp.db(), *tmptr, *ks_md_update)) {
+                if (qp.system_keyspace_rack_check_error()) {
+                    co_await coroutine::return_exception(exceptions::invalid_request_exception(std::move(*problem)));
+                }
+                warnings.push_back(std::move(*problem));
+            }
+        }
 
         auto ts = mc.write_timestamp();
         auto global_request_id = mc.new_group0_state_id();

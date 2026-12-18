@@ -614,6 +614,9 @@ async def test_numeric_rf_to_rack_list_conversion(request: pytest.FixtureRequest
         return repl
 
     injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     config = {"tablets_mode_for_new_keyspaces": "enabled", "error_injections_at_startup": [injection]}
 
     servers = [await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
@@ -717,6 +720,9 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
         return repl
 
     injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     config = {
         "tablets_mode_for_new_keyspaces": "enabled",
         "rf_rack_valid_keyspaces": "false",
@@ -961,6 +967,51 @@ async def test_multi_rf_change_0_N(request: pytest.FixtureRequest, manager: Scyl
         for r in replicas:
             assert len(r.replicas) == 2
 
+async def test_multi_rf_change_0_N_keeps_rack_list(manager: ScyllaClusterManager) -> None:
+    """
+    An RF change adds a DC, with one of the two racks of that DC in the rack list. Neither
+    rf_rack_valid_keyspaces nor enforce_rack_list is on, so the load balancer plans per DC.
+
+    The plan which completes the RF change used to be made per DC too, while the keyspace still had
+    its old replication options, without the added DC. The load balancer then moved some of the new
+    replicas to the other rack, and later RF changes of the keyspace failed with
+    "replacing racks unsupported".
+
+    Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-7297.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false",
+              "tablet_load_stats_refresh_interval_in_seconds": 1}
+    cmdline = ['--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+
+    servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack2a'}),
+                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack2b'})]
+    rack2a_host_id = await manager.get_host_id(servers[2].server_id)
+    rack2b_host_id = await manager.get_host_id(servers[3].server_id)
+
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']} AND tablets = {'initial': 8}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        # The load balancer ignores a node until it has the node's load statistics.
+        await manager.api.quiesce_topology(servers[0].ip_addr)
+
+        await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a'], 'dc2': ['rack2b']}}")
+        await manager.api.quiesce_topology(servers[0].ip_addr)
+
+        replicas = await get_all_tablet_replicas(manager, servers[0], ks, "t")
+        assert len(replicas) == 8
+        for r in replicas:
+            hosts = [host for host, _ in r.replicas]
+            assert rack2b_host_id in hosts and rack2a_host_id not in hosts, f"The replicas of tablet {r.last_token} are not in the rack list: {r.replicas}"
+
+        # A later RF change needs the replicas to match the rack list.
+        await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b'], 'dc2': ['rack2b']}}")
+        replicas = await get_all_tablet_replicas(manager, servers[0], ks, "t")
+        for r in replicas:
+            assert len(r.replicas) == 3
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting a 0->N RF increase (adding a new DC)."""
@@ -1000,7 +1051,7 @@ async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manag
 
     task_manager_client = TaskManagerClient(manager.api)
     tasks = await task_manager_client.list_tasks(servers[0].ip_addr, "global_topology_requests")
-    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change"]
+    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change" and t.keyspace == "ks1"]
     assert len(rf_change_tasks) == 1
     task_id = rf_change_tasks[0].task_id
     await task_manager_client.abort_task(servers[0].ip_addr, task_id)
@@ -1070,7 +1121,7 @@ async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manag
 
     task_manager_client = TaskManagerClient(manager.api)
     tasks = await task_manager_client.list_tasks(servers[0].ip_addr, "global_topology_requests")
-    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change"]
+    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change" and t.keyspace == "ks1"]
     assert len(rf_change_tasks) == 1
     task_id = rf_change_tasks[0].task_id
     await task_manager_client.abort_task(servers[0].ip_addr, task_id)
@@ -1215,7 +1266,7 @@ async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequ
 
     task_manager_client = TaskManagerClient(manager.api)
     tasks = await task_manager_client.list_tasks(servers[0].ip_addr, "global_topology_requests")
-    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change"]
+    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change" and t.keyspace == "ks1"]
     assert len(rf_change_tasks) == 1
     task_id = rf_change_tasks[0].task_id
     await task_manager_client.abort_task(servers[0].ip_addr, task_id)
@@ -1259,6 +1310,9 @@ async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureR
         return repl
 
     numeric_injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     colocation_injection = "wait_with_rack_list_colocation"
     config = {"tablets_mode_for_new_keyspaces": "enabled", "error_injections_at_startup": [numeric_injection, colocation_injection]}
     cmdline = [
@@ -1295,7 +1349,7 @@ async def test_numeric_rf_to_rack_list_conversion_abort(request: pytest.FixtureR
 
     task_manager_client = TaskManagerClient(manager.api)
     tasks = await task_manager_client.list_tasks(servers[0].ip_addr, "global_topology_requests")
-    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change"]
+    rf_change_tasks = [t for t in tasks if t.type == "keyspace_rf_change" and t.keyspace == "ks1"]
     assert len(rf_change_tasks) == 1
     task_id = rf_change_tasks[0].task_id
     await task_manager_client.abort_task(servers[0].ip_addr, task_id)
@@ -1324,6 +1378,10 @@ async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, 
         '--logger-log-level', 'load_balancer=debug',
         '--smp=2',
     ]
+
+    # With the injection every tablet rebuild fails, also those which would extend the system
+    # keyspaces on tablets to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
 
     servers = await manager.servers_add(3, config=config, cmdline=cmdline, property_file=[
         {'dc': 'dc1', 'rack': 'rack1a'},
@@ -1380,6 +1438,10 @@ async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterM
         '--smp=2',
     ]
 
+    # With the injection every tablet rebuild fails, also those which would extend the system
+    # keyspaces on tablets to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
+
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
                await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1c'})]
@@ -1419,6 +1481,9 @@ async def test_rack_list_colocation_livelock_no_target_nodes(request: pytest.Fix
         return repl
 
     numeric_injection = "create_with_numeric"
+    # With the injection CQL rejects rack lists, so the system keyspaces on tablets cannot be
+    # extended to the racks of the new nodes.
+    manager.manage_system_keyspaces = False
     colocation_injection = "wait_with_rack_list_colocation"
     config = {
         "tablets_mode_for_new_keyspaces": "enabled",
@@ -2549,6 +2614,9 @@ async def check_tablet_rebuild_with_repair(manager: ScyllaClusterManager, fail: 
     cfg = {'enable_user_defined_functions': False, 'enable_tablets': True}
     if fail:
         cfg['error_injections_at_startup'] = ['rebuild_repair_stage_fail']
+        # With the injection every tablet rebuild fails, also those which would extend the
+        # system keyspaces on tablets to rack r2.
+        manager.manage_system_keyspaces = False
     host_ids = []
     servers = []
 
@@ -2584,13 +2652,16 @@ async def check_tablet_rebuild_with_repair(manager: ScyllaClusterManager, fail: 
         logs = []
         for s in servers:
             logs.append(await manager.server_open_log(s.server_id))
+        # Count only the rebuild below, not those which extended the system keyspaces on tablets to rack r2.
+        marks = [await log.mark() for log in logs]
 
         logger.info(f"Adding replica to tablet, host {new_replica[0]}")
         # Adding a third replica breaks the replication constraints of an RF-rack-valid
         # keyspace, hence force=True.
         await manager.api.add_tablet_replica(servers[0].ip_addr, ks, "test", new_replica[0], new_replica[1], 0, force=True)
 
-        assert sum([len(await log.grep(rf'.*Will set tablet .* stage to rebuild_repair.*')) for log in logs]) == 1
+        assert sum([len(await log.grep(rf'.*Will set tablet .* stage to rebuild_repair.*', from_mark=mark))
+                    for log, mark in zip(logs, marks)]) == 1
 
         replicas = await get_all_tablet_replicas(manager, servers[0], ks, 'test')
         logger.info(f"Tablet is now on [{replicas}]")

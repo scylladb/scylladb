@@ -303,7 +303,9 @@ async def test_remove_node_violating_rf_rack_with_rack_list(manager: ScyllaClust
     - Removing a node from r4 (listed rack) should be rejected - would violate RF-rack constraints
     - Removing a node from r3 (unlisted rack) should succeed - doesn't affect RF-rack validity
     """
-    cfg = {}
+    # Keep the system keyspaces on vnodes: on tablets the test framework replicates them to every rack,
+    # and then removing the last node of any rack is rejected whatever the keyspace of the test lists.
+    cfg = {'tablets_mode_for_new_keyspaces': 'disabled'}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     async def remove_node(srv_to_remove, expected_error: str = None):
@@ -361,7 +363,9 @@ async def test_remove_last_node_in_dc_violating_rf_rack(manager: ScyllaClusterMa
       rejected, then ALTER KEYSPACE to drop r2 from the rack list allows the
       removal to succeed.
     """
-    cfg = {'rf_rack_valid_keyspaces': True}
+    # Keep the system keyspaces on vnodes: on tablets the test framework replicates them to every rack,
+    # and then removing the last node of any rack is rejected whatever the keyspace of the test lists.
+    cfg = {'rf_rack_valid_keyspaces': True, 'tablets_mode_for_new_keyspaces': 'disabled'}
     cmdline = ['--logger-log-level', 'tablets=debug', '--logger-log-level', 'raft_topology=debug']
 
     if scenario == "last_in_dc":
@@ -419,7 +423,9 @@ async def test_remove_last_node_in_listed_rack_without_rf_rack_valid_keyspaces(m
     wouldn't fail on draining them. It used to succeed, leaving a keyspace
     that lists a rack with no nodes, in which no table could be created.
     """
-    cfg = {'rf_rack_valid_keyspaces': False}
+    # Keep the system keyspaces on vnodes: on tablets the test framework replicates them to every rack,
+    # and then removing the last node of any rack is rejected whatever the keyspace of the test lists.
+    cfg = {'rf_rack_valid_keyspaces': False, 'tablets_mode_for_new_keyspaces': 'disabled'}
     servers = await manager.servers_add(3, config=cfg, property_file=[
         {"dc": "dc1", "rack": "r1"},
         {"dc": "dc1", "rack": "r2"},

@@ -66,6 +66,12 @@ Procedure
     If a keyspace uses tablets and contains a Materialized View or Secondary Index, or if the `rf_rack_valid_keyspaces` option is set,
     the invariant is enforced for the keyspace, and the new node will be rejected if adding it would violate the invariant.
 
+.. note::
+
+    After adding the first node of a new rack, add the rack to the ``audit`` and ``system_traces`` keyspaces
+    if they use tablets, before using the rack in user keyspaces. See
+    :ref:`System Keyspaces on Tablets <system-keyspaces-on-tablets>`.
+
 #. Start the nodes with the following command:
 
     .. include:: /rst_include/scylla-commands-start-index.rst

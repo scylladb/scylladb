@@ -146,6 +146,14 @@ CRITICAL_DISK_UTILIZATION_LEVEL = 0.5
 # expects it to stay above.
 DISK_FILL_TARGET_RATIO = 1.2 * CRITICAL_DISK_UTILIZATION_LEVEL
 
+# The tests keep the system keyspaces on vnodes. On tablets, their RF changes and
+# tablet movement add group 0 commands, and a node of a new cluster holds about
+# 2.7M more (schema commitlog segment, system.raft), 13% of a 20M volume. Then the
+# node can reach the critical level by the test's writes alone, and a restart,
+# which frees the schema commitlog segment, drops a filled volume below the level
+# (about 12% freed, more than the margin of DISK_FILL_TARGET_RATIO).
+system_keyspaces_on_vnodes = {'tablets_mode_for_new_keyspaces': 'disabled'}
+
 # Since we create 20M volumes, we need to reduce the commitlog segment size
 # otherwise we hit out of space.
 global_cmdline = ["--disk-space-monitor-normal-polling-interval-in-seconds", "1",
@@ -161,7 +169,7 @@ global_cmdline = ["--disk-space-monitor-normal-polling-interval-in-seconds", "1"
 
 
 async def test_user_writes_rejection(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline, config=system_keyspaces_on_vnodes) as servers:
         cql, hosts = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[0].server_id)
@@ -212,7 +220,7 @@ async def test_user_writes_rejection(manager: ScyllaClusterManager, volumes_fact
 async def test_autotoggle_compaction(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     cmdline = [*global_cmdline,
                "--logger-log-level", "compaction=debug"]
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmdline) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmdline, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[0].server_id)
@@ -271,7 +279,7 @@ async def test_critical_utilization_during_decommission(manager: ScyllaClusterMa
                "--logger-log-level", "debug_error_injection=debug"
                ]
     async with space_limited_servers(manager, volumes_factory, ["20M"]*2, cmdline=cmdline,
-                                     property_file=[{"dc": "dc1", "rack": "r1"}]*2) as servers:
+                                     property_file=[{"dc": "dc1", "rack": "r1"}]*2, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[0].server_id)
@@ -306,7 +314,7 @@ async def test_critical_utilization_during_decommission(manager: ScyllaClusterMa
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_reject_split_compaction(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[0].server_id)
@@ -334,7 +342,7 @@ async def test_reject_split_compaction(manager: ScyllaClusterManager, volumes_fa
 async def test_split_compaction_not_triggered(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     cmd = [*global_cmdline,
            "--logger-log-level", "compaction=debug"]
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[0].server_id)
@@ -363,7 +371,7 @@ async def test_split_compaction_not_triggered(manager: ScyllaClusterManager, vol
 
 
 async def test_tablet_repair(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[0].server_id)
@@ -427,7 +435,7 @@ async def test_tablet_repair(manager: ScyllaClusterManager, volumes_factory: Cal
 
 
 async def test_autotoggle_reject_incoming_migrations(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=global_cmdline, config=system_keyspaces_on_vnodes) as servers:
         await manager.disable_tablet_balancing()
 
         cql, _ = await manager.get_ready_cql(servers)
@@ -486,7 +494,7 @@ async def test_autotoggle_reject_incoming_migrations(manager: ScyllaClusterManag
 async def test_node_restart_while_tablet_split(manager: ScyllaClusterManager, volumes_factory: Callable) -> None:
     cmd = [*global_cmdline,
            "--logger-log-level", "compaction=debug"]
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
         workdir = await manager.server_get_workdir(servers[0].server_id)
         log = await manager.server_open_log(servers[0].server_id)
@@ -555,7 +563,7 @@ async def test_repair_failure_on_split_rejection(manager: ScyllaClusterManager, 
     cmd = [*global_cmdline,
            "--hinted-handoff-enabled", "0",
            "--logger-log-level", "compaction=debug"]
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmd, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
         workdir = await manager.server_get_workdir(servers[0].server_id)
         log = await manager.server_open_log(servers[0].server_id)
@@ -685,7 +693,7 @@ async def test_sstables_incrementally_released_during_streaming(manager: ScyllaC
                ]
     # the coordinator needs more space, so creating a 40M volume for it.
     async with space_limited_servers(manager, volumes_factory, ["40M", "20M"], cmdline=cmdline,
-                                     property_file=[{"dc": "dc1", "rack": "r1"}]*2) as servers:
+                                     property_file=[{"dc": "dc1", "rack": "r1"}]*2, config=system_keyspaces_on_vnodes) as servers:
         cql, _ = await manager.get_ready_cql(servers)
 
         workdir = await manager.server_get_workdir(servers[1].server_id)
@@ -767,7 +775,7 @@ async def test_load_and_stream_rejected_on_critical_disk(manager: ScyllaClusterM
                "--logger-log-level", "table=debug",
                "--logger-log-level", "sstable=debug",
                "--logger-log-level", "debug_error_injection=debug"]
-    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmdline) as servers:
+    async with space_limited_servers(manager, volumes_factory, ["20M"]*3, cmdline=cmdline, config=system_keyspaces_on_vnodes) as servers:
         cql, hosts = await manager.get_ready_cql(servers)
 
         workdir_target = await manager.server_get_workdir(servers[0].server_id)

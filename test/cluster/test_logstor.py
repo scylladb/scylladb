@@ -1261,7 +1261,7 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager):
         s0_log = await manager.server_open_log(servers[0].server_id)
         s0_mark = await s0_log.mark()
         await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets={{'min_tablet_count': 4}}")
-        await s0_log.wait_for('Detected tablet split for table', from_mark=s0_mark)
+        await s0_log.wait_for(f'Detected tablet split for table {ks}.test', from_mark=s0_mark)
 
         async def tablet_split_finished():
             tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
@@ -1273,7 +1273,7 @@ async def test_tablet_split_and_merge(manager: ScyllaClusterManager):
 
         s0_mark = await s0_log.mark()
         await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets={{'min_tablet_count': 1}}")
-        await s0_log.wait_for('Detected tablet merge for table', from_mark=s0_mark)
+        await s0_log.wait_for(f'Detected tablet merge for table {ks}.test', from_mark=s0_mark)
 
         async def tablet_merge_finished():
             tablet_count = await get_tablet_count(manager, servers[0], ks, 'test')
