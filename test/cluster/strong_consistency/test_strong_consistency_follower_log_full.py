@@ -70,7 +70,7 @@ from cassandra.connection import ConnectionException
 from cassandra.protocol import ServerError
 from cassandra.query import PreparedStatement
 
-from test.cluster.strong_consistency.config import boot_sc_cluster, sc_keyspace_opts
+from test.cluster.strong_consistency.config import SC_CMDLINE, SC_FEATURE, sc_keyspace_opts
 from test.cluster.strong_consistency.outcomes import (
     NEVER_APPLIED,
     WRITE_MAY_HAVE_APPLIED,
@@ -330,11 +330,20 @@ async def pinned_cluster(manager: ScyllaClusterManager, scale_timeout: Callable[
                          leader_limits: LogLimits, follower_limits: LogLimits,
                          ) -> AsyncIterator[PinnedCluster]:
     write_timeout_s = scale_timeout(WRITE_TIMEOUT_S)
-    servers, cql = await boot_sc_cluster(manager, num_nodes=3, config={
-        "write_request_timeout_in_ms": int(write_timeout_s * 1000),
-    })
-    leader, followers = servers[0], servers[1:]
-    await pin_leader(manager, leader, followers, leader_limits, follower_limits)
+
+    def config(limits: LogLimits) -> dict[str, Any]:
+        return SC_FEATURE.get_cluster_cfg({
+            "write_request_timeout_in_ms": int(write_timeout_s * 1000),
+            # A node reads the limits once, before it starts its groups.
+            "error_injections_at_startup": [{"name": LOG_SIZE_INJECTION, **limits.parameters}],
+        })
+    [leader] = await manager.servers_add(1, config=config(leader_limits), cmdline=SC_CMDLINE,
+                                         property_file={"dc": "my_dc", "rack": "rack1"})
+    followers = await manager.servers_add(2, config=config(follower_limits), cmdline=SC_CMDLINE,
+                                          property_file=[{"dc": "my_dc", "rack": f"rack{i}"} for i in (2, 3)])
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, [leader, *followers], time.time() + 60)
+    await pin_leader(manager, followers)
     async with new_test_keyspace(manager, sc_keyspace_opts(replication_factor=3, initial_tablets=1)) as ks:
         yield PinnedCluster(manager, cql, ks, leader, followers, leader_limits, write_timeout_s)
 
@@ -366,17 +375,11 @@ async def check_run(workload: RegisterWorkload, group: RaftGroup,
     workload.assert_progress(min_writes=MIN_WRITES, min_reads=MIN_READS)
 
 
-async def pin_leader(manager: ScyllaClusterManager, leader: ServerInfo, followers: list[ServerInfo],
-                     leader_limits: LogLimits, follower_limits: LogLimits) -> None:
-    """Make `leader` the only node which may lead, and give each node its log
-    limits.  Before the table is created: the group reads the limits when it
-    starts, and its first election, a fast bootstrap one included, must not
-    pick a follower."""
-    await manager.api.enable_injection(
-        leader.ip_addr, LOG_SIZE_INJECTION, one_shot=False, parameters=leader_limits.parameters)
+async def pin_leader(manager: ScyllaClusterManager, followers: list[ServerInfo]) -> None:
+    """Make the node which is not in `followers` the only one which may lead.
+    Before the table is created: the group's first election, a fast bootstrap
+    one included, must not pick a follower."""
     for follower in followers:
-        await manager.api.enable_injection(
-            follower.ip_addr, LOG_SIZE_INJECTION, one_shot=False, parameters=follower_limits.parameters)
         await manager.api.enable_injection(follower.ip_addr, AVOID_LEADERSHIP_INJECTION, one_shot=False)
 
 

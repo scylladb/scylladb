@@ -4,14 +4,18 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+from test.cluster.test_strong_consistency import wait_for_leader
 from test.cluster.util import new_test_keyspace, reconnect_driver
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.tablets import get_tablet_replica
+from cassandra.query import SimpleStatement, ConsistencyLevel
 
 import aiohttp
 import asyncio
+import glob
 import logging
+import os
 import pytest
 import time
 import uuid
@@ -56,7 +60,9 @@ async def test_data_survives_crash(manager: ScyllaClusterManager):
 
         # Verify that the recovered descriptor was persisted during replay.
         # The one-pass replay writes each group's snapshot index and term into
-        # its system.raft_groups row from the floor the batch headers carried.
+        # its system.raft_groups row when the commit index it read from the batch
+        # headers is above the row's index, which is 0 for a group that never
+        # released a segment.
         table_id = await manager.get_table_id(ks.replace('"', ''), "test")
         tablet_rows = await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")
         assert len(tablet_rows) == 1
@@ -379,16 +385,18 @@ async def test_unapplied_entry_survives_aborted_apply(manager: ScyllaClusterMana
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_truncated_copies_are_dropped_on_replay(manager: ScyllaClusterManager):
-    """A leader change discards uncommitted entries, but their bytes stay in the
-    old leader's commitlog, which is append-only. Replay has to drop the
-    superseded copies, either by the supersede rule or by the group's persisted
-    truncation records. Which one fires is decided below, where the copies are
-    counted.
+    """A leader change makes raft truncate the uncommitted end of the old leader's
+    log and store the new leader's entries at the same indexes. The commitlog is
+    append-only, so the truncated copies stay on disk next to the new ones, and
+    nothing on disk marks them as stale. Replay reads the batches in the order
+    they were written, and a batch that starts at an index replay has already
+    buffered replaces the buffered entries from that index on. So the copy
+    written last wins, and the truncated copies are never applied.
 
     Drive the path: isolate the leader so its writes cannot commit, let a new
     leader take over and reuse those indexes, bring the old leader back so it
-    truncates, then crash it so replay has to sort out two copies of the same
-    indexes."""
+    replaces its conflicting entries, then crash it so replay finds two copies
+    of the same indexes."""
     config = {
         # Keep the entries in the commitlog rather than letting a flush move them
         # to sstables before the crash.
@@ -497,30 +505,36 @@ async def test_truncated_copies_are_dropped_on_replay(manager: ScyllaClusterMana
             await write_with_retry(f"INSERT INTO {ks}.test (pk, c) VALUES ({pk}, {pk * 10})",
                                    time.time() + 120)
 
-        # Bring the old leader back. Its log conflicts with the new leader's, so
-        # it truncates, and records what it discarded.
-        old_log = await manager.server_open_log(old_leader.server_id)
-        old_mark = await old_log.mark()
+        # Bring the old leader back. Its start replays the never-committed entries and
+        # hands them back to raft. They conflict with the new leader's log, so raft
+        # truncates them and stores the new leader's entries at the same indexes. The
+        # old leader's commitlog then holds both copies.
         await manager.server_start(old_leader.server_id)
         await manager.servers_see_each_other(servers)
-        await old_log.wait_for(rf"truncate_log: group_id={group_id}", from_mark=old_mark, timeout=180)
-        logger.info("old leader truncated its conflicting tail")
+        await reconnect_driver(manager)
+        cql, hosts = await manager.get_ready_cql(servers)
+        old_leader_host = next(h for h in hosts if h.address == old_leader.ip_addr)
 
-        # Crash the old leader, so its commitlog holds both copies of those indexes
-        # and replay has to tell them apart.
+        # The last row the new leader wrote is at an index above the conflicting ones,
+        # so once the old leader has applied it, it has stored the entries that replace
+        # them. A CL=ONE read is served by the replica that receives it.
+        async def old_leader_caught_up():
+            stmt = SimpleStatement(f"SELECT c FROM {ks}.test WHERE pk = 9",
+                                   consistency_level=ConsistencyLevel.ONE)
+            return True if len(await cql.run_async(stmt, host=old_leader_host)) == 1 else None
+        await wait_for(old_leader_caught_up, time.time() + 180)
+        logger.info("old leader replaced its conflicting entries")
+
+        # Crash the old leader, so that replay finds both copies of those indexes.
+        old_log = await manager.server_open_log(old_leader.server_id)
         await manager.server_stop(old_leader.server_id, convict=False)
         replay_mark = await old_log.mark()
         await manager.server_start(old_leader.server_id)
         await manager.servers_see_each_other(servers)
 
-        # Replay must have dropped the superseded copies. Two mechanisms can drop
-        # them, and which mechanism fires depends on whether the truncation records
-        # had been persisted: they reach the row only when a record is released, and
-        # with a dataset this small no release happens between the truncation and
-        # the crash. So the supersede rule drops the copies here: a later write at an
-        # index replaces anything buffered at or above it. The records cover indexes
-        # that were truncated and never written again.
-        await old_log.wait_for(r"dropped_truncated=[1-9]|superseded=[1-9]",
+        # Replay must have met the truncated copies and dropped them: its summary line
+        # for the group counts the buffered entries that a later batch replaced.
+        await old_log.wait_for(rf"raft_commitlog_replay - group {group_id}: floor=.*, replaced=[1-9]",
                                from_mark=replay_mark, timeout=180)
 
         # And the data must be the new leader's: the doomed rows were never
@@ -742,6 +756,7 @@ async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
     """A recycled segment keeps its old contents past the point the new writer
     reached, and those sectors carry valid checksums and the previous segment's id.
@@ -751,12 +766,15 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
     Reported as damage, the old contents refuse the boot of every node that hosts a
     strongly consistent group and has been up long enough to recycle a segment. A
     short test never recycles, so the test sets a small commitlog_total_space_in_mb
-    and asserts that recycling happened."""
+    and asserts that recycling happened. A node refuses to start with strongly
+    consistent tables on a commitlog that cannot hold a group's largest raft batch,
+    so the test lowers the groups' raft log bound too."""
     config = {
         # Small segments and a small budget, so the commitlog reclaims and recycles
         # rather than keeping every segment it ever wrote.
         'commitlog_segment_size_in_mb': 1,
         'commitlog_total_space_in_mb': 5,
+        'error_injections_at_startup': [{'name': 'sc_raft_max_log_size', 'value': str(512 * 1024)}],
     }
     cmdline = ['--logger-log-level', 'commitlog=debug']
     server = await manager.server_add(config=config, cmdline=cmdline)
@@ -791,3 +809,79 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
         for pk in (0, rows // 2, rows - 1):
             got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = {pk}")
             assert len(got) == 1 and got[0].c == pk * 10, f"pk={pk} did not survive the crash"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_fragmented_raft_batch_survives_crash(manager: ScyllaClusterManager):
+    """A raft batch can be larger than half a commitlog segment, the most one
+    unfragmented entry holds. The commitlog then writes it as fragments over
+    several segments, and replay has to put it back together.
+
+    A follower is stopped while the leader commits one row larger than a segment
+    (sc_raft_max_command_size lets raft take it). The follower comes back, writes
+    the entry it missed as a fragmented batch, and is killed before it flushes
+    it. The leader is then stopped and the remaining replica refuses to lead, so
+    the restarted follower leads: it wins the election only if replay rebuilt
+    its log, and the row read back comes from its own state machine."""
+    segment_size = 1024 * 1024
+    config = {
+        'commitlog_segment_size_in_mb': segment_size // (1024 * 1024),
+        # Keep the entries in the commitlog rather than in sstables.
+        'commitlog_total_space_in_mb': 10000,
+        'error_injections_at_startup': [
+            {'name': 'sc_raft_max_command_size', 'value': str(2 * segment_size)},
+        ],
+    }
+    cmdline = [
+        # write_raft_batch() logs every batch with its size.
+        '--logger-log-level', 'raft_commitlog=trace',
+        # The commitlog logs an entry too large for one segment as it starts
+        # writing it in fragments.
+        '--logger-log-level', 'commitlog=debug',
+    ]
+    servers = await manager.servers_add(3, config=config, cmdline=cmdline, auto_rack_dc='dc1')
+    leader, other, follower = servers
+    cql, hosts = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+    # Before the group exists, so that its first election picks the leader.
+    for s in (other, follower):
+        await manager.api.enable_injection(s.ip_addr, 'avoid_being_raft_leader', one_shot=False)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                 "'replication_factor': 3} AND tablets = {'initial': 1} "
+                                 "AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c text);")
+        table_id = await manager.get_table_id(ks.replace('"', ''), "test")
+        tablet_rows = await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")
+        assert len(tablet_rows) == 1
+        group_id = str(tablet_rows[0].raft_group_id)
+
+        await manager.server_stop_gracefully(follower.server_id)
+        value = 'x' * segment_size
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (0, '{value}')")
+
+        # The restart drops the follower's injection, which it needs to lead below.
+        log = await manager.server_open_log(follower.server_id)
+        mark = await log.mark()
+        await manager.server_start(follower.server_id)
+        await log.wait_for(r"Attempting oversized alloc",
+                           rf"wrote raft batch: group_id={group_id}, .* size=\d{{7,}}",
+                           from_mark=mark, timeout=120)
+
+        # Nothing flushed the row on the follower: after the kill, its commitlog is
+        # the only copy it has.
+        workdir = await manager.server_get_workdir(follower.server_id)
+        sstables = glob.glob(os.path.join(workdir, 'data', ks.replace('"', ''), 'test-*', '*-Data.db'))
+        assert not sstables, f"the follower flushed the table: {sstables}"
+
+        await manager.server_stop(follower.server_id, convict=False)
+        await manager.server_stop(leader.server_id, convict=False)
+        await manager.server_start(follower.server_id)
+        await wait_for_leader(manager, other, group_id,
+                              expected_host_id=await manager.get_host_id(follower.server_id))
+
+        await reconnect_driver(manager)
+        cql = manager.get_cql()
+        got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = 0")
+        assert len(got) == 1 and got[0].c == value, "the row did not survive the crash"

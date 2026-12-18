@@ -190,3 +190,59 @@ async def test_maintenance_mode(manager: ScyllaClusterManager):
 
     safe_driver_shutdown(cluster)
     safe_driver_shutdown(maintenance_cluster)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_maintenance_mode_without_tablet_metadata_keeps_the_commitlog(manager: ScyllaClusterManager):
+    """
+    A node in maintenance mode starts even if its tablet metadata fails to load, so that a broken
+    system.tablets can be fixed. Such a start loads no table of a tablet keyspace, so the commitlog
+    replay skips their writes, and every raft batch. Check that it keeps the segments that hold
+    them, so that the next normal start replays them, for a table and a strongly consistent table,
+    and that a table without tablets is still replayed in the maintenance run.
+    """
+    # The rows stay in the commitlog only: the limit is big enough that nothing is flushed
+    # before the crash, and batch mode writes a row to disk before the write is acknowledged.
+    server = await manager.server_add(config={'commitlog_total_space_in_mb': 10000, 'commitlog_sync': 'batch'})
+    cql, _ = await manager.get_ready_cql([server])
+
+    tables = []
+    for options in ["AND tablets = {'enabled': false}",
+                    "AND tablets = {'initial': 1}",
+                    "AND tablets = {'initial': 1} AND consistency = 'global'"]:
+        ks = await create_new_test_keyspace(cql,
+                f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} {options}")
+        table = f"{ks}.test"
+        await cql.run_async(f"CREATE TABLE {table} (k int PRIMARY KEY, v int)")
+        await cql.run_async(f"INSERT INTO {table} (k, v) VALUES (1, 1)")
+        tables.append(table)
+    vnode_table = tables[0]
+
+    await manager.server_stop(server.server_id, convict=False)
+
+    await manager.server_update_config(server.server_id, "maintenance_mode", True)
+    await manager.server_update_config(server.server_id, "error_injections_at_startup",
+                                       ["fail_loading_tablet_metadata"])
+    log = await manager.server_open_log(server.server_id)
+    mark = await log.mark()
+    await manager.server_start(server.server_id)
+    await log.wait_for(r"initialization completed \(maintenance mode\)", from_mark=mark)
+
+    socket_endpoint = UnixSocketEndPoint(await manager.server_get_maintenance_socket_path(server.server_id))
+    maintenance_cluster = manager.con_gen([socket_endpoint],
+                                          load_balancing_policy=WhiteListRoundRobinPolicy([socket_endpoint]))
+    maintenance_cql = maintenance_cluster.connect()
+    rows = await maintenance_cql.run_async(f"SELECT v FROM {vnode_table} WHERE k = 1")
+    assert len(rows) == 1 and rows[0].v == 1, f"the row of {vnode_table} is not replayed in maintenance mode"
+    safe_driver_shutdown(maintenance_cluster)
+
+    await manager.server_stop_gracefully(server.server_id)
+
+    await manager.server_update_config(server.server_id, "maintenance_mode", False)
+    await manager.server_update_config(server.server_id, "error_injections_at_startup", [])
+    await manager.server_start(server.server_id)
+    cql, _ = await manager.get_ready_cql([server])
+
+    for table in tables:
+        rows = await cql.run_async(f"SELECT v FROM {table} WHERE k = 1")
+        assert len(rows) == 1 and rows[0].v == 1, f"the row of {table} is lost"
