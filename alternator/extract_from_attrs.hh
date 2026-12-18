@@ -20,9 +20,9 @@ namespace alternator {
 
 // An implementation of a "column_computation" which extracts a specific
 // non-key attribute from the big map (":attrs") of all non-key attributes,
-// and deserializes it if it has the desired type. GSI will use this computed
-// column as a materialized-view key when the view key attribute isn't a
-// full-fledged CQL column but rather stored in ":attrs".
+// and deserializes it if it has the desired type and isn't empty. GSI and LSI
+// will use this computed column as a materialized-view key when the view key
+// attribute isn't a full-fledged CQL column but rather stored in ":attrs".
 class extract_from_attrs_column_computation : public regular_column_transformation {
     // The name of the CQL column name holding the attribute map. It is a
     // constant defined in executor.cc (as ":attrs"), so doesn't need
@@ -31,11 +31,11 @@ class extract_from_attrs_column_computation : public regular_column_transformati
     // The top-level attribute name to extract from the ":attrs" map.
     bytes _attr_name;
     // The type we expect for the value stored in the attribute. If the type
-    // matches the expected type, it is decoded from the serialized format
-    // we store in the map's values) into the raw CQL type value that we use
-    // for keys, and returned by compute_value(). Only the types "S" (string),
-    // "B" (bytes) and "N" (number) are allowed as keys in DynamoDB, and
-    // therefore in desired_type.
+    // matches the expected type, and the value isn't empty, it is decoded from
+    // the serialized format (which we store in the map's values) into the raw
+    // CQL type value that we use for keys, and returned by compute_value().
+    // Only the types "S" (string), "B" (bytes) and "N" (number) are allowed as
+    // keys in DynamoDB, and therefore in desired_type.
     alternator_type _desired_type;
 public:
     // TYPE_NAME is a unique string that distinguishes this class from other
