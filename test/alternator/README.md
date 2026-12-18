@@ -80,13 +80,24 @@ The `--vs` option (the double minus is important, `-vs` is different) tells
 `test/alternator/run` to also run a vector store in addition to Scylla. This
 is needed for tests for the vector index feature (test_vector.py).
 
+The `--s3` option tells `test/alternator/run` to also run an S3 server, and to
+add it to the `object_storage_endpoints` of Scylla. Tests in which Scylla
+writes to S3 need this option. The server runs in a container, so the option
+needs podman or docker. The option intentionally removes the AWS credentials
+from the environment of Scylla and the tests. In their place, it puts a new
+random key pair, and the server accepts only this pair. Thus your real AWS
+credentials are never used with the local server. This is only a precaution:
+the server does not read the AWS credentials of the environment.
+
 If you like the ability of `test/alternator/run` to easily and quickly start
 Alternator for you, but want to interactively run your own code against it
 instead of the standard tests, then use `test/alternator/run --interactive`.
 With `--interactive`, `run` will start Alternator, tell you the URL where it
 is listening, and then just wait until interrupted - without running tests.
-You can combine the `--interactive` option with `--release` or `--vs`, but no
-other options are allowed.
+You can combine the `--interactive` option with `--release`, `--vs` or `--s3`,
+but no other options are allowed. With `--s3`, `run` also prints the URL and
+the region of the S3 server, and the commands that set its key pair in your
+shell. Your own S3 client needs them.
 
 ## HTTPS support
 
