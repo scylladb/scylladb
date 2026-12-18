@@ -12,55 +12,57 @@ import pytest
 
 import cassandra.cluster
 from contextlib import contextmanager
-import signal
 import ssl
 import time
 
-from test import TEST_RUNNER
+from test.cluster_specs import SharedNode, use_cluster
 from test.pylib.driver_utils import normalize_cipher, safe_driver_shutdown
 from test.pylib.skip_types import skip_env
 from .util import cql_session, clients_table
 
 
-if TEST_RUNNER != "runpy":
-    # Under test.py, serve CQL over TLS on an extra port; the framework's
-    # readiness check needs the plain one. All four ports must be explicit,
-    # or the shard-aware port inherits encryption.
-    _TLS_PORT = 9142
+_TLS_PORT = 9142
 
-    @pytest.fixture(scope="module")
-    async def scylla_cluster(request, testpy_cluster_factory, testpy_uname):
-        async with testpy_cluster_factory(request.node, testpy_uname) as cluster, cluster.run_in_thread():
-            await cluster.add_server(config={
-                'native_transport_port': 9042,
-                'native_shard_aware_transport_port': 19042,
-                'native_transport_port_ssl': _TLS_PORT,
-                'native_shard_aware_transport_port_ssl': 19142,
-                'client_encryption_options': {
-                    'enabled': True,
-                    'certificate': 'conf/scylla.crt',
-                    'keyfile': 'conf/scylla.key',
-                },
-            })
-            cluster.take_log_savepoint()
-            yield cluster
-            processes = [(server, server.cmd) for server in cluster.running.values() if server.cmd]
 
-        # Same server-crash check as test/pylib/cluster_plugin.py's scylla_cluster.
-        if exits := [f"{server} exited with status code {process.returncode}" for server, process in processes
-                     if process.returncode not in (0, -signal.SIGKILL)]:
-            raise RuntimeError("; ".join(exits))
+class TlsNode(SharedNode):
+    """One server that also serves CQL over TLS, for the tests of a module."""
 
-    @pytest.fixture(scope="module")
-    def cql(host):
-        try:
-            with cql_session(host=host, port=_TLS_PORT, is_ssl=True,
-                             username="cassandra", password="cassandra") as session:
-                yield session
-                session.shutdown()
-        except cassandra.cluster.NoHostAvailable:
-            # Like conftest's cql: one clear exit instead of every test failing.
-            pytest.exit(f"Cannot connect to Scylla over TLS at {host}:{_TLS_PORT}", returncode=pytest.ExitCode.INTERNAL_ERROR)
+    scope = "module"
+
+    # CQL over TLS is on an extra port; the framework's readiness check needs
+    # the plain one. All four ports must be explicit, or the shard-aware port
+    # inherits encryption.
+    config_options = {
+        'native_transport_port': 9042,
+        'native_shard_aware_transport_port': 19042,
+        'native_transport_port_ssl': _TLS_PORT,
+        'native_shard_aware_transport_port_ssl': 19142,
+        'client_encryption_options': {
+            'enabled': True,
+            'certificate': 'conf/scylla.crt',
+            'keyfile': 'conf/scylla.key',
+        },
+    }
+
+
+# For test.py: a run script has its own server, with TLS if it got --ssl.
+pytestmark = use_cluster(TlsNode)
+
+
+@pytest.fixture(scope="module")
+def cql(cql, host, scylla_cluster):
+    if scylla_cluster is None:
+        # A run script: conftest's session.
+        yield cql
+        return
+    try:
+        with cql_session(host=host, port=_TLS_PORT, is_ssl=True,
+                         username="cassandra", password="cassandra") as session:
+            yield session
+            session.shutdown()
+    except cassandra.cluster.NoHostAvailable:
+        # Like conftest's cql: one clear exit instead of every test failing.
+        pytest.exit(f"Cannot connect to Scylla over TLS at {host}:{_TLS_PORT}", returncode=pytest.ExitCode.INTERNAL_ERROR)
 
 
 # Test that TLS 1.3 is supported (Scylla's default allows only TLS 1.3),
