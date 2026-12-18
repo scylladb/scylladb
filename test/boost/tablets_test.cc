@@ -24,6 +24,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"
+#include "test/lib/cql_assertions.hh"
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
@@ -39,6 +40,7 @@
 #include "tombstone_gc.hh"
 
 #include "replica/compaction_group.hh"
+#include "replica/logstor/compaction.hh"
 #include "test/boost/sstable_test.hh"
 #include "replica/tablets.hh"
 #include "compaction/compaction_manager.hh"
@@ -7171,6 +7173,106 @@ SEASTAR_THREAD_TEST_CASE(basic_tablet_storage_splitting_test) {
         }
     }, std::move(cfg)).get();
 }
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A split decision puts the storage groups in split mode, and a revoke of the decision leaves them
+// in split mode. A split request can still come after the revoke, because the split monitor checks
+// the decision only before it sends the request to the shards.
+// The split of a logstor table must then end, and it must leave a segment that crosses the midpoint
+// of the tablet in the main group, as the split of an sstable table does with such an sstable.
+// A new split decision must then split that segment.
+// Reproduces SCYLLADB-7526.
+SEASTAR_THREAD_TEST_CASE(test_logstor_split_after_revoked_split_decision) {
+    auto cfg = tablet_cql_test_config();
+    cfg.initial_tablets = 1;
+    cfg.db_config->experimental_features({db::experimental_features_t::feature::LOGSTOR});
+    cfg.db_config->logstor_disk_size_in_mb(20);
+    cfg.db_config->logstor_file_size_in_mb(1);
+    do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE cf (pk int PRIMARY KEY, v int) WITH storage_engine = 'logstor'").get();
+
+        // The keys spread over the token range of the only tablet, so the segment that the flush
+        // writes holds tokens on both sides of the midpoint of the tablet.
+        constexpr int key_count = 100;
+        for (int pk = 0; pk < key_count; ++pk) {
+            e.execute_cql(format("INSERT INTO cf (pk, v) VALUES ({}, 0)", pk)).get();
+        }
+        e.db().invoke_on_all([] (replica::database& db) {
+            return db.find_column_family("ks", "cf").flush();
+        }).get();
+
+        // The split monitor runs on shard 0. Hold it, so that it does not split the storage
+        // groups before the decision is revoked.
+        utils::get_local_injector().enable("tablet_split_monitor_wait");
+        auto release_split_monitor = defer([] () noexcept {
+            utils::get_local_injector().disable("tablet_split_monitor_wait");
+        });
+
+        auto table = e.local_db().find_column_family("ks", "cf").schema()->id();
+        auto& stm = e.shared_token_metadata().local();
+        shared_load_stats load_stats;
+        stm.get()->get_topology().for_each_node([&] (const locator::node& node) {
+            load_stats.set_capacity(node.host_id(), service::default_target_tablet_size * node.get_shard_count());
+        });
+        load_stats.set_tablet_sizes(stm.get(), table, service::default_target_tablet_size);
+
+        e.execute_cql("ALTER TABLE ks.cf WITH tablets = {'min_tablet_count': '2'}").get();
+        apply_resize_decisions(e, load_stats);
+        BOOST_REQUIRE(stm.get()->tablets().get_tablet_map(table).needs_split());
+
+        // The load balancer keeps a split decision while the average tablet size is not less than
+        // the target size, so the revoke needs smaller tablets too.
+        e.execute_cql("ALTER TABLE ks.cf WITH tablets = {'min_tablet_count': '1'}").get();
+        load_stats.set_tablet_sizes(stm.get(), table, service::default_target_tablet_size / 4);
+        apply_resize_decisions(e, load_stats);
+        BOOST_REQUIRE(!stm.get()->tablets().get_tablet_map(table).needs_split());
+
+        e.db().invoke_on_all([] (replica::database& db) {
+            auto& sgm = column_family_test::get_storage_group_manager(db.find_column_family("ks", "cf"));
+            sgm->for_each_storage_group([] (size_t, replica::storage_group& sg) {
+                THREADSAFE_BOOST_REQUIRE_EQUAL(sg.split_ready_compaction_groups().size(), 2);
+            });
+        }).get();
+
+        // An internal error fails the test, and it does not abort the test process.
+        const auto split_all_storage_groups = [&e] {
+            seastar::testing::scoped_no_abort_on_internal_error no_abort;
+            e.db().invoke_on_all([] (replica::database& db) {
+                return db.find_column_family("ks", "cf").split_all_storage_groups(tasks::make_empty_task_info());
+            }).get();
+        };
+
+        // The split monitor sends this request when the revoke comes after its check of the decision.
+        split_all_storage_groups();
+
+        const auto main_group_segments = e.db().map_reduce0([] (replica::database& db) {
+            uint64_t segments = 0;
+            auto& sgm = column_family_test::get_storage_group_manager(db.find_column_family("ks", "cf"));
+            sgm->for_each_storage_group([&segments] (size_t, replica::storage_group& sg) {
+                THREADSAFE_BOOST_REQUIRE(!sg.split_unready_groups_are_empty());
+                segments += sg.main_compaction_group()->logstor_segments().segment_count();
+            });
+            return make_ready_future<uint64_t>(segments);
+        }, uint64_t(0), std::plus<uint64_t>()).get();
+        BOOST_REQUIRE_GT(main_group_segments, 0);
+
+        assert_that(e.execute_cql("SELECT pk FROM ks.cf").get()).is_rows().with_size(key_count);
+
+        // The split monitor still waits, so the test sends the split request of the new decision.
+        e.execute_cql("ALTER TABLE ks.cf WITH tablets = {'min_tablet_count': '2'}").get();
+        load_stats.set_tablet_sizes(stm.get(), table, service::default_target_tablet_size);
+        apply_resize_decisions(e, load_stats);
+        BOOST_REQUIRE(stm.get()->tablets().get_tablet_map(table).needs_split());
+        split_all_storage_groups();
+
+        const auto all_split = e.db().map_reduce0([] (replica::database& db) {
+            return make_ready_future<bool>(db.find_column_family("ks", "cf").all_storage_groups_split());
+        }, true, std::logical_and<bool>()).get();
+        BOOST_REQUIRE(all_split);
+        assert_that(e.execute_cql("SELECT pk FROM ks.cf").get()).is_rows().with_size(key_count);
+    }, std::move(cfg)).get();
+}
+#endif // SCYLLA_ENABLE_ERROR_INJECTION
 
 // Compaction groups created after the table was started must contribute to the
 // compaction backlog.
