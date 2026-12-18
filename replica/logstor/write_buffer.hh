@@ -730,6 +730,12 @@ public:
         });
     }
 
+    // Returns the largest record_size that the ring takes for a record of the schema version of
+    // `mapping`.
+    size_t max_record_size(const schema_mapping& mapping) const noexcept {
+        return chunk_layout::max_record_size_any_kind(_buffer_size, mapping);
+    }
+
     size_t queued_write_count() const noexcept { return _queued_writes.size(); }
     size_t queued_write_bytes() const noexcept { return _queued_write_bytes; }
     uint64_t total_queued_writes() const noexcept { return _total_queued_writes; }

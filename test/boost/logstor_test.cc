@@ -41,6 +41,7 @@
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/ondisk.hh"
+#include "replica/logstor/record_merge.hh"
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "replica/logstor/write_buffer.hh"
@@ -196,7 +197,7 @@ std::set<log_segment_id> snapshot_segment_ids(const utils::chunked_vector<segmen
 // single segment of the group.
 void write_and_flush_segment(logstor& ls, test_logstor_group& cg, std::span<const mutation> ms) {
     for (const auto& m : ms) {
-        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        ls.write(m, cg.target(), db::no_timeout).get();
     }
     ls.flush_to_separator().get();
     cg.flush_separator().get();
@@ -769,6 +770,168 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_timestamp_requires_a_marker_or_a_to
     BOOST_REQUIRE_THROW(record_timestamp(freeze(cells_only)), std::runtime_error);
 }
 
+namespace {
+
+schema_ptr make_two_column_schema() {
+    return schema_builder(1, "ks", "cf_two")
+            .with_column("pk", utf8_type, column_kind::partition_key)
+            .with_column("v", utf8_type)
+            .with_column("w", utf8_type)
+            .build();
+}
+
+// A partition of the key "pk0" with a live row marker and the given cells, all with the timestamp
+// `ts`. Each cell is a column name and a value.
+mutation make_row_mutation(schema_ptr schema, api::timestamp_type ts, std::initializer_list<std::pair<sstring, sstring>> cells) {
+    auto key = partition_key::from_single_value(*schema, serialized(sstring("pk0")));
+    mutation m(schema, dht::decorate_key(*schema, key));
+    auto& row = m.partition().clustered_row(*schema, clustering_key::make_empty());
+    row.apply(row_marker(ts));
+    for (const auto& [column, value] : cells) {
+        const auto& def = *schema->get_column_definition(to_bytes(column));
+        row.cells().apply(def, atomic_cell::make_live(*def.type, ts, serialized(value)));
+    }
+    return m;
+}
+
+// A partition of the key "pk0" that is only a partition tombstone with the timestamp `ts`.
+mutation make_deletion(schema_ptr schema, api::timestamp_type ts) {
+    auto key = partition_key::from_single_value(*schema, serialized(sstring("pk0")));
+    mutation m(schema, dht::decorate_key(*schema, key));
+    m.partition().apply(tombstone(ts, gc_clock::now()));
+    return m;
+}
+
+merge_outcome merge_tied(const mutation& stored, const mutation& incoming) {
+    return merge_tied_records(stored.schema(), stored.decorated_key(),
+            to_single_row_partition(mutation(stored)), to_single_row_partition(mutation(incoming)));
+}
+
+}
+
+// When one of two records with equal timestamps has all the content of the other one, the merge
+// names it and builds no new record. Two equal records count as "the stored record contains the
+// incoming one", so that a write of a record that is already stored writes nothing.
+SEASTAR_THREAD_TEST_CASE(test_logstor_merge_tied_records_finds_the_record_that_contains_the_other) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(7);
+
+    const auto both = make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}});
+    const auto only_v = make_row_mutation(schema, ts, {{"v", "a"}});
+
+    auto same = merge_tied(both, both);
+    BOOST_REQUIRE(same.result == merge_result::stored_contains_incoming);
+    BOOST_REQUIRE(!same.merged);
+
+    auto stored_has_more = merge_tied(both, only_v);
+    BOOST_REQUIRE(stored_has_more.result == merge_result::stored_contains_incoming);
+    BOOST_REQUIRE(!stored_has_more.merged);
+
+    auto incoming_has_more = merge_tied(only_v, both);
+    BOOST_REQUIRE(incoming_has_more.result == merge_result::incoming_contains_stored);
+    BOOST_REQUIRE(!incoming_has_more.merged);
+}
+
+// Two values of one column with one timestamp reconcile by the cell rule, which keeps the larger
+// value in both orders. So the record with the larger value contains the other record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_merge_tied_records_keeps_the_larger_value_of_a_column) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(7);
+
+    const auto smaller = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto larger = make_row_mutation(schema, ts, {{"v", "b"}});
+
+    BOOST_REQUIRE(merge_tied(smaller, larger).result == merge_result::incoming_contains_stored);
+    BOOST_REQUIRE(merge_tied(larger, smaller).result == merge_result::stored_contains_incoming);
+}
+
+// When each of two records with equal timestamps has content that the other one does not have, the
+// merge is a new record with the content of both. It does not depend on the order of the two
+// records, it has their timestamp, and it contains each of them.
+SEASTAR_THREAD_TEST_CASE(test_logstor_merge_tied_records_merges_records_that_differ) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(7);
+
+    const auto only_v = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto only_w = make_row_mutation(schema, ts, {{"w", "b"}});
+    const auto both = make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}});
+
+    auto merged = merge_tied(only_v, only_w);
+    BOOST_REQUIRE(merged.result == merge_result::merged);
+    BOOST_REQUIRE(merged.merged);
+    assert_that(*merged.merged).is_equal_to(both);
+    BOOST_REQUIRE_EQUAL(record_timestamp(*merged.merged), ts);
+
+    auto merged_in_the_other_order = merge_tied(only_w, only_v);
+    BOOST_REQUIRE(merged_in_the_other_order.result == merge_result::merged);
+    assert_that(*merged_in_the_other_order.merged).is_equal_to(both);
+
+    BOOST_REQUIRE(merge_tied(*merged.merged, only_v).result == merge_result::stored_contains_incoming);
+    BOOST_REQUIRE(merge_tied(*merged.merged, only_w).result == merge_result::stored_contains_incoming);
+}
+
+// A deletion and a row with one timestamp merge to a deleted partition in both orders, because a
+// tombstone wins against a cell and a row marker of the same timestamp. The merge drops the row
+// that the tombstone covers, so the deletion contains the row.
+// A stored record that has the row and the deletion in one mutation also contains the deletion.
+SEASTAR_THREAD_TEST_CASE(test_logstor_merge_tied_records_of_a_deletion_and_a_row_is_a_deletion) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(7);
+
+    const auto row = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto deletion = make_deletion(schema, ts);
+
+    BOOST_REQUIRE(merge_tied(row, deletion).result == merge_result::incoming_contains_stored);
+    BOOST_REQUIRE(merge_tied(deletion, row).result == merge_result::stored_contains_incoming);
+
+    auto row_and_deletion = row;
+    row_and_deletion.apply(deletion);
+    BOOST_REQUIRE(merge_tied(row_and_deletion, deletion).result == merge_result::stored_contains_incoming);
+    BOOST_REQUIRE(merge_tied(deletion, row_and_deletion).result == merge_result::stored_contains_incoming);
+}
+
+// The merge drops a cell that a tombstone of the other record covers, also when the record of that
+// cell has the timestamp of the merge from another cell. So a record that has the tombstone and the
+// newer cells contains a record that has the older cell.
+SEASTAR_THREAD_TEST_CASE(test_logstor_merge_tied_records_drops_a_covered_cell) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(7);
+    const auto tombstone_ts = api::timestamp_type(5);
+    const auto older_ts = api::timestamp_type(3);
+
+    auto with_older_cell = make_row_mutation(schema, ts, {{"v", "new"}});
+    const auto& w = *schema->get_column_definition(to_bytes("w"));
+    with_older_cell.partition().clustered_row(*schema, clustering_key::make_empty()).cells().apply(
+            w, atomic_cell::make_live(*w.type, older_ts, serialized(sstring("stale"))));
+
+    auto deleted_and_rewritten = make_row_mutation(schema, ts, {{"v", "new"}});
+    deleted_and_rewritten.apply(make_deletion(schema, tombstone_ts));
+
+    BOOST_REQUIRE(merge_tied(with_older_cell, deleted_and_rewritten).result == merge_result::incoming_contains_stored);
+    BOOST_REQUIRE(merge_tied(deleted_and_rewritten, with_older_cell).result == merge_result::stored_contains_incoming);
+}
+
+// A stored record of an older schema version merges with a record of the current version, after
+// the decoder converts it to the current schema.
+SEASTAR_THREAD_TEST_CASE(test_logstor_merge_tied_records_of_two_schema_versions) {
+    auto old_schema = make_kv_schema();
+    auto schema = schema_builder(old_schema).with_column("w", utf8_type).build();
+    BOOST_REQUIRE(schema->version() != old_schema->version());
+    const auto ts = api::timestamp_type(7);
+
+    const auto stored = make_kv_mutation(old_schema, "pk0", "a", ts);
+    const auto incoming = make_row_mutation(schema, ts, {{"w", "b"}});
+    column_mapping_registry mappings;
+    mappings.add(*old_schema);
+    mappings.add(*schema);
+
+    auto merged = merge_tied_records(schema, incoming.decorated_key(),
+            decode_record_value(encode_record_value(stored), *schema, make_header(stored, ts), mappings),
+            decode_record_value(encode_record_value(incoming), *schema, make_header(incoming, ts), mappings));
+    BOOST_REQUIRE(merged.result == merge_result::merged);
+    assert_that(*merged.merged).is_equal_to(make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}}));
+}
+
 // Checks that a frozen mutation written through logstor::write() reads back as the original
 // mutation, and that write() rejects a different schema version.
 SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
@@ -800,7 +963,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
     }
 
     for (const auto& expected : mutations) {
-        ls.write(freeze(expected), *schema, write_target(&cg, {}), db::no_timeout).get();
+        ls.write(freeze(expected), *schema, cg.target(), db::no_timeout).get();
         ls.flush_to_separator().get();
         cg.flush_separator().get();
 
@@ -811,7 +974,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
 
     auto altered = schema_builder(schema).with_column("z", long_type).build();
     BOOST_REQUIRE(altered->version() != schema->version());
-    BOOST_REQUIRE_THROW(ls.write(freeze(mutations.front()), *altered, write_target(&cg, {}), db::no_timeout).get(),
+    BOOST_REQUIRE_THROW(ls.write(freeze(mutations.front()), *altered, cg.target(), db::no_timeout).get(),
             schema_mismatch_error);
 }
 
@@ -838,11 +1001,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_rejects_a_key_over_the_frame_key_siz
     seastar::write_be<uint16_t>(reinterpret_cast<char*>(over.data()), over_value_size);
     std::fill(over.begin() + sizeof(uint16_t), over.end(), int8_t('k'));
     auto too_large = make_kv_mutation(schema, partition_key::from_bytes(over), "v");
-    BOOST_REQUIRE_THROW(ls.write(too_large, write_target(&cg, {}), db::no_timeout).get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(ls.write(too_large, cg.target(), db::no_timeout).get(), std::runtime_error);
 
     auto largest = make_kv_mutation(schema, sstring(ondisk::max_key_size - sizeof(uint16_t), 'k'), "v");
     BOOST_REQUIRE_EQUAL(largest.key().representation().size(), ondisk::max_key_size);
-    ls.write(largest, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(largest, cg.target(), db::no_timeout).get();
     auto actual = read_mutation(ls, schema, cg.logstor_index(), largest.decorated_key(), schema->full_slice()).get();
     BOOST_REQUIRE(actual);
     assert_that(*actual).is_equal_to(largest);
@@ -871,7 +1034,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_largest_accepted_record_can_be_separated) 
     auto expected = make_kv_mutation_of_record_size(schema, "pk0", max_size);
     auto key = expected.decorated_key();
 
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
     cg.flush_separator().get();
 
@@ -895,7 +1058,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_stop_fails_the_future) {
 
     test_logstor_group cg(schema, ls);
     auto m = make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1));
-    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(m, cg.target(), db::no_timeout).get();
     ls.stop().get();
 
     BOOST_REQUIRE_THROW(read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get(), gate_closed_exception);
@@ -920,7 +1083,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_short_read) {
 
     test_logstor_group cg(schema, ls);
     auto expected = make_kv_mutation(schema, "pk0", "short-read-value");
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
 
     utils::get_local_injector().enable("logstor_read_short", true);
     auto actual = read_mutation(ls, schema, cg.logstor_index(), expected.decorated_key(), schema->full_slice()).get();
@@ -945,7 +1108,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_fails_after_two_short_reads) {
 
     test_logstor_group cg(schema, ls);
     auto m = make_kv_mutation(schema, "pk0", "v0");
-    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(m, cg.target(), db::no_timeout).get();
 
     // The test truncates the file of the record's segment to zero bytes, so each read of the record
     // frame starts at the end of the file and returns no bytes.
@@ -977,7 +1140,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
     const auto max_size = chunk_layout::max_record_size_any_kind(segment_size, test_registry().add(*schema));
 
     auto too_big = make_kv_mutation_of_record_size(schema, "pk0", max_size + 1);
-    BOOST_REQUIRE_THROW(ls.write(too_big, write_target(&cg, {}), db::no_timeout).get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(ls.write(too_big, cg.target(), db::no_timeout).get(), std::runtime_error);
 
     BOOST_REQUIRE(!cg.separator_has_data());
 }
@@ -2023,7 +2186,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_write_io_error_signals_disk_error)
 
     utils::get_local_injector().enable("logstor_segment_write_io_error", true /* one shot */);
     auto m = make_kv_mutation(schema, "pk0", "io-error-value");
-    BOOST_REQUIRE_THROW(ls.write(m, write_target(&cg, {}), db::no_timeout).get(), storage_io_error);
+    BOOST_REQUIRE_THROW(ls.write(m, cg.target(), db::no_timeout).get(), storage_io_error);
     BOOST_REQUIRE_EQUAL(signalled, 1u);
 
     // Only the segment of the failed write failed, so a write to a new segment still succeeds and
@@ -2052,6 +2215,27 @@ static double read_segment_manager_metric(std::string_view name) {
     return read_metric("logstor_sm", name);
 }
 
+// Checks that a group can end right after a write to it. The write returns before the separator
+// gets the record of the write, so the group waits for the separator, and the separator does not
+// use a destroyed group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_group_ends_right_after_a_write) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    {
+        test_logstor_group cg(schema, ls);
+        ls.write(make_kv_mutation(schema, "pk0", "v0"), cg.target(), db::no_timeout).get();
+    }
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_task_failures"), 0);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
     auto schema = make_kv_schema();
     tmpdir dir;
@@ -2068,7 +2252,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
 
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
 
     BOOST_REQUIRE(cg.separator_has_data());
@@ -2104,7 +2288,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
 // through `level`.
 class space_level_test_store {
 public:
-    schema_ptr schema = make_kv_schema();
+    schema_ptr schema;
     tmpdir dir;
     shared_logstor_cache cache;
     utils::updateable_value_source<double> level;
@@ -2114,8 +2298,10 @@ public:
     sstring value = sstring(3900, 'v');
     int next_key = 0;
 
-    explicit space_level_test_store(double initial_level)
-        : level(initial_level)
+    // `table_schema` must have the columns of make_kv_schema().
+    explicit space_level_test_store(double initial_level, schema_ptr table_schema = make_kv_schema())
+        : schema(std::move(table_schema))
+        , level(initial_level)
         , ls(make_test_logstor_config(dir.path(), logstor_params{
                 .critical_disk_utilization_level = utils::updateable_value<double>(level),
             }), cache.shared_tracker) {
@@ -2158,7 +2344,7 @@ public:
     }
 
     future<> write(const mutation& m) {
-        return ls.write(m, write_target(&*cg, {}), db::no_timeout);
+        return ls.write(m, cg->target(), db::no_timeout);
     }
 
     // Writes a partition tombstone of `key` at `ts`.
@@ -2291,12 +2477,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_admits_a_write_over_the_space_level_that_a
     store.level.set(0.1);
 
     // An overwrite with a record of the same size, or a smaller one, passes.
+    // The overwrites have a higher timestamp than the stored records, because a write with the
+    // timestamp of the stored record merges with it.
     const uint64_t full = store.sm().live_padded_record_bytes();
     const sstring same_size(store.value.size(), 'w');
-    store.write(0, same_size).get();
+    store.write(0, same_size, 1).get();
     BOOST_REQUIRE_EQUAL(store.sm().live_padded_record_bytes(), full);
-    assert_that(*store.read(0)).is_equal_to(make_kv_mutation(store.schema, store.key_name(0), same_size));
-    store.write(1, store.value.substr(0, 100)).get();
+    assert_that(*store.read(0)).is_equal_to(make_kv_mutation(store.schema, store.key_name(0), same_size, 1));
+    store.write(1, store.value.substr(0, 100), 1).get();
     BOOST_REQUIRE_LT(store.sm().live_padded_record_bytes(), full);
     BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_admitted_over_space_level"), 2);
 
@@ -2319,6 +2507,32 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_admits_a_write_over_the_space_level_that_a
     BOOST_REQUIRE(is_space_rejection(failure_of(store.write(4, store.larger_value()))));
     BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_rejected_space"), 2);
     BOOST_REQUIRE_EQUAL(read_metric("logstor", "write_failures"), 0);
+}
+
+// Checks that a shard over its space level rejects a write with the timestamp of the stored record
+// when the merge of the two records has a larger frame than the stored record, although the record
+// of the write alone does not, and that the stored record stays.
+SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_tied_write_over_the_space_level_whose_merge_adds_live_records) {
+    space_level_test_store store(1.0, make_two_column_schema());
+    store.write_while_at_most(store.sm().usable_capacity() / 5);
+    store.level.set(0.1);
+
+    // The stored record of key 0 has only the column v, and the write has only the column w, with
+    // a shorter value.
+    mutation tied(store.schema, make_kv_mutation(store.schema, store.key_name(0), "").decorated_key());
+    auto& row = tied.partition().clustered_row(*store.schema, clustering_key::make_empty());
+    row.apply(row_marker(api::min_timestamp));
+    const auto& w = *store.schema->get_column_definition("w");
+    row.cells().apply(w, atomic_cell::make_live(*w.type, api::min_timestamp, serialized(store.value.substr(100))));
+
+    const uint64_t live = store.sm().live_padded_record_bytes();
+    BOOST_REQUIRE(is_space_rejection(failure_of(store.write(tied))));
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_rejected_space"), 1);
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "tied_writes"), 1);
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "tied_writes_merged"), 0);
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "write_failures"), 0);
+    BOOST_REQUIRE_EQUAL(store.sm().live_padded_record_bytes(), live);
+    assert_that(*store.read(0)).is_equal_to(make_kv_mutation(store.schema, store.key_name(0), store.value));
 }
 
 // Checks that deletes bring a shard over its space level back under it, so that the writes of new
@@ -2459,7 +2673,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_discarded_group_does_not_free_its_unflushe
 
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
     BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 1u);
 
@@ -2520,7 +2734,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_closed_group_takes_no_separator_writes) {
 
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
 
     // The separator refused the record, so the group holds nothing: no buffer of its own, no reference
@@ -2563,7 +2777,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_write_to_a_closed_group_closes_i
 
     auto expected = make_kv_mutation(schema, "pk0", "separator-value");
     auto key = expected.decorated_key();
-    ls.write(expected, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(expected, cg.target(), db::no_timeout).get();
 
     // After the write completes, the separator fiber takes the record, gets a buffer for the group,
     // and waits at the injection.
@@ -2604,7 +2818,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
     const sstring value = "separator-value";
     const auto keys = std::array<sstring, 2>{"pk0", "pk1"};
     for (const auto& pk : keys) {
-        ls.write(make_kv_mutation(schema, pk, value), write_target(&cg, {}), db::no_timeout).get();
+        ls.write(make_kv_mutation(schema, pk, value), cg.target(), db::no_timeout).get();
     }
     ls.flush_to_separator().get();
     cg.flush_separator().get();
@@ -2686,7 +2900,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
     auto disable = seastar::defer([&injector, flush_wait] noexcept { injector.disable(flush_wait); });
 
     auto write_to_separator_buffer = [&] (const mutation& m) {
-        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        ls.write(m, cg.target(), db::no_timeout).get();
         ls.flush_to_separator().get();
     };
 
@@ -3839,7 +4053,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_disk_too_small_for_a_write_besid
     // write to its group. If it could not, the copy would wait for a segment for ever, and so would
     // the shutdown, which flushes the separator too. The pool is refilled in the background.
     const auto m = make_kv_mutation(schema, "pk", "v", api::timestamp_type(1));
-    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.write(m, cg.target(), db::no_timeout).get();
     ls.flush_to_separator().get();
     BOOST_REQUIRE(eventually_true([] {
         return read_segment_manager_metric("segment_pool_size") > compaction_segment_reserve;
@@ -4674,7 +4888,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_uses_free_segments_when_file_format_fails)
     // pool is full. Wait for the background format of the next file, and then make each later format
     // fail. The format checks the injection before it creates the file, so the format of that file is
     // not affected.
-    ls.write(make_kv_mutation(schema, "first", "value"), write_target(&cg, {}), db::no_timeout).get();
+    ls.write(make_kv_mutation(schema, "first", "value"), cg.target(), db::no_timeout).get();
     BOOST_REQUIRE(eventually_true([&] { return sm.get_usage().disk_usage >= 5 * file_size; }));
     const auto allocated_files = sm.get_usage().disk_usage / file_size;
     BOOST_REQUIRE(eventually_true([&] { return seastar::file_exists(file_path(allocated_files)).get(); }));
@@ -4750,3 +4964,461 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_column_mapping_registry) {
     other_table.add(table_id::create_random_id(), schema->version(), from_schema.serialized);
     BOOST_REQUIRE_THROW(other_table.add(*schema), std::runtime_error);
 }
+
+namespace {
+
+// A started logstor over a new test directory, with its cache. The destructor stops the logstor.
+class started_logstor {
+    tmpdir _dir;
+    shared_logstor_cache _cache;
+    test_recovery_catalog _no_tables;
+    logstor _ls;
+public:
+    started_logstor()
+        : _ls(make_test_logstor_config(_dir.path()), _cache.shared_tracker) {
+        _ls.do_recovery(_no_tables).get();
+        _ls.start().get();
+    }
+
+    ~started_logstor() {
+        _ls.stop().get();
+    }
+
+    logstor& ls() noexcept {
+        return _ls;
+    }
+};
+
+// Returns the value of the metric `name` of the store on this shard.
+uint64_t store_metric(std::string_view name) {
+    uint64_t value = 0;
+    for (const auto& [family_name, family] : seastar::metrics::impl::get_value_map()) {
+        for (const auto& [labels, metric] : family) {
+            if (metric && metric->get_id().group_name() == "logstor" && metric->get_id().name() == name) {
+                value += metric->get_function()().ui();
+            }
+        }
+    }
+    return value;
+}
+
+// Requires the counts of the writes that found a stored record with their timestamp.
+void require_tied_writes(uint64_t tied, uint64_t contained, uint64_t merged) {
+    BOOST_REQUIRE_EQUAL(store_metric("tied_writes"), tied);
+    BOOST_REQUIRE_EQUAL(store_metric("tied_writes_contained"), contained);
+    BOOST_REQUIRE_EQUAL(store_metric("tied_writes_merged"), merged);
+    BOOST_REQUIRE_EQUAL(store_metric("write_failures"), 0u);
+}
+
+future<> start_write(logstor& ls, test_logstor_group& cg, const mutation& m) {
+    return ls.write(m, cg.target(), db::no_timeout);
+}
+
+void write_and_wait(logstor& ls, test_logstor_group& cg, const mutation& m) {
+    start_write(ls, cg, m).get();
+}
+
+// Requires that a read of the key of `expected` gives `expected`.
+void require_stored(logstor& ls, test_logstor_group& cg, const mutation& expected) {
+    auto actual = read_mutation(ls, expected.schema(), cg.logstor_index(), expected.decorated_key(), expected.schema()->full_slice()).get();
+    BOOST_REQUIRE(actual);
+    assert_that(*actual).is_equal_to(expected);
+}
+
+record_location stored_location(test_logstor_group& cg, const mutation& m) {
+    const auto entry = cg.logstor_index().find(primary_index_key(m.decorated_key()));
+    BOOST_REQUIRE(entry);
+    return entry->location;
+}
+
+// Writes the mutation of the key "pk0" and two other keys, each into a full segment of its own, so
+// that a compaction of the group has three segments to merge and moves the record of "pk0".
+void write_to_segments_that_a_compaction_merges(logstor& ls, test_logstor_group& cg, const mutation& pk0) {
+    auto schema = pk0.schema();
+    const auto ts = record_timestamp(pk0);
+    for (const sstring pk : {"pk1", "pk2"}) {
+        mutation other(schema, dht::decorate_key(*schema, partition_key::from_single_value(*schema, serialized(pk))));
+        other.partition().clustered_row(*schema, clustering_key::make_empty()).apply(row_marker(ts));
+        write_and_flush_segment(ls, cg, other);
+    }
+    write_and_flush_segment(ls, cg, pk0);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 3u);
+}
+
+}
+
+// Two writes of one key with one timestamp, where each has content that the other one does not
+// have, leave their merge, in both orders of arrival. The second write of each order finds the
+// first one in the index, reads it, and stores the merge.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_writes_merge_in_both_orders) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(1);
+    const auto two_cells = make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}});
+    const auto larger_v = make_row_mutation(schema, ts, {{"v", "c"}});
+    const auto merge = make_row_mutation(schema, ts, {{"v", "c"}, {"w", "b"}});
+
+    for (const auto& [first, second] : {std::pair(two_cells, larger_v), std::pair(larger_v, two_cells)}) {
+        started_logstor store;
+        auto& ls = store.ls();
+        test_logstor_group cg(schema, ls);
+
+        write_and_wait(ls, cg, first);
+        write_and_wait(ls, cg, second);
+
+        require_stored(ls, cg, merge);
+        require_tied_writes(1, 0, 1);
+    }
+}
+
+// A write whose content is already stored with its timestamp appends nothing, and the store counts
+// it as a write and not as a failure. The copies that the separator and compaction make of the
+// stored record do not change this.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_of_stored_content_appends_nothing) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
+
+    const auto m = make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1));
+    write_and_wait(ls, cg, m);
+
+    const auto bytes_written = segment_manager_metric("bytes_written");
+    write_and_wait(ls, cg, m);
+    require_tied_writes(1, 1, 0);
+    BOOST_REQUIRE_EQUAL(segment_manager_metric("bytes_written"), bytes_written);
+
+    // The separator moves the record to a full segment, and a compaction moves it again.
+    ls.flush_to_separator().get();
+    cg.flush_separator().get();
+    write_to_segments_that_a_compaction_merges(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    require_tied_writes(2, 2, 0);
+    const auto location_before_compaction = stored_location(cg, m);
+    compaction_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+    BOOST_REQUIRE(stored_location(cg, m) != location_before_compaction);
+
+    const auto bytes_written_after_copies = segment_manager_metric("bytes_written");
+    write_and_wait(ls, cg, m);
+    require_tied_writes(3, 3, 0);
+    BOOST_REQUIRE_EQUAL(segment_manager_metric("bytes_written"), bytes_written_after_copies);
+    require_stored(ls, cg, m);
+}
+
+// A write with a lower timestamp than the stored record of its key appends nothing, and the store
+// counts it as a write and not as a failure.
+SEASTAR_THREAD_TEST_CASE(test_logstor_superseded_write_appends_nothing) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    const auto stored = make_kv_mutation(schema, "pk0", "v1", api::timestamp_type(2));
+    write_and_wait(ls, cg, stored);
+
+    const auto bytes_written = segment_manager_metric("bytes_written");
+    write_and_wait(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    BOOST_REQUIRE_EQUAL(segment_manager_metric("bytes_written"), bytes_written);
+    BOOST_REQUIRE_EQUAL(store_metric("write_failures"), 0u);
+    require_stored(ls, cg, stored);
+}
+
+// Of two values of one column with one timestamp, the larger value stays, and not the value of the
+// later write. This is the rule that a read at QUORUM applies when it merges the answers of two
+// replicas, so a replica gives the same value as such a read.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_writes_keep_the_larger_value_and_not_the_later_one) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+
+    const auto larger = make_kv_mutation(schema, "pk0", "v2", api::timestamp_type(1));
+    const auto smaller = make_kv_mutation(schema, "pk0", "v1", api::timestamp_type(1));
+
+    write_and_wait(ls, cg, larger);
+    write_and_wait(ls, cg, smaller);
+
+    require_stored(ls, cg, larger);
+    require_tied_writes(1, 1, 0);
+}
+
+// A write whose merge with the stored record of the same timestamp is larger than the maximum
+// record size fails, although each of the two records is smaller, and the stored record stays.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_fails_when_the_merge_exceeds_the_maximum_record_size) {
+    auto schema = make_two_column_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+
+    const size_t max_size = chunk_layout::max_record_size_any_kind(ls.get_segment_manager().get_segment_size(),
+            ls.get_segment_manager().column_mappings().add(*schema));
+    const sstring half(max_size / 2, 'x');
+    const auto ts = api::timestamp_type(1);
+    const auto only_v = make_row_mutation(schema, ts, {{"v", half}});
+    write_and_wait(ls, cg, only_v);
+
+    auto ep = failure_of(start_write(ls, cg, make_row_mutation(schema, ts, {{"w", half}})));
+    auto* ex = try_catch<std::runtime_error>(ep);
+    BOOST_REQUIRE(ex);
+    BOOST_REQUIRE_NE(std::string_view(ex->what()).find("The merge of a write"), std::string_view::npos);
+    BOOST_REQUIRE_EQUAL(store_metric("tied_writes"), 1u);
+    BOOST_REQUIRE_EQUAL(store_metric("tied_writes_merged"), 0u);
+    BOOST_REQUIRE_EQUAL(store_metric("write_failures"), 1u);
+    require_stored(ls, cg, only_v);
+}
+
+// A deletion and a row with one timestamp leave the deletion in both orders of arrival, because a
+// tombstone wins against a row marker and a cell of the same timestamp, and the merge drops the row
+// that the tombstone covers. So the deletion contains the row, and neither order writes a merge.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_deletion_and_row_leave_a_deletion_in_both_orders) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(1);
+    const auto row = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto deletion = make_deletion(schema, ts);
+
+    struct order {
+        const mutation& first;
+        const mutation& second;
+        uint64_t contained;
+    };
+    for (const auto& [first, second, contained] : {order{row, deletion, 0}, order{deletion, row, 1}}) {
+        started_logstor store;
+        auto& ls = store.ls();
+        test_logstor_group cg(schema, ls);
+
+        write_and_wait(ls, cg, first);
+        write_and_wait(ls, cg, second);
+
+        require_stored(ls, cg, deletion);
+        require_tied_writes(1, contained, 0);
+    }
+}
+
+// Two writes of one key with one timestamp that are in flight together both find no stored record
+// before they append. The second one finds the tie when it installs its record. Its record is on
+// disk with no index entry, so it reads the record back and merges it with the stored one.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_found_at_the_insert_merges) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(1);
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+
+    const auto only_v = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto only_w = make_row_mutation(schema, ts, {{"w", "b"}});
+
+    auto first = start_write(ls, cg, only_v);
+    auto second = start_write(ls, cg, only_w);
+    first.get();
+    second.get();
+
+    require_stored(ls, cg, make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}}));
+    require_tied_writes(1, 0, 1);
+}
+
+// Two writes of the same content that are in flight together leave one of the two records in the
+// index. The second write finds the tie when it installs its record, and it stores nothing more.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_found_at_the_insert_with_stored_content) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+
+    const auto m = make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1));
+
+    auto first = start_write(ls, cg, m);
+    auto second = start_write(ls, cg, m);
+    first.get();
+    second.get();
+
+    require_stored(ls, cg, m);
+    require_tied_writes(1, 1, 0);
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+
+// Waits until a fiber waits on the injection `name`.
+void wait_for_waiter(std::string_view name) {
+    while (utils::get_local_injector().waiters(name) == 0) {
+        seastar::sleep(std::chrono::milliseconds(1)).get();
+    }
+}
+
+// A write that finds the tie at the insert, and whose record contains the stored one, appends its
+// record a second time and installs the second one. It does not install the first one, because
+// the separator can copy the buffer of the first one and free its mixed segment while the write
+// reads the stored record. An index entry at the first location would then point into a free
+// segment, or the free of the segment would find a live record in it.
+// The test holds the write before its insert while the stored record is written, so the write
+// finds the tie at the insert. The test then parks the write in the read of the stored record,
+// switches the active segment, and starts the separator flushes. The flush of the group moves the
+// stored record and then waits for the read guard of the write, so the write reads the stored
+// record again at its new location.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_does_not_install_a_record_that_the_separator_can_free) {
+    auto schema = make_two_column_schema();
+    auto other_schema = make_kv_schema();
+    const auto ts = api::timestamp_type(1);
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other_cg(other_schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    const auto only_v = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto both = make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}});
+
+    auto& injector = utils::get_local_injector();
+    const auto hold_insert = "logstor_write_wait_before_insert";
+    const auto hold_read = "logstor_write_wait_in_tie_read";
+
+    // Two writes that are in flight together can install their records in either order, so the
+    // test sets the order with the injection before the insert. The write of `only_v` does not
+    // wait there, because a one-shot injection does not fire again while it waits.
+    injector.enable(hold_insert, true);
+    auto second = start_write(ls, cg, both);
+    wait_for_waiter(hold_insert);
+    write_and_wait(ls, cg, only_v);
+    injector.enable(hold_read, true);
+    injector.receive_message(hold_insert);
+    wait_for_waiter(hold_read);
+    const auto mixed_segment = stored_location(cg, only_v).segment;
+
+    // Writes of another table fill the active segment, so that the store switches to a new one and
+    // the segment of the two records can be freed.
+    const sstring filler(16 * 1024, 'x');
+    for (int i = 0; i < 10; ++i) {
+        write_and_wait(ls, other_cg, make_kv_mutation(other_schema, fmt::format("pk{}", i), filler));
+    }
+    const auto segments_freed = segment_manager_metric("segments_freed");
+    ls.flush_to_separator().get();
+    other_cg.flush_separator().get();
+    auto group_flush = cg.flush_separator();
+    while (stored_location(cg, only_v).segment == mixed_segment) {
+        seastar::sleep(std::chrono::milliseconds(1)).get();
+    }
+    BOOST_REQUIRE(!group_flush.available());
+    BOOST_REQUIRE(!second.available());
+
+    injector.receive_message(hold_read);
+    second.get();
+    group_flush.get();
+
+    require_stored(ls, cg, both);
+    require_tied_writes(1, 0, 0);
+    BOOST_REQUIRE(stored_location(cg, both).segment != mixed_segment);
+    BOOST_REQUIRE_GT(segment_manager_metric("segments_freed"), segments_freed);
+
+    // The second record of the write goes through the separator and a read like every record.
+    ls.flush_to_separator().get();
+    cg.flush_separator().get();
+    require_stored(ls, cg, both);
+}
+
+// A compaction moves the stored record while a tied write reads it. The compaction updates the
+// index first and frees the old segment only after the read guard of the write is gone, so the
+// read is safe. The write then finds another location in the index than the one that it read, so
+// it reads the record again there before it stores the merge.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_reads_again_a_record_that_moved_during_the_read) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(1);
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
+
+    const auto only_v = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto only_w = make_row_mutation(schema, ts, {{"w", "b"}});
+    write_to_segments_that_a_compaction_merges(ls, cg, only_v);
+    const auto location_before = stored_location(cg, only_v);
+
+    auto& injector = utils::get_local_injector();
+    const auto hold_read = "logstor_write_wait_in_tie_read";
+    injector.enable(hold_read, true);
+    auto write = start_write(ls, cg, only_w);
+    wait_for_waiter(hold_read);
+
+    compaction_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    auto compaction_done = ls.get_compaction_manager().disable_compaction(cg);
+    while (stored_location(cg, only_v) == location_before) {
+        seastar::sleep(std::chrono::milliseconds(1)).get();
+    }
+    BOOST_REQUIRE(!compaction_done.available());
+
+    injector.receive_message(hold_read);
+    write.get();
+    compaction_guard = compaction_done.get();
+
+    require_stored(ls, cg, make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}}));
+    require_tied_writes(1, 0, 1);
+}
+
+// A compaction moves the stored record after a tied write decided what to store and before its
+// record is on disk. The write installs its record only over the index value that it compared
+// with, so the install fails, the record stays on disk with no index entry, and the write decides
+// and appends again.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_appends_again_when_the_stored_record_moved_during_the_append) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(1);
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
+
+    const auto only_v = make_row_mutation(schema, ts, {{"v", "a"}});
+    const auto only_w = make_row_mutation(schema, ts, {{"w", "b"}});
+    write_to_segments_that_a_compaction_merges(ls, cg, only_v);
+    const auto location_before = stored_location(cg, only_v);
+
+    auto& injector = utils::get_local_injector();
+    const auto hold_append = "logstor_write_wait_before_append";
+    injector.enable(hold_append, true);
+    auto write = start_write(ls, cg, only_w);
+    wait_for_waiter(hold_append);
+
+    compaction_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+    BOOST_REQUIRE(stored_location(cg, only_v) != location_before);
+
+    const auto bytes_written = segment_manager_metric("bytes_written");
+    injector.receive_message(hold_append);
+    write.get();
+
+    require_stored(ls, cg, make_row_mutation(schema, ts, {{"v", "a"}, {"w", "b"}}));
+    require_tied_writes(1, 0, 1);
+    // The write appended the merge two times, each time in a chunk of its own.
+    BOOST_REQUIRE_EQUAL(segment_manager_metric("bytes_written") - bytes_written, 2 * ondisk::block_alignment);
+}
+
+// A tied write keeps its write target until it ends, also while it reads the stored record and
+// has no record in a write buffer. So a compaction group cannot stop under the write.
+SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_holds_its_target_until_it_ends) {
+    auto schema = make_two_column_schema();
+    const auto ts = api::timestamp_type(1);
+    started_logstor store;
+    auto& ls = store.ls();
+    test_logstor_group cg(schema, ls);
+
+    write_and_wait(ls, cg, make_row_mutation(schema, ts, {{"v", "a"}}));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold_read = "logstor_write_wait_in_tie_read";
+    injector.enable(hold_read, true);
+    seastar::gate group_gate;
+    auto write = ls.write(make_row_mutation(schema, ts, {{"w", "b"}}),
+            write_target{.cg = &cg, .alive_holder = group_gate.hold()}, db::no_timeout);
+    wait_for_waiter(hold_read);
+
+    auto group_stopped = group_gate.close();
+    BOOST_REQUIRE(!group_stopped.available());
+
+    injector.receive_message(hold_read);
+    write.get();
+    group_stopped.get();
+    require_tied_writes(1, 0, 1);
+}
+
+#endif // SCYLLA_ENABLE_ERROR_INJECTION

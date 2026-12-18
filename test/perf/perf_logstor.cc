@@ -149,9 +149,11 @@
 //                    starts from a key
 //   write            a whole write, up to and including the flush of the buffer its record went into
 //   write-frozen     a whole write of a frozen mutation, which is how a write reaches a replica. Its
-//                    partition is copied into the record value, and no mutation is built. Draws from
-//                    a pool of frozen mutations of up to 1024 keys, which is frozen before the test
-//                    starts, so the freeze, which the coordinator pays, is not in the number
+//                    partition is copied into the record value, and the write does not unfreeze it.
+//                    Each operation builds and freezes a mutation with a new timestamp, so the number
+//                    includes the build and the freeze, which the coordinator pays. A pool of frozen
+//                    mutations cannot give this number, because a second write of a frozen mutation
+//                    appends nothing
 //
 // Everything above `raw-read` touches no disk - the two cache tests touch the cache, the rest touch
 // neither it nor the disk. They run `cpu_test_batch` operations per invocation of the measurement
@@ -567,10 +569,10 @@ class logstor_bench {
     // A writer of that record, whose value is already encoded, for the append test, which is about
     // what the copy into the buffer costs and not about what encoding the value costs.
     std::optional<log_record_writer> _record_writer;
-    // The frozen mutations the write-frozen test draws from, see freeze_write_pool().
-    std::vector<frozen_mutation> _frozen_pool;
     // A copy of the dataset's index for index-insert and cache-populate, freed after each.
     std::unique_ptr<primary_index> _private_index;
+    // The last timestamp that next_private_timestamp() returned.
+    api::timestamp_type _private_timestamp = api::min_timestamp;
     // Takes the result of a step whose result is otherwise unused, so that the step is not optimized
     // away and cannot be hoisted out of the loop of the test that repeats it. Volatile because that
     // is what makes the store to it something the compiler has to keep; it costs the same load and
@@ -653,22 +655,8 @@ public:
     }
 
     future<> do_write_frozen() {
-        const auto& fm = _frozen_pool[tests::random::get_int<size_t>(_frozen_pool.size() - 1)];
-        return _logstor->write(fm, *_schema, write_target{.cg = _group.get()}, db::no_timeout);
-    }
-
-    // Freezes the mutations of up to 1024 keys, spread over the dataset, for the write-frozen test.
-    // A frozen mutation keeps its timestamp, and the index does not replace an entry with an older
-    // one. The pool is frozen just before the test, so it is newer than what the tests before it
-    // wrote, and each write of it replaces the entry of its key as the write test does.
-    void freeze_write_pool() {
-        constexpr size_t max_pool_size = 1024;
-        const auto pool_size = std::min(max_pool_size, _keys.size());
-        _frozen_pool.clear();
-        _frozen_pool.reserve(pool_size);
-        for (size_t i = 0; i < pool_size; ++i) {
-            _frozen_pool.push_back(freeze(make_mutation(_keys[i * _keys.size() / pool_size])));
-        }
+        const auto fm = freeze(make_mutation(random_key()));
+        co_await _logstor->write(fm, *_schema, write_target{.cg = _group.get()}, db::no_timeout);
     }
 
     // A whole read as a query pays for it: the reader a table hands the querier for one key is
@@ -745,14 +733,16 @@ public:
     future<> prepare_private_index() {
         // A tracker of its own, so cache-populate's churn doesn't tune the allocating sections the
         // other tests use; region and LRU are shared.
-        auto copy = std::make_unique<primary_index>(tests::logstor::noop_space_accounting, &_cache.logstor_tracker, true);
+        auto copy = std::make_unique<primary_index>(_schema, tests::logstor::noop_space_accounting, &_cache.logstor_tracker, true);
         for (const auto& key : _keys) {
             primary_index_key pk{key};
             auto lookup = index().lookup_for_dump(pk, _schema);
             if (!lookup) [[unlikely]] {
                 on_internal_error(logstor_logger, "key of the dataset is missing from the index");
             }
-            copy->insert(pk, lookup->entry);
+            if (!copy->insert(pk, lookup->entry).inserted()) [[unlikely]] {
+                on_internal_error(logstor_logger, "key of the dataset is in the dataset twice");
+            }
             co_await coroutine::maybe_yield();
         }
         _private_index = std::move(copy);
@@ -766,16 +756,27 @@ public:
         }
     }
 
+    // Returns a timestamp above each timestamp of the private index, so that an insert into the
+    // private index replaces the entry of its key. api::new_timestamp() can return one value two
+    // times in one microsecond, and the index does not replace an entry with an equal timestamp.
+    api::timestamp_type next_private_timestamp() {
+        _private_timestamp = std::max(api::new_timestamp(), _private_timestamp + 1);
+        return _private_timestamp;
+    }
+
     // What a write pays once its record is in a segment: the index is pointed at the new record.
     // The entry is replaced by one with the same location and a newer timestamp, in the private
     // index. Includes the lookup of the location, which index-lookup measures on its own.
     void do_index_insert(unsigned count) {
         for (unsigned i = 0; i < count; ++i) {
             primary_index_key key{random_key()};
-            _private_index->insert(key, index_entry{
+            const auto outcome = _private_index->insert(key, index_entry{
                 .location = private_location(key).location,
-                .timestamp = api::new_timestamp(),
+                .timestamp = next_private_timestamp(),
             });
+            if (!outcome.inserted()) [[unlikely]] {
+                on_internal_error(logstor_logger, "the entry of a key of the private index was not replaced");
+            }
         }
     }
 
@@ -856,10 +857,13 @@ public:
         const primary_index_key key{_mutation->decorated_key()};
         for (unsigned i = 0; i < count; ++i) {
             const auto where = private_location(key);
-            _private_index->insert(key, index_entry{
+            const auto outcome = _private_index->insert(key, index_entry{
                 .location = where.location,
-                .timestamp = api::new_timestamp(),
+                .timestamp = next_private_timestamp(),
             });
+            if (!outcome.inserted()) [[unlikely]] {
+                on_internal_error(logstor_logger, "the entry of the prepared partition was not replaced");
+            }
             if (!_private_index->populate_cache(where.guard, key, where.location, _mutation->schema(), _mutation->key(), *_partition)) [[unlikely]] {
                 on_internal_error(logstor_logger, "the entry of the prepared partition was not populated");
             }
@@ -1106,7 +1110,6 @@ std::vector<perf_result_with_io> run_test(sharded<logstor_bench>& bench, test_ki
     case test_kind::write:
         return io_test(&logstor_bench::do_write);
     case test_kind::write_frozen:
-        bench.invoke_on_all(&logstor_bench::freeze_write_pool).get();
         return io_test(&logstor_bench::do_write_frozen);
     }
     on_internal_error(logstor_logger, "unknown test kind");

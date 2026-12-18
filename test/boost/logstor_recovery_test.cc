@@ -21,6 +21,7 @@
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/shard_id.hh>
+#include <seastar/core/when_all.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/defer.hh>
 
@@ -95,7 +96,7 @@ public:
 };
 
 void write(logstor& ls, test_logstor_group& group, const mutation& m) {
-    ls.write(m, write_target(&group, {}), db::no_timeout).get();
+    ls.write(m, group.target(), db::no_timeout).get();
 }
 
 // Writes the mutations and flushes the group's separator once, so that they end up in one full
@@ -155,7 +156,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_of_an_empty_directory) {
 }
 
 // The newest record of each key comes back, for two tables: an overwrite with a newer timestamp, and
-// an overwrite with an equal timestamp in the same segment, which the offset orders.
+// an overwrite with an equal timestamp and a larger value in the same segment. The write path keeps
+// the larger of two values with one timestamp, and recovery takes the record at the higher offset,
+// which is the same record here.
 SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_restores_the_newest_records) {
     auto schema_a = make_kv_schema("a");
     auto schema_b = make_kv_schema("b");
@@ -562,9 +565,10 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_separates_many_full_segments_that
     }
 }
 
-// The segment sequence goes on from the highest one on disk, so a record written after a restart is
-// newer than every record before it: of two records with the same timestamp, the later one wins
-// after the next restart too.
+// The segment sequence goes on from the highest one on disk, so recovery orders a record written
+// after a restart above every record before it. So of two records with the same timestamp,
+// recovery takes the later one after the next restart too. The later record here has the larger
+// value, so the write path keeps it too.
 SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_continues_the_segment_sequence) {
     auto schema = make_kv_schema("cf");
     const auto before_restart = make_kv_mutation(schema, "pk0", "v0", 1);
@@ -723,7 +727,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_after_compaction
     BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
 
     null_space_accounting accounting;
-    const auto rebuilt = rebuild_index_from_disk(ls, schema->id(), accounting);
+    const auto rebuilt = rebuild_index_from_disk(ls, schema, accounting);
     require_equal_indexes(cg.logstor_index(), *rebuilt);
 }
 
@@ -776,12 +780,16 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_after_split_comp
     BOOST_REQUIRE_EQUAL(src.logstor_segments().segment_count(), 0u);
 
     null_space_accounting accounting;
-    const auto rebuilt = rebuild_index_from_disk(ls, schema->id(), accounting);
+    const auto rebuilt = rebuild_index_from_disk(ls, schema, accounting);
     require_equal_indexes(index, *rebuilt);
 }
 
 // A fixed pseudo-random mix of writes and overwrites, with timestamps that do not follow the write
 // order so that writes lose to earlier ones, interleaved with separator flushes and compactions.
+// The test starts the writes 8 at a time and waits for the 8 writes together, so each of them finds
+// the index as it was before them. A write that loses to one of the other 7 writes then appends its
+// record, and recovery finds that record on disk. A write that loses to a record in the index
+// appends nothing.
 //
 // No two writes have the same timestamp, because recovery of records with the same timestamp is not
 // fully implemented yet. Currently recovery does not use the same rules as the live index for such
@@ -808,10 +816,17 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_under_mixed_work
     std::iota(timestamps.begin(), timestamps.end(), api::timestamp_type(1));
     std::ranges::shuffle(timestamps, rng);
 
+    constexpr size_t writes_in_flight = 8;
+    static_assert(write_count % writes_in_flight == 0);
+    std::vector<seastar::future<>> writes;
     for (size_t i = 0; i < write_count; ++i) {
         const auto key = rng() % key_count;
         const auto ts = timestamps[i];
-        ls.write(make_kv_mutation(schema, seastar::format("pk{}", key), seastar::format("v{}-{}", i, filler), ts), write_target(&cg, {}), db::no_timeout).get();
+        writes.push_back(ls.write(make_kv_mutation(schema, seastar::format("pk{}", key), seastar::format("v{}-{}", i, filler), ts), cg.target(), db::no_timeout));
+        if (writes.size() == writes_in_flight) {
+            seastar::when_all_succeed(writes.begin(), writes.end()).get();
+            writes.clear();
+        }
         if (i % 40 == 39) {
             ls.flush_to_separator().get();
             cg.flush_separator().get();
@@ -827,7 +842,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_reproduces_index_under_mixed_work
     auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
 
     null_space_accounting accounting;
-    const auto rebuilt = rebuild_index_from_disk(ls, schema->id(), accounting);
+    const auto rebuilt = rebuild_index_from_disk(ls, schema, accounting);
     require_equal_indexes(cg.logstor_index(), *rebuilt);
 }
 
