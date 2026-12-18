@@ -800,6 +800,13 @@ private:
     std::optional<uint32_t> get_column_value_length() const {
         return _row->_columns.front().value_length;
     }
+    // Drops the shares of the input buffer, keeping the vector's capacity for the next value.
+    void release_column_buffers() {
+        auto fragments = std::move(_column_value).release();
+        fragments.clear();
+        _column_value = fragmented_temporary_buffer(std::move(fragments), 0);
+        _cell_path = temporary_buffer<char>();
+    }
     void setup_ck(const std::vector<std::optional<uint32_t>>& column_value_fix_lengths) {
         _row_key.clear();
         _row_key.reserve(column_value_fix_lengths.size());
@@ -965,6 +972,8 @@ private:
                     ? _consumer.consume_static_row_start()
                     : _consumer.consume_row_start(_row_key);
             }
+            // The key was copied out; drop the shares so they don't pin the (now large) input buffer.
+            _row_key.clear();
             if (ret == row_processing_result::skip_row) {
                 _state = state::FLAGS;
                 auto current_pos = this->bytes_consumed() - _processing_data->size();
@@ -1134,6 +1143,12 @@ private:
                                              _column_flags.is_deleted()) == data_consumer::proceed::no) {
                     co_yield data_consumer::proceed::no;
                 }
+            }
+            // The consumer copied the value; drop large or straddling values (and cell paths) so they don't pin
+            // input buffers. Small ones pin at most one buffer, and releasing them per cell costs more.
+            if (_column_value.size_bytes() >= 4096 || _cell_path.size() >= 4096
+                    || std::distance(_column_value.begin(), _column_value.end()) > 1) {
+                release_column_buffers();
             }
             if (!is_column_simple()) {
                 --_subcolumns_to_read;

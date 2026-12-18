@@ -19,8 +19,8 @@
 #include "bytes.hh"
 #include "reader_permit.hh"
 #include "utils/fragmented_temporary_buffer.hh"
-#include "utils/small_vector.hh"
 #include "exceptions.hh"
+#include "sstables/read_demand.hh"
 
 #include <variant>
 
@@ -108,7 +108,7 @@ private:
     // state for READING_BYTES prestate
     size_t _read_bytes_len = 0;
     temporary_buffer<char> _read_bytes_buf; // for contiguous reading.
-    utils::small_vector<Buffer, 1> _read_bytes;
+    std::vector<Buffer> _read_bytes; // borrows the destination's vector, so no per-value allocation
     temporary_buffer<char>* _read_bytes_where_contiguous; // which buffer to set, _key, _val, _cell_path or _pk?
     FragmentedBuffer* _read_bytes_where;
 
@@ -252,17 +252,25 @@ public:
             where = FragmentedBuffer(std::move(fragments), len);
             data.trim_front(len);
             return read_status::ready;
-        } else {
-            // copy what we have so far, read the rest later
-            _read_bytes.clear();
-            _read_bytes.push_back(data.share());
-            _read_bytes_len = len;
-            _read_bytes_where = &where;
-            _pos = data.size();
-            data.trim(0);
-            _prestate = prestate::READING_BYTES;
-            return read_status::waiting;
         }
+        return start_reading_bytes(data, len, where);
+    }
+    // Kept out of line so the common, in-buffer case of read_bytes() stays small enough to inline.
+    [[gnu::noinline]] read_status start_reading_bytes(Buffer& data, uint32_t len, FragmentedBuffer& where) {
+        // copy what we have so far, read the rest later
+        _read_bytes = std::move(where).release();
+        where = FragmentedBuffer(); // release() leaves the old size_bytes set
+        _read_bytes.clear();
+        // The leftover tail can be tiny, so size from the remainder and a typical buffer; the vector grows if wrong.
+        constexpr size_t typical_buffer_size = 32 * 1024;
+        _read_bytes.reserve(std::min<size_t>(16, 1 + (len - data.size() + typical_buffer_size - 1) / typical_buffer_size));
+        _read_bytes.push_back(data.share());
+        _read_bytes_len = len;
+        _read_bytes_where = &where;
+        _pos = data.size();
+        data.trim(0);
+        _prestate = prestate::READING_BYTES;
+        return read_status::waiting;
     }
     inline read_status read_short_length_bytes(Buffer& data, temporary_buffer<char>& where) {
         if (data.size() >= sizeof(uint16_t)) {
@@ -444,8 +452,7 @@ public:
             data.trim_front(n);
             _pos += n;
             if (_pos == _read_bytes_len) {
-                std::vector<Buffer> fragments(std::make_move_iterator(_read_bytes.begin()), std::make_move_iterator(_read_bytes.end()));
-                *_read_bytes_where = FragmentedBuffer(std::move(fragments), _read_bytes_len);
+                *_read_bytes_where = FragmentedBuffer(std::move(_read_bytes), _read_bytes_len);
                 _prestate = prestate::NONE;
                 return read_status::ready;
             }
@@ -493,11 +500,25 @@ public:
     }
 
     void reset() {
+        // Don't leave the destination of a half-read value with stale size_bytes.
+        if (_prestate == prestate::READING_BYTES || _prestate == prestate::READING_UNSIGNED_VINT_LENGTH_BYTES
+                || _prestate == prestate::READING_UNSIGNED_VINT_LENGTH_BYTES_WITH_LEN) {
+            *_read_bytes_where = FragmentedBuffer();
+        }
         _prestate = prestate::NONE;
+        _read_bytes.clear(); // release input buffers pinned by a half-read value
     }
 
     bool active() const {
         return _prestate != prestate::NONE;
+    }
+
+    // Bytes still needed to finish the value being read across buffers, or 0.
+    uint64_t pending_value_bytes() const {
+        if (_prestate == prestate::READING_BYTES || _prestate == prestate::READING_BYTES_CONTIGUOUS) {
+            return _read_bytes_len - _pos;
+        }
+        return 0;
     }
 };
 
@@ -538,6 +559,9 @@ public:
         return _position_tracker;
     }
 
+    // Tells the source the parser needs `n` more bytes to finish a value. A hint only.
+    virtual void set_read_demand(uint64_t n) noexcept {}
+
     // Feeds buffers to `consumer`, like seastar::input_stream::consume().
     // continue_consuming asks for the next buffer. skip_bytes skips forward,
     // and then asks for the next buffer. stop_consuming returns, and the
@@ -556,11 +580,19 @@ class continuous_data_consumer_seastar_input_stream final : public continuous_da
     input_stream<char> _input;
     // This stream is always logical. init_stream_position() sets the start.
     sstables::reader_position_tracker _stream_position{.position = sstables::sstable_position::from_logical(0)};
+    lw_shared_ptr<sstables::read_demand> _demand;
 public:
-    explicit continuous_data_consumer_seastar_input_stream(input_stream<char> input)
+    explicit continuous_data_consumer_seastar_input_stream(input_stream<char> input, lw_shared_ptr<sstables::read_demand> demand = {})
         : continuous_data_consumer_input_stream(_stream_position)
         , _input(std::move(input))
+        , _demand(std::move(demand))
     {}
+
+    void set_read_demand(uint64_t n) noexcept override {
+        if (_demand) {
+            _demand->bytes = n;
+        }
+    }
 
     future<> skip_to(sstables::sstable_position target) override {
         auto current = _stream_position.position;
@@ -722,6 +754,7 @@ public:
             }
             if (ret == proceed::yes) {
                 mark_blocked();
+                _input->set_read_demand(primitive_consumer::pending_value_bytes());
                 return continue_consuming{};
             }
             return stop_consuming<char>{std::move(data)};
