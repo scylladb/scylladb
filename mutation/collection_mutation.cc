@@ -215,7 +215,6 @@ collection_mutation_compact_and_expire_result compact_and_expire(
     auto max_ts = api::missing_timestamp; // so an empty collection takes the drop-all path
     uint32_t cells = 0;
     bool all_live = true;
-    // A collection tombstone dropped or purged above still needs a rebuild.
     const bool unchanged_tomb = tomb == cmv.tomb();
     for (auto& [key, cell] : cmv) {
         min_ts = std::min(min_ts, cell.timestamp());
@@ -223,7 +222,7 @@ collection_mutation_compact_and_expire_result compact_and_expire(
         all_live = all_live && cell.is_live() && !cell.has_expired(query_time);
         ++cells;
         // Both shortcuts are ruled out, so stop scanning: the rebuild below reads every cell anyway.
-        if (max_ts > cover_ts && (min_ts <= cover_ts || !all_live || !unchanged_tomb)) {
+        if (max_ts > cover_ts && (min_ts <= cover_ts || !all_live)) {
             break;
         }
     }
@@ -232,9 +231,19 @@ collection_mutation_compact_and_expire_result compact_and_expire(
         // A default collection_mutation is empty and fits inline, so it needs no allocation.
         return finish(tomb ? collection_mutation_writer(tomb).finish() : collection_mutation());
     }
-    if (min_ts > cover_ts && all_live && unchanged_tomb) {
+    if (min_ts > cover_ts && all_live) {
         res.live_cells += cells;
-        return finish(std::move(cm));
+        if (unchanged_tomb) {
+            return finish(std::move(cm));
+        }
+        // Only the collection tombstone goes away (dropped or purged above): copy the cells in one piece.
+        auto cells_bytes = cmv.data;
+        cells_bytes.remove_prefix(1 + 2 * sizeof(int64_t));
+        managed_bytes ret(managed_bytes::initialized_later(), 1 + cells_bytes.size());
+        managed_bytes_mutable_view out(ret);
+        write<uint8_t>(out, 0);
+        write_fragmented(out, cells_bytes);
+        return finish(collection_mutation(std::move(ret)));
     }
 
     collection_mutation_writer survivors(tomb);

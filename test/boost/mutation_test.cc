@@ -3013,7 +3013,16 @@ SEASTAR_THREAD_TEST_CASE(test_collection_compaction) {
         }
     }
 
-    // Collection tombstone covered by row tombstone, cells newer than both: dropping the tombstone needs a rewrite.
+    // The same bytes a cell-by-cell rewrite without a tombstone would produce.
+    auto same_as_rewrite = [] (const collection_mutation& cm) {
+        collection_mutation_writer w(tombstone{});
+        for (auto& e : collection_mutation_view(cm)) {
+            w.push_back(e);
+        }
+        return collection_mutation_view(std::move(w).finish()).data == collection_mutation_view(cm).data;
+    };
+
+    // Collection tombstone covered by row tombstone, cells newer than both: only the tombstone is dropped.
     cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() },
             key, atomic_cell::make_live(*bytes_type, 5, value.serialize_nonnull(), atomic_cell::collection_member::yes));
     row_tomb = row_tombstone(tombstone { 3, gc_clock::time_point() });
@@ -3023,6 +3032,21 @@ SEASTAR_THREAD_TEST_CASE(test_collection_compaction) {
         collection_mutation_view v = out6;
         BOOST_CHECK(!v.tomb());
         BOOST_CHECK_EQUAL(v.size(), 1);
+        BOOST_CHECK(same_as_rewrite(out6));
+    }
+
+    // Purgeable collection tombstone, two newer live cells: only the tombstone is purged.
+    {
+        cmut = make_collection_mutation(tombstone { 2, gc_clock::time_point() },
+                to_bytes("a"), atomic_cell::make_live(*bytes_type, 5, value.serialize_nonnull(), atomic_cell::collection_member::yes),
+                to_bytes("b"), atomic_cell::make_live(*bytes_type, 6, value.serialize_nonnull(), atomic_cell::collection_member::yes));
+        auto [out, res] = compact_and_expire(std::move(cmut), 0, row_tombstone(), gc_clock::time_point(), always_gc,
+                gc_clock::time_point() + std::chrono::seconds(1), nullptr);
+        BOOST_CHECK(!collection_mutation_view(out).tomb());
+        BOOST_CHECK_EQUAL(res.live_cells, 2);
+        BOOST_CHECK_EQUAL(res.collection_tombstones, 1);
+        BOOST_CHECK_EQUAL(collection_mutation_view(out).size(), 2);
+        BOOST_CHECK(same_as_rewrite(out));
     }
 
     // A live and a non-purgeable dead cell, nothing covered: both kept, via the rewrite.
