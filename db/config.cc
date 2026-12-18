@@ -1238,7 +1238,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "\n"
         "Related information: About hinted handoff writes")
     , request_timeout_on_shutdown_in_seconds(this, "request_timeout_on_shutdown_in_seconds", value_status::Used, 30,
-        "Timeout for CQL server requests on shutdown. After this timeout the server will shutdown all connections.")
+        "Timeout for CQL server requests on shutdown. After this timeout the server will shutdown all connections. "
+        "The CQL requests which other nodes forwarded to this node get the same timeout, after which they are aborted.")
     , group0_raft_op_timeout_in_ms(this, "group0_raft_op_timeout_in_ms", liveness::LiveUpdate, value_status::Used, 60000,
             "The time in milliseconds that group0 allows a Raft operation to complete.")
     , strong_consistency_enable_leases(this, "strong_consistency_enable_leases", liveness::MustRestart, value_status::Used, false,

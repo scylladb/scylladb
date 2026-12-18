@@ -63,7 +63,7 @@ class protocol_server;
 
 namespace cql3 { class query_processor; }
 
-namespace cql_transport { class controller; }
+namespace cql_transport { class controller; class cql_forwarding_service; }
 
 namespace cdc {
 class generation_service;
@@ -228,7 +228,6 @@ private:
     sstring _operation_in_progress;
     seastar::metrics::metric_groups _metrics;
     std::vector<protocol_server*> _protocol_servers;
-    std::function<future<>()> _drain_forwarded_cql_requests;
     std::vector<std::any> _listeners;
     named_gate _async_gate;
 
@@ -295,7 +294,8 @@ public:
         gms::gossip_address_map& address_map,
         std::function<future<void>(std::string_view)> compression_dictionary_updated_callback,
         utils::disk_space_monitor* disk_space_minitor,
-        strong_consistency::groups_manager& groups_manager);
+        strong_consistency::groups_manager& groups_manager,
+        sharded<cql_transport::cql_forwarding_service>& cql_forwarding_service);
     ~storage_service();
 
     // Needed by sharded<>
@@ -518,9 +518,6 @@ public:
     future<bool> is_gossip_running();
 
     future<> register_protocol_server(protocol_server& server, bool start_instantly = false);
-    // Sets the function with which stop_transport() waits for the CQL requests
-    // which other nodes forwarded to this node.
-    void set_forwarded_cql_requests_drain(std::function<future<>()> drain);
 
     // All pointers are valid.
     const std::vector<protocol_server*>& protocol_servers() const {
@@ -1162,6 +1159,9 @@ private:
     utils::disk_space_monitor* _disk_space_monitor; // != nullptr only on shard0.
 
     strong_consistency::groups_manager& _groups_manager;
+    // Serves the CQL requests which other nodes forward to this node. It is started after
+    // this service and stopped before it, so stop_transport() uses it only while it runs.
+    sharded<cql_transport::cql_forwarding_service>& _cql_forwarding_service;
 
 public:
     seastar::future<> notify_client_routes_change(const client_routes_service::client_route_keys& client_route_keys);
