@@ -280,6 +280,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         return dead_set;
     }
 
+    // The nodes that the tablet load balancer must not move tablets to: the dead ones,
+    // and the ones that are not ready to serve storage proxy RPCs.
+    std::unordered_set<locator::host_id> get_nodes_to_skip_in_balancing() const {
+        auto nodes = get_dead_nodes();
+        for (const auto& [id, _] : _topo_sm._topology.normal_nodes) {
+            const locator::host_id host{id.uuid()};
+            if (!_gossiper.is_replica_ready(host)) {
+                nodes.insert(host);
+            }
+        }
+        return nodes;
+    }
+
     // Return dead nodes and while at it checking if there are live nodes that either need cleanup
     // or running one already
     std::unordered_set<raft::server_id> get_dead_node(bool& cleanup_running, bool& cleanup_needed) const {
@@ -3676,7 +3689,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         bool has_nodes_to_drain = false;
         bool requires_schema_changes = false;
         if (!preempt) {
-            auto plan = co_await _tablet_allocator.balance_tablets(get_token_metadata_ptr(), &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
+            auto plan = co_await _tablet_allocator.balance_tablets(get_token_metadata_ptr(), &_topo_sm._topology, &_sys_ks, {}, get_nodes_to_skip_in_balancing());
             has_nodes_to_drain = plan.has_nodes_to_drain();
             requires_schema_changes = plan.requires_schema_changes();
             if (!drain || plan.has_nodes_to_drain()) {
@@ -3804,7 +3817,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         co_await utils::get_local_injector().inject("tablet_resize_finalization_post_barrier", utils::wait_for_message(std::chrono::minutes(2)));
 
         auto tm = get_token_metadata_ptr();
-        auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
+        auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_nodes_to_skip_in_balancing());
 
         group0_update_collector updates;
 
@@ -6424,7 +6437,7 @@ future<std::optional<group0_guard>> topology_coordinator::maybe_start_tablet_mig
     rtlogger.debug("Evaluating tablet balance");
 
     auto tm = get_token_metadata_ptr();
-    auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
+    auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_nodes_to_skip_in_balancing());
     if (plan.empty()) {
         rtlogger.debug("Tablet load balancer did not make any plan");
         co_return std::move(guard);
