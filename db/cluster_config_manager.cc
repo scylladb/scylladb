@@ -155,6 +155,24 @@ future<> cluster_config_manager::refresh() {
     });
 }
 
+future<> cluster_config_manager::wait_for_requested_refresh(db::timeout_clock::time_point timeout) {
+    return _owner.invoke_on(0, [timeout] (cluster_config_manager& manager) -> future<> {
+        auto gate_held = manager._gate.hold();
+        if (!manager._authoritative_refresh_enabled) {
+            co_return;
+        }
+        // A pass bumps the completed generation only after every shard installed its caches
+        // and became ready, and broadcasts _refresh_done_cv then.
+        const auto target_generation = manager._requested_refresh_generation;
+        co_await manager._refresh_done_cv.wait(timeout, [&manager, target_generation] {
+            return manager._stopping || (manager._is_ready && manager._completed_refresh_generation >= target_generation);
+        });
+        if (manager._stopping) {
+            throw seastar::gate_closed_exception();
+        }
+    });
+}
+
 future<> cluster_config_manager::wait_until_ready() {
     // Hold the gate across the wait. stop() wakes this waiter via _ready_cv, but the
     // coroutine resumes later, as a separate task; without the gate, stop() could complete
@@ -588,7 +606,8 @@ std::optional<sstring> cluster_config_manager::get_table_config(std::string_view
     return lookup_in_scope(_table_configs, std::make_tuple(sstring(keyspace_name), sstring(table_name)), config_name);
 }
 
-std::optional<sstring> cluster_config_manager::resolve_config(std::string_view config_name, const lookup_context& ctx) const {
+cluster_config_manager::resolved_config cluster_config_manager::resolve_config_with_source(std::string_view config_name, const lookup_context& ctx) const {
+    using cluster_config_registry::scope;
     // A lookup context must address a single resolution domain: either the table-oriented
     // chain (keyspace/table) or the node-oriented chain (dc/rack/node), both sharing the
     // cluster fallback. Mixing them would interleave two independent precedence chains.
@@ -603,31 +622,38 @@ std::optional<sstring> cluster_config_manager::resolve_config(std::string_view c
     if (ctx.keyspace_name) {
         if (ctx.table_name) {
             if (auto value = get_table_config(*ctx.keyspace_name, *ctx.table_name, config_name)) {
-                return value;
+                return {std::move(value), scope::table};
             }
         }
         if (auto value = get_keyspace_config(*ctx.keyspace_name, config_name)) {
-            return value;
+            return {std::move(value), scope::keyspace};
         }
     } else if (has_node_oriented) {
         // Node-oriented chain: node -> rack -> datacenter -> cluster.
         if (ctx.node_uuid) {
             if (auto value = get_node_config(*ctx.node_uuid, config_name)) {
-                return value;
+                return {std::move(value), scope::node};
             }
         }
         if (ctx.dc_name) {
             if (ctx.rack_name) {
                 if (auto value = get_rack_config(*ctx.dc_name, *ctx.rack_name, config_name)) {
-                    return value;
+                    return {std::move(value), scope::rack};
                 }
             }
             if (auto value = get_dc_config(*ctx.dc_name, config_name)) {
-                return value;
+                return {std::move(value), scope::datacenter};
             }
         }
     }
-    return get_cluster_config(config_name);
+    if (auto value = get_cluster_config(config_name)) {
+        return {std::move(value), scope::cluster};
+    }
+    return {};
+}
+
+std::optional<sstring> cluster_config_manager::resolve_config(std::string_view config_name, const lookup_context& ctx) const {
+    return resolve_config_with_source(config_name, ctx).value;
 }
 
 namespace {

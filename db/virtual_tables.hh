@@ -40,6 +40,7 @@ namespace db {
 
 class config;
 class system_keyspace;
+class cluster_config_manager;
 
 future<> initialize_virtual_tables(
     sharded<replica::database>&,
@@ -51,7 +52,8 @@ future<> initialize_virtual_tables(
     sharded<netw::messaging_service>&,
     sharded<vector_search::vector_store_client>&,
     db::config&,
-    gms::feature_service&);
+    gms::feature_service&,
+    sharded<db::cluster_config_manager>&);
 
 
 class virtual_table;
