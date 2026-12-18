@@ -465,6 +465,8 @@ stop_iteration mutation_partition_v2::apply_monotonically(const schema& s, const
                 } else {
                     i->apply_monotonically(s, p_s, std::move(src_e));
                 }
+                // A read through either version clears the mark.
+                i->set_flush_unread(i->flush_unread() && src_e.flush_unread());
                 // Need to preserve the LRU link of the later version in case it's
                 // the last dummy entry which holds the partition entry linked in LRU.
                 i->swap(src_e);
