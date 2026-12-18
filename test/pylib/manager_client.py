@@ -638,7 +638,8 @@ class ManagerClient:
                          timeout: Optional[float] = ScyllaServer.TOPOLOGY_TIMEOUT,
                          server_encryption: str = "none",
                          expected_server_up_state: ServerUpState = ServerUpState.SERVING,
-                         connect_driver: bool = True) -> ServerInfo:
+                         connect_driver: bool = True,
+                         launcher: Optional[List[str]] = None) -> ServerInfo:
         """Add a new server.
 
         When start=True and expected_error is None, waits until Scylla reports
@@ -646,7 +647,12 @@ class ManagerClient:
         (ServerUpState.SERVING). Pass a lower expected_server_up_state to return
         earlier. When start=False or expected_error is set, no readiness wait is
         performed. When connect_driver=False, the effective wait state is capped
-        at HOST_ID_QUERIED regardless of expected_server_up_state."""
+        at HOST_ID_QUERIED regardless of expected_server_up_state.
+
+        launcher is a command prefix the server's executable is started through
+        on every start, e.g. to run it in another namespace. It must exec the
+        executable rather than fork it. By default the executable is started
+        directly."""
         if expected_error is not None:
             self.ignore_log_patterns.append(re.escape(expected_error))
 
@@ -666,6 +672,8 @@ class ManagerClient:
                 server_encryption,
                 expected_server_up_state,
             )
+            if launcher:
+                data['launcher'] = launcher
 
             # We should wait until all running nodes see the node being replaced
             # and all ignored nodes as dead. Replace could be rejected otherwise.
