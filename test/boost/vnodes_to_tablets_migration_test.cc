@@ -1021,6 +1021,23 @@ SEASTAR_TEST_CASE(test_block_index_schema_changes_during_migration) {
     });
 }
 
+SEASTAR_TEST_CASE(test_block_keyspace_replication_change_during_migration) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        const auto alter_replication = format("ALTER KEYSPACE {} WITH replication = "
+                "{{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}", ks);
+
+        // Allowed before the migration starts.
+        e.execute_cql(alter_replication).get();
+
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+        require_rejected_during_migration(e, alter_replication);
+        // Other keyspace properties don't affect the replicas.
+        e.execute_cql(format("ALTER KEYSPACE {} WITH durable_writes = true", ks)).get();
+    });
+}
+
 namespace {
 
 using migration_status = service::storage_service::migration_status;
