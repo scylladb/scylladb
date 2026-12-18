@@ -1112,7 +1112,12 @@ static future<foreign_ptr<lw_shared_ptr<query::result>>> read_exports(service::s
 // Returns the export with the given ARN, or nullopt if there is no such export.
 static future<std::optional<export_row>> get_export(service::storage_proxy& proxy, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, sstring export_arn) {
     using sdks = db::system_distributed_keyspace;
-    schema_ptr schema = proxy.data_dictionary().find_schema(sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
+    // New clusters do not create the table, and nothing writes it. Without the table, no export exists.
+    auto table = proxy.data_dictionary().try_find_table(sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
+    if (!table) {
+        co_return std::nullopt;
+    }
+    schema_ptr schema = table->schema();
     partition_key pk = partition_key::from_single_value(*schema, utf8_type->decompose(export_arn));
     dht::partition_range_vector partition_ranges{dht::partition_range(dht::decorate_key(*schema, pk))};
     const query::partition_slice& partition_slice = schema->full_slice();
@@ -1510,7 +1515,12 @@ struct export_summary_row {
 static future<std::vector<export_summary_row>> get_all_exports(service::storage_proxy& proxy, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit) {
     using sdks = db::system_distributed_keyspace;
     static constexpr uint64_t page_size = 1000;
-    schema_ptr schema = proxy.data_dictionary().find_schema(sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
+    // New clusters do not create the table, and nothing writes it. Without the table, no export exists.
+    auto table = proxy.data_dictionary().try_find_table(sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
+    if (!table) {
+        co_return std::vector<export_summary_row>{};
+    }
+    schema_ptr schema = table->schema();
     auto partition_slice = partition_slice_builder(*schema)
             .with_regular_column(to_bytes("export_status"))
             .with_regular_column(to_bytes("request"))
