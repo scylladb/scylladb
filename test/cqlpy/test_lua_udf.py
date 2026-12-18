@@ -671,3 +671,14 @@ def test_udf_filtering(cql, test_keyspace, scylla_only):
             # See #5607
             with pytest.raises(InvalidRequest, match="Only the token function and scoring functions are supported in function-call restrictions"):
                 cql.execute(f"SELECT val FROM {table} WHERE {test_keyspace}.{f}(val) > 10")
+
+# A UDF called in a filtering restriction of the WHERE clause. Scylla can't
+# call a UDF there yet (#13746), and fails the query with an InvalidRequest.
+# Before, it hit an internal error (#7977).
+@pytest.mark.xfail(reason="#13746")
+def test_udf_in_filtering_restriction(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, val int, t timestamp') as table:
+        cql.execute(f"INSERT INTO {table} (key, val, t) VALUES ('foo', 7, toTimestamp(now()))")
+        cql.execute(f"INSERT INTO {table} (key, val, t) VALUES ('bar', 10, toTimestamp(now()))")
+        with new_function(cql, test_keyspace, "(ago int, now bigint) RETURNS NULL ON NULL INPUT RETURNS bigint LANGUAGE lua AS 'return now - 60000 * ago'") as minutes_ago:
+            assert list(cql.execute(f"SELECT val FROM {table} WHERE key = 'foo' AND t <= toTimestamp(now()) AND t >= {test_keyspace}.{minutes_ago}(1, toTimestamp(now())) ALLOW FILTERING")) == [(7,)]

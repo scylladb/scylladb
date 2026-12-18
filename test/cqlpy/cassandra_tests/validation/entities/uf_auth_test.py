@@ -167,10 +167,7 @@ def testfunctionInSelection(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectPKRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE k = {functionCall(functionName)}"
@@ -178,10 +175,7 @@ def testfunctionInSelectPKRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectClusteringRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE k = 0 AND v1 = {functionCall(functionName)}"
@@ -189,10 +183,7 @@ def testfunctionInSelectClusteringRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectInRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE k IN ({functionCall(functionName)}, {functionCall(functionName)})"
@@ -200,10 +191,7 @@ def testfunctionInSelectInRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectMultiColumnInRestriction(t):
     with t.setupTable("(k int, v1 int, v2 int, v3 int, PRIMARY KEY (k, v1, v2))"):
         functionName = t.createSimpleFunction()
@@ -212,10 +200,7 @@ def testfunctionInSelectMultiColumnInRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectMultiColumnEQRestriction(t):
     with t.setupTable("(k int, v1 int, v2 int, v3 int, PRIMARY KEY (k, v1, v2))"):
         functionName = t.createSimpleFunction()
@@ -224,10 +209,7 @@ def testfunctionInSelectMultiColumnEQRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectMultiColumnSliceRestriction(t):
     with t.setupTable("(k int, v1 int, v2 int, v3 int, PRIMARY KEY (k, v1, v2))"):
         functionName = t.createSimpleFunction()
@@ -236,10 +218,7 @@ def testfunctionInSelectMultiColumnSliceRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectTokenEQRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE token(k) = token({functionCall(functionName)})"
@@ -247,10 +226,7 @@ def testfunctionInSelectTokenEQRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInSelectTokenSliceRestriction(t):
     functionName = t.createSimpleFunction()
     cql = f"SELECT * FROM {t.table} WHERE token(k) < token({functionCall(functionName)})"
@@ -258,10 +234,7 @@ def testfunctionInSelectTokenSliceRestriction(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInPKForInsert(t):
     functionName = t.createSimpleFunction()
     cql = f"INSERT INTO {t.table} (k, v1, v2) VALUES ({functionCall(functionName)}, 0, 0)"
@@ -269,10 +242,7 @@ def testfunctionInPKForInsert(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInClusteringValuesForInsert(t):
     functionName = t.createSimpleFunction()
     cql = f"INSERT INTO {t.table} (k, v1, v2) VALUES (0, {functionCall(functionName)}, 0)"
@@ -280,10 +250,7 @@ def testfunctionInClusteringValuesForInsert(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInPKForDelete(t):
     functionName = t.createSimpleFunction()
     cql = f"DELETE FROM {t.table} WHERE k = {functionCall(functionName)}"
@@ -291,10 +258,7 @@ def testfunctionInPKForDelete(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInClusteringValuesForDelete(t):
     functionName = t.createSimpleFunction()
     cql = f"DELETE FROM {t.table} WHERE k = 0 AND v1 = {functionCall(functionName)}"
@@ -302,10 +266,7 @@ def testfunctionInClusteringValuesForDelete(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testBatchStatement(t):
     statements = []
     functions = []
@@ -353,10 +314,7 @@ def testfunctionInStaticColumnRestrictionInSelect(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInRegularCondition(t):
     functionName = t.createSimpleFunction()
     cql = f"UPDATE {t.table} SET v2 = 0 WHERE k = 0 AND v1 = 0 IF v2 = {functionCall(functionName)}"
@@ -364,10 +322,7 @@ def testfunctionInRegularCondition(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInStaticColumnCondition(t):
     with t.setupTable("(k int, s int STATIC, v1 int, v2 int, PRIMARY KEY(k, v1))"):
         functionName = t.createSimpleFunction()
@@ -376,10 +331,7 @@ def testfunctionInStaticColumnCondition(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInCollectionLiteralCondition(t):
     with t.setupTable("(k int, v1 int, m_val map<int, int>, PRIMARY KEY(k))"):
         functionName = t.createSimpleFunction()
@@ -388,10 +340,7 @@ def testfunctionInCollectionLiteralCondition(t):
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
 # selection clause)
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+@pytest.mark.xfail(reason="#13746")
 def testfunctionInCollectionElementCondition(t):
     with t.setupTable("(k int, v1 int, m_val map<int, int>, PRIMARY KEY(k))"):
         functionName = t.createSimpleFunction()
@@ -399,12 +348,8 @@ def testfunctionInCollectionElementCondition(t):
         t.assertPermissionsOnFunction(cql, functionName)
 
 # Reproduces #13746 (user-defined functions can only be used in SELECT's
-# selection clause): this test reaches the UDF in the WHERE clause, which can
-# abort Scylla like in the tests above - so it is skipped, not xfail.
-@pytest.mark.skip_bug(
-    link="https://github.com/scylladb/scylladb/issues/13746",
-    reason="UDF can only be used in SELECT, and abort when used in WHERE, or in INSERT/UPDATE/DELETE commands",
-)
+# selection clause): this test reaches the UDF in the WHERE clause.
+@pytest.mark.xfail(reason="#13746")
 def testsystemFunctionsRequireNoExplicitPrivileges(t):
     # with terminal arguments, so evaluated at prepare time
     cql = f"UPDATE {t.table} SET v2 = 0 WHERE k = blob_as_int(int_as_blob(0)) and v1 = 0"
