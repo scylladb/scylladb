@@ -369,6 +369,13 @@ is different, or can be configured in Alternator:
   this limit defaults to 100 but can be changed with 
   the `alternator_max_items_in_batch_write` configuration parameter.
 
+* DynamoDB limits the size of an item to 400 KB. Alternator does not
+  enforce this limit. It limits only the size of a request, to 16 MB, so
+  a series of UpdateItem requests can make an item grow larger than 16 MB.
+  For performance reasons, keep the size of each item within DynamoDB's
+  limit.
+  <https://github.com/scylladb/scylladb/issues/11880>
+
 * DynamoDB limits the name of tables, GSIs and LSIs, to 255 characters each.
   In Alternator, the limit is different:
     * A table's name is limited to 192 characters.
@@ -463,6 +470,9 @@ they should be easy to detect. Here is a list of these unimplemented features:
   If a DC is added after a table is created, the table won't be visible from
   the new DC and changing that requires a CQL "ALTER KEYSPACE" statement to
   modify the table's replication strategy.
+  To add a DC, follow
+  [Adding a New Data Center Into an Existing ScyllaDB Cluster](../operating-scylla/procedures/cluster-management/add-dc-to-existing-dc.rst).
+  LWT isolates a write only from the other writes in the same DC.
   <https://github.com/scylladb/scylla/issues/5062>
 
 * Recently DynamoDB added support, in addition to the DynamoDB Streams API,
@@ -539,6 +549,12 @@ they should be easy to detect. Here is a list of these unimplemented features:
 * Alternator does not support the table option DeletionProtectionEnabled
   that can be used to forbid table deletion. This table option was added to
   DynamoDB in March 2023.
+  Instead, when `alternator_enforce_authorization` is enabled, a role can
+  delete a table only with the `DROP` permission on it (see
+  [Authentication and Authorization](#authentication-and-authorization)).
+  The role which creates a table gets all permissions on it, so create
+  the table with another role than the application's, or revoke `DROP`
+  from the creator. A superuser role can always delete a table.
   <https://github.com/scylladb/scylla/issues/14482>
 
 * Alternator does not support the table option WarmThroughput that can be
