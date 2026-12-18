@@ -5,6 +5,9 @@
 # Tests for stream operations: ListStreams, DescribeStream, GetShardIterator,
 # GetRecords.
 
+import datetime
+import json
+import re
 import time
 import urllib.request
 import uuid
@@ -409,7 +412,7 @@ def test_describe_stream(dynamodb, dynamodbstreams):
         # characters and some libraries rely on this. Reproduces issue #7158:
         assert desc['StreamDescription']['Shards'][0]['SequenceNumberRange']['StartingSequenceNumber'].isdecimal()
 
-@pytest.mark.xfail(reason="alternator does not have creation time on streams")
+# Reproduces SCYLLADB-7478.
 def test_describe_stream_create_time(dynamodb, dynamodbstreams):
     with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY') as table:
         streams = dynamodbstreams.list_streams(TableName=table.name)
@@ -419,6 +422,9 @@ def test_describe_stream_create_time(dynamodb, dynamodbstreams):
         assert desc.get('StreamDescription')
         # note these are non-required attributes
         assert 'CreationRequestDateTime' in desc['StreamDescription']
+        # The stream was created together with the table
+        table_created = table.meta.client.describe_table(TableName=table.name)['Table']['CreationDateTime']
+        assert abs(desc['StreamDescription']['CreationRequestDateTime'] - table_created) < datetime.timedelta(minutes=5)
 
 def test_describe_nonexistent_stream(dynamodb, dynamodbstreams):
     with pytest.raises(ClientError, match='ResourceNotFoundException' if is_local_java(dynamodbstreams) else 'ValidationException'):
@@ -610,6 +616,111 @@ def test_get_shard_iterator(dynamodb, dynamodbstreams):
             dynamodbstreams.get_shard_iterator(StreamArn=arn, ShardId=shard_id, 
                 ShardIteratorType='LATEST', SequenceNumber='sdfsafglldfngjdafnasdflgnaldklkafdsgklnasdlv'
                 )
+
+# Call GetShardIterator with the additional parameter "Timestamp", which the
+# version of boto3 used by test.py doesn't know (it was added after 1.43.88).
+# So we need to add this parameter to the request after boto3 built it.
+def get_shard_iterator_with_timestamp(dynamodbstreams, timestamp, **kwargs):
+    def add_timestamp(params, **_):
+        body = json.loads(params['body'])
+        body['Timestamp'] = timestamp
+        params['body'] = json.dumps(body).encode()
+    event = 'before-call.dynamodb-streams.GetShardIterator'
+    dynamodbstreams.meta.events.register(event, add_timestamp)
+    try:
+        return dynamodbstreams.get_shard_iterator(**kwargs)['ShardIterator']
+    finally:
+        dynamodbstreams.meta.events.unregister(event, add_timestamp)
+
+# Test the AT_TIMESTAMP type of GetShardIterator, which starts to read at the
+# first record written at the given time or later.
+# Reproduces SCYLLADB-7479.
+def test_get_shard_iterator_at_timestamp(test_table_ss_keys_only, dynamodb, dynamodbstreams):
+    table, arn = test_table_ss_keys_only
+    # On AWS, the clock used for the records isn't the clock of this machine,
+    # so leave enough time between the writes.
+    delay = 3 if is_aws(dynamodb) else 0.01
+    p = random_string()
+    times = []
+    for i in range(3):
+        times.append(time.time())
+        time.sleep(delay)
+        table.put_item(Item={'p': p, 'c': str(i)})
+        time.sleep(delay)
+    times.append(time.time())
+    shards = []
+    args = {'StreamArn': arn}
+    while True:
+        desc = dynamodbstreams.describe_stream(**args)['StreamDescription']
+        shards.extend(shard['ShardId'] for shard in desc['Shards'])
+        if not 'LastEvaluatedShardId' in desc:
+            break
+        args['ExclusiveStartShardId'] = desc['LastEvaluatedShardId']
+    # Read from all shards the records of partition p, starting at the given
+    # time, until seeing the last one or the timeout.
+    def read_at(timestamp, timeout):
+        iterators = [get_shard_iterator_with_timestamp(dynamodbstreams, timestamp,
+            StreamArn=arn, ShardId=shard, ShardIteratorType='AT_TIMESTAMP') for shard in shards]
+        ret = []
+        deadline = time.time() + timeout
+        while '2' not in ret:
+            next_iterators = []
+            for it in iterators:
+                response = dynamodbstreams.get_records(ShardIterator=it)
+                if 'NextShardIterator' in response:
+                    next_iterators.append(response['NextShardIterator'])
+                for record in response['Records']:
+                    keys = record['dynamodb']['Keys']
+                    if keys['p']['S'] == p:
+                        ret.append(keys['c']['S'])
+            iterators = next_iterators
+            if time.time() > deadline:
+                break
+        return ret
+    # Check reading from a time before each one of the writes
+    assert read_at(times[0], 60) == ['0', '1', '2']
+    assert read_at(times[1], 60) == ['1', '2']
+    assert read_at(times[2], 60) == ['2']
+    # Check reading from a time after all the writes. The previous checks
+    # already saw all of the records, so there is no need to wait for them.
+    assert read_at(times[3], 0) == []
+    # Check that a time slightly in the future is allowed, because the clocks
+    # of the client and the server can be different. There is nothing to read
+    # yet, but the iterator can be used again later.
+    iterator = get_shard_iterator_with_timestamp(dynamodbstreams, time.time() + 0.2,
+        StreamArn=arn, ShardId=shards[-1], ShardIteratorType='AT_TIMESTAMP')
+    response = dynamodbstreams.get_records(ShardIterator=iterator)
+    assert response['Records'] == []
+    assert 'NextShardIterator' in response
+    # Check that a time before the stream existed is fine, and reads
+    # everything. Also check a time without a fraction.
+    assert read_at(1, 60) == ['0', '1', '2']
+
+# Test GetShardIterator with wrong uses of AT_TIMESTAMP and Timestamp.
+# Reproduces SCYLLADB-7479.
+def test_get_shard_iterator_at_timestamp_errors(test_table_ss_keys_only, dynamodbstreams):
+    table, arn = test_table_ss_keys_only
+    shard = dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']['Shards'][0]
+    args = {'StreamArn': arn, 'ShardId': shard['ShardId']}
+    past = int(time.time()) - 1000
+    # Check that AT_TIMESTAMP requires a Timestamp
+    with pytest.raises(ClientError, match='ValidationException.*[tT]imestamp'):
+        dynamodbstreams.get_shard_iterator(ShardIteratorType='AT_TIMESTAMP', **args)
+    # Check that the Timestamp can't be zero, negative or in the future
+    for timestamp in [0, -1, time.time() + 3600]:
+        with pytest.raises(ClientError, match='ValidationException.*[tT]imestamp'):
+            get_shard_iterator_with_timestamp(dynamodbstreams, timestamp, ShardIteratorType='AT_TIMESTAMP', **args)
+    # Check that the Timestamp must be a number
+    with pytest.raises(ClientError, match='SerializationException'):
+        get_shard_iterator_with_timestamp(dynamodbstreams, str(past), ShardIteratorType='AT_TIMESTAMP', **args)
+    # Check that other iterator types don't allow a Timestamp
+    for type in ['TRIM_HORIZON', 'LATEST']:
+        with pytest.raises(ClientError, match='ValidationException.*[tT]imestamp'):
+            get_shard_iterator_with_timestamp(dynamodbstreams, past, ShardIteratorType=type, **args)
+    # Check that AT_TIMESTAMP doesn't allow a SequenceNumber
+    with pytest.raises(ClientError, match='ValidationException.*[sS]equence'):
+        get_shard_iterator_with_timestamp(dynamodbstreams, past, ShardIteratorType='AT_TIMESTAMP',
+            SequenceNumber=shard['SequenceNumberRange']['StartingSequenceNumber'], **args)
 
 def test_get_shard_iterator_for_nonexistent_stream(dynamodb, dynamodbstreams):
     with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY') as table:
@@ -2178,6 +2289,21 @@ def test_latest_stream_label(test_table_stream_with_result, dynamodbstreams):
             BillingMode='PAY_PER_REQUEST')['TableDescription']
     assert desc['LatestStreamLabel'] == label_in_create_table
     wait_for_status_active(table)
+
+# Test that the stream's label is the time when it was created, in ISO 8601
+# format, in UTC and with no time zone: e.g., 2026-12-16T17:16:44.123.
+# Check the label returned by ListStreams, DescribeStream and DescribeTable.
+# Reproduces SCYLLADB-7478.
+def test_stream_label_format(test_table_stream_with_result, dynamodbstreams):
+    (result, table) = test_table_stream_with_result
+    (arn, label) = wait_for_active_stream(dynamodbstreams, table)
+    desc = table.meta.client.describe_table(TableName=table.name)['Table']
+    stream_desc = dynamodbstreams.describe_stream(StreamArn=arn)['StreamDescription']
+    for l in [label, stream_desc['StreamLabel'], desc['LatestStreamLabel']]:
+        assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}', l)
+        # The stream was created together with the table
+        created = datetime.datetime.fromisoformat(l).replace(tzinfo=datetime.timezone.utc)
+        assert abs(created - desc['CreationDateTime']) < datetime.timedelta(minutes=5)
 
 # Test that in a table with Streams enabled, StreamSpecification is returned
 # by CreateTable, DescribeTable and UpdateTable. Reproduces issue #7163.
