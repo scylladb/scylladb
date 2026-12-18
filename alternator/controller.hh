@@ -64,6 +64,7 @@ constexpr const char* version = "2012-08-10";
 using namespace seastar;
 
 class executor;
+class export_service;
 class server;
 
 class controller : public protocol_server {
@@ -73,6 +74,7 @@ class controller : public protocol_server {
     sharded<service::migration_manager>& _mm;
     sharded<db::system_distributed_keyspace>& _sys_dist_ks;
     sharded<db::system_keyspace>& _sys_ks;
+    sharded<export_service>& _export_service;
     sharded<cdc::generation_service>& _cdc_gen_svc;
     sharded<service::memory_limiter>& _memory_limiter;
     sharded<auth::service>& _auth_service;
@@ -94,6 +96,7 @@ public:
         sharded<service::migration_manager>& mm,
         sharded<db::system_distributed_keyspace>& sys_dist_ks,
         sharded<db::system_keyspace>& sys_ks,
+        sharded<export_service>& export_service,
         sharded<cdc::generation_service>& cdc_gen_svc,
         sharded<service::memory_limiter>& memory_limiter,
         sharded<auth::service>& auth_service,

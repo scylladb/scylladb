@@ -122,6 +122,7 @@
 #include "service/storage_proxy.hh"
 #include "service/mapreduce_service.hh"
 #include "alternator/controller.hh"
+#include "alternator/export_service.hh"
 #include "alternator/ttl.hh"
 #include "tools/entry_point.hh"
 #include "test/perf/entry_point.hh"
@@ -2669,6 +2670,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_sstl_api = defer_verbose_shutdown("sstables loader API", [&ctx] {
                 api::unset_server_sstables_loader(ctx).get();
             });
+            // Records the exports to S3 that the Alternator requests of this node start.
+            checkpoint(stop_signal, "starting alternator export service");
+            static sharded<alternator::export_service> alternator_export_service;
+            alternator_export_service.start(std::ref(qp), std::ref(group0_client)).get();
+            auto stop_alternator_export_service = defer_verbose_shutdown("alternator export service", [] {
+                alternator_export_service.stop().get();
+            });
 
             /*
              * FIXME. In bb07678346 commit the API toggle for autocompaction was
@@ -3070,7 +3078,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             api::set_server_service_levels(ctx, cql_server_ctl, qp).get();
 
-            alternator::controller alternator_ctl(gossiper, proxy, sst_dicts, mm, sys_dist_ks, sys_ks, cdc_generation_service, service_memory_limiter, auth_service, sl_controller, vector_store_client, timeout_cfg, *cfg, dbcfg.statement_scheduling_group);
+            alternator::controller alternator_ctl(gossiper, proxy, sst_dicts, mm, sys_dist_ks, sys_ks, alternator_export_service, cdc_generation_service, service_memory_limiter, auth_service, sl_controller, vector_store_client, timeout_cfg, *cfg, dbcfg.statement_scheduling_group);
 
             // Register at_exit last, so that storage_service::drain_on_shutdown will be called first
             auto do_drain = defer_verbose_shutdown("local storage", [&ss] {
