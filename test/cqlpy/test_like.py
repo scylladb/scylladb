@@ -26,7 +26,7 @@ import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
 
 from .test_secondary_index import wait_for_index
-from .util import new_materialized_view, new_test_table, unique_name
+from .util import is_scylla, new_materialized_view, new_test_table, unique_name
 
 
 # The rows of the "basic" table used by many tests below, with columns
@@ -257,7 +257,15 @@ UNSUPPORTED_TYPES_AND_VALUES = {
 # partition key (of type bigint) and on regular columns of all other types.
 # Translated from scylla-dtest's like_operator_test.py::TestLikeOperatorForBaseTable::
 # test_unsupported_data_types.
-def test_like_unsupported_types(cql, test_keyspace, scylla_only):
+# Cassandra before version 6 also rejects LIKE on these columns. Cassandra 6
+# accepts LIKE on a column of any type, and matches the column's serialized
+# bytes against the pattern - which we consider a Cassandra 6 bug,
+# CASSANDRA-21992 (see test_like_operator_fails_on_counter). Cassandra 6
+# does reject the queries of this test, but only because the patterns '%'
+# and '_' are not valid values of the column's type ("Invalid STRING
+# constant (%) for "cl_int" of type int"), not because LIKE isn't allowed
+# there.
+def test_like_unsupported_types(cql, test_keyspace, cassandra_6_bug):
     types = list(UNSUPPORTED_TYPES_AND_VALUES)
     columns = [f'pk_{types[0]}'] + [f'cl_{t}' for t in types[1:]]
     schema = ', '.join(f'{c} {t}' for c, t in zip(columns, types)) + f', PRIMARY KEY ({columns[0]})'
@@ -266,7 +274,9 @@ def test_like_unsupported_types(cql, test_keyspace, scylla_only):
         cql.execute(f'INSERT INTO {table} ({", ".join(columns)}) VALUES ({", ".join(values)})')
         for column in columns:
             for pattern in ['%', '_']:
-                with pytest.raises(InvalidRequest, match='LIKE is allowed only on string type'):
+                # Check that LIKE is rejected - with Scylla's message only
+                # on Scylla.
+                with pytest.raises(InvalidRequest, match='LIKE is allowed only on string type' if is_scylla(cql) else None):
                     cql.execute(f"SELECT {column} FROM {table} WHERE {column} LIKE '{pattern}'")
 
 # Test that LIKE on a column of a non-string type is rejected also when the
@@ -277,7 +287,13 @@ def test_like_unsupported_types(cql, test_keyspace, scylla_only):
 # separate table for each non-string type; this test uses one table with a
 # column of each non-string type, to be faster, and runs the queries that
 # don't involve those columns only once.
-def test_like_unsupported_and_supported_types(cql, test_keyspace, scylla_only):
+# Like test_like_unsupported_types, this is a Cassandra 6 bug
+# (CASSANDRA-21992): Cassandra 6 rejects the LIKE on a non-string column
+# only because the pattern is not a valid value of the column's type, and
+# accepts LIKE on such a column with a valid value of its type. The test
+# also needs Cassandra 6, because it checks LIKE in filtering on the text
+# columns.
+def test_like_unsupported_and_supported_types(cql, test_keyspace, new_to_cassandra_6, cassandra_6_bug):
     types = list(UNSUPPORTED_TYPES_AND_VALUES)
     schema = 'pk text PRIMARY KEY, cl_text text, ' + ', '.join(f'cl_{t} {t}' for t in types)
     with new_test_table(cql, test_keyspace, schema) as table:
@@ -671,12 +687,19 @@ def test_like_operator_varchar(cql, test_keyspace, new_to_cassandra_6):
 # any other non-string type. test_like_unsupported_types checks the other
 # non-string types, but not counter, since a counter can't share a table
 # with non-counter regular columns.
-# Cassandra accepts LIKE with a numeric literal on a counter column, as on
-# the other numeric columns, and silently matches nothing - rather than
-# rejecting it as meaningless. We consider this a Cassandra bug.
-def test_like_operator_fails_on_counter(cql, test_keyspace, cassandra_bug):
+# Cassandra before version 6 also rejects LIKE on a column of a non-string
+# type, with a different error message: it supports LIKE only with a SASI
+# index, and SASI supports LIKE only on string columns. Cassandra 6, which
+# also supports LIKE in filtering, accepts LIKE on a column of any type, and
+# matches the column's serialized bytes against the pattern: "i LIKE 1" on
+# an int works like "i = 1", and "i LIKE 37" also matches 0 and 1, because
+# 37's last byte is 0x25, '%', which makes it a prefix match on 00 00 00.
+# We consider this a Cassandra 6 bug - CASSANDRA-21992.
+def test_like_operator_fails_on_counter(cql, test_keyspace, cassandra_6_bug):
     with new_test_table(cql, test_keyspace, "p int primary key, k counter") as t:
-        with pytest.raises(InvalidRequest, match="only on string types"):
+        # Check that LIKE on a counter is rejected - with Scylla's message
+        # only on Scylla.
+        with pytest.raises(InvalidRequest, match='only on string types' if is_scylla(cql) else None):
             cql.execute(f"select * from {t} where k like 123 allow filtering")
 
 # LIKE on token() is an error in both Scylla and Cassandra, but a different
