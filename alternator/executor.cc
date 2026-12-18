@@ -4984,6 +4984,8 @@ public:
     // list of actions, we keep them in an attribute_path_map which groups
     // them by top-level attribute, and detects forbidden overlaps/conflicts.
     attribute_path_map<parsed::update_expression::action> _update_expression;
+    // True if _update_expression has only REMOVE and DELETE actions.
+    bool _update_expression_only_removes = false;
 
     // GSI keys, vector index target attributes and vector index SearchSchema
     // attributes of the table being updated, used for
@@ -5038,6 +5040,10 @@ update_item_operation::update_item_operation(parsed::expression_cache& parsed_ex
             resolve_update_expression(expr,
                     expression_attribute_names, expression_attribute_values,
                     used_attribute_names, used_attribute_values);
+            _update_expression_only_removes = std::ranges::all_of(expr.actions(), [] (const parsed::update_expression::action& a) {
+                return std::holds_alternative<parsed::update_expression::action::remove>(a._action) ||
+                       std::holds_alternative<parsed::update_expression::action::del>(a._action);
+            });
             for (auto& action : expr.actions()) {
                 // Unfortunately we need to copy the action's path, because
                 // we std::move the action object.
@@ -5542,6 +5548,12 @@ inline void update_item_operation::apply_update_expression(const std::unique_ptr
             // need to modify pieces of it and write back the entire
             // top-level attribute.
             if (!previous_item) {
+                // If the item doesn't exist, an expression which only removes
+                // things has nothing to do, and is allowed.
+                if (_update_expression_only_removes) {
+                    any_deletes = true;
+                    continue;
+                }
                 throw api_error::validation(format("UpdateItem cannot update nested document path on non-existent item"));
             }
             const rjson::value* toplevel = rjson::find(*previous_item, column_name);
