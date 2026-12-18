@@ -401,6 +401,24 @@ extend the options of a used server, you can do it by adding
 `extra_scylla_cmdline_options` or `extra_scylla_config_options`
 to your test_config.yaml.
 
+Every server's initial cluster config file (`initial_cluster_config_file`)
+is `conf/initial-cluster-config.cql` with two sources of native cluster
+config options (see [cluster_config.md](cluster_config.md)) applied on top,
+in this order: the suite's `initial_cluster_config` in test_config.yaml, a
+map of option name to value, and the test's `manager.initial_cluster_config`,
+which must be set before the first server is added:
+
+```python
+manager.initial_cluster_config = {"auto_repair_enabled": True}
+servers = await manager.servers_add(3)
+```
+
+A later source overrides an earlier one, and a `None` value drops an option.
+Only the server that creates the cluster applies the file; the other servers
+get the values from the cluster. A test that names its own
+`initial_cluster_config_file` in `config=` gets that file as is, and a server
+running another Scylla version gets no file.
+
 ## Topology pytests
 
 Some pytest suites run against Scylla clusters

@@ -1024,7 +1024,7 @@ SEASTAR_TEST_CASE(test_cluster_config_tables_digest_neutral_when_empty) {
             BOOST_REQUIRE_MESSAGE(rs->partitions().empty(),
                 seastar::format("table {} must be empty so it cannot affect the schema digest", name));
         }
-    });
+    }, without_conf_initial_cluster_config());
 }
 
 SEASTAR_TEST_CASE(test_save_system_schema_skips_topology_config_tables) {

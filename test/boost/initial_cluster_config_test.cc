@@ -143,4 +143,22 @@ SEASTAR_TEST_CASE(test_initial_cluster_config_rejects_invalid_statements) {
     });
 }
 
+// cql_test_env creates its cluster with conf/initial-cluster-config.cql and the test's overrides.
+SEASTAR_TEST_CASE(test_cql_test_env_initial_cluster_config) {
+    using context = db::cluster_config_manager::lookup_context;
+    co_await do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager().local();
+        // Set by conf/initial-cluster-config.cql.
+        BOOST_REQUIRE(mgr.resolve_config("compaction_controller", context{}) == std::optional<sstring>("rate_matching"));
+        BOOST_REQUIRE(mgr.resolve_config("auto_repair_enabled", context{}) == std::nullopt);
+    });
+    cql_test_config cfg;
+    cfg.initial_cluster_config = {{"auto_repair_enabled", "true"}, {"compaction_controller", std::nullopt}};
+    co_await do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager().local();
+        BOOST_REQUIRE(mgr.resolve_config("compaction_controller", context{}) == std::nullopt);
+        BOOST_REQUIRE(mgr.resolve_config("auto_repair_enabled", context{}) == std::optional<sstring>("true"));
+    }, std::move(cfg));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
