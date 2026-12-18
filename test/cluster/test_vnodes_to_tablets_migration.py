@@ -5483,6 +5483,35 @@ async def test_storage_mode_change_rejected_while_snapshot_shares_sstables(manag
         await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
 
 
+async def test_restore_rejected_during_migration(manager: ScyllaClusterManager):
+    """Verify that sstables cannot be loaded into a keyspace while it is migrating to tablets.
+
+    Restoring into a migrating keyspace is not supported, so every API that
+    loads sstables into a table must reject it: refresh, with and without
+    load-and-stream, and the two restore APIs. Refresh is accepted again once
+    the migration is over.
+    """
+    server, cql = await setup_single_node(manager)
+    expected_error = "is undergoing vnodes-to-tablets migration"
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, ks)
+
+        for load_and_stream in [False, True]:
+            with pytest.raises(HTTPError, match=expected_error):
+                await manager.api.load_new_sstables(server.ip_addr, ks, 't', load_and_stream=load_and_stream)
+        # The rejection comes before any look at the backup location, so a made-up one will do.
+        with pytest.raises(HTTPError, match=expected_error):
+            await manager.api.restore(server.ip_addr, ks, 't', 'no-such-endpoint', 'bucket', 'prefix', ['me-1-big-TOC.txt'])
+        with pytest.raises(HTTPError, match=expected_error):
+            await manager.api.restore_tablets(server.ip_addr, ks, 't', 'snap', server.datacenter, 'no-such-endpoint', 'bucket')
+
+        logger.info("Rolling back the migration")
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
+        await manager.api.load_new_sstables(server.ip_addr, ks, 't')
+
+
 async def test_backup_during_pow2_convergence(manager: ScyllaClusterManager, object_storage: Storage):
     """Take a backup while converging to pow2, check that it cannot be restored
     with the tablet-aware API, but it can with the load-and-stream API.
