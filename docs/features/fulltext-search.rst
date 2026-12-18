@@ -57,6 +57,10 @@ stale entry for that value. If the index must reflect expiration, use the
 :ref:`Per-row TTL <cql-per-row-ttl>` feature instead: it deletes expired rows
 explicitly and does generate a CDC event.
 
+The index above is a global index: it ranks the rows of the whole table. To search
+within groups of rows, such as the documents of one user, create a
+:ref:`local full-text index <fulltext-search-local-index>` instead.
+
 Querying with BM25
 -------------------
 
@@ -66,7 +70,7 @@ FTS queries use the ``BM25()`` function to score rows against a search term.
 A full-text search query must use ``BM25()`` in **both** of these clauses, on
 the **same** column and with the **same** search term:
 
-* A ``WHERE`` clause of the exact form ``BM25(column, 'term') > 0`` to **filter**
+* A ``WHERE`` restriction of the exact form ``BM25(column, 'term') > 0`` to **filter**
   the rows that match the search term.
 * An ``ORDER BY BM25(column, 'term')`` clause to **rank** the matching rows by
   their BM25 relevance score (highest first).
@@ -91,7 +95,7 @@ Filter the rows that contain the search term and rank them by relevance::
         ORDER BY BM25(v, 'search term')
         LIMIT 10;
 
-In the ``WHERE`` clause, ``>`` is the only supported operator and the right-hand
+In the ``BM25()`` restriction, ``>`` is the only supported operator and the right-hand
 side must be the literal ``0``. Operators such as ``>=``, ``=``, ``<``, ``<=``,
 and ``!=`` are rejected, as is any non-zero threshold.
 
@@ -199,9 +203,13 @@ unaffected.
 Filtering support
 ~~~~~~~~~~~~~~~~~
 
-Additional ``WHERE`` restrictions (such as partition key equality) are not
-currently supported alongside ``BM25()`` and will be rejected. Support for
-combined filtering is planned for a future release.
+A query on a global full-text index accepts no ``WHERE`` restriction other
+than ``BM25(column, 'term') > 0``; any other restriction, including a partition
+key equality, is rejected.
+
+A query on a :ref:`local full-text index <fulltext-search-local-index>` must
+also restrict each column of the index's partition key with ``=``, and accepts
+no other restriction.
 
 Using bind markers
 ~~~~~~~~~~~~~~~~~~
@@ -225,6 +233,82 @@ Disambiguating from a user-defined function
 named ``bm25``, an unqualified ``BM25()`` call becomes ambiguous; qualify the
 built-in operator as ``system.bm25(...)`` to select it explicitly.
 
+.. _fulltext-search-local-index:
+
+Local Full-Text Indexes
+-----------------------
+
+A global full-text index ranks the rows of the whole table. A local full-text
+index instead splits the rows into index partitions, by the values of the
+columns listed in parentheses before the indexed column, and searches one index
+partition at a time. Use it when every search is limited to a known group of
+rows, such as the documents of one user or one tenant::
+
+    CREATE TABLE ks.posts (
+        author text,
+        id timeuuid,
+        body text,
+        PRIMARY KEY (author, id)
+    );
+
+    CREATE CUSTOM INDEX ON ks.posts ((author), body) USING 'fulltext_index';
+
+The columns in parentheses form the partition key of the index. They do not
+have to be the partition key of the table: they can be any primary key or
+regular columns, in any order. They cannot include the indexed column or a
+static column, and each must be of a native type other than ``counter`` and
+``duration``. No column can follow the indexed column. The indexed column and
+the options follow the same rules as for a global index. For the full
+reference, see :ref:`Full-text Index <create-fulltext-index-statement>`.
+
+A local full-text index can be created only once every node of the cluster has
+been upgraded to a version that supports it.
+
+Querying a local index
+~~~~~~~~~~~~~~~~~~~~~~
+
+A query on a local full-text index names the index partition it searches: its
+``WHERE`` clause restricts each column in parentheses with ``=``, next to the
+``BM25()`` restriction::
+
+    SELECT * FROM ks.posts
+        WHERE author = 'alice'
+          AND BM25(body, 'search term') > 0
+        ORDER BY BM25(body, 'search term')
+        LIMIT 10;
+
+The values can be given with bind markers, as the search term can. All other
+rules of full-text search queries apply unchanged.
+
+A query is rejected if it does not restrict every column in parentheses, if it
+restricts any of them with an operator other than ``=``, such as ``IN`` or
+``<``, or if it restricts any other column. A query on a column whose only
+full-text index is local must therefore name an index partition.
+
+A :ref:`hybrid query <hybrid-queries>` takes no ``WHERE`` clause, so it cannot
+name an index partition and cannot search a local full-text index.
+
+A column can have both a local and a global full-text index, but a query uses
+only one of them, and which one is not specified. Keep a single full-text index
+on a column.
+
+Scoring within an index partition
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+BM25 scores a row by how often the search terms occur in its text, how many
+rows contain each term and how long the texts are on average. A local index
+computes these statistics from the rows of one index partition only, as if each
+index partition were a table of its own. As a result:
+
+* Scores are comparable only within one index partition. A score from one index
+  partition says nothing about a score from another.
+* A term that is common in one index partition but rare in the rest of the
+  table weighs little in that index partition, and the other way round.
+* The same row can get a different score, and a different rank, from a local
+  index than from a global index on the same column.
+
+To rank rows across the whole table, use a global full-text index.
+
 Query Constraints
 ------------------
 
@@ -243,13 +327,15 @@ FTS queries enforce the following rules:
        exception is a :ref:`hybrid query <hybrid-queries>`, which takes no
        ``WHERE`` clause.
    * - ``>`` and literal ``0`` only
-     - In ``WHERE``, the only accepted form is ``BM25(column, 'term') > 0``.
+     - The only accepted form of the ``BM25()`` restriction is ``BM25(column, 'term') > 0``.
        Other operators (``>=``, ``=``, ``<``, ``<=``, ``!=``) and non-zero
        thresholds are rejected.
    * - Filtering support
-     - Only ``BM25(column, 'term') > 0`` is accepted in ``WHERE``. Any additional
-       restriction (e.g., a partition key equality) is rejected. Combined filtering
-       is planned for a future release.
+     - On a global index, only ``BM25(column, 'term') > 0`` is accepted in
+       ``WHERE``. Any additional restriction (e.g., a partition key equality) is
+       rejected. On a :ref:`local index <fulltext-search-local-index>`, the
+       ``WHERE`` clause must also restrict each column of the index's partition
+       key with ``=``, and accepts no other restriction.
    * - ``LIMIT`` is required
      - Every FTS query must include a ``LIMIT`` clause of at most 1000.
        Queries without ``LIMIT``, or with a ``LIMIT`` greater than 1000,
