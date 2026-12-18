@@ -551,7 +551,7 @@ SEASTAR_THREAD_TEST_CASE(test_result_size_calculation) {
     utils::chunked_vector<mutation> mutations = gen(1);
     schema_ptr s = gen.schema();
     mutation_source source = make_source(std::move(mutations));
-    query::result_memory_limiter l(std::numeric_limits<ssize_t>::max());
+    query::result_memory_limiter l(std::numeric_limits<ptrdiff_t>::max());
     query::partition_slice slice = make_full_slice(*s);
     slice.options.set<query::partition_slice::option::allow_short_read>();
 

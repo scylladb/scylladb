@@ -629,7 +629,7 @@ read_entire_stream(input_stream<char>& inp, size_t length_limit) {
     chunked_content ret;
     // We try to read length_limit + 1 bytes, so that we can throw an
     // exception if we managed to read more than length_limit.
-    ssize_t remain = length_limit + 1;
+    ptrdiff_t remain = length_limit + 1;
     do {
         temporary_buffer<char> buf = co_await inp.read_up_to(remain);
         if (buf.empty()) {

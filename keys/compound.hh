@@ -264,7 +264,7 @@ public:
         if (_types.size() == 0) {
             return v.empty();
         }
-        return std::distance(begin(v), end(v)) == (ssize_t)_types.size();
+        return std::distance(begin(v), end(v)) == (ptrdiff_t)_types.size();
     }
     bool is_empty(managed_bytes_view v) const {
         return v.empty();

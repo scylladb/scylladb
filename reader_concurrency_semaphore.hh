@@ -51,12 +51,12 @@ class reader_concurrency_semaphore;
 // several waiters it could satisfy, while still preventing cross-semaphore
 // starvation.
 class reader_concurrency_semaphore_shared_pool {
-    ssize_t _available_memory;
-    ssize_t _total_memory;
+    ptrdiff_t _available_memory;
+    ptrdiff_t _total_memory;
     seastar::metrics::metric_groups _metrics;
     std::deque<std::reference_wrapper<reader_concurrency_semaphore>> _notify_list;
 public:
-    explicit reader_concurrency_semaphore_shared_pool(ssize_t memory) noexcept
+    explicit reader_concurrency_semaphore_shared_pool(ptrdiff_t memory) noexcept
         : _available_memory(memory)
         , _total_memory(memory) {}
 
@@ -70,7 +70,7 @@ public:
     // Take memory from the pool. The caller must not borrow more than
     // available_memory(); overdrawing is a bug, so it is logged and clamped
     // rather than silently producing negative availability.
-    void borrow(ssize_t amount) noexcept {
+    void borrow(ptrdiff_t amount) noexcept {
         _available_memory -= amount;
         if (_available_memory < 0)  [[unlikely]] {
             static thread_local logger::rate_limit rate_limit(std::chrono::seconds(30));
@@ -84,7 +84,7 @@ public:
     // Return previously borrowed memory to the pool and wake a waiting
     // semaphore if any. Repaying more than was borrowed is a bug, so it is
     // logged and clamped to total_memory rather than inflating the pool.
-    void repay(ssize_t amount) noexcept;
+    void repay(ptrdiff_t amount) noexcept;
 
     // Register a semaphore to be woken up the next time memory is returned
     // to the pool.  Duplicate registrations are suppressed.
@@ -99,14 +99,14 @@ public:
     // waiters, to hand the remaining memory off to the next waiter in line.
     void maybe_wake_next_waiter() noexcept;
 
-    ssize_t available_memory() const noexcept {
+    ptrdiff_t available_memory() const noexcept {
         if (_available_memory < 0) {
             return 0;
         }
         return _available_memory;
     }
 
-    ssize_t total_memory() const noexcept {
+    ptrdiff_t total_memory() const noexcept {
         return _total_memory;
     }
 
@@ -117,7 +117,7 @@ public:
     // negative; available_memory() clamps that to 0 on read, and the borrowed
     // memory is reconciled as borrowers repay. Callers must serialize resizes
     // (the group does so via adjust()) so the accounting stays consistent.
-    void set_total_memory(ssize_t memory) noexcept {
+    void set_total_memory(ptrdiff_t memory) noexcept {
         const auto diff = memory - _total_memory;
         _total_memory = memory;
         _available_memory += diff;
@@ -233,7 +233,7 @@ public:
         // Permits waiting on something: admission, memory or execution
         uint64_t waiters = 0;
         // Current amount of memory borrowed from the shared pool.
-        ssize_t reads_memory_borrowed_from_shared_pool = 0;
+        ptrdiff_t reads_memory_borrowed_from_shared_pool = 0;
 
         friend auto operator<=>(const stats&, const stats&) = default;
     };
@@ -412,7 +412,7 @@ private:
     // Throttling thus engages only on consumption the semaphore must cover from
     // its own dedicated memory. May be negative when the pool can fully fund the
     // current consumption.
-    ssize_t oom_protection_consumed_memory() const noexcept;
+    ptrdiff_t oom_protection_consumed_memory() const noexcept;
 
     // Throws std::bad_alloc if memory consumed is oom_kill_limit_multiply_threshold more than the memory limit.
     void consume(reader_permit::impl& permit, resources r);
@@ -431,7 +431,7 @@ public:
     /// The semaphore's name has to be unique!
     reader_concurrency_semaphore(
             utils::updateable_value<int> count,
-            ssize_t memory,
+            ptrdiff_t memory,
             sstring name,
             size_t max_queue_length,
             utils::updateable_value<uint32_t> serialize_limit_multiplier,
@@ -443,7 +443,7 @@ public:
 
     reader_concurrency_semaphore(
             int count,
-            ssize_t memory,
+            ptrdiff_t memory,
             sstring name,
             size_t max_queue_length,
             utils::updateable_value<uint32_t> serialize_limit_multiplier,
@@ -469,7 +469,7 @@ public:
     struct for_tests{};
     reader_concurrency_semaphore(for_tests, sstring name,
             int count = std::numeric_limits<int>::max(),
-            ssize_t memory = std::numeric_limits<ssize_t>::max(),
+            ptrdiff_t memory = std::numeric_limits<ptrdiff_t>::max(),
             size_t max_queue_length = std::numeric_limits<size_t>::max(),
             utils::updateable_value<uint32_t> serialize_limit_multipler = utils::updateable_value(std::numeric_limits<uint32_t>::max()),
             utils::updateable_value<uint32_t> kill_limit_multipler = utils::updateable_value(std::numeric_limits<uint32_t>::max()),
@@ -636,7 +636,7 @@ public:
     }
 
     bool is_unlimited() const {
-        return _initial_resources == reader_resources{std::numeric_limits<int>::max(), std::numeric_limits<ssize_t>::max()};
+        return _initial_resources == reader_resources{std::numeric_limits<int>::max(), std::numeric_limits<ptrdiff_t>::max()};
     }
 
     const resources available_resources() const {

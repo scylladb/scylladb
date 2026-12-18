@@ -948,7 +948,7 @@ public:
         using value_type = T;
         using pointer = value_type*;
         using reference = value_type&;
-        using difference_type = ssize_t;
+        using difference_type = ptrdiff_t;
 
         iterator() noexcept = default;
 
@@ -979,7 +979,7 @@ public:
             return pre;
         }
 
-        ssize_t operator-(const iterator& it) const noexcept {
+        ptrdiff_t operator-(const iterator& it) const noexcept {
             return _idx - it._idx;
         }
     };

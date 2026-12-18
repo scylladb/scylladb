@@ -162,7 +162,7 @@ public:
     };
 
     test_querier_cache(const noncopyable_function<sstring(size_t)>& external_make_value, std::chrono::seconds entry_ttl = 24h,
-            ssize_t max_memory = std::numeric_limits<ssize_t>::max(), replica::querier_cache::is_user_semaphore_func is_user_semaphore = {})
+            ptrdiff_t max_memory = std::numeric_limits<ptrdiff_t>::max(), replica::querier_cache::is_user_semaphore_func is_user_semaphore = {})
         : _sem(reader_concurrency_semaphore::for_tests{}, "test_querier_cache", std::numeric_limits<int>::max(), max_memory)
         , _cache(is_user_semaphore ? std::move(is_user_semaphore) : [] (const reader_concurrency_semaphore&) { return true; }, entry_ttl)
         , _mutations(make_mutations(_s, external_make_value))
@@ -178,7 +178,7 @@ public:
     }
 
     test_querier_cache(replica::querier_cache::is_user_semaphore_func is_user_semaphore)
-        : test_querier_cache(test_querier_cache::make_value, 24h, std::numeric_limits<ssize_t>::max(), std::move(is_user_semaphore))
+        : test_querier_cache(test_querier_cache::make_value, 24h, std::numeric_limits<ptrdiff_t>::max(), std::move(is_user_semaphore))
     { }
 
     ~test_querier_cache() {
@@ -542,7 +542,7 @@ SEASTAR_THREAD_TEST_CASE(lookup_without_clustering_columns_with_stop_at_row) {
         return make_mutation_reader_from_mutations(schema, std::move(permit), mutations, range);
     });
     reader_concurrency_semaphore sem(reader_concurrency_semaphore::for_tests{}, "test", std::numeric_limits<int>::max(),
-            std::numeric_limits<ssize_t>::max());
+            std::numeric_limits<ptrdiff_t>::max());
     auto stop_sem = deferred_stop(sem);
     replica::querier_cache cache([] (const reader_concurrency_semaphore&) { return true; });
     auto stop_cache = deferred_stop(cache);

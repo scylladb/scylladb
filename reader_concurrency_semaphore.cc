@@ -460,7 +460,7 @@ public:
     future<resource_units> request_memory(size_t memory) {
         _requested_memory += memory;
         return _semaphore.request_memory(*this, memory).then([this, memory] {
-            return resource_units(reader_permit(shared_from_this()), {0, ssize_t(memory)}, resource_units::already_consumed_tag{});
+            return resource_units(reader_permit(shared_from_this()), {0, ptrdiff_t(memory)}, resource_units::already_consumed_tag{});
         });
     }
 
@@ -661,7 +661,7 @@ void reader_permit::signal(reader_resources res) {
 }
 
 reader_permit::resource_units reader_permit::consume_memory(size_t memory) {
-    return consume_resources(reader_resources{0, ssize_t(memory)});
+    return consume_resources(reader_resources{0, ptrdiff_t(memory)});
 }
 
 reader_permit::resource_units reader_permit::consume_resources(reader_resources res) {
@@ -1099,7 +1099,7 @@ uint64_t reader_concurrency_semaphore::get_kill_limit() const {
     return _initial_resources.memory * _kill_limit_multiplier();
 }
 
-ssize_t reader_concurrency_semaphore::oom_protection_consumed_memory() const noexcept {
+ptrdiff_t reader_concurrency_semaphore::oom_protection_consumed_memory() const noexcept {
     return consumed_resources().memory - _shared_pool.available_memory();
 }
 
@@ -1119,8 +1119,8 @@ void reader_concurrency_semaphore::consume(reader_permit::impl& permit, resource
     }
 
     if (_resources.memory < r.memory && _shared_pool.available_memory() > 0) {
-        const ssize_t needed_from_shared = r.memory - _resources.memory;
-        const ssize_t from_pool = std::min(needed_from_shared, _shared_pool.available_memory());
+        const ptrdiff_t needed_from_shared = r.memory - _resources.memory;
+        const ptrdiff_t from_pool = std::min(needed_from_shared, _shared_pool.available_memory());
         _shared_pool.borrow(from_pool);
         _stats.reads_memory_borrowed_from_shared_pool += from_pool;
         _resources.memory += from_pool;
@@ -1135,11 +1135,11 @@ reader_concurrency_semaphore::resources reader_concurrency_semaphore::repay_shar
     // exceeded borrowed amount). Negative _resources.memory speed ups
     // eviction of inactive reads, and avoiding eviction with use of
     // shared pool is desired.
-    const ssize_t deficit_recovery = std::clamp(-_resources.memory, ssize_t(0), r.memory);
-    const ssize_t remaining = r.memory - deficit_recovery;
+    const ptrdiff_t deficit_recovery = std::clamp(-_resources.memory, ptrdiff_t(0), r.memory);
+    const ptrdiff_t remaining = r.memory - deficit_recovery;
 
     // Then repay the shared pool from the remaining freed memory.
-    const ssize_t memory_return = std::min(remaining, _stats.reads_memory_borrowed_from_shared_pool);
+    const ptrdiff_t memory_return = std::min(remaining, _stats.reads_memory_borrowed_from_shared_pool);
     if (memory_return > 0) {
         _shared_pool.repay(memory_return);
         _stats.reads_memory_borrowed_from_shared_pool -= memory_return;
@@ -1170,7 +1170,7 @@ static const sm::label class_label("class");
 
 reader_concurrency_semaphore::reader_concurrency_semaphore(
         utils::updateable_value<int> count,
-        ssize_t memory,
+        ptrdiff_t memory,
         sstring name,
         size_t max_queue_length,
         utils::updateable_value<uint32_t> serialize_limit_multiplier,
@@ -1254,7 +1254,7 @@ reader_concurrency_semaphore::reader_concurrency_semaphore(
 reader_concurrency_semaphore::reader_concurrency_semaphore(no_limits, sstring name, register_metrics metrics)
     : reader_concurrency_semaphore(
             utils::updateable_value(std::numeric_limits<int>::max()),
-            std::numeric_limits<ssize_t>::max(),
+            std::numeric_limits<ptrdiff_t>::max(),
             std::move(name),
             std::numeric_limits<size_t>::max(),
             utils::updateable_value(std::numeric_limits<uint32_t>::max()),
@@ -1547,7 +1547,7 @@ reader_concurrency_semaphore::reason reader_concurrency_semaphore::has_available
     }
 
     {
-        const ssize_t needed_from_shared = r.memory - _resources.memory;
+        const ptrdiff_t needed_from_shared = r.memory - _resources.memory;
         if (_shared_pool.available_memory() >= needed_from_shared) {
             return reason::all_ok;
         }
@@ -1794,7 +1794,7 @@ future<> reader_concurrency_semaphore::request_memory(reader_permit::impl& permi
         return permit.aux_data_ref().fut->get_future();
     }
 
-    if (_resources.memory > 0 || std::cmp_less(oom_protection_consumed_memory() + ssize_t(memory), get_serialize_limit())) {
+    if (_resources.memory > 0 || std::cmp_less(oom_protection_consumed_memory() + ptrdiff_t(memory), get_serialize_limit())) {
         permit.on_granted_memory();
         return make_ready_future<>();
     }
@@ -1885,7 +1885,7 @@ void reader_concurrency_semaphore::on_permit_not_awaits() noexcept {
 
 future<reader_permit> reader_concurrency_semaphore::obtain_permit(schema_ptr schema, const char* const op_name, size_t memory,
         db::timeout_clock::time_point timeout, tracing::trace_state_ptr trace_ptr) {
-    auto permit = reader_permit(*this, std::move(schema), std::string_view(op_name), {1, static_cast<ssize_t>(memory)}, timeout, std::move(trace_ptr));
+    auto permit = reader_permit(*this, std::move(schema), std::string_view(op_name), {1, static_cast<ptrdiff_t>(memory)}, timeout, std::move(trace_ptr));
     return do_wait_admission(*permit).then([permit] () mutable {
         return std::move(permit);
     });
@@ -1893,7 +1893,7 @@ future<reader_permit> reader_concurrency_semaphore::obtain_permit(schema_ptr sch
 
 future<reader_permit> reader_concurrency_semaphore::obtain_permit(schema_ptr schema, sstring&& op_name, size_t memory,
         db::timeout_clock::time_point timeout, tracing::trace_state_ptr trace_ptr) {
-    auto permit = reader_permit(*this, std::move(schema), std::move(op_name), {1, static_cast<ssize_t>(memory)}, timeout, std::move(trace_ptr));
+    auto permit = reader_permit(*this, std::move(schema), std::move(op_name), {1, static_cast<ptrdiff_t>(memory)}, timeout, std::move(trace_ptr));
     return do_wait_admission(*permit).then([permit] () mutable {
         return std::move(permit);
     });
@@ -1911,7 +1911,7 @@ reader_permit reader_concurrency_semaphore::make_tracking_only_permit(schema_ptr
 
 future<> reader_concurrency_semaphore::with_permit(schema_ptr schema, const char* const op_name, size_t memory,
         db::timeout_clock::time_point timeout, tracing::trace_state_ptr trace_ptr, reader_permit_opt& permit_holder, read_func func) {
-    permit_holder = reader_permit(*this, std::move(schema), std::string_view(op_name), {1, static_cast<ssize_t>(memory)}, timeout, std::move(trace_ptr));
+    permit_holder = reader_permit(*this, std::move(schema), std::string_view(op_name), {1, static_cast<ptrdiff_t>(memory)}, timeout, std::move(trace_ptr));
     auto permit = *permit_holder;
     permit->func() = std::move(func);
     return do_wait_admission(*permit);
