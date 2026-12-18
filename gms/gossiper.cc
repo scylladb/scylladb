@@ -1397,7 +1397,7 @@ future<> gossiper::evict_from_membership(locator::host_id hid, permit_id pid) {
         if (this_shard_id() == 0) {
             g._address_map.set_expiring(hid);
         }
-        g._endpoint_state_map.erase(hid);
+        g.erase_endpoint_state(hid);
     });
     logger.debug("evicting {} from gossip", hid);
 }
@@ -1464,7 +1464,7 @@ future<> gossiper::replicate(endpoint_state es, permit_id pid) {
                 g._address_map.add_or_update_entry(hid, eps->get_ip(), eps->get_heart_beat_state().get_generation());
                 g._address_map.set_nonexpiring(hid);
             }
-            g._endpoint_state_map[hid] = std::move(eps);
+            g.set_endpoint_state(hid, std::move(eps));
         });
     } catch (...) {
         on_fatal_internal_error(logger, fmt::format("Failed to replicate endpoint_state: {:t}", std::current_exception()));
@@ -1546,6 +1546,25 @@ endpoint_state& gossiper::my_endpoint_state() {
     return const_cast<endpoint_state&>(*it->second);
 }
 
+void gossiper::set_endpoint_state(locator::host_id id, endpoint_state_ptr eps) {
+    if (eps->is_replica_ready()) {
+        _not_ready_replicas.erase(id);
+    } else {
+        _not_ready_replicas.insert(id);
+    }
+    _endpoint_state_map[id] = std::move(eps);
+}
+
+void gossiper::erase_endpoint_state(locator::host_id id) {
+    _not_ready_replicas.erase(id);
+    _endpoint_state_map.erase(id);
+}
+
+void gossiper::clear_endpoint_states() {
+    _not_ready_replicas.clear();
+    _endpoint_state_map.clear();
+}
+
 future<> gossiper::reset_endpoint_state_map() {
     logger.debug("Resetting endpoint state map");
     auto lock = co_await lock_endpoint_update_semaphore();
@@ -1559,7 +1578,7 @@ future<> gossiper::reset_endpoint_state_map() {
         g._unreachable_endpoints.clear();
         g._live_endpoints.clear();
         g._live_endpoints_version = version;
-        g._endpoint_state_map.clear();
+        g.clear_endpoint_states();
     });
 }
 

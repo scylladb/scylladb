@@ -118,6 +118,10 @@ public:
 public:
     bool is_cql_ready() const noexcept;
 
+    // Whether the node serves the storage proxy RPCs for reads, writes, hints and Paxos,
+    // according to its REPLICA_READY application state.
+    bool is_replica_ready() const noexcept;
+
     // Return the value of the HOST_ID application state
     // or a null host_id if the application state is not found.
     locator::host_id get_host_id() const noexcept;
