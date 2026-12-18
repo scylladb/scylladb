@@ -536,7 +536,7 @@ public:
 // An S3 endpoint that takes the parts of a multipart upload, copies a piece into it, and
 // completes it. But it does not complete a DELETE: of an aborted upload, or of a copied
 // piece. It refuses the first `refused_deletes` DELETEs with a 503, which the client
-// retries. It does not answer the other DELETEs. It does not answer a GET.
+// retries. It does not answer the other DELETEs. It does not answer a GET or a HEAD.
 class stalling_s3_server : public httpd::handler_base {
     using http_method = httpd::operation_type;
 
@@ -571,7 +571,7 @@ class stalling_s3_server : public httpd::handler_base {
             rep->write_body("xml", copy_part_reply);
         } else if (method == http_method::PUT) {
             rep->add_header(header_etag, part_etag);
-        } else if (method == http_method::DELETE || method == http_method::GET) {
+        } else if (method == http_method::DELETE || method == http_method::GET || method == http_method::HEAD) {
             if (!_request_arrived.available()) {
                 _request_arrived.set_value();
             }
@@ -739,6 +739,42 @@ SEASTAR_THREAD_TEST_CASE(test_reference_listing_aborted_in_request) {
     as.request_abort_ex(upload_cancelled_marker{});
     BOOST_REQUIRE_THROW(listing.get(), upload_cancelled_marker);
     BOOST_REQUIRE(!server.request_timed_out());
+}
+
+// An abort must stop a size request (HEAD), also if the endpoint does not answer it.
+static void do_test_client_size_request_aborted(std::function<future<>(shared_ptr<s3::client>, seastar::abort_source*)> request_size) {
+    stalling_s3_server server;
+    server.start().get();
+    auto stop_server = deferred_stop(server);
+
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+    auto cln = server.make_client();
+    auto close_client = deferred_close(*cln);
+
+    seastar::abort_source as;
+    auto requested = request_size(cln, &as);
+    BOOST_CHECK_NO_THROW(server.request_arrived().get());
+    as.request_abort();
+    // The client reports the abort as a storage_io_error.
+    BOOST_REQUIRE_EXCEPTION(requested.get(), storage_io_error, [] (const storage_io_error& e) {
+        return std::string(e.what()).contains("abort requested");
+    });
+    BOOST_REQUIRE(!server.request_timed_out());
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_readable_file_size_aborted) {
+    do_test_client_size_request_aborted([] (shared_ptr<s3::client> cln, seastar::abort_source* as) -> future<> {
+        auto f = cln->make_readable_file(stalling_s3_server::object_path, as);
+        co_await f.size().discard_result().finally([&f] { return f.close(); });
+    });
+}
+
+// A copy first requests the size of the source object.
+SEASTAR_THREAD_TEST_CASE(test_client_copy_object_size_aborted) {
+    do_test_client_size_request_aborted([] (shared_ptr<s3::client> cln, seastar::abort_source* as) {
+        return cln->copy_object(stalling_s3_server::object_path, stalling_s3_server::object_path + "-copy", s3::object_metadata{}, std::nullopt, std::nullopt, as);
+    });
 }
 
 // A zero-byte component is not hypothetical. BTI's Rows.db is empty for an

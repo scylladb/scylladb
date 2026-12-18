@@ -1302,7 +1302,7 @@ public:
         : copy_s3_object(std::move(cln), std::move(source_object), std::move(target_object), std::move(metadata), _default_copy_part_size, std::move(tag), as) {}
 
     future<> copy() {
-        auto source_size = co_await _client->get_object_size(_source_object);
+        auto source_size = co_await _client->get_object_size(_source_object, _as);
         if (source_size <= _max_copy_part_size) {
             co_await copy_put();
         } else {
@@ -2531,7 +2531,7 @@ class client::readable_file : public file_impl {
             return make_ready_future<>();
         }
 
-        return _client->get_object_stats(_object_name).then([this] (auto st) {
+        return _client->get_object_stats(_object_name, _as).then([this] (auto st) {
             _stats = std::move(st);
             return make_ready_future<>();
         });
