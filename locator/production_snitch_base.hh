@@ -23,9 +23,6 @@ class bad_property_file_error : public std::exception {};
 
 class production_snitch_base : public snitch_base {
 public:
-    // map of inet address to (datacenter, rack) pair
-    typedef std::unordered_map<inet_address, endpoint_dc_rack> addr2dc_rack_map;
-
     static constexpr const char* default_dc   = "UNKNOWN_DC";
     static constexpr const char* default_rack = "UNKNOWN_RACK";
     static constexpr const char* snitch_properties_filename = "cassandra-rackdc.properties";

@@ -105,11 +105,6 @@ public:
         //noop by default
     }
 
-    virtual future<> reload_gossiper_state() {
-        // noop by default
-        return make_ready_future<>();
-    }
-
     // tells whether the INTERNAL_IP address should be preferred over endpoint address
     virtual bool prefer_local() const noexcept {
         return false;

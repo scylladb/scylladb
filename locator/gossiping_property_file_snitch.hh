@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <sstream>
 #include <optional>
 #include "production_snitch_base.hh"
 
@@ -46,7 +45,6 @@ private:
     future<> read_property_file();
 
 private:
-    std::istringstream _istrm;
     unsigned _file_reader_cpu_id;
     std::optional<gms::inet_address> _listen_address;
 };
