@@ -1,0 +1,15 @@
+# Pinned cqlsh-rs release used to build the scylla-cqlsh package.
+#
+# This is the single source of truth for the packaged binary.  It must stay in
+# sync with the tools/cqlsh-rs submodule, which is what the integration tests
+# in test/cqlsh-rs run against -- reloc/build_reloc.sh fails the build if the
+# two disagree.
+#
+# Use tools/cqlsh-rs-pkg/update-cqlsh-rs.sh to bump both together; it rewrites
+# this file with the digests published for the release.
+
+cqlsh_rs_version=0.5.20
+
+# sha256 of the cqlsh-rs-${cqlsh_rs_version}-${rust_target}.tar.gz release assets
+cqlsh_rs_sha256_x86_64=d13a21d9bd4fd2ba9180646656f2c7ebd3596b4590c885332c902df1e94d1966
+cqlsh_rs_sha256_aarch64=446903583e72f70d9d93bc11c4a0d793d5cdeb5bd4c72db81dbfabc486d74382

@@ -28,7 +28,8 @@ if (Scylla_USE_PRECOMPILED_HEADER_USE)
 endif()
 
 include(build_submodule)
-build_submodule(cqlsh cqlsh)
+build_submodule(cqlsh cqlsh-rs-pkg
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cqlsh-rs-pkg/cqlsh-rs.version)
 
 execute_process(
   COMMAND "${CMAKE_SOURCE_DIR}/install-dependencies.sh" --print-python3-runtime-packages
