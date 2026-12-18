@@ -3766,19 +3766,19 @@ public:
     future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const override {
         return make_sstable_set_for_this_view(_cg.maintenance_sstables(), [this] { return *_cg.make_maintenance_sstable_set(); });
     }
-    future<bool> has_sstable(std::function<bool(const sstables::shared_sstable&)> pred) const override {
+    future<stop_iteration> for_each_sstable_until(std::function<stop_iteration(const sstables::shared_sstable&)> func) const override {
         // Both snapshots taken before the first yield, so the scan doesn't depend on move direction.
         // Relies on the group replacing its sets rather than mutating them in place.
         std::array lists{_cg.maintenance_sstables()->all(), _cg.main_sstables()->all()};
         for (auto& list : lists) {
             for (auto& sst : *list) {
-                if (belongs_to_this_view(sst) && pred(sst)) {
-                    co_return true;
+                if (belongs_to_this_view(sst) && func(sst)) {
+                    co_return stop_iteration::yes;
                 }
                 co_await coroutine::maybe_yield();
             }
         }
-        co_return false;
+        co_return stop_iteration::no;
     }
     future<std::vector<sstables::shared_sstable>> all_sstables() const override {
         // Both snapshots taken before the first yield, so an sstable which is moved from one set
