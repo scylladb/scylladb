@@ -51,6 +51,8 @@ enum class global_topology_request: uint16_t {
     // vnodes-to-tablets migration. Gated by the
     // PREPARE_MIGRATION_AS_TOPOLOGY_OPERATION cluster feature.
     prepare_migration,
+    // Switches the CDC log tables of migrated keyspaces to tablet streams.
+    switch_cdc_logs_to_tablet_streams,
 };
 
 // The storage mode of a node during vnodes-to-tablets migration.

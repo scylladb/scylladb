@@ -214,6 +214,19 @@ To list all available CDC streams for a tablets-based keyspace:
 
       (2 rows)
 
+   For a table whose keyspace was migrated from vnodes to tablets, the oldest
+   timestamp can be at the unix epoch (1970-01-01). It stands for the CDC
+   generations of vnode-based keyspaces, whose streams hold the table's
+   changes from before the next timestamp: if it's the only timestamp, all of
+   the table's changes are there. Don't follow the next steps for it: its
+   single stream never has changes. Read those changes from the streams of
+   the CDC generations with timestamps before the next timestamp: list them
+   in ``system_distributed.cdc_generation_timestamps``, and for each one
+   whose changes you haven't read yet, retrieve its streams and query them as
+   described in :ref:`Vnode-based keyspaces <vnode-based-keyspaces>`, with
+   its timestamp instead of the highest one. See
+   :doc:`CDC Stream Changes </features/cdc/cdc-stream-changes>`.
+
 2. Retrieve all CDC streams for a specific timestamp (stream_state = 0 means the stream is active at this timestamp):
 
    .. code-block:: cql
