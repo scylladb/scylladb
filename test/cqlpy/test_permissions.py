@@ -7,11 +7,12 @@
 #############################################################################
 
 import pytest
+import re
 import time
 from . import rest_api
 from cassandra.protocol import SyntaxException, InvalidRequest, Unauthorized, ConfigurationException
 from cassandra.query import BatchStatement, BatchType
-from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table
+from .util import new_test_table, new_function, new_aggregate, new_user, new_session, new_test_keyspace, unique_name, new_type, new_materialized_view, is_scylla, cql_session, clients_table, new_secondary_index
 from contextlib import contextmanager
 from test.pylib.skip_types import skip_env
 
@@ -1729,3 +1730,249 @@ def test_create_and_alter_role_with_repeated_option(cql):
             cql.execute(f"ALTER ROLE {role} WITH PASSWORD = 'b' AND PASSWORD = 'c'")
     finally:
         cql.execute(f"DROP ROLE IF EXISTS {role}")
+
+# Check that `username` can't run `query` until `resolve()` is called.
+def check_unauthorized_then_ok(cql, username, query, resolve, match=None):
+    with new_session(cql, username) as session:
+        with pytest.raises(Unauthorized, match=match):
+            session.execute(query)
+        resolve()
+        eventually_authorized(lambda: session.execute(query))
+
+# CREATE ROLE needs CREATE on ALL ROLES, and only a superuser can create a
+# superuser role.
+def test_create_role_restrictions(cql):
+    lord, emperor = unique_name(), unique_name()
+    with new_user(cql) as alice, new_user(cql) as bob:
+        try:
+            check_unauthorized_then_ok(cql, alice, f'CREATE ROLE {lord}',
+                lambda: cql.execute(f'GRANT CREATE ON ALL ROLES TO {alice}'))
+            # With CREATE granted, only the superuser rule refuses this.
+            cql.execute(f'GRANT CREATE ON ALL ROLES TO {bob}')
+            ensure_updated_permissions(cql)
+            check_unauthorized_then_ok(cql, bob, f'CREATE ROLE {emperor} WITH SUPERUSER = true',
+                lambda: cql.execute(f'ALTER USER {bob} SUPERUSER'), match='superuser')
+        finally:
+            cql.execute(f'DROP ROLE IF EXISTS {lord}')
+            cql.execute(f'DROP ROLE IF EXISTS {emperor}')
+
+# ALTER ROLE needs ALTER on the role, only a superuser can alter superuser
+# status, and nobody can alter their own superuser status.
+def test_alter_role_restrictions(cql):
+    with new_user_nologin(cql) as lord, new_user(cql) as alice, new_user(cql) as bob:
+        check_unauthorized_then_ok(cql, alice, f'ALTER ROLE {lord} WITH LOGIN = true',
+            lambda: cql.execute(f'GRANT ALTER ON ROLE {lord} TO {alice}'))
+        with new_session(cql, bob) as bob_session:
+            # Cassandra lets a user alter only its own password
+            if is_scylla(cql):
+                bob_session.execute(f'ALTER ROLE {bob} WITH LOGIN = true')
+            else:
+                with pytest.raises(Unauthorized):
+                    bob_session.execute(f'ALTER ROLE {bob} WITH LOGIN = true')
+        check_unauthorized_then_ok(cql, bob, f'ALTER ROLE {lord} WITH SUPERUSER = true',
+            lambda: cql.execute(f'ALTER USER {bob} SUPERUSER'), match='superuser')
+        with new_session(cql, bob) as bob_session:
+            with pytest.raises(Unauthorized, match='alter your own superuser status'):
+                bob_session.execute(f'ALTER ROLE {bob} WITH SUPERUSER = true')
+
+# DROP ROLE needs DROP on the role, a user can't drop itself, and only a
+# superuser can drop a superuser role.
+def test_drop_role_restrictions(cql):
+    lord, emperor = unique_name(), unique_name()
+    try:
+        cql.execute(f'CREATE ROLE {lord}')
+        cql.execute(f'CREATE ROLE {emperor} WITH SUPERUSER = true')
+        with new_user(cql) as alice, new_user(cql) as bob:
+            check_unauthorized_then_ok(cql, alice, f'DROP ROLE {lord}',
+                lambda: cql.execute(f'GRANT DROP ON ROLE {lord} TO {alice}'))
+            # Grant DROP so that the refusal isn't just for a missing permission
+            cql.execute(f'GRANT DROP ON ROLE {alice} TO {alice}')
+            with new_session(cql, alice) as alice_session:
+                with pytest.raises(InvalidRequest, match='Cannot DROP primary role for current login'):
+                    eventually_authorized(lambda: alice_session.execute(f'DROP ROLE {alice}'))
+            # With DROP granted, only the superuser rule refuses this.
+            cql.execute(f'GRANT DROP ON ROLE {emperor} TO {bob}')
+            ensure_updated_permissions(cql)
+            check_unauthorized_then_ok(cql, bob, f'DROP ROLE {emperor}',
+                lambda: cql.execute(f'ALTER USER {bob} SUPERUSER'), match='superuser')
+    finally:
+        cql.execute(f'DROP ROLE IF EXISTS {lord}')
+        cql.execute(f'DROP ROLE IF EXISTS {emperor}')
+
+# LIST ROLES OF a role needs that role to be granted to the user.
+def test_list_roles_restrictions(cql):
+    with new_user_nologin(cql) as lord, new_user(cql) as alice:
+        check_unauthorized_then_ok(cql, alice, f'LIST ROLES OF {lord}',
+            lambda: cql.execute(f'GRANT {lord} TO {alice}'))
+
+# GRANT of a role needs AUTHORIZE on that role.
+def test_grant_role_restrictions(cql):
+    with new_user_nologin(cql) as lord, new_user(cql) as alice:
+        check_unauthorized_then_ok(cql, alice, f'GRANT {lord} TO {alice}',
+            lambda: cql.execute(f'GRANT AUTHORIZE ON ROLE {lord} TO {alice}'))
+
+# REVOKE of a role needs AUTHORIZE on that role.
+def test_revoke_role_restrictions(cql):
+    with new_user_nologin(cql) as lord, new_user(cql) as alice:
+        cql.execute(f'GRANT {lord} TO {alice}')
+        check_unauthorized_then_ok(cql, alice, f'REVOKE {lord} FROM {alice}',
+            lambda: cql.execute(f'GRANT AUTHORIZE ON ROLE {lord} TO {alice}'))
+
+# A non-superuser which creates a role, keyspace or table is granted all the
+# permissions applicable to it: listed, and effective (each one is exercised).
+def test_create_role_default_permissions(cql):
+    lord = unique_name()
+    with new_user(cql) as alice:
+        cql.execute(f'GRANT CREATE ON ALL ROLES TO {alice}')
+        try:
+            with new_session(cql, alice) as alice_session:
+                eventually_authorized(lambda: alice_session.execute(f'CREATE ROLE {lord}'))
+                assert listed_permissions(cql, f'LIST ALL PERMISSIONS OF {alice}', resources={f'<role {lord}>'}) == \
+                    role_creator_permissions(alice, lord)
+                eventually_authorized(lambda: alice_session.execute(f"ALTER ROLE {lord} WITH LOGIN = false"))
+                eventually_authorized(lambda: alice_session.execute(f'GRANT {lord} TO {alice}'))
+                eventually_authorized(lambda: alice_session.execute(f'DROP ROLE {lord}'))
+        finally:
+            cql.execute(f'DROP ROLE IF EXISTS {lord}')
+
+def test_create_keyspace_default_permissions(cql):
+    ks = unique_name()
+    with new_user(cql) as alice:
+        cql.execute(f'GRANT CREATE ON ALL KEYSPACES TO {alice}')
+        try:
+            with new_session(cql, alice) as alice_session:
+                eventually_authorized(lambda: alice_session.execute(
+                    f"CREATE KEYSPACE {ks} WITH REPLICATION = {{ 'class': 'NetworkTopologyStrategy', 'replication_factor': 1 }}"))
+                assert listed_permissions(cql, f'LIST ALL PERMISSIONS OF {alice}', resources={f'<keyspace {ks}>'}) == \
+                    creator_permissions(alice, f'<keyspace {ks}>')
+                # Otherwise CREATE ON ALL KEYSPACES would allow the CREATE TABLE.
+                cql.execute(f'REVOKE CREATE ON ALL KEYSPACES FROM {alice}')
+                ensure_updated_permissions(cql)
+                eventually_authorized(lambda: alice_session.execute(f'CREATE TABLE {ks}.mine (p int PRIMARY KEY)'))
+                # Created by the superuser, so alice can use it only via her keyspace permissions.
+                cql.execute(f'CREATE TABLE {ks}.t (p int PRIMARY KEY)')
+                for stmt in [f'INSERT INTO {ks}.t (p) VALUES (1)', f'SELECT * FROM {ks}.t',
+                             f"ALTER KEYSPACE {ks} WITH DURABLE_WRITES = true",
+                             f'GRANT SELECT ON KEYSPACE {ks} TO {alice}', f'DROP KEYSPACE {ks}']:
+                    eventually_authorized(lambda: alice_session.execute(stmt))
+        finally:
+            cql.execute(f'DROP KEYSPACE IF EXISTS {ks}')
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_create_table_default_permissions(cql, test_keyspace):
+    table = f'{test_keyspace}.{unique_name()}'
+    with new_user(cql) as alice:
+        cql.execute(f'GRANT CREATE ON KEYSPACE {test_keyspace} TO {alice}')
+        try:
+            with new_session(cql, alice) as alice_session:
+                eventually_authorized(lambda: alice_session.execute(f'CREATE TABLE {table} (id int PRIMARY KEY, strength int)'))
+                assert listed_permissions(cql, f'LIST ALL PERMISSIONS OF {alice}', resources={f'<table {table}>'}) == \
+                    creator_permissions(alice, f'<table {table}>')
+                for stmt in [f'INSERT INTO {table} (id, strength) VALUES (1, 2)', f'SELECT * FROM {table}',
+                             f'ALTER TABLE {table} ADD speed int', f'GRANT SELECT ON {table} TO {alice}',
+                             f'DROP TABLE {table}']:
+                    eventually_authorized(lambda: alice_session.execute(stmt))
+        finally:
+            cql.execute(f'DROP TABLE IF EXISTS {table}')
+
+# MODIFY on the base table suffices to write it, though the write also updates its view.
+# scylla_only: Cassandra also requires MODIFY on the view (#5205).
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_modify_table_with_view(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY') as table, \
+         new_materialized_view(cql, table, '*', 'p', 'p > 0') as mv, new_user(cql) as bob:
+        cql.execute(f'GRANT MODIFY ON {table} TO {bob}')
+        with new_session(cql, bob) as bob_session:
+            eventually_authorized(lambda: bob_session.execute(f'INSERT INTO {table} (p) VALUES (1337)'))
+        assert list(cql.execute(f'SELECT * FROM {mv}')) == [(1337,)]
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_modify_table_with_index(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v text') as table, \
+         new_secondary_index(cql, table, 'v'), new_user(cql) as bob:
+        cql.execute(f'GRANT MODIFY ON {table} TO {bob}')
+        with new_session(cql, bob) as bob_session:
+            eventually_authorized(lambda: bob_session.execute(f"INSERT INTO {table} (p, v) VALUES (14, 'aaa')"))
+        assert list(cql.execute(f"SELECT p FROM {table} WHERE v = 'aaa' ALLOW FILTERING")) == [(14,)]
+
+#############################################################################
+# Tests for the Scylla-only VECTOR_SEARCH_INDEXING, TEXT_SEARCH_INDEXING and
+# PATTERN_SEARCH_INDEXING permissions, which an external indexing service
+# uses to read the tables it indexes, their CDC logs and some system tables.
+#############################################################################
+
+def none_of(user, permissions):
+    return re.escape(f'User {user} has none of the permissions ({permissions}) on')
+
+# These permissions can only be granted on ALL KEYSPACES.
+@pytest.mark.parametrize('permission', ['VECTOR_SEARCH_INDEXING', 'TEXT_SEARCH_INDEXING', 'PATTERN_SEARCH_INDEXING'])
+def test_grant_search_indexing(cql, test_keyspace, scylla_only, permission):
+    with new_test_table(cql, test_keyspace, 'id int PRIMARY KEY, v text') as table, new_user(cql) as bob:
+        for resource in [table, f'KEYSPACE {test_keyspace}']:
+            with pytest.raises(SyntaxException, match='does not support any of the requested permissions'):
+                cql.execute(f'GRANT {permission} ON {resource} TO {bob}')
+        cql.execute(f'GRANT {permission} ON ALL KEYSPACES TO {bob}')
+
+SEARCH_INDEXES = [
+    ('VECTOR_SEARCH_INDEXING', 'vector<float, 4>', 'vector_index', 'SELECT, VECTOR_SEARCH_INDEXING'),
+    ('TEXT_SEARCH_INDEXING', 'text', 'fulltext_index', 'SELECT, TEXT_SEARCH_INDEXING'),
+    ('PATTERN_SEARCH_INDEXING', 'text', 'pattern_index', 'PATTERN_SEARCH_INDEXING, SELECT'),
+]
+
+# The permission allows reading a table with such an index, and its CDC log,
+# but not a table without it.
+@pytest.mark.parametrize('permission,column_type,index_class,listed', SEARCH_INDEXES, ids=['vector', 'text', 'pattern'])
+def test_select_from_search_indexed_table(cql, test_keyspace, skip_without_tablets, permission, column_type, index_class, listed):
+    schema = f'id int PRIMARY KEY, v {column_type}'
+    with new_test_table(cql, test_keyspace, schema) as table, new_test_table(cql, test_keyspace, schema) as table2, \
+         new_user(cql) as bob:
+        cql.execute(f"CREATE CUSTOM INDEX ON {table}(v) USING '{index_class}'")
+        cdc_log = f'{table}_scylla_cdc_log'
+        with new_session(cql, bob) as bob_session:
+            for t in [table, cdc_log]:
+                with pytest.raises(Unauthorized, match=none_of(bob, listed)):
+                    bob_session.execute(f'SELECT * FROM {t}')
+            cql.execute(f'GRANT {permission} ON ALL KEYSPACES TO {bob}')
+            for t in [table, cdc_log]:
+                eventually_authorized(lambda: bob_session.execute(f'SELECT * FROM {t}'))
+            with pytest.raises(Unauthorized, match=f'User {bob} has no SELECT permission'):
+                bob_session.execute(f'SELECT * FROM {table2}')
+
+# Each of these permissions allows reading the system tables the external
+# indexing service needs (external_index_system_resources in client_state.cc).
+def test_select_from_external_index_system_tables(cql, scylla_only):
+    tables = ['system.group0_history', 'system.versions', 'system.cdc_streams', 'system.cdc_timestamps', 'system.tablets']
+    with new_user(cql) as bob, new_session(cql, bob) as bob_session:
+        for table in tables:
+            with pytest.raises(Unauthorized, match=none_of(bob, 'PATTERN_SEARCH_INDEXING, SELECT, TEXT_SEARCH_INDEXING, VECTOR_SEARCH_INDEXING')):
+                bob_session.execute(f'SELECT * FROM {table}')
+        previous = None
+        for permission in ['VECTOR_SEARCH_INDEXING', 'TEXT_SEARCH_INDEXING', 'PATTERN_SEARCH_INDEXING']:
+            if previous:
+                cql.execute(f'REVOKE {previous} ON ALL KEYSPACES FROM {bob}')
+            cql.execute(f'GRANT {permission} ON ALL KEYSPACES TO {bob}')
+            # Don't let the previous permission's cached grant pass the check
+            ensure_updated_permissions(cql)
+            for table in tables:
+                bob_session.execute(f'SELECT * FROM {table}')
+            previous = permission
+
+# Each of these permissions allows reading only tables with its own index type.
+@pytest.mark.parametrize('index1,index2', [(SEARCH_INDEXES[0], SEARCH_INDEXES[1]), (SEARCH_INDEXES[2], SEARCH_INDEXES[1])], ids=['vector-text', 'pattern-text'])
+def test_search_indexing_permissions_are_isolated(cql, test_keyspace, skip_without_tablets, index1, index2):
+    (perm1, type1, class1, listed1), (perm2, type2, class2, listed2) = index1, index2
+    with new_test_table(cql, test_keyspace, f'id int PRIMARY KEY, v {type1}') as t1, \
+         new_test_table(cql, test_keyspace, f'id int PRIMARY KEY, v {type2}') as t2, \
+         new_user(cql) as bob, new_session(cql, bob) as bob_session:
+        cql.execute(f"CREATE CUSTOM INDEX ON {t1}(v) USING '{class1}'")
+        cql.execute(f"CREATE CUSTOM INDEX ON {t2}(v) USING '{class2}'")
+        cql.execute(f'GRANT {perm2} ON ALL KEYSPACES TO {bob}')
+        eventually_authorized(lambda: bob_session.execute(f'SELECT * FROM {t2}'))
+        with pytest.raises(Unauthorized, match=none_of(bob, listed1)):
+            bob_session.execute(f'SELECT * FROM {t1}')
+        cql.execute(f'REVOKE {perm2} ON ALL KEYSPACES FROM {bob}')
+        cql.execute(f'GRANT {perm1} ON ALL KEYSPACES TO {bob}')
+        eventually_authorized(lambda: bob_session.execute(f'SELECT * FROM {t1}'))
+        eventually_unauthorized(lambda: bob_session.execute(f'SELECT * FROM {t2}'))
+        with pytest.raises(Unauthorized, match=none_of(bob, listed2)):
+            bob_session.execute(f'SELECT * FROM {t2}')
