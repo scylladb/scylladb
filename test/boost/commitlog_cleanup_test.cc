@@ -374,6 +374,62 @@ SEASTAR_TEST_CASE(test_invalid_replay_position_commitlog_cleanup_record) {
     });
 }
 
+// Test that system_keyspace::save_commitlog_cleanup_records() saves all the valid
+// records it is given, with one write per shard for up to
+// max_commitlog_cleanup_records_per_mutation records.
+SEASTAR_TEST_CASE(test_save_commitlog_cleanup_records_in_one_write) {
+    BOOST_REQUIRE_EQUAL(this_smp_shard_count(), 1);
+    return do_with_cql_env_thread([](cql_test_env& e) {
+        auto& sys_ks = e.get_system_keyspace().local();
+        auto& t = e.local_db().find_column_family(db::system_keyspace::NAME, db::system_keyspace::COMMITLOG_CLEANUPS);
+        auto tableid = table_id(utils::UUID_gen::get_time_UUID());
+        // Use a segment id far ahead of the commitlog's, so the records are never
+        // obsolete (no commitlog segment precedes them).
+        const db::segment_id_type segment_id = db::replay_position::ts_mask;
+        const int max_records = db::system_keyspace::max_commitlog_cleanup_records_per_mutation;
+
+        auto get_num_records = [&] {
+            auto res = e.execute_cql("select * from system.commitlog_cleanups;").get();
+            auto rows = dynamic_pointer_cast<cql_transport::messages::result_message::rows>(res);
+            BOOST_REQUIRE(rows);
+            return rows->rs().result_set().size();
+        };
+        auto make_records = [&] (unsigned shard, int first, int count) {
+            utils::chunked_vector<db::system_keyspace::commitlog_cleanup_record> records;
+            for (int i = first; i < first + count; ++i) {
+                auto tr = dht::token_range::make({dht::token::from_int64(i), false}, {dht::token::from_int64(i + 1), true});
+                records.push_back({tableid, tr, db::replay_position(shard, segment_id, i + 1)});
+            }
+            return records;
+        };
+        auto save = [&] (utils::chunked_vector<db::system_keyspace::commitlog_cleanup_record> records) {
+            const auto writes_before = t.get_stats().writes.histogram().count();
+            sys_ks.save_commitlog_cleanup_records(std::move(records)).get();
+            return t.get_stats().writes.histogram().count() - writes_before;
+        };
+
+        // Nothing to save, no write.
+        BOOST_REQUIRE_EQUAL(save({}), 0);
+
+        // A full mutation worth of records of one shard, plus a record with an invalid
+        // position, which is skipped: one write.
+        auto records = make_records(0, 0, max_records);
+        records.push_back({tableid, dht::token_range::make_open_ended_both_sides(), db::replay_position()});
+        BOOST_REQUIRE_EQUAL(save(std::move(records)), 1);
+        BOOST_REQUIRE_EQUAL(get_num_records(), max_records);
+
+        // One record more than fits in a mutation: two writes.
+        BOOST_REQUIRE_EQUAL(save(make_records(0, max_records, max_records + 1)), 2);
+        BOOST_REQUIRE_EQUAL(get_num_records(), 2 * max_records + 1);
+
+        // Records of two shards: one write per shard.
+        records = make_records(1, 0, 10);
+        std::ranges::move(make_records(7, 0, 10), std::back_inserter(records));
+        BOOST_REQUIRE_EQUAL(save(std::move(records)), 2);
+        BOOST_REQUIRE_EQUAL(get_num_records(), 2 * max_records + 21);
+    });
+}
+
 // Test that the tombstones of deleted commitlog cleanup records don't linger
 // on disk: once compacted, the deleted records are gone for good.
 SEASTAR_TEST_CASE(test_deleted_commitlog_cleanup_records_purged) {
