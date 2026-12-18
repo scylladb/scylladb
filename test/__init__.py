@@ -91,6 +91,10 @@ def asan_options(inherit: bool = False) -> str:
         # 16 MB instead of ASAN's 256 MB default: still catches a recent use after
         # free, at a fraction of the memory when many debug nodes run at once.
         "quarantine_size_mb=16",
+        # Record 3 frames at allocation and free, instead of ASAN's default 30:
+        # little to unwind or store, at the cost of "allocated by" / "freed by"
+        # stacks and leak reports showing only the 3 innermost frames.
+        "malloc_context_size=3",
     ]
     if inherit:
         opts.append(os.getenv("ASAN_OPTIONS"))
