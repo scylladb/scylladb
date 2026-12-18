@@ -4113,6 +4113,29 @@ class scylla_io_queues(gdb.Command):
                 Ticket(weight: 128, size: 32768)
         Pending in sink: (0)
 
+    With the shard-aware token bucket dispatch, the streams and the
+    per-shard dispatch tree are printed instead (cropped for brevity):
+
+        1 streams
+
+        Stream 0:
+            Rate:             16777216
+            Burst limit:      12582912
+            Tokens generated: 61125957875459
+            Total demand:     0
+            Shard demand:     1000 (inactive)
+
+        Dispatch tree:
+            Root 0x6000001e9c80: shares: 1, plugged: true, tokens: [12582912]
+                Class "main" 0x60000008fc00: shares: 200, plugged: true, tokens: [12582912]
+                    Stream 0: demand: 200, queued: 0, consumption: 0, requests: (0)
+                Group 0x600000006600: shares: 1000, plugged: true, tokens: [0]
+                    Class "sl:default" 0x60000008ec00: shares: 1000, plugged: true, tokens: [0]
+                        Stream 0: demand: 1, queued: 0, consumption: 0, requests: (0)
+                Class "commitlog" 0x60000008da00: shares: 1000, plugged: true, tokens: [12582912]
+                    Stream 0: demand: 1000, queued: 0, consumption: 0, requests: (0)
+        Pending in sink: (0)
+
 
     """
     def __init__(self):
@@ -4133,7 +4156,7 @@ class scylla_io_queues(gdb.Command):
 
     @staticmethod
     def _print_io_priority_class(pclass, names_from_ptrs, indent = '\t\t'):
-        gdb.write("{}Class {}:\n".format(indent, names_from_ptrs.get(pclass.address, pclass.address)))
+        gdb.write("{}Class {}:\n".format(indent, names_from_ptrs.get(int(pclass.address), pclass.address)))
         slist = intrusive_slist(pclass['_queue'], link='_hook')
         for entry in slist:
             gdb.write("{}\t{}\n".format(indent, scylla_io_queues.entry(entry)))
@@ -4173,9 +4196,18 @@ class scylla_io_queues(gdb.Command):
             gdb.write("\t" + '-'*64 + "\n")
             for i, pclass in enumerate(pclasses):
                 pclass_ptr = std_unique_ptr(pclass).get()
-                names_from_ptrs[pclass_ptr] = infos[i]['name']
+                names_from_ptrs[int(pclass_ptr)] = infos[i]['name']
                 gdb.write("\t{:24}|{:16}|({:30}){:16}\n".format(str(infos[i]['name']), str(infos[i]['shares']), str(pclass_ptr.type), str(pclass_ptr)))
             gdb.write("\n")
+
+            try:
+                root = std_unique_ptr(ioq['_root']).dereference()
+            except gdb.error:
+                root = None
+            if root is not None:
+                self._print_shard_aware_dispatch(ioq, root, names_from_ptrs)
+                self._print_pending_in_sink(ioq)
+                continue
 
             group = std_shared_ptr(ioq['_group']).get().dereference()
             while True:
@@ -4245,13 +4277,73 @@ class scylla_io_queues(gdb.Command):
                     # create nested groups
                     self._print_io_priority_class(fq_pclass(pclass_ptr), names_from_ptrs)
 
-            try:
-                pending = chunked_fifo(ioq['_sink']['_pending_io'])
-            except gdb.error:
-                pending = circular_buffer(ioq['_sink']['_pending_io'])
-            gdb.write("\tPending in sink: ({})\n".format(len(pending)))
-            for op in pending:
-                gdb.write("Completion {}\n".format(op['_completion']))
+            self._print_pending_in_sink(ioq)
+
+    @staticmethod
+    def _print_pending_in_sink(ioq):
+        try:
+            pending = chunked_fifo(ioq['_sink']['_pending_io'])
+        except gdb.error:
+            pending = circular_buffer(ioq['_sink']['_pending_io'])
+        gdb.write("\tPending in sink: ({})\n".format(len(pending)))
+        for op in pending:
+            gdb.write("Completion {}\n".format(op['_completion']))
+
+    def _print_shard_aware_dispatch(self, ioq, root, names_from_ptrs):
+        # Seastar dispatches with a shard_aware_token_bucket per stream, shared by
+        # all shards, and a per-shard tree of priority entities rooted at
+        # io_queue::_root. Each entity has a token pouch per stream, from which
+        # leaf classes dispatch and interior nodes redistribute to their children.
+        streams = list(static_vector(ioq['_streams']))
+        gdb.write("\t{} streams\n".format(len(streams)))
+        gdb.write("\n")
+
+        consumers = list(static_vector(root['_consumers']))
+        for si, st in enumerate(streams):
+            tb = st['out']['_token_bucket']
+            gdb.write("\tStream {}:\n".format(si))
+            gdb.write("\t\tRate:             {}\n".format(tb['_rate']))
+            gdb.write("\t\tBurst limit:      {}\n".format(tb['_burst_limit']))
+            gdb.write("\t\tTokens generated: {}\n".format(std_atomic(tb['_tokens_generated']).get()))
+            gdb.write("\t\tTotal demand:     {}\n".format(std_atomic(tb['_total_demand']).get()))
+            c = consumers[si]
+            gdb.write("\t\tShard demand:     {} ({})\n".format(c['_demand'], "active" if c['_active'] else "inactive"))
+            gdb.write("\n")
+
+        gdb.write("\tDispatch tree:\n")
+        self._print_priority_entity(root, names_from_ptrs, '\t\t')
+
+    def _print_priority_entity(self, entity, names_from_ptrs, indent):
+        entity_ptr = entity.address
+        try:
+            entity = entity_ptr.cast(entity_ptr.dynamic_type).dereference()
+        except gdb.error:
+            pass
+        tname = entity.type.strip_typedefs().name or ''
+        addr = int(entity.address)
+        if tname.endswith('dispatch_root'):
+            what = "Root"
+        elif tname.endswith('priority_class_group_data'):
+            what = "Group"
+        else:
+            what = "Class {}".format(names_from_ptrs.get(addr, ''))
+        pouches = [str(s['pouch']['_available']) for s in static_vector(entity['_streams'])]
+        gdb.write("{}{} 0x{:x}: shares: {}, plugged: {}, tokens: [{}]\n".format(
+            indent, what, addr, entity['_shares'], entity['_plugged'], ", ".join(pouches)))
+
+        try:
+            class_streams = list(static_vector(entity['_class_streams']))
+        except gdb.error:
+            class_streams = []
+        for si, cs in enumerate(class_streams):
+            requests = list(intrusive_slist(cs['queue'], link='_hook'))
+            gdb.write("{}\tStream {}: demand: {}, queued: {}, consumption: {}, requests: ({})\n".format(
+                indent, si, cs['demand'], cs['queued'], cs['consumption'], len(requests)))
+            for req in requests:
+                gdb.write("{}\t\tCapacity: {}\n".format(indent, req['_capacity']))
+
+        for child in std_vector(entity['_children']):
+            self._print_priority_entity(child.dereference(), names_from_ptrs, indent + '\t')
 
 
 class scylla_fiber(gdb.Command):
