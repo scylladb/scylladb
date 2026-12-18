@@ -1211,6 +1211,14 @@ utils::small_vector<compaction_group_ptr, 3> storage_group::split_unready_groups
     return cgs;
 }
 
+utils::small_vector<compaction_group_ptr, 3> storage_group::compaction_groups_for_side(locator::tablet_range_side side) const {
+    auto cgs = split_unready_groups();
+    if (splitting_mode()) {
+        cgs.push_back(_split_ready_groups[to_idx(side)]);
+    }
+    return cgs;
+}
+
 bool storage_group::split_unready_groups_are_empty() const {
     return std::ranges::all_of(split_unready_groups(), std::mem_fn(&compaction_group::empty));
 }
@@ -5763,17 +5771,26 @@ void table::do_apply(compaction_group& cg, db::rp_handle&& h, Args&&... args) {
     _stats.writes.mark(lc);
 }
 
-std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht::token_range range) const {
-    const auto sgs = storage_groups_for_token_range(std::move(range));
-    if (sgs.empty()) {
-        return std::nullopt;
+api::timestamp_type table::get_max_timestamp_for_tablet(locator::tablet_range_id range_id) const {
+    const auto& sg = storage_group_for_id(range_id.tablet.value());
+    const auto max_timestamp = [] (const auto& cgs) {
+        return std::ranges::max(cgs | std::views::transform([] (const auto& cg_ptr) {
+            return std::max(cg_ptr->max_seen_timestamp(), cg_ptr->max_memtable_timestamp());
+        }));
+    };
+    using kind = locator::tablet_range_id::kind;
+    switch (range_id.range_kind) {
+    case kind::whole:
+        return max_timestamp(sg.compaction_groups_immediate());
+    case kind::split_left:
+        return max_timestamp(sg.compaction_groups_for_side(locator::tablet_range_side::left));
+    case kind::split_right:
+        return max_timestamp(sg.compaction_groups_for_side(locator::tablet_range_side::right));
+    case kind::merge_pair:
+        return std::max(max_timestamp(sg.compaction_groups_immediate()),
+                max_timestamp(storage_group_for_id(range_id.tablet.value() + 1).compaction_groups_immediate()));
     }
-    return std::ranges::max(sgs | std::views::transform([](const storage_group_ptr& sg) {
-        return std::ranges::max(sg->compaction_groups_immediate()
-            | std::views::transform([](const compaction_group_ptr& cg_ptr) {
-                return std::max(cg_ptr->max_seen_timestamp(), cg_ptr->max_memtable_timestamp());
-            }));
-    }));
+    std::unreachable();
 }
 
 // Runs func, which applies a write to the memtable of a compaction group, once
