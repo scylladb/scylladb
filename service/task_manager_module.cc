@@ -355,11 +355,14 @@ future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(task
         res.status.children = co_await get_children(get_module(), id, _ss.get_token_metadata_ptr());
     } else if (is_migration_task(task_type)) {    // Migration task.
         auto tablet_id = hint.get_tablet_id();
-        res.pending_replica = tmap.get_tablet_transition_info(tablet_id)->pending_replica;
-        auto& task_info = tmap.get_tablet_info(tablet_id).migration_task_info;
-        if (task_info && task_info->tablet_task_id.uuid() == id.uuid()) {
-            update_status(*task_info, res.status, sched_nr);
-            no_tablets_processed = false;
+        // The migration may have ended since the task was looked up.
+        if (auto* trinfo = tmap.get_tablet_transition_info(tablet_id)) {
+            res.pending_replica = trinfo->pending_replica;
+            auto& task_info = tmap.get_tablet_info(tablet_id).migration_task_info;
+            if (task_info && task_info->tablet_task_id.uuid() == id.uuid()) {
+                update_status(*task_info, res.status, sched_nr);
+                no_tablets_processed = false;
+            }
         }
     } else {    // Resize task.
         auto& task_info = tmap.resize_task_info();
