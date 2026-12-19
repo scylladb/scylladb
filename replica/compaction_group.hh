@@ -19,6 +19,7 @@
 #include "compaction/compaction_manager.hh"
 #include "locator/tablet_types.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
+#include "raft/raft_fwd.hh"
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
@@ -528,6 +529,30 @@ public:
 };
 
 
+// The tablets of the current tablet map over which the data of a tablet raft group of a strongly
+// consistent table extends.
+//
+// The extent of a group changes over its life. A child of a resize starts while the tablet map
+// still names its parent, so its data is in the storage of the tablets being resized. Once the
+// resize is finalized, the group serves a tablet of its own. When a later resize replaces it and
+// is finalized, the group has no extent any more.
+struct raft_group_extent {
+    // What the extent covers, relative to `tablet`.
+    enum class kind : uint8_t {
+        // The tablet itself: the group serves the tablet.
+        whole,
+        // One half of the tablet: the group is a child of the split of the tablet.
+        split_left,
+        split_right,
+        // The tablet and the next one: the group is the child of the merge of the two. The
+        // pair is named by its left tablet only, so that the extent has a single value.
+        merge_pair,
+    };
+
+    locator::tablet_id tablet;
+    kind covers;
+};
+
 class storage_group_manager {
 protected:
     storage_group_map _storage_groups;
@@ -612,6 +637,15 @@ public:
     virtual compaction_group* maybe_compaction_group_for_logstor_segment(dht::token first_token, dht::token last_token) const = 0;
 
     virtual storage_group& storage_group_for_token(dht::token) const = 0;
+    // For a strongly consistent table: the extent of the given tablet raft group, or nullopt if
+    // no tablet of the extent has a storage group on this shard. Nullopt for any other table.
+    //
+    // A resize of the table renumbers its tablets, but a raft group keeps its id for life, and
+    // the manager keeps the extents in step with its tablet map and its storage groups. So
+    // code which outlives a tablet map, e.g. a raft state machine, finds its data by the group
+    // id, and asks anew after every suspension: an extent got before may name another tablet by
+    // then.
+    virtual std::optional<raft_group_extent> find_raft_group(raft::group_id) const = 0;
     virtual utils::chunked_vector<storage_group_ptr> storage_groups_for_token_range(dht::token_range tr) const = 0;
     virtual utils::chunked_vector<storage_group_ptr> storage_groups_for_token_ranges(
             noncopyable_function<std::optional<dht::token_range>()> next_token_range) const = 0;
