@@ -457,6 +457,7 @@ future<> token_metadata_impl::update_normal_tokens(std::unordered_set<token> tok
             if (tokit == tokens.end()) {
                 // token no longer owned by endpoint
                 it = _token_to_endpoint_map.erase(it);
+                should_sort_tokens = true;
                 continue;
             }
             // token ownership did not change,
@@ -487,7 +488,7 @@ future<> token_metadata_impl::update_normal_tokens(std::unordered_set<token> tok
 
     co_await update_normal_token_owners();
 
-    // New tokens were added to _token_to_endpoint_map
+    // Tokens were added to or erased from _token_to_endpoint_map,
     // so re-sort all tokens.
     if (should_sort_tokens) {
         sort_tokens();

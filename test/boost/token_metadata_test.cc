@@ -307,6 +307,34 @@ SEASTAR_THREAD_TEST_CASE(test_replace_node_with_same_endpoint) {
     BOOST_REQUIRE_EQUAL(token_metadata->get_endpoint(t1), e1_id1);
 }
 
+// A node given a subset of its tokens loses the others, also from the sorted tokens.
+SEASTAR_THREAD_TEST_CASE(test_update_normal_tokens_drops_tokens) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto t1 = dht::token::from_int64(10);
+    const auto t2 = dht::token::from_int64(20);
+    const auto t3 = dht::token::from_int64(30);
+
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto tmptr = stm.make_token_metadata_ptr();
+    auto& tm = *tmptr;
+
+    tm.update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    tm.update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+    tm.update_normal_tokens({t1, t2}, e1_id).get();
+    tm.update_normal_tokens({t3}, e2_id).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t2, t3}));
+
+    tm.update_normal_tokens({t1}, e1_id).get();
+    BOOST_REQUIRE(std::ranges::equal(tm.sorted_tokens(), std::vector{t1, t3}));
+    BOOST_REQUIRE(!tm.get_endpoint(t2));
+    BOOST_REQUIRE(tm.get_tokens(e1_id) == std::vector{t1});
+    BOOST_REQUIRE(tm.first_token(t2) == t3);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_stale_version_notification) {
     const auto e1_id = gen_id(1);
 
