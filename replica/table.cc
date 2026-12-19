@@ -4449,6 +4449,15 @@ void tablet_storage_group_manager::handle_tablet_split_completion(const locator:
 
         tlogger.debug("Remapping tablet {} of table {} into new tablets [{}].",
                       id, table_id, fmt::join(std::views::iota(first_new_id, first_new_id+split_size), ", "));
+
+        // Keeps the replaced storage group alive until the operations which hold its gate are done
+        // with it. Cannot wait for them here, since they can be long-running, and old erm is still
+        // held at this point.
+        (void) with_gate(_t.async_gate(), [sg] {
+            return sg->close().handle_exception([sg] (std::exception_ptr ex) {
+                tlogger.warn("Failed to close storage group: {}. Ignored", std::move(ex));
+            });
+        });
     }
 
     _storage_groups = std::move(new_storage_groups);
