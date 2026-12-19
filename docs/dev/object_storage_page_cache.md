@@ -291,7 +291,7 @@ memtables").
   large cache - but the background fiber recounts it.
 * When a shard's cache grows beyond its share of
   `object_storage_page_cache_size_in_mb`, it evicts the pages which were least
-  recently hit, approximately, until it holds 75% of its limit (see below).
+  recently hit, approximately, until it holds 85% of its limit (see below).
 * When the node's local disk is almost full, the cache shrinks below its
   configured size (`apply_disk_space()`). At `critical_disk_utilization_level`
   the node rejects user writes and drains all compaction, so the cache couldn't
@@ -335,10 +335,14 @@ copy of the cache. But sstables which have keys from the whole token range,
 such as those which memtable flushes wrote, are deleted only when it ends.
 
 A pass rewrites the pages which it keeps. To rewrite them fewer times, it evicts
-a quarter of the cache: the cache shrinks to 75% of its limit
-(`eviction_target()`), and grows back to the limit before the next pass. So it
-holds 87.5% of its limit on average, and each byte evicted costs writing three
-bytes which are kept.
+15% of the cache: the cache shrinks to 85% of its limit (`eviction_target()`),
+and grows back to the limit before the next pass. So it holds 92.5% of its limit
+on average, and each byte evicted costs writing about six bytes which are kept.
+A lower target would rewrite fewer bytes per byte evicted, but it evicts pages
+which are still read: they miss, are cached again, and must be evicted again. In
+scaled-down benchmarks of point reads of more data than the cache holds, a
+target of 75% missed more than a target of 83% to 90%, and wrote more to the
+local disk; a target of 90% passed more often, and wrote more, than 83% to 85%.
 
 #### Which pages are evicted
 
@@ -356,7 +360,7 @@ the pages' ages, so that the older pages add up to what it needs to evict.
   are much smaller than the pages, which the pass reads and writes anyway.
   If this count is a little lower than the one which started the pass - say,
   because pages were cached again, and counted twice - the pass still evicts
-  pages, unless the cache holds less than 75% of its limit: otherwise it would
+  pages, unless the cache holds less than 85% of its limit: otherwise it would
   rewrite all of the cache without evicting any, and the cache would be over
   its limit again in a moment.
 * The compaction reads each page's last hit from `pagecache_hits`, along with
@@ -865,8 +869,8 @@ section explains what they tell, together.
 `estimated_misses`, with the label `size` of `0.25x`, `0.5x`, `1x`, `2x`, `4x`
 and `8x`, estimates how many misses the cache would have had if it were that
 multiple of its average size when it is full: whenever the cache is larger
-than its limit, it evicts pages until it holds 75% of its limit, so a full cache
-holds 75% to 100% of its limit - 87.5% on average. Divided by the pages which were
+than its limit, it evicts pages until it holds 85% of its limit, so a full cache
+holds 85% to 100% of its limit - 92.5% on average. Divided by the pages which were
 read, it is the estimated miss ratio of that size - over a time range, say in
 Prometheus:
 

@@ -220,6 +220,12 @@ static uint64_t small_shard_limit() {
     return small_size_in_mb() * 1024 * 1024 / this_smp_shard_count();
 }
 
+// The size to which a cache which evicts by compaction evicts: 85% of its
+// limit (see object_storage_page_cache_table::eviction_target()).
+static uint64_t compaction_eviction_target(uint64_t limit) {
+    return limit / 20 * 17;
+}
+
 // For how many pages, at most, each shard's filter of the pages whose hits
 // it recorded is sized - fewer than by default, to save the tests' memory.
 static uint64_t remembered_hits(uint64_t n = 100000) {
@@ -3560,7 +3566,7 @@ static void compact_and_evict(db::object_storage_page_cache_table& cache) {
 
 // When the cache evicts by compaction, once it is over its limit, it compacts
 // all of its sstables, without writing the pages which it evicts - until it
-// holds 75% of its limit. It evicts pages which were never hit before pages
+// holds 85% of its limit. It evicts pages which were never hit before pages
 // which were hit, deletes the rows of the evicted pages in pagecache_hits, and
 // frees their disk space at once.
 SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
@@ -3583,10 +3589,10 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
 
         compact_and_evict(cache);
 
-        // Check that the cache holds 75% of its limit, up to one page.
+        // Check that the cache holds 85% of its limit, up to one page.
         const auto bytes = cache.cached_bytes();
-        BOOST_REQUIRE_LE(bytes, limit / 4 * 3);
-        BOOST_REQUIRE_GT(bytes, limit / 4 * 3 - 4096);
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(limit) - 4096);
         // Check that only pages which were never hit were evicted, with their
         // rows.
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages / 2);
@@ -3610,7 +3616,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
 // When the count of the cache's bytes is over its limit, but the count with
 // which the compaction starts is a little under it - as when pages were
 // cached again, and counted twice, by caching on flush under overwrites - the
-// compaction still evicts pages, to 75% of the limit. Before, it rewrote all
+// compaction still evicts pages, to 85% of the limit. Before, it rewrote all
 // of the cache without evicting any, and then another compaction started as
 // soon as the cache was over its limit again.
 SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_when_recount_is_a_little_under_limit) {
@@ -3632,10 +3638,10 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_when_recount_is_a_little_und
 
         compact_and_evict(cache);
 
-        // Check that the cache holds 75% of its limit, up to one page.
+        // Check that the cache holds 85% of its limit, up to one page.
         const auto bytes = cache.cached_bytes();
-        BOOST_REQUIRE_LE(bytes, limit / 4 * 3);
-        BOOST_REQUIRE_GT(bytes, limit / 4 * 3 - 4096);
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(limit) - 4096);
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst) * 4096, bytes);
         BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, pages - 2 - bytes / 4096);
         // Check that the cache doesn't compact again.
@@ -3672,7 +3678,7 @@ static void check_compaction_evicts_oldest(cql_test_env& env, bool hit) {
     compact_and_evict(cache);
 
     // Check that enough pages were evicted, and only old ones.
-    BOOST_REQUIRE_LE(cache.cached_bytes(), small_shard_limit() / 4 * 3);
+    BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(small_shard_limit()));
     for (auto sst : ssts) {
         BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, quarter * 4096, 2 * quarter * 4096, 2 * quarter, no_hits).get().size(), quarter);
     }
@@ -3803,10 +3809,10 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_most_pages) {
         BOOST_REQUIRE_GT(lowered, held * 35 / 100);
         compact_and_evict(cache);
 
-        // Check that the cache holds 75% of its limit, up to one page.
+        // Check that the cache holds 85% of its limit, up to one page.
         const auto bytes = cache.cached_bytes();
-        BOOST_REQUIRE_LE(bytes, lowered / 4 * 3);
-        BOOST_REQUIRE_GT(bytes, lowered / 4 * 3 - 4096);
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(lowered));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(lowered) - 4096);
         BOOST_REQUIRE(!cache.maybe_compact_pages());
     });
 }
@@ -3843,7 +3849,7 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_pages_read_last) {
 
         compact_and_evict(cache);
 
-        BOOST_REQUIRE_LE(cache.cached_bytes(), small_shard_limit() / 4 * 3);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(small_shard_limit()));
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages * 65 / 100);
         BOOST_REQUIRE(!cache.maybe_compact_pages());
     });
@@ -3898,11 +3904,11 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_pages_by_row_time) {
 
         compact_and_evict(cache);
 
-        // Check that the cache holds 75% of its limit, up to one page, and
+        // Check that the cache holds 85% of its limit, up to one page, and
         // that only pages which were never hit were evicted.
         auto count = check_count(env, cache, {never_hit, hit});
-        BOOST_REQUIRE_LE(count * 4096, small_shard_limit() / 4 * 3);
-        BOOST_REQUIRE_GT(count * 4096, small_shard_limit() / 4 * 3 - 4096);
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(small_shard_limit()));
+        BOOST_REQUIRE_GT(count * 4096, compaction_eviction_target(small_shard_limit()) - 4096);
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages * 65 / 100);
         BOOST_REQUIRE(!cache.maybe_compact_pages());
     });
@@ -3954,7 +3960,7 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_by_hits_since_previous) {
 
         // Check that one compaction evicted enough pages, and only those which
         // were hit first.
-        BOOST_REQUIRE_LE(cache.cached_bytes(), cache.limit() / 4 * 3);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(cache.limit()));
         for (auto sst : ssts) {
             BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, old_per_sst * 4096, per_sst * 4096, per_sst, no_hits).get().size(), per_sst - old_per_sst);
         }
@@ -4025,11 +4031,11 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_stops_when_limit_lowered) {
         auto release = defer([&] () noexcept { utils::get_local_injector().receive_message(pause); utils::get_local_injector().disable(pause); });
         BOOST_REQUIRE(cache.maybe_compact_pages());
         BOOST_REQUIRE(eventually_true([&] { return utils::get_local_injector().waiters(pause) > 0; }));
-        BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 4 * 3);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(limit));
         // A disk 97% full. The tests' critical_disk_utilization_level is 1.0,
         // so the cache acts at 95%, and this shard's share of the space used
-        // beyond that point is a quarter of the limit.
-        const uint64_t capacity = limit / 4 * this_smp_shard_count() * 50;
+        // beyond that point is what the cache holds beyond half its limit.
+        const uint64_t capacity = (cache.cached_bytes() - limit / 2) * this_smp_shard_count() * 50;
         const uint64_t available = capacity * 3 / 100;
         cache.apply_disk_space({.capacity = capacity, .free = available, .available = available});
         const auto lowered = cache.limit();
@@ -4059,7 +4065,7 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_stops_when_limit_lowered) {
 
         // Check that the second compaction evicted enough pages, and only old
         // ones, and that the cache's count is right.
-        BOOST_REQUIRE_LE(cache.cached_bytes(), lowered / 4 * 3);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(lowered));
         BOOST_REQUIRE_EQUAL(run_count(), 1);
         check_new_pages();
         size_t count = 0;
@@ -4242,7 +4248,7 @@ SEASTAR_TEST_CASE(test_page_cache_count_after_compaction_was_stopped) {
         // Check that the second compaction evicted enough pages, but not too
         // many, and that all the others are counted.
         count = check_count(env, restarted, ssts);
-        BOOST_REQUIRE_LE(count * 4096, small_shard_limit() / 4 * 3);
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(small_shard_limit()));
         BOOST_REQUIRE_GT(count * 4096, small_shard_limit() / 10 * 7);
         BOOST_REQUIRE(!restarted.maybe_compact_pages());
     });
@@ -4399,11 +4405,11 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_uncounts_rows_without_pages) {
 
         compact_and_evict(cache);
 
-        // Check that the cache holds 75% of its limit, up to one page, rather
+        // Check that the cache holds 85% of its limit, up to one page, rather
         // than less, and that the rows without pages were deleted.
         auto count = check_count(env, cache, {newer, older});
-        BOOST_REQUIRE_LE(count * 4096, limit / 4 * 3);
-        BOOST_REQUIRE_GT(count * 4096, limit / 4 * 3 - 4096);
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(count * 4096, compaction_eviction_target(limit) - 4096);
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, newer), newer_pages);
         BOOST_REQUIRE(!cache.maybe_compact_pages());
     });
