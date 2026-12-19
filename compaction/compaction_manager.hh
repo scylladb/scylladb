@@ -286,7 +286,8 @@ private:
     void stop_tasks(const std::vector<shared_ptr<compaction::compaction_task_executor>>& tasks, sstring reason) noexcept;
     future<> await_tasks(std::vector<shared_ptr<compaction::compaction_task_executor>>, bool task_stopped) const noexcept;
 
-    // Return the largest fan-in of currently running compactions
+    // Return the largest fan-in of currently running compactions, except
+    // those which don't postpone smaller compactions
     unsigned current_compaction_fan_in_threshold() const;
 
     // Return true if compaction can be initiated
@@ -538,8 +539,19 @@ public:
     // holds a snapshot of the gc state taken before that flush. It is a precondition for narrowing
     // tombstone GC to skip the memtable check, so a major that did not flush keeps consulting the
     // memtables. See tombstone_gc_scope.
+    // The options are for a major compaction which the user didn't ask for -
+    // say, one which runs often:
+    // With postpone_smaller_compactions::no, the major compaction doesn't
+    // postpone the regular compactions which merge fewer sstables than it
+    // does, see can_register_compaction(), so the regular compactions of
+    // other tables don't wait for it.
+    // With take_maintenance_slot::no, it doesn't wait for the shard's other
+    // maintenance operations, such as the user's major compactions - which
+    // may take hours - nor do they wait for it. The caller limits how many
+    // such compactions run at a time.
     future<> perform_major_compaction(compaction::compaction_group_view& t, tasks::task_info info, bool consider_only_existing_data = false,
-            std::optional<tombstone_gc_state> pre_flush_gc_state = {});
+            std::optional<tombstone_gc_state> pre_flush_gc_state = {},
+            compaction::major_compaction_options options = {});
 
     // Splits a compaction group by segregating all its sstable according to the classifier[1].
     // [1]: See compaction_type_options::splitting::classifier.
@@ -787,6 +799,12 @@ public:
 
     bool compaction_running() const noexcept {
         return _state == state::active;
+    }
+
+    // Whether the compaction, while it runs, postpones the regular
+    // compactions which merge fewer sstables, see can_register_compaction().
+    virtual bool postpones_smaller_compactions() const noexcept {
+        return true;
     }
 
     // Counts what the compaction compacted since the last call, in its group's rate.

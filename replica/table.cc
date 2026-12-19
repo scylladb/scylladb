@@ -32,6 +32,7 @@
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
 #include "replica/query_state.hh"
+#include "sstables/object_storage_page_cache_compaction.hh"
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstable_set.hh"
 #include "sstables/sstables.hh"
@@ -110,17 +111,18 @@ table::make_sstable_reader(schema_ptr s,
                                    streamed_mutation::forwarding fwd,
                                    mutation_reader::forwarding fwd_mr,
                                    const sstables::sstable_predicate& predicate,
-                                   sstables::integrity_check integrity) const {
+                                   sstables::integrity_check integrity,
+                                   sstables::populate_disk_cache populate) const {
     // CAVEAT: if make_sstable_reader() is called on a single partition
     // we want to optimize and read exactly this partition. As a
     // consequence, fast_forward_to() will *NOT* work on the result,
     // regardless of what the fwd_mr parameter says.
     if (pr.is_singular() && pr.start()->value().has_key()) {
         return sstables->create_single_key_sstable_reader(const_cast<column_family*>(this), std::move(s), std::move(permit),
-                _stats.estimated_sstable_per_read, pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity);
+                _stats.estimated_sstable_per_read, pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity, populate);
     } else {
         return sstables->make_local_shard_sstable_reader(std::move(s), std::move(permit), pr, slice,
-                std::move(trace_state), fwd, fwd_mr, sstables::default_read_monitor_generator(), predicate, nullptr, integrity);
+                std::move(trace_state), fwd, fwd_mr, sstables::default_read_monitor_generator(), predicate, nullptr, integrity, populate);
     }
 }
 
@@ -323,7 +325,10 @@ table::make_mutation_reader(schema_ptr s,
             readers.emplace_back(std::move(*reader_opt));
         }
     } else {
-        readers.emplace_back(make_sstable_reader(s, permit, _sstables, range, slice, std::move(trace_state), fwd, fwd_mr));
+        // This is a user's read, so unless it has BYPASS CACHE, it may use the
+        // object storage page cache.
+        readers.emplace_back(make_sstable_reader(s, permit, _sstables, range, slice, std::move(trace_state), fwd, fwd_mr,
+                sstables::default_sstable_predicate(), sstables::integrity_check::no, sstables::populate_disk_cache(!bypass_cache)));
     }
 
     auto rd = make_combined_reader(s, permit, std::move(readers), fwd, fwd_mr);
@@ -1935,7 +1940,7 @@ future<std::unique_ptr<logstor::segment_stream_sink>> table::create_logstor_segm
 }
 
 future<utils::chunked_vector<sstables::entry_descriptor>>
-table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed) {
+table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed, std::vector<sstables::shared_sstable>* sources) {
     utils::chunked_vector<sstables::entry_descriptor> ret;
     auto holder = async_gate().hold();
 
@@ -1957,6 +1962,9 @@ table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed) {
     const bool may_use_reference_sharing = _sstables_manager.get_features().sstable_reference_sharing;
     co_await sg.make_sstable_set()->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) -> future<> {
         ret.push_back(co_await sst->clone(calculate_generation_for_new_table(), leave_unsealed, may_use_reference_sharing));
+        if (sources) {
+            sources->push_back(sst);
+        }
     });
     co_return ret;
 }
@@ -2197,6 +2205,9 @@ class database_sstable_write_monitor : public permit_monitor, public compaction:
     const sstables::writer_offset_tracker* _tracker = nullptr;
     uint64_t _progress_seen = 0;
     api::timestamp_type _maximum_timestamp;
+    // Copies the pages of the sstable to the object storage page cache as
+    // they are written, if it uses the cache (see make_page_cache_flush_output()).
+    shared_ptr<sstables::page_cache_compaction_output> _page_cache_output;
 public:
     database_sstable_write_monitor(lw_shared_ptr<sstable_write_permit> permit, sstables::shared_sstable sst,
         compaction_group& cg, api::timestamp_type max_timestamp)
@@ -2241,6 +2252,14 @@ public:
 
     unsigned level() const override {
         return 0;
+    }
+
+    void set_page_cache_output(shared_ptr<sstables::page_cache_compaction_output> output) noexcept {
+        _page_cache_output = std::move(output);
+    }
+
+    virtual sstables::page_cache_compaction_output* page_cache_output() noexcept override {
+        return _page_cache_output.get();
     }
 };
 
@@ -2457,6 +2476,10 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
 
         auto monitor = database_sstable_write_monitor(permit, newtab, cg,
             old->get_max_timestamp());
+        // Recently written data is often read soon, so if caching on flush is
+        // enabled (it isn't by default), the new sstable's pages are cached as
+        // they are written.
+        monitor.set_page_cache_output(sstables::make_page_cache_flush_output(*newtab, old->schema()));
 
         co_return co_await write_memtable_to_sstable(std::move(reader), *old, newtab, estimated_partitions, monitor, cfg);
       } catch (...) {
@@ -2555,12 +2578,79 @@ table::stop() noexcept {
     // Its sstables still do, until they are destroyed. If stop() fails before
     // this, the destructor of the table releases the handle.
     _storage_handle = nullptr;
+    // Not in the destructor: the database destroys its sstables managers
+    // before the tables which it still holds.
+    if (_page_cache_stats) {
+        _sstables_manager.unregister_page_cache_table_stats(_schema->id(), _page_cache_stats);
+    }
 }
 static seastar::metrics::label_instance node_table_metrics("__per_table", "node");
+void table::add_page_cache_metrics() {
+    if (_page_cache_metrics_added) {
+        return;
+    }
+    _page_cache_metrics_added = true;
+    namespace ms = seastar::metrics;
+    auto cf = column_family_label(_schema->cf_name());
+    auto ks = keyspace_label(_schema->ks_name());
+    auto reads = ms::label("reads");
+    auto& st = *_page_cache_stats;
+    _metrics.add_group("column_family", {
+            ms::make_counter("page_cache_hits", ms::description("Pages read from the object storage page cache, by reads which may populate it"),
+                    st.populating.hits)(cf)(ks)(reads("populating")),
+            ms::make_counter("page_cache_hits", ms::description("Pages read from the object storage page cache, by reads with BYPASS CACHE and background reads"),
+                    st.non_populating.hits)(cf)(ks)(reads("non_populating")),
+            ms::make_counter("page_cache_misses", ms::description("Pages read from the object store through the object storage page cache, by reads which may populate it"),
+                    st.populating.misses)(cf)(ks)(reads("populating")),
+            ms::make_counter("page_cache_misses", ms::description("Pages read from the object store through the object storage page cache, by reads with BYPASS CACHE and background reads"),
+                    st.non_populating.misses)(cf)(ks)(reads("non_populating")),
+            ms::make_counter("page_cache_object_reads", ms::description("Requests which reads through the object storage page cache sent to the object store"),
+                    st.object_reads)(cf)(ks),
+            ms::make_counter("page_cache_object_read_bytes", ms::description("Bytes which reads through the object storage page cache requested from the object store"),
+                    st.object_read_bytes)(cf)(ks),
+    });
+}
+
+void table::set_caches_pages(bool caches) {
+    // Only a table on object storage can cache pages, and a table which was
+    // stopped no longer has a handle to its storage.
+    if (!_page_cache_stats || !_storage_handle || _storage_handle->caches_pages() == caches) {
+        return;
+    }
+    tlogger.info("The sstables of table {}.{} {} through the object storage page cache", _schema->ks_name(), _schema->cf_name(),
+            caches ? "now read" : "no longer read");
+    _storage_handle->set_caches_pages(caches);
+    if (caches) {
+        if (_config.enable_metrics_reporting) {
+            add_page_cache_metrics();
+        }
+        return;
+    }
+    // The pages of the table's sstables will no longer be read, so they are
+    // evicted now, rather than wait until the cache is full - when the pages
+    // which were hit least recently are evicted, one by one, which writes
+    // more than evicting all the pages of each sstable at once. A read which
+    // was already running may still cache a few pages of the table's sstables
+    // after they are evicted: they are evicted by the next startup (see
+    // sstables_manager::evict_orphans_from_page_cache()), if not sooner.
+    if (auto holder = _async_gate.try_hold()) {
+        (void)with_scheduling_group(_sstables_manager.maintenance_sg(), [this] {
+            return _sstables_manager.evict_table_from_page_cache(_storage_handle);
+        }).finally([holder = std::move(*holder)] {});
+    }
+}
+
 void table::set_metrics() {
     auto cf = column_family_label(_schema->cf_name());
     auto ks = keyspace_label(_schema->ks_name());
     namespace ms = seastar::metrics;
+    // The reads of this table through the object storage page cache count their
+    // hits and misses in these statistics, which the sstables manager gives
+    // them.
+    if (_storage_opts->is_object_storage_type()) {
+        _page_cache_stats = make_lw_shared<sstables::object_storage_page_cache_table_stats>();
+        _sstables_manager.register_page_cache_table_stats(_schema->id(), _page_cache_stats);
+    }
     if (_config.enable_metrics_reporting) {
         _metrics.add_group("column_family", {
                 ms::make_counter("memtable_switch", ms::description("Number of times flush has resulted in the memtable being switched out"), _stats.memtable_switch_count)(cf)(ks).set_skip_when_empty(),
@@ -2582,6 +2672,10 @@ void table::set_metrics() {
                         ms::description("Number of tasks waiting to delete sstables from a table"),
                         [this] { return _stats.pending_sstable_deletions; })(cf)(ks)
         });
+
+        if (_page_cache_stats && _storage_handle->caches_pages()) {
+            add_page_cache_metrics();
+        }
 
         if (uses_logstor()) {
             _metrics.add_group("column_family", {
@@ -3225,7 +3319,7 @@ compaction_group::update_sstable_sets_on_compaction_completion(compaction::compa
 }
 
 future<>
-table::compact_all_sstables(tasks::task_info info, do_flush do_flush, bool consider_only_existing_data) {
+table::compact_all_sstables(tasks::task_info info, do_flush do_flush, bool consider_only_existing_data, compaction::major_compaction_options options) {
     // Taken before the flush, see compaction_manager::perform_major_compaction().
     std::optional<tombstone_gc_state> pre_flush_gc_state;
     if (do_flush) {
@@ -3235,9 +3329,9 @@ table::compact_all_sstables(tasks::task_info info, do_flush do_flush, bool consi
     // Forces off-strategy before major, so sstables previously sitting on maintenance set will be included
     // in the compaction's input set, to provide same semantics as before maintenance set came into existence.
     co_await perform_offstrategy_compaction(info);
-    co_await parallel_foreach_compaction_group_view([this, info, consider_only_existing_data, &pre_flush_gc_state] (compaction::compaction_group_view& view) -> future<> {
+    co_await parallel_foreach_compaction_group_view([this, info, consider_only_existing_data, &pre_flush_gc_state, &options] (compaction::compaction_group_view& view) -> future<> {
         auto lock_holder = co_await _compaction_manager.get_incremental_repair_read_lock(view, "compact_all_sstables");
-        co_await _compaction_manager.perform_major_compaction(view, info, consider_only_existing_data, pre_flush_gc_state);
+        co_await _compaction_manager.perform_major_compaction(view, info, consider_only_existing_data, pre_flush_gc_state, options);
     });
 }
 
@@ -4646,7 +4740,10 @@ table::sstables_as_snapshot_source() {
                 tracing::trace_state_ptr trace_state,
                 streamed_mutation::forwarding fwd,
                 mutation_reader::forwarding fwd_mr) {
-            auto reader = make_sstable_reader(std::move(s), std::move(permit), sst_set, r, slice, std::move(trace_state), fwd, fwd_mr);
+            // The row cache reads the sstables only for the user's reads, so
+            // they may use the object storage page cache.
+            auto reader = make_sstable_reader(std::move(s), std::move(permit), sst_set, r, slice, std::move(trace_state), fwd, fwd_mr,
+                    sstables::default_sstable_predicate(), sstables::integrity_check::no, sstables::populate_disk_cache::yes);
             return make_compacting_reader(
                 std::move(reader),
                 gc_clock::now(),

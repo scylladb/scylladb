@@ -27,7 +27,11 @@
 #include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/file_cursor.hh"
+#include "sstables/object_storage_page_cache_file.hh"
+#include "sstables/object_storage_page_cache_source.hh"
 #include "sstables/sstables.hh"
+#include "sstables/sstables_manager.hh"
+#include "sstables/storage.hh"
 #include "tracing/traced_file.hh"
 
 namespace sstables {
@@ -257,12 +261,13 @@ static void check_offset_within_chunk(uint64_t chunk_start, uint64_t offset_with
 
 decompressing_cursor::decompressing_cursor(std::unique_ptr<framed_chunk_source> source, framed_chunk_codec codec,
         const compressor& compressor, reader_permit permit, uint64_t compressed_file_length,
-        disk_read_range range, std::optional<uint32_t> digest)
+        disk_read_range range, std::optional<uint32_t> digest, data_rereader reread)
     : continuous_data_consumer_input_stream(_stream_position)
     , _source(std::move(source))
     , _codec(codec)
     , _compressor(compressor)
     , _permit(std::move(permit))
+    , _reread(std::move(reread))
     , _compressed_file_length(compressed_file_length)
     , _stream_position(range.start)
     , _end(range.end)
@@ -283,15 +288,32 @@ future<> decompressing_cursor::load_chunk(direction dir, std::optional<sstable_p
     const uint64_t forward_limit = source_end(end.value_or(_end), _compressed_file_length);
     _chunk.reset();
     auto raw = co_await _source->read_chunk(pos.chunk_position, pos.extent_hint, dir, forward_limit);
-    const auto parsed = _codec.parse_after_header(raw.compressed_len, std::string_view(raw.rest.get(), raw.rest.size()));
-    verify_chunk(parsed);
+    std::optional<temporary_buffer<char>> reread;
+    const auto parsed = co_await verified_chunk(pos.chunk_position,
+            _codec.parse_after_header(raw.compressed_len, std::string_view(raw.rest.get(), raw.rest.size())), reread);
     install_chunk(parsed, co_await _permit.request_memory(_codec.uncompressed_chunk_length()));
 }
 
-void decompressing_cursor::verify_chunk(const framed_chunk& chunk) {
-    const uint64_t chunk_start = _stream_position.position.as_physical().chunk_position;
-    const auto checksum = chunk.verify_checksum<crc32_utils>(chunk_start);
+future<framed_chunk> decompressing_cursor::verified_chunk(uint64_t chunk_start, framed_chunk chunk,
+        std::optional<temporary_buffer<char>>& reread) {
+    auto checksum = chunk.compute_checksum<crc32_utils>();
+    if (checksum != chunk.stored_checksum && _reread) {
+        // The chunk may have been read from a corrupt page of the object
+        // storage page cache: read it again from the object store, before
+        // failing - which may abort (see abort_on_malformed_sstable_error).
+        reread = co_await _reread(chunk_start, chunk.extent());
+        if (reread && reread->size() == chunk.extent()) {
+            auto reread_chunk = _codec.parse(std::string_view(reread->get(), reread->size()));
+            auto reread_checksum = reread_chunk.compute_checksum<crc32_utils>();
+            if (reread_checksum == reread_chunk.stored_checksum) {
+                chunk = reread_chunk;
+                checksum = reread_checksum;
+            }
+        }
+    }
+    chunk.verify_checksum(chunk_start, checksum);
     add_to_digest(chunk_start, chunk, checksum);
+    co_return chunk;
 }
 
 void decompressing_cursor::install_chunk(const framed_chunk& parsed, reader_permit::resource_units units) {
@@ -377,10 +399,11 @@ future<temporary_buffer<char>> decompressing_cursor::read_backwards_up_to(size_t
         } else {
             _chunk.reset();
             auto raw = co_await _source->read_previous_chunk(pos.chunk_position);
-            const auto parsed = _codec.parse_before_footer(std::string_view(raw.front.get(), raw.front.size()), raw.compressed_len);
+            auto chunk = _codec.parse_before_footer(std::string_view(raw.front.get(), raw.front.size()), raw.compressed_len);
+            std::optional<temporary_buffer<char>> reread;
+            const auto parsed = co_await verified_chunk(pos.chunk_position - chunk.extent(), chunk, reread);
             pos.chunk_position -= parsed.extent();
             pos.extent_hint = parsed.extent();
-            verify_chunk(parsed);
             install_chunk(parsed, co_await _permit.request_memory(_codec.uncompressed_chunk_length()));
         }
     }
@@ -531,19 +554,20 @@ std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(decompressing_cursor_source_opener open_source,
         disk_read_range range, const compressor& compressor,
         const framed_chunk_codec& codec, uint64_t compressed_file_length,
-        reader_permit permit, std::optional<uint32_t> digest) {
+        reader_permit permit, std::optional<uint32_t> digest, data_rereader reread) {
     sstlog.trace("make_decompressing_cursor(source_opener): start={} end={} uncompressed_chunk_length={} compressed_file_length={}",
             range.start, range.end, codec.uncompressed_chunk_length(), compressed_file_length);
     const uint64_t source_start = align_down<uint64_t>(range.start.as_physical().chunk_position, disk_block_size);
     return std::make_unique<decompressing_cursor>(
             std::make_unique<sequential_chunk_source>(std::move(open_source), codec, compressed_file_length, source_start),
-            codec, compressor, std::move(permit), compressed_file_length, range, digest);
+            codec, compressor, std::move(permit), compressed_file_length, range, digest, std::move(reread));
 }
 
 std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
-        file_input_stream_options options, std::optional<uint32_t> digest) {
+        file_input_stream_options options, std::optional<uint32_t> digest,
+        populate_disk_cache populate, decompressing_cursor_source_wrapper wrap_source) {
     SCYLLA_ASSERT(range.start.is_physical());
     const uint64_t file_size = sst->ondisk_data_size();
     const uint64_t source_start = align_down<uint64_t>(range.start.as_physical().chunk_position, disk_block_size);
@@ -553,22 +577,29 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
     const uint64_t source_len = std::max(source_end(range.end, file_size), source_start) - source_start;
     sstlog.trace("make_decompressing_cursor(sstable): start={} end={} source_start={} source_len={}",
             range.start, range.end, source_start, source_len);
-    auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options)] () mutable -> future<data_source> {
+    auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options), populate,
+            wrap_source = std::move(wrap_source)] () mutable -> future<data_source> {
         file f = make_tracked_file(sst->get_data_file(), permit);
         if (trace_state) {
             f = tracing::make_traced_file(std::move(f), trace_state, seastar::format("{}:", sst->get_filename()));
         }
-        return sst->get_storage().make_data_or_index_source(
-                *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options));
+        auto src = co_await sst->get_storage().make_data_or_index_source(
+                *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options),
+                populate, permit);
+        if (wrap_source) {
+            src = wrap_source(std::move(src), source_start);
+        }
+        co_return src;
     };
+    auto reread = make_data_rereader(sst, permit, populate);
     return make_decompressing_cursor(decompressing_cursor_source_opener(std::move(opener)), range,
             sst->get_compression().get_compressor(), sst->get_chunk_codec(), file_size,
-            std::move(permit), digest);
+            std::move(permit), digest, std::move(reread));
 }
 
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range range, reader_permit permit,
-        tracing::trace_state_ptr trace_state) {
+        tracing::trace_state_ptr trace_state, populate_disk_cache populate) {
     const uint64_t file_size = sst->ondisk_data_size();
     // The range comes from the index, which has no checksum.
     const uint64_t range_start = range.start.as_physical().chunk_position;
@@ -576,22 +607,42 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
         throw_malformed_sstable_exception(format("Invalid range {}-{} in compressed data file of size {}",
                 range.start, range.end, file_size), sst->get_filename());
     }
-    file f = make_tracked_file(sst->get_data_file(), permit);
+    file f = make_tracked_file(sst->get_data_file(populate), permit);
+    // If the sstable's cached pages are its chunks (see chunk_page_cache()),
+    // the chunks are read through the cache, and those which aren't cached
+    // from the file, whose requests to the object store are counted.
+    auto* cache = sst->get_storage().chunk_page_cache(*sst);
+    lw_shared_ptr<object_storage_page_cache_table_stats> table_stats;
+    if (cache) {
+        table_stats = sst->manager().get_page_cache_table_stats(sst->get_schema()->id());
+        f = make_object_read_counting_file(*cache, std::move(f), table_stats);
+    }
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), seastar::format("{}:", sst->get_filename()));
     }
-    return make_bidirectional_decompressing_cursor(std::move(f), file_size, range,
-            sst->get_compression().get_compressor(), sst->get_chunk_codec(), std::move(permit));
+    const auto codec = sst->get_chunk_codec();
+    file_cursor cursor(std::move(f), file_size, permit);
+    cursor.set_bounds(range_start, source_end(range.end, file_size));
+    std::unique_ptr<framed_chunk_source> source = std::make_unique<file_cursor_chunk_source>(std::move(cursor), codec);
+    if (cache) {
+        source = make_page_cached_chunk_source(*cache, *sst->sstable_identifier(), codec, range_start,
+                source_end(range.end, file_size), std::move(source), populate,
+                std::move(table_stats), permit);
+    }
+    auto reread = make_data_rereader(sst, permit, populate);
+    return std::make_unique<decompressing_cursor>(std::move(source), codec, sst->get_compression().get_compressor(),
+            std::move(permit), file_size, range, std::nullopt, std::move(reread));
 }
 
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(file f, uint64_t file_size, disk_read_range range,
-        const compressor& compressor, const framed_chunk_codec& codec, reader_permit permit) {
+        const compressor& compressor, const framed_chunk_codec& codec, reader_permit permit,
+        data_rereader reread) {
     file_cursor cursor(std::move(f), file_size, permit);
     cursor.set_bounds(range.start.as_physical().chunk_position, source_end(range.end, file_size));
     return std::make_unique<decompressing_cursor>(
             std::make_unique<file_cursor_chunk_source>(std::move(cursor), codec),
-            codec, compressor, std::move(permit), file_size, range, std::nullopt);
+            codec, compressor, std::move(permit), file_size, range, std::nullopt, std::move(reread));
 }
 
 } // namespace sstables

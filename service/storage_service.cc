@@ -5469,10 +5469,28 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
     // cause problems if unsplit sstables are found after split was ACKed to coordinator.
     bool leave_unsealed = true;
 
-    auto d = co_await smp::submit_to(leaving.shard, [this, tablet, leave_unsealed] () -> future<utils::chunked_vector<sstables::entry_descriptor>> {
+    // The cloned sstables, on the leaving shard, are held until the pages
+    // which it cached for them are copied to the pending shard (see below).
+    // Otherwise, a compaction on the leaving shard which ends after the clone
+    // could delete them before the copy: deleting an sstable evicts its pages
+    // from the leaving shard's cache (see object_storage_base::destroy()), so
+    // the clones would start with nothing cached on the pending shard.
+    // Holding the sstables doesn't stop the compaction: it only defers their
+    // deletion. The holder is a foreign_ptr because it is passed from the
+    // leaving shard to the pending shard, while the sstables belong to the
+    // leaving shard: a shared_sstable's reference count may only be changed
+    // on its own shard, and dropping the last reference to an sstable which
+    // compaction deleted is what deletes it - which must be done on its shard
+    // too. Destroying the foreign_ptr drops the references on the leaving
+    // shard, and its destroy() waits for that.
+    using sources_holder = foreign_ptr<lw_shared_ptr<std::vector<sstables::shared_sstable>>>;
+    auto [d, sources] = co_await smp::submit_to(leaving.shard, [this, tablet, leave_unsealed] ()
+            -> future<std::pair<utils::chunked_vector<sstables::entry_descriptor>, sources_holder>> {
         auto& table = _db.local().find_column_family(tablet.table);
         auto op = table.stream_in_progress();
-        co_return co_await table.clone_tablet_storage(tablet.tablet, leave_unsealed);
+        auto sources = make_lw_shared<std::vector<sstables::shared_sstable>>();
+        auto d = co_await table.clone_tablet_storage(tablet.tablet, leave_unsealed, sources.get());
+        co_return std::pair(std::move(d), make_foreign(std::move(sources)));
     });
     rtlogger.debug("Cloned storage of tablet {} from leaving replica {}, {} sstables were found", tablet, leaving, d.size());
 
@@ -5490,12 +5508,27 @@ future<> storage_service::clone_locally_tablet_storage(locator::global_tablet_id
         co_return sst;
     };
 
-    co_await smp::submit_to(pending.shard, [this, tablet, load_sstable, d = std::move(d)] () mutable -> future<> {
+    co_await smp::submit_to(pending.shard, [this, tablet, leaving, load_sstable, d = std::move(d), sources = std::move(sources)] () mutable -> future<> {
         // Loads cloned sstables from leaving replica into pending one.
         auto& table = _db.local().find_column_family(tablet.table);
         auto& sstm = table.get_sstables_manager();
         auto op = table.stream_in_progress();
         dht::auto_refreshing_sharder sharder(table.shared_from_this());
+
+        // A clone keeps the sstable_id of its source (if it shares its
+        // objects), so the pages which the leaving replica cached for the
+        // sstables are useful here too. Copy them before loading the
+        // sstables, which already reads some of their pages.
+        std::vector<sstables::sstable_id> sids;
+        for (const auto& sst_desc : d) {
+            if (sst_desc.sid) {
+                sids.push_back(*sst_desc.sid);
+            }
+        }
+        co_await sstm.copy_cached_pages(*table.get_table_storage(), sids, leaving.shard);
+        // The pages are copied, so the leaving shard may delete its sstables
+        // now (see above).
+        co_await sources.destroy();
 
         std::unordered_set<sstables::shared_sstable> ssts;
         for (auto&& sst_desc : d) {
