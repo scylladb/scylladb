@@ -2462,10 +2462,29 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "initializing paxos store");
             static seastar::sharded<service::paxos::paxos_store> paxos_store;
-            paxos_store.start(std::ref(sys_ks), std::ref(feature_service), std::ref(db), std::ref(mm)).get();
+            paxos_store.start(std::ref(sys_ks), std::ref(feature_service), std::ref(db), std::ref(mm),
+                    std::ref(stop_signal.as_sharded_abort_source())).get();
             auto stop_paxos_store = defer_verbose_shutdown("paxos store", [] {
                 paxos_store.stop().get();
             });
+
+            // Vnodes-to-tablets migration: create the Paxos state copy plan.
+            // The storage proxy doesn't register its coordinator request verbs while a copy is
+            // pending, so the plan must exist before start_remote(). join_cluster() runs the copy.
+            // Maintenance mode never copies, as it doesn't join the cluster.
+            if (!group0_service.maintenance_mode()) {
+                checkpoint(stop_signal, "planning the Paxos state copy of tables under vnodes-to-tablets migration");
+                // The topology is in memory: group0 loaded it before the keyspaces.
+                std::optional<service::storage_mode> current_storage_mode;
+                if (const auto* node = tsm.local()._topology.find(raft::server_id{db.local().get_token_metadata().get_my_id().uuid()})) {
+                    current_storage_mode = node->second.current_storage_mode;
+                }
+                if (auto copy = service::paxos::plan_paxos_state_copy(db.local(), current_storage_mode)) {
+                    paxos_store.invoke_on_all([&copy] (service::paxos::paxos_store& store) {
+                        store.set_pending_copy(*copy);
+                    }).get();
+                }
+            }
 
             checkpoint(stop_signal, "initializing storage proxy RPC verbs");
             proxy.invoke_on_all(&service::storage_proxy::start_remote, std::ref(messaging), std::ref(gossiper), std::ref(mm), std::ref(sys_ks), std::ref(paxos_store), std::ref(group0_client), std::ref(tsm), std::ref(vbsm)).get();
@@ -2780,7 +2799,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // can take a long time.
             stop_signal.ready(true);
             with_scheduling_group(dbcfg.streaming_scheduling_group, [&] {
-                return ss.local().join_cluster(proxy, service::start_hint_manager::yes, generation_number);
+                return ss.local().join_cluster(proxy, paxos_store.local(), service::start_hint_manager::yes, generation_number);
             }).get();
             stop_signal.ready(false);
 
