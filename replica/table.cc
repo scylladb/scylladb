@@ -858,6 +858,9 @@ public:
     compaction_group& compaction_group_for_token(dht::token token) const override {
         return get_compaction_group();
     }
+    std::optional<raft_group_extent> find_raft_group(raft::group_id) const override {
+        return std::nullopt;
+    }
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_range(dht::token_range tr) const override {
         utils::chunked_vector<storage_group_ptr> ret;
         ret.push_back(_single_sg);
@@ -937,6 +940,9 @@ class tablet_storage_group_manager final : public storage_group_manager {
     // potentially causing an ABBA deadlock.
     utils::phased_barrier _merge_fiber_barrier;
     std::optional<utils::phased_barrier::operation> _pending_merge_fiber_work;
+    // For a strongly consistent table: the extent of every tablet raft group whose tablets have
+    // storage groups on this shard, the children of a resize in progress included.
+    std::unordered_map<raft::group_id, raft_group_extent> _raft_group_extents;
     // Holds compaction reenabler which disables compaction temporarily during tablet merge
     std::vector<background_merge_guard> _compaction_reenablers_for_merging;
     std::vector<logstor::compaction_reenabler> _compaction_reenablers_for_logstor_merging;
@@ -1084,6 +1090,7 @@ public:
                                           noncopyable_function<void()> refresh_mutation_source) override;
 
     compaction_group& compaction_group_for_token(dht::token token) const override;
+    std::optional<raft_group_extent> find_raft_group(raft::group_id) const override;
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_range(dht::token_range tr) const override;
     utils::chunked_vector<storage_group_ptr> storage_groups_for_token_ranges(noncopyable_function<std::optional<dht::token_range>()> next_token_range) const override;
     compaction_group& compaction_group_for_key(partition_key_view key, const schema_ptr& s) const override;
@@ -1657,6 +1664,11 @@ compaction_group& tablet_storage_group_manager::compaction_group_for_token(dht::
 
 compaction_group& table::compaction_group_for_token(dht::token token) const {
     return _sg_manager->compaction_group_for_token(token);
+}
+
+std::optional<raft_group_extent> tablet_storage_group_manager::find_raft_group(raft::group_id gid) const {
+    const auto it = _raft_group_extents.find(gid);
+    return it == _raft_group_extents.end() ? std::nullopt : std::optional(it->second);
 }
 
 utils::chunked_vector<storage_group_ptr> tablet_storage_group_manager::storage_groups_for_token_range(dht::token_range tr) const {
@@ -4612,6 +4624,7 @@ void tablet_storage_group_manager::update_effective_replication_map(
         .shard = this_shard_id()
     };
     bool tablet_migrating_in = false;
+    bool tablet_migrating_out = false;
     for (auto& transition : new_tablet_map->transitions()) {
         auto tid = transition.first;
         auto transition_info = transition.second;
@@ -4628,6 +4641,7 @@ void tablet_storage_group_manager::update_effective_replication_map(
             auto sg = _storage_groups[tid.value()];
 
             remove_storage_group(tid.value());
+            tablet_migrating_out = true;
 
             (void) with_gate(_t.async_gate(), [sg] {
                 return sg->stop("tablet post-cleanup").then([sg] {});
@@ -4657,6 +4671,53 @@ void tablet_storage_group_manager::update_effective_replication_map(
             cg_ptr->set_counter_id(my_counter_id);
         });
     });
+
+    // The extents are empty when the manager is being created. The children of a resize are recorded
+    // for all tablets of the table at once and stay the same until the resize completes, so it is
+    // enough to notice that they appeared or went away.
+    if (new_tablet_map->has_raft_info()
+            && (_raft_group_extents.empty() || tablet_migrating_in || tablet_migrating_out
+                    || old_tablet_count != new_tablet_count
+                    || old_tablet_map->has_raft_resizes() != new_tablet_map->has_raft_resizes())) {
+        using kind = raft_group_extent::kind;
+        // A raft group has one extent, so no group is inserted twice.
+        const auto insert = [&] (raft::group_id gid, locator::tablet_id tid, kind covers) {
+            const auto [it, inserted] = _raft_group_extents.emplace(gid, raft_group_extent{tid, covers});
+            if (!inserted) {
+                on_internal_error(tlogger, format("Table {}.{}: raft group {} is named by tablet {} and by tablet {}",
+                        schema()->ks_name(), schema()->cf_name(), gid, it->second.tablet, tid));
+            }
+        };
+        _raft_group_extents.clear();
+        for (const auto id : _storage_groups | std::views::keys) {
+            const auto tid = locator::tablet_id(id);
+            insert(new_tablet_map->get_tablet_raft_info(tid).group_id, tid, kind::whole);
+            if (!new_tablet_map->has_raft_resize_info(tid)) {
+                continue;
+            }
+            // The children of the resize which replaces the group of this tablet. They run before
+            // the tablet map names them as the groups of tablets of their own.
+            const auto& children = new_tablet_map->get_raft_resize_info(tid).new_gids;
+            const auto& decision = new_tablet_map->resize_decision();
+            if (decision.is_split() && children.size() == 2) {
+                insert(children[0], tid, kind::split_left);
+                insert(children[1], tid, kind::split_right);
+            } else if (decision.is_merge() && children.size() == 1) {
+                // Both tablets of the pair name the same child. Its extent is named by the left one.
+                const auto [left, right] = new_tablet_map->sibling_tablets(tid);
+                if (!right) {
+                    on_internal_error(tlogger, format("Tablet {} of table {}.{} is being merged into raft group {}, but it has no sibling",
+                            tid, schema()->ks_name(), schema()->cf_name(), children[0]));
+                }
+                if (tid == left) {
+                    insert(children[0], tid, kind::merge_pair);
+                }
+            } else {
+                on_internal_error(tlogger, format("Tablet {} of table {}.{} is being resized by a {} into {} raft groups",
+                        tid, schema()->ks_name(), schema()->cf_name(), decision.type_name(), children.size()));
+            }
+        }
+    }
 
     // TODO: possibly use row_cache::invalidate(external_updater) instead on all ranges of new replicas,
     //  as underlying source will be refreshed and external_updater::execute can refresh the sstable set.
