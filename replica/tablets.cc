@@ -909,10 +909,9 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
         }
     }
 
-    std::unique_ptr<locator::tablet_task_info> pending_repair_request;
+    utils::indirect_optional<locator::tablet_task_info> pending_repair_request;
     if (row.has("pending_repair_request")) {
-        pending_repair_request = std::make_unique<locator::tablet_task_info>(
-                deserialize_pending_repair_request(row.get_map<sstring, sstring>("pending_repair_request")));
+        pending_repair_request = deserialize_pending_repair_request(row.get_map<sstring, sstring>("pending_repair_request"));
     }
 
     sstring snapshot_name;
@@ -953,9 +952,10 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
     tablet_logger.debug("Set sstables_repaired_at={} table={} tablet={}", sstables_repaired_at, table, tid);
 
     auto last_token = dht::token::from_int64(row.get_as<int64_t>("last_token"));
-    auto info = tablet_info{std::move(tablet_replicas), repair_time,
-            repair_task_info.is_valid() ? std::make_unique<locator::tablet_task_info>(std::move(repair_task_info)) : nullptr,
-            sstables_repaired_at};
+    auto info = tablet_info{std::move(tablet_replicas), repair_time, {}, sstables_repaired_at};
+    if (repair_task_info.is_valid()) {
+        info.repair_task_info = std::move(repair_task_info);
+    }
     info.pending_repair_request = std::move(pending_repair_request);
     if (is_updating) {
         auto old_last_token = map.get_last_token(tid);

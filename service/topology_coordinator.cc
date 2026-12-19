@@ -3355,7 +3355,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     if (advance_in_background(gid, tablet_state.repair, "repair",
                             [this, &tmap, &tablet_state, gid] (this auto) -> future<> {
                         auto& tinfo = tmap.get_tablet_info(gid.tablet);
-                        bool valid = tinfo.repair_task_info != nullptr;
+                        bool valid = tinfo.repair_task_info.has_value();
                         if (!valid) {
                             rtlogger.info("Skipping tablet repair for tablet={} which is cancelled by user", gid);
                             co_return;
@@ -3436,7 +3436,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         }
 
                         auto& tinfo = tmap.get_tablet_info(gid.tablet);
-                        bool valid = tinfo.repair_task_info != nullptr;
+                        bool valid = tinfo.repair_task_info.has_value();
                         auto hosts_filter = valid ? tinfo.repair_task_info->repair_hosts_filter : std::unordered_set<locator::host_id>{};
                         auto dcs_filter = valid ? tinfo.repair_task_info->repair_dcs_filter : std::unordered_set<sstring>{};
                         auto incremental = valid && tinfo.repair_task_info->repair_incremental_mode != locator::tablet_repair_incremental_mode::disabled;

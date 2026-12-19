@@ -6049,7 +6049,7 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
     // requested token covers only one of them.
     co_await _topology_state_machine.event.wait([&] {
         auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
-        auto is_ours = [&] (const std::unique_ptr<locator::tablet_task_info>& info) {
+        auto is_ours = [&] (const utils::indirect_optional<locator::tablet_task_info>& info) {
             return info && info->tablet_task_id == repair_task_info.tablet_task_id;
         };
         return std::ranges::none_of(tmap.tablet_ids(), [&] (locator::tablet_id tid) {

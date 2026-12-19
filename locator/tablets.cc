@@ -279,7 +279,7 @@ bool tablet_has_excluded_node(const locator::topology& topo, const tablet_info& 
     return false;
 }
 
-tablet_info::tablet_info(tablet_replica_set replicas, db_clock::time_point repair_time, std::unique_ptr<tablet_task_info> repair_task_info, int64_t sstables_repaired_at)
+tablet_info::tablet_info(tablet_replica_set replicas, db_clock::time_point repair_time, utils::indirect_optional<tablet_task_info> repair_task_info, int64_t sstables_repaired_at)
     : replicas(std::move(replicas))
     , repair_time(repair_time)
     , repair_task_info(std::move(repair_task_info))
@@ -290,36 +290,6 @@ tablet_info::tablet_info(tablet_replica_set replicas)
     : replicas(std::move(replicas))
     , sstables_repaired_at(0)
 {}
-
-tablet_info::tablet_info(const tablet_info& o)
-    : replicas(o.replicas)
-    , repair_time(o.repair_time)
-    , repair_task_info(o.repair_task_info ? std::make_unique<tablet_task_info>(*o.repair_task_info) : nullptr)
-    , sstables_repaired_at(o.sstables_repaired_at)
-    , pending_repair_request(o.pending_repair_request ? std::make_unique<tablet_task_info>(*o.pending_repair_request) : nullptr)
-{}
-
-tablet_info& tablet_info::operator=(const tablet_info& o) {
-    if (this != &o) {
-        replicas = o.replicas;
-        repair_time = o.repair_time;
-        repair_task_info = o.repair_task_info ? std::make_unique<tablet_task_info>(*o.repair_task_info) : nullptr;
-        sstables_repaired_at = o.sstables_repaired_at;
-        pending_repair_request = o.pending_repair_request ? std::make_unique<tablet_task_info>(*o.pending_repair_request) : nullptr;
-    }
-    return *this;
-}
-
-bool tablet_info::operator==(const tablet_info& o) const {
-    auto eq = [](const std::unique_ptr<tablet_task_info>& a, const std::unique_ptr<tablet_task_info>& b) {
-        return (!a && !b) || (a && b && *a == *b);
-    };
-    return replicas == o.replicas
-        && repair_time == o.repair_time
-        && eq(repair_task_info, o.repair_task_info)
-        && sstables_repaired_at == o.sstables_repaired_at
-        && eq(pending_repair_request, o.pending_repair_request);
-}
 
 std::optional<tablet_info> merge_tablet_info(tablet_info a, tablet_info b) {
     static const tablet_task_info empty_task_info;
@@ -352,9 +322,9 @@ std::optional<tablet_info> merge_tablet_info(tablet_info a, tablet_info b) {
 
     auto repair_time = std::min(a.repair_time, b.repair_time);
     int64_t sstables_repaired_at = std::max(a.sstables_repaired_at, b.sstables_repaired_at);
-    auto info = tablet_info(std::move(a.replicas), repair_time, std::make_unique<tablet_task_info>(*repair_task_info), sstables_repaired_at);
+    auto info = tablet_info(std::move(a.replicas), repair_time, *repair_task_info, sstables_repaired_at);
     if (pending_repair_request->is_valid()) {
-        info.pending_repair_request = std::make_unique<tablet_task_info>(*pending_repair_request);
+        info.pending_repair_request = *pending_repair_request;
     }
     return info;
 }

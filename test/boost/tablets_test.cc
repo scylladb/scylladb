@@ -401,7 +401,7 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence) {
                         tablet_replica {h3, 1},
                     },
                     db_clock::now(),
-                    std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_auto_repair_request({}, {"dc1", "dc2"})),
+                    locator::tablet_task_info::make_auto_repair_request({}, {"dc1", "dc2"}),
                     0
                 });
                 tm.set_tablet_map(table1, std::move(tmap));
@@ -955,7 +955,7 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence_with_colocated_tables) {
                         tablet_replica {h3, 1},
                     },
                     db_clock::now(),
-                    std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_auto_repair_request({}, {"dc1", "dc2"})),
+                    locator::tablet_task_info::make_auto_repair_request({}, {"dc1", "dc2"}),
                     0
                 });
                 tm.set_tablet_map(table1, std::move(tmap));
@@ -9745,7 +9745,7 @@ void run_tablet_manual_repair_rf1(cql_test_env& e) {
                 tablet_replica{host1, 0},
             }
         };
-        ti.repair_task_info = std::make_unique<locator::tablet_task_info>(locator::tablet_task_info::make_user_repair_request());
+        ti.repair_task_info = locator::tablet_task_info::make_user_repair_request();
         tmap.set_tablet(tid, std::move(ti));
         tmeta.set_tablet_map(table1, std::move(tmap));
         co_return;
@@ -9781,7 +9781,7 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_pending_repair_request) {
     auto with_pending = [&] (std::optional<locator::tablet_task_info> req) {
         tablet_info ti{replicas};
         if (req) {
-            ti.pending_repair_request = std::make_unique<locator::tablet_task_info>(*req);
+            ti.pending_repair_request = *req;
         }
         return ti;
     };
@@ -9804,7 +9804,7 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_pending_repair_request) {
     // an auto repair attempt, does.
     auto with_task_info = [&] (locator::tablet_task_info req) {
         tablet_info ti{replicas};
-        ti.repair_task_info = std::make_unique<locator::tablet_task_info>(std::move(req));
+        ti.repair_task_info = std::move(req);
         return ti;
     };
     BOOST_REQUIRE(!merge_tablet_info(with_task_info(request), with_pending(other_request)));
@@ -9815,7 +9815,7 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_pending_repair_request) {
     auto a = with_pending(request);
     tablet_info b = a;
     BOOST_REQUIRE(b == a);
-    b.pending_repair_request = std::make_unique<locator::tablet_task_info>(other_request);
+    b.pending_repair_request = other_request;
     BOOST_REQUIRE(!(b == a));
 }
 
@@ -11006,8 +11006,8 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_does_not_advance_tombstone_gc) {
     const auto t_new = db_clock::now() - std::chrono::hours(1);
 
     auto merged_repair_time = [&] (db_clock::time_point left, db_clock::time_point right) {
-        auto merged = merge_tablet_info(tablet_info(replicas, left, nullptr, 0),
-                                        tablet_info(replicas, right, nullptr, 0));
+        auto merged = merge_tablet_info(tablet_info(replicas, left, {}, 0),
+                                        tablet_info(replicas, right, {}, 0));
         BOOST_REQUIRE(merged);
         return merged->repair_time;
     };

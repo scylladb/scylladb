@@ -195,24 +195,19 @@ struct tablet_task_info {
 struct tablet_info {
     tablet_replica_set replicas;
     db_clock::time_point repair_time;
-    std::unique_ptr<tablet_task_info> repair_task_info;
+    utils::indirect_optional<tablet_task_info> repair_task_info;
     int64_t sstables_repaired_at;
     // A user repair request waiting to be scheduled. The repair request API
     // stores it here whatever the tablet is doing, and the topology
     // coordinator moves it to repair_task_info when it starts the repair
     // transition of the tablet.
-    std::unique_ptr<tablet_task_info> pending_repair_request;
+    utils::indirect_optional<tablet_task_info> pending_repair_request;
 
     tablet_info() = default;
-    tablet_info(tablet_replica_set, db_clock::time_point, std::unique_ptr<tablet_task_info> repair_task_info, int64_t sstables_repaired_at);
+    tablet_info(tablet_replica_set, db_clock::time_point, utils::indirect_optional<tablet_task_info> repair_task_info, int64_t sstables_repaired_at);
     tablet_info(tablet_replica_set);
 
-    tablet_info(const tablet_info&);
-    tablet_info& operator=(const tablet_info&);
-    tablet_info(tablet_info&&) noexcept = default;
-    tablet_info& operator=(tablet_info&&) noexcept = default;
-
-    bool operator==(const tablet_info&) const;
+    bool operator==(const tablet_info&) const = default;
 };
 
 /// Reft-related information for strongly-consistent tablets.
