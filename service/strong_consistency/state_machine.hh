@@ -87,7 +87,7 @@ struct raft_command {
 // hosted on `shard`.
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
 
-std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
+std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft::group_id gid,
     replica::database& db,
     service::migration_manager& mm,

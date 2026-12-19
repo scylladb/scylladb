@@ -273,7 +273,7 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
             }
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
             result.emplace(gid, raft_replay_consumer::hosted_group{
-                    .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
+                    .table = tid,
                     .last_token = tablet_map.get_last_token(tablet_id)});
         }
     }
@@ -297,7 +297,7 @@ struct raft_replay_consumer::group_state {
     group_state(const hosted_group& hosted,
             const raft_groups_storage::persisted_descriptor& row);
 
-    const locator::global_tablet_id tablet;
+    const table_id table;
 
     // snapshot_idx of the group's row.
     const raft::index_t row_idx;
@@ -329,7 +329,7 @@ struct raft_replay_consumer::group_state {
 
 raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
         const raft_groups_storage::persisted_descriptor& row)
-    : tablet(hosted.tablet)
+    : table(hosted.table)
     , row_idx(row.idx)
     , applied_term(row.term)
     , config(row.config)
@@ -391,7 +391,7 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         // The same code the state machine runs, against this pass's copy of the
         // truncate record. It drops the writes applied above, like the truncate did
         // before the crash, and every later entry is applied again after it.
-        co_await apply_truncate_command(_db, group.tablet.table, group_id, entry->idx,
+        co_await apply_truncate_command(_db, group.table, group_id, entry->idx,
                 std::get<truncate_command>(cmd.change), group.truncate, db::rp_handle());
     }
 }
