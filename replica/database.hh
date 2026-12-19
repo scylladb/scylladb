@@ -76,6 +76,7 @@
 #include "utils/serialized_action.hh"
 #include "compaction/compaction_fwd.hh"
 #include "replica/compaction_group_fwd.hh"
+#include "raft/raft_fwd.hh"
 #include "replica/database_config.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "replica/tables_metadata_lock.hh"
@@ -1085,10 +1086,11 @@ public:
     api::timestamp_type min_memtable_timestamp() const;
     api::timestamp_type min_memtable_live_timestamp() const;
     api::timestamp_type min_memtable_live_row_marker_timestamp() const;
-    // Returns the highest timestamp this shard has stored for tokens in `range`. An upper bound: it
-    // covers the whole of every storage group the range overlaps. Nullopt if this shard stores
-    // nothing overlapping the range, i.e. no tablet owning such tokens is served here.
-    std::optional<api::timestamp_type> get_max_timestamp_for_token_range(dht::token_range range) const;
+    // The highest timestamp in the memtables and the sstables of the table on this shard.
+    api::timestamp_type get_max_timestamp() const;
+    // Returns the highest timestamp this shard has stored for the given tablet raft group of a
+    // strongly consistent table. It is an internal error if this shard holds no data of the group.
+    api::timestamp_type get_max_timestamp_for_tablet(raft::group_id gid) const;
 
     const row_cache& get_row_cache() const {
         return _cache;

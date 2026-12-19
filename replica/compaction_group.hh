@@ -482,6 +482,9 @@ public:
 
     utils::small_vector<compaction_group_ptr, 3> split_unready_groups() const;
     bool split_unready_groups_are_empty() const;
+    // The split-ready group of the given side of the split point, or null if the storage group
+    // is not in splitting mode.
+    compaction_group_ptr split_ready_group(locator::tablet_range_side) const;
 
     void add_merging_group(compaction_group_ptr);
     const std::vector<compaction_group_ptr>& merging_groups() const;

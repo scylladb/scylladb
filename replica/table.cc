@@ -569,6 +569,14 @@ api::timestamp_type table::min_memtable_timestamp() const {
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_timestamp)));
 }
 
+api::timestamp_type table::get_max_timestamp() const {
+    auto max_timestamp = api::missing_timestamp;
+    for_each_compaction_group([&] (const compaction_group& cg) {
+        max_timestamp = std::max({max_timestamp, cg.max_seen_timestamp(), cg.max_memtable_timestamp()});
+    });
+    return max_timestamp;
+}
+
 api::timestamp_type table::min_memtable_live_timestamp() const {
     return std::ranges::min(storage_groups() | std::views::values
         | std::views::transform(std::mem_fn(&storage_group::min_memtable_live_timestamp)));
@@ -1237,6 +1245,10 @@ utils::small_vector<compaction_group_ptr, 3> storage_group::split_unready_groups
     cgs.push_back(_main_cg);
     std::copy(_merging_groups.begin(), _merging_groups.end(), std::back_inserter(cgs));
     return cgs;
+}
+
+compaction_group_ptr storage_group::split_ready_group(locator::tablet_range_side side) const {
+    return splitting_mode() ? _split_ready_groups[to_idx(side)] : nullptr;
 }
 
 bool storage_group::split_unready_groups_are_empty() const {
@@ -5926,17 +5938,44 @@ void table::do_apply(compaction_group& cg, db::rp_handle&& h, Args&&... args) {
     _stats.writes.mark(lc);
 }
 
-std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht::token_range range) const {
-    const auto sgs = storage_groups_for_token_range(std::move(range));
-    if (sgs.empty()) {
-        return std::nullopt;
+api::timestamp_type table::get_max_timestamp_for_tablet(raft::group_id gid) const {
+    const auto extent = _sg_manager->find_raft_group(gid);
+    if (!extent) {
+        on_internal_error(tlogger, format("get_max_timestamp_for_tablet(): {}.{}: this shard holds no data of raft group {}",
+                schema()->ks_name(), schema()->cf_name(), gid));
     }
-    return std::ranges::max(sgs | std::views::transform([](const storage_group_ptr& sg) {
-        return std::ranges::max(sg->compaction_groups_immediate()
-            | std::views::transform([](const compaction_group_ptr& cg_ptr) {
-                return std::max(cg_ptr->max_seen_timestamp(), cg_ptr->max_memtable_timestamp());
-            }));
-    }));
+    const auto& sg = storage_group_for_id(extent->tablet.value());
+    auto max_timestamp = api::missing_timestamp;
+    const auto add = [&] (const compaction_group_ptr& cg) {
+        max_timestamp = std::max({max_timestamp, cg->max_seen_timestamp(), cg->max_memtable_timestamp()});
+    };
+    using kind = raft_group_extent::kind;
+    switch (extent->covers) {
+    case kind::whole:
+        sg.for_each_compaction_group(add);
+        break;
+    case kind::split_left:
+    case kind::split_right: {
+        // The children of a split are recorded in the tablet map when the split starts being
+        // finalized, which needs every replica to have split the table's storage. So the data
+        // of a child is the split-ready group of its half, and no data is left unsplit: that
+        // data would belong to both children.
+        const auto cg = sg.split_ready_group(extent->covers == kind::split_left
+                ? locator::tablet_range_side::left : locator::tablet_range_side::right);
+        if (!cg || !sg.split_unready_groups_are_empty()) {
+            on_internal_error(tlogger, format("{}.{}: raft group {} is a child of the split of tablet {}, but the storage "
+                    "of the tablet is not split on this shard", _schema->ks_name(), _schema->cf_name(), gid, extent->tablet));
+        }
+        add(cg);
+        break;
+    }
+    case kind::merge_pair:
+        sg.for_each_compaction_group(add);
+        // The tablets of a pair being merged are co-located.
+        storage_group_for_id(extent->tablet.value() + 1).for_each_compaction_group(add);
+        break;
+    }
+    return max_timestamp;
 }
 
 // Runs func, which applies a write to the memtable of a compaction group, once
