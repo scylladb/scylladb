@@ -1865,8 +1865,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
 
         service::strong_consistency::raft_resize_tracker resize_tracker;
         auto state_machine = service::strong_consistency::make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
                 env.get_system_keyspace().local(), storage, resize_tracker,
                 make_lw_shared<service::strong_consistency::state_machine_stats>());
 
@@ -1910,8 +1909,7 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
 
         raft_resize_tracker resize_tracker;
         auto state_machine = make_state_machine(
-                locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
-                gid, env.local_db(), env.migration_manager().local(),
+                schema->id(), gid, env.local_db(), env.migration_manager().local(),
                 env.get_system_keyspace().local(), storage, resize_tracker,
                 make_lw_shared<state_machine_stats>());
 

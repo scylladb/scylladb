@@ -1707,8 +1707,7 @@ struct replayed_writes_fixture {
     cql_test_env& env;
     schema_ptr schema;
     table_id group_table;
-    // The one tablet of `d`, and the last token of that tablet.
-    locator::global_tablet_id data_tablet{table_id{}, locator::tablet_id(0)};
+    // The last token of the one tablet of `d`.
     dht::token data_tablet_last_token;
     // The raft group of that tablet. Set only if `ks` is strongly consistent.
     raft::group_id data_group;
@@ -1730,7 +1729,6 @@ struct replayed_writes_fixture {
         const auto tablet = *tablets.tablet_ids().begin();
         BOOST_REQUIRE(tablets.has_replica(tablet,
                 locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()}));
-        data_tablet = locator::global_tablet_id{.table = schema->id(), .tablet = tablet};
         data_tablet_last_token = tablets.get_last_token(tablet);
         if (tablets.has_raft_info()) {
             data_group = tablets.get_tablet_raft_info(tablet).group_id;
@@ -2171,7 +2169,7 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         auto owned_buffer = make_replay_buffer(env);
         const auto* hosted = owned_buffer.find_hosted_group(gid);
         BOOST_REQUIRE(hosted);
-        BOOST_CHECK(hosted->tablet == (locator::global_tablet_id{table, locator::tablet_id(0)}));
+        BOOST_CHECK(hosted->table == table);
         owned_buffer.add_batch(raft_commitlog_batch{gid, raft::index_t(0), batch}, *hosted).get();
         auto owned_logs = finalize(owned_buffer);
 
@@ -2878,7 +2876,7 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
                 env.local_qp(), gid, this_shard_id(), raft::index_t(4), raft::term_t(1),
                 raft::configuration{}).get();
         const service::strong_consistency::raft_replay_consumer::hosted_group hosted{
-                .tablet = fx.data_tablet, .last_token = fx.data_tablet_last_token};
+                .table = fx.schema->id(), .last_token = fx.data_tablet_last_token};
 
         const auto term = raft::term_t(1);
         constexpr api::timestamp_type ts = 1000;
@@ -2985,7 +2983,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
 
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, db,
+                        schema->id(), gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
@@ -3155,7 +3153,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 // The tablet's state machine, with no raft server around it.
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{table, locator::tablet_id(0)}, gid, db,
+                        table, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });

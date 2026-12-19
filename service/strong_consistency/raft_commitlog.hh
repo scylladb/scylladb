@@ -300,7 +300,7 @@ class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
     struct hosted_group {
-        locator::global_tablet_id tablet;
+        table_id table;
         // The last token of the tablet. Commitlog cleanup records are kept per
         // token range of a table, and the tablet's record covers this token.
         dht::token last_token;
