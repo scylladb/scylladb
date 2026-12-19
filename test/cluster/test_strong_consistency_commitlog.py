@@ -645,7 +645,7 @@ async def test_migrated_group_is_not_resurrected_on_replay(manager: ScyllaCluste
         cql = manager.get_cql()
 
         # Replay must have skipped the batches the group wrote before the tablet left.
-        skipped = (rf"group {group_id} wrote it before tablet .* was last cleaned up" if tablet_returns
+        skipped = (rf"group {group_id} of table \S+ wrote it before its tablet was last cleaned up" if tablet_returns
                    else rf"group {group_id} is not hosted by this shard")
         await log.wait_for(rf"commitlog_replayer - raft batch at .*: {skipped}", from_mark=mark, timeout=120)
 
