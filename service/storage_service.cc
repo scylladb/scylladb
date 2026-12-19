@@ -1652,7 +1652,7 @@ future<> storage_service::start_sys_dist_ks() const {
     return _sys_dist_ks.invoke_on_all(&db::system_distributed_keyspace::start);
 }
 
-future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
+future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy, paxos::paxos_store& paxos_store,
         std::unordered_set<gms::inet_address> initial_contact_nodes,
         std::unordered_map<locator::host_id, gms::loaded_endpoint_state> loaded_endpoints,
         start_hint_manager start_hm,
@@ -1727,6 +1727,9 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
     app_states.emplace(gms::application_state::CACHE_HITRATES, versioned_value::cache_hitrates(""));
     app_states.emplace(gms::application_state::SCHEMA_TABLES_VERSION, versioned_value(db::schema_tables::version));
     app_states.emplace(gms::application_state::RPC_READY, versioned_value::cql_ready(false));
+    // Whether this boot has to copy the Paxos state. The copy clears the plan.
+    const bool copies_paxos_state = paxos_store.has_pending_copy();
+    app_states.emplace(gms::application_state::REPLICA_READY, versioned_value::replica_ready(!copies_paxos_state));
     app_states.emplace(gms::application_state::VIEW_BACKLOG, versioned_value(""));
     app_states.emplace(gms::application_state::SCHEMA, versioned_value::schema(_db.local().get_version()));
     if (restarting_normal_node) {
@@ -1852,7 +1855,24 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy,
         }
     }
 
+    if (copies_paxos_state) {
+        // Copy before the node publishes its new storage mode, so that a crash in the middle
+        // copies again, and forward finalization waits for the copy.
+        co_await utils::get_local_injector().inject("pause_paxos_state_copy",
+                utils::wait_for_message(std::chrono::minutes(5)));
+        co_await paxos_store.copy_pending_state();
+    }
+
     co_await update_topology_with_local_metadata(raft_server);
+
+    if (copies_paxos_state) {
+        // Serve coordinators' requests only once the node has published its new storage mode:
+        // until then, a restart copies again, and could bring back Paxos state that a request
+        // changed in the meantime. Register the handlers before telling the coordinators.
+        co_await proxy.invoke_on_all(&storage_proxy::start_coordinator_request_verbs);
+        co_await _gossiper.add_local_application_state(gms::application_state::REPLICA_READY, versioned_value::replica_ready(true));
+        slogger.info("Copied the Paxos state after the storage mode switch, the node is ready to serve requests");
+    }
 
     // Node state is enough to know that bootstrap has completed, but to make legacy code happy
     // let it know that the bootstrap is completed as well
@@ -2143,7 +2163,7 @@ future<> storage_service::uninit_address_map() {
     return _gossiper.unregister_(_ip_address_updater);
 }
 
-future<> storage_service::join_cluster(sharded<service::storage_proxy>& proxy,
+future<> storage_service::join_cluster(sharded<service::storage_proxy>& proxy, paxos::paxos_store& paxos_store,
         start_hint_manager start_hm, gms::generation_type new_generation) {
     SCYLLA_ASSERT(this_shard_id() == 0);
 
@@ -2265,7 +2285,7 @@ future<> storage_service::join_cluster(sharded<service::storage_proxy>& proxy,
         slogger.info("peer={}, supported_features={}", x.first, x.second);
     }
 
-    co_return co_await join_topology(proxy, std::move(initial_contact_nodes),
+    co_return co_await join_topology(proxy, paxos_store, std::move(initial_contact_nodes),
             std::move(loaded_endpoints), start_hm, new_generation);
 }
 

@@ -450,8 +450,9 @@ future<> gossiper::handle_echo_msg(locator::host_id from_hid, seastar::rpc::opt_
         };
         co_await container().invoke_on(0, [from_hid, timeout, &normal] (gossiper& g) -> future<> {
             try {
-                // Wait to see the node as normal. It may node be the case if the node bootstraps
-                while (rpc::rpc_clock_type::now() < *timeout && !(normal(g, from_hid) && g.is_alive(from_hid))) {
+                // Wait to see the node as normal. It may not be the case if the node bootstraps.
+                // Wait to see it as ready too, as it may have started not ready (see REPLICA_READY).
+                while (rpc::rpc_clock_type::now() < *timeout && !(normal(g, from_hid) && g.is_alive(from_hid) && g.is_replica_ready(from_hid))) {
                     co_await sleep_abortable(std::chrono::milliseconds(100), g._abort_source);
                 }
             } catch(...) {
