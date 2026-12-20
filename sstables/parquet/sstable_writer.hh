@@ -96,7 +96,9 @@ namespace sstables::parquet {
 writer_config make_writer_config(const sstable_writer_config& cfg, const compression_parameters& compression);
 
 /// Creates the writer. `sst` must have a Parquet Data file, and `s` must
-/// not be a compact storage table.
+/// not be a compact storage table. The tunables that `cfg` leaves unset
+/// come from the cluster config options of the table (see
+/// sstables_manager::resolve_parquet_writer_tunables()).
 std::unique_ptr<sstable_writer::writer_impl> make_sstable_writer(sstable& sst,
         const ::schema& s,
         uint64_t estimated_partitions,
