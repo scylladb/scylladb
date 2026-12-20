@@ -384,24 +384,24 @@ public:
             auto sink = make_upload_sink(std::move(name), object_storage_attributes{}, &piece_as);
             std::exception_ptr ex;
             try {
-            while (size > 0) {
-                auto rem = std::min(size, size_t(64*1024));
-                if (pos - offset >= 8_MiB) {
-                    utils::get_local_injector().inject("gcs_upload_file_read_error", [] {
-                        throw std::system_error(EIO, std::system_category(), "injected read error");
-                    });
+                while (size > 0) {
+                    auto rem = std::min(size, size_t(64*1024));
+                    if (pos - offset >= 8_MiB) {
+                        utils::get_local_injector().inject("gcs_upload_file_read_error", [] {
+                            throw std::system_error(EIO, std::system_category(), "injected read error");
+                        });
+                    }
+                    auto buf = co_await f.dma_read_bulk<char>(pos, rem);
+                    auto n = buf.size();
+                    if (n == 0) {
+                        break;
+                    }
+                    co_await sink.put(std::move(buf));
+                    up.uploaded += n;
+                    pos += n;
+                    size -= n;
                 }
-                auto buf = co_await f.dma_read_bulk<char>(pos, rem);
-                auto n = buf.size();
-                if (n == 0) {
-                    break;
-                }
-                co_await sink.put(std::move(buf));
-                up.uploaded += n;
-                pos += n;
-                size -= n;
-            }
-            co_await sink.flush();
+                co_await sink.flush();
             } catch (...) {
                 ex = std::current_exception();
                 piece_as.request_abort();
