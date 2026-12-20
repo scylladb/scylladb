@@ -6049,7 +6049,7 @@ future<std::unordered_map<sstring, sstring>> storage_service::add_repair_tablet_
     // requested token covers only one of them.
     co_await _topology_state_machine.event.wait([&] {
         auto& tmap = get_token_metadata().tablets().get_tablet_map(table);
-        auto is_ours = [&] (const std::unique_ptr<locator::tablet_task_info>& info) {
+        auto is_ours = [&] (const utils::indirect_optional<locator::tablet_task_info>& info) {
             return info && info->tablet_task_id == repair_task_info.tablet_task_id;
         };
         return std::ranges::none_of(tmap.tablet_ids(), [&] (locator::tablet_id tid) {
@@ -6727,9 +6727,8 @@ future<> storage_service::cancel_tablet_transition(locator::global_tablet_id tab
         // looked up.
         auto tm = get_token_metadata_ptr();
         const auto* tmap = tm->tablets().has_tablet_map(tablet.table) ? &tm->tablets().get_tablet_map(tablet.table) : nullptr;
-        const auto* task_info = tmap ? tmap->get_tablet_info(tablet.tablet).migration_task_info.get() : nullptr;
         auto* trinfo = tmap ? tmap->get_tablet_transition_info(tablet.tablet) : nullptr;
-        if (!task_info || task_info->tablet_task_id != task_id || !trinfo) {
+        if (!trinfo || !trinfo->migration_task_info || trinfo->migration_task_info->tablet_task_id != task_id) {
             throw tasks::task_manager::task_not_found(tasks::task_id{task_id.uuid()});
         }
         if (trinfo->cancelled) {
