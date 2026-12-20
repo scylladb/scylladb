@@ -29,9 +29,12 @@
 //   data_size(), read progress, and the key estimate.
 // - Checksum validation: the checksums of the pages and the footer, and
 //   the digest, and the digest check of whole-file streams.
+// - Golden sstables, written by an earlier build, read and compared with
+//   content that the test builds.
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -74,7 +77,9 @@
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"
 #include "types/list.hh"
+#include "types/map.hh"
 #include "types/set.hh"
+#include "types/user.hh"
 #include "utils/memory_data_sink.hh"
 
 using namespace sstables;
@@ -3032,5 +3037,298 @@ SEASTAR_THREAD_TEST_CASE(test_many_columns_read_allocations) {
         }
         BOOST_REQUIRE_EQUAL(seastar::memory::stats().large_allocations(), before.large_allocations());
         check_equal(actual, expected);
+    }).get();
+}
+
+namespace {
+
+// The golden sstables in test/resource/sstables/parquet/golden: `mu_parquet`
+// sstables of golden_mutations(), written once by an earlier build. They
+// guard the reading of Data files that are already on disk, so a change of
+// the writer and the reader that still passes every round trip cannot stop
+// them from opening. Each case covers a part of the format: a compression
+// codec, many row groups with late chunks, or a dictionary fallback.
+//
+// The test reads them by default. With the environment variable
+// SCYLLA_TEST_PARQUET_GOLDEN_OUTPUT_DIR set, it writes them to that
+// directory with the current writer, checks that each has the shape of its
+// case, and reads them from there. To update the golden sstables after an
+// intended change of the format, run it like that and copy the directory
+// over test/resource/sstables/parquet/golden.
+constexpr auto golden_dir = "test/resource/sstables/parquet/golden";
+constexpr auto golden_output_dir_variable = "SCYLLA_TEST_PARQUET_GOLDEN_OUTPUT_DIR";
+
+struct golden_case {
+    const char* name;
+    compression_parameters::algorithm algorithm;
+    parquet::compression_codec codec;
+    tweak_config tweak;
+    // Several row groups, and late chunks of the column `late`.
+    bool many_row_groups = false;
+    // Chunks of `v` start with a dictionary and fall back from it when the
+    // dictionary reaches a small limit. The case has the tunables of
+    // small_row_groups, and the writer must fall back more often than for
+    // small_row_groups.
+    bool dictionary_fallback = false;
+};
+
+const tweak_config golden_small_row_groups = [] (sstable_writer_config& cfg) {
+    cfg.parquet_page_set_size = 512;
+    cfg.parquet_min_page_size = 128;
+    cfg.parquet_row_group_size = 4096;
+};
+
+const std::vector<golden_case> golden_cases = {
+    {.name = "uncompressed", .algorithm = compression_parameters::algorithm::none, .codec = parquet::compression_codec::uncompressed},
+    {.name = "lz4", .algorithm = compression_parameters::algorithm::lz4, .codec = parquet::compression_codec::lz4_raw},
+    {.name = "snappy", .algorithm = compression_parameters::algorithm::snappy, .codec = parquet::compression_codec::snappy},
+    {.name = "deflate", .algorithm = compression_parameters::algorithm::deflate, .codec = parquet::compression_codec::gzip},
+    {.name = "zstd", .algorithm = compression_parameters::algorithm::zstd, .codec = parquet::compression_codec::zstd},
+    {
+        .name = "small_row_groups",
+        .algorithm = compression_parameters::algorithm::lz4,
+        .codec = parquet::compression_codec::lz4_raw,
+        .tweak = golden_small_row_groups,
+        .many_row_groups = true,
+    },
+    {
+        .name = "dictionary_fallback",
+        .algorithm = compression_parameters::algorithm::lz4,
+        .codec = parquet::compression_codec::lz4_raw,
+        .tweak = [] (sstable_writer_config& cfg) {
+            golden_small_row_groups(cfg);
+            cfg.parquet_dictionary_page_limit = 128;
+        },
+        .many_row_groups = true,
+        .dictionary_fallback = true,
+    },
+};
+
+schema_ptr golden_table(compression_parameters::algorithm algorithm) {
+    auto ut = user_type_impl::get_instance("ks", to_bytes("ut"), {to_bytes("a"), to_bytes("b")}, {int32_type, utf8_type}, true);
+    // One shard, so that the sharding metadata in Scylla.db is one range,
+    // whatever the shard count of the run that writes the sstables.
+    return schema_builder(1, "ks", "golden")
+            .with_column("p1", int32_type, column_kind::partition_key)
+            .with_column("p2", utf8_type, column_kind::partition_key)
+            .with_column("c1", reversed_type_impl::get_instance(int32_type), column_kind::clustering_key)
+            .with_column("c2", utf8_type, column_kind::clustering_key)
+            .with_column("s", int32_type, column_kind::static_column)
+            .with_column("v", utf8_type)
+            .with_column("i", int32_type)
+            .with_column("d", double_type)
+            .with_column("m", map_type_impl::get_instance(int32_type, utf8_type, true))
+            .with_column("st", set_type_impl::get_instance(int32_type, true))
+            .with_column("l", list_type_impl::get_instance(utf8_type, true))
+            .with_column("u", ut)
+            .with_column("f", list_type_impl::get_instance(int32_type, false))
+            .with_column("late", int32_type)
+            .with_column("big", utf8_type)
+            .set_compressor_params(compression_parameters(algorithm))
+            .build();
+}
+
+// The content of every golden sstable. It is fixed: it uses no random
+// values and no current time. A change of it needs new golden sstables.
+//
+// It has partition and range tombstones, row deletions, static rows, rows
+// without a marker, live, dead, and expiring cells, empty values of
+// fixed-width types in keys and cells, NaN and -0.0, a value of 20000 bytes
+// in the column `big`,
+// collections with tombstones and dead elements, a non-frozen UDT, and a
+// column `late` that only the last two partitions have.
+utils::chunked_vector<mutation> golden_mutations(schema_ptr s) {
+    constexpr api::timestamp_type ts = 1700000000000000;
+    const auto time = [] (int64_t seconds) { return gc_clock::time_point(gc_clock::duration(seconds)); };
+    const auto deletion_time = time(1700000000);
+    const auto expiry = time(2000000000);
+    const auto ttl = gc_clock::duration(3600);
+    const auto member = atomic_cell::collection_member::yes;
+    const auto col = [&] (std::string_view name) -> const column_definition& { return *s->get_column_definition(to_bytes(name)); };
+    const bytes list_key1 = timeuuid_type->decompose(utils::UUID("d2177dd0-eaa2-11de-a572-001b779c76e3"));
+    const bytes list_key2 = timeuuid_type->decompose(utils::UUID("d2177dd1-eaa2-11de-a572-001b779c76e3"));
+
+    utils::chunked_vector<mutation> muts;
+    for (int32_t p = 0; p < 12; ++p) {
+        // An empty value of a fixed-width type in the partition key.
+        const bytes p1 = p == 11 ? bytes() : int32_type->decompose(p);
+        mutation m(s, partition_key::from_exploded(*s, {p1, utf8_type->decompose(fmt::format("partition {}", p))}));
+        if (p % 4 == 1) {
+            m.partition().apply(tombstone(ts - 10, deletion_time));
+        }
+        if (p % 3 == 0) {
+            m.set_static_cell(col("s"), atomic_cell::make_live(*int32_type, ts, int32_type->decompose(p)));
+        } else if (p == 5) {
+            m.set_static_cell(col("s"), atomic_cell::make_live(*int32_type, ts, int32_type->decompose(p), expiry, ttl));
+        }
+        const auto prefix = [&] (int32_t c1) { return clustering_key_prefix::from_exploded(*s, {int32_type->decompose(c1)}); };
+        if (p % 2 == 0) {
+            // c1 is in descending order, so the range from 4 down to 2.
+            m.partition().apply_delete(*s, range_tombstone(prefix(4), bound_kind::incl_start, prefix(2), bound_kind::incl_end,
+                    tombstone(ts - 5, deletion_time)));
+        }
+        for (int32_t r = 0; r < 10; ++r) {
+            const auto t = ts + r;
+            // An empty value of a fixed-width type in the clustering key.
+            const bytes c1 = r == 9 ? bytes() : int32_type->decompose(r);
+            auto ck = clustering_key::from_exploded(*s, {c1, utf8_type->decompose(fmt::format("row {}", r))});
+            if (r % 5 != 4) {
+                m.partition().clustered_row(*s, ck).apply(row_marker(t));
+            }
+            if (r == 7 && p % 2 == 0) {
+                m.partition().apply_delete(*s, ck, tombstone(ts - 1, deletion_time));
+            }
+            // Each value repeats in five rows, so that a dictionary wins,
+            // until it reaches a small limit.
+            const auto v = fmt::format("a value that repeats in five rows, number {}", (p * 10 + r) / 5);
+            m.set_clustered_cell(ck, col("v"), atomic_cell::make_live(*utf8_type, t, utf8_type->decompose(v)));
+            if (p == 2 && r == 3) {
+                m.set_clustered_cell(ck, col("big"), atomic_cell::make_live(*utf8_type, t, utf8_type->decompose(sstring(20000, 'x'))));
+            }
+            switch (r % 4) {
+            case 0:
+                m.set_clustered_cell(ck, col("i"), atomic_cell::make_live(*int32_type, t, int32_type->decompose(p * 100 + r)));
+                break;
+            case 1:
+                m.set_clustered_cell(ck, col("i"), atomic_cell::make_live(*int32_type, t, bytes()));
+                break;
+            case 2:
+                m.set_clustered_cell(ck, col("i"), atomic_cell::make_dead(t, deletion_time));
+                break;
+            default:
+                m.set_clustered_cell(ck, col("i"), atomic_cell::make_live(*int32_type, t, int32_type->decompose(r), expiry, ttl));
+                break;
+            }
+            const double d = r % 3 == 0 ? std::numeric_limits<double>::quiet_NaN() : r % 3 == 1 ? -0.0 : p + r / 10.0;
+            m.set_clustered_cell(ck, col("d"), atomic_cell::make_live(*double_type, t, double_type->decompose(d)));
+            if (r % 2 == 0) {
+                collection_mutation_writer mw(r == 4 ? tombstone(t - 1, deletion_time) : tombstone{});
+                mw.push_back(managed_bytes(int32_type->decompose(r)), atomic_cell::make_live(*utf8_type, t, utf8_type->decompose(sstring("a")), member));
+                mw.push_back(managed_bytes(int32_type->decompose(r + 1)), atomic_cell::make_dead(t, deletion_time));
+                m.set_clustered_cell(ck, col("m"), std::move(mw).finish());
+            }
+            if (r % 3 == 0) {
+                collection_mutation_writer sw(tombstone{});
+                sw.push_back(managed_bytes(int32_type->decompose(1)), atomic_cell::make_live(*bytes_type, t, bytes(), member));
+                sw.push_back(managed_bytes(int32_type->decompose(2)), atomic_cell::make_live(*bytes_type, t, bytes(), expiry, ttl, member));
+                sw.push_back(managed_bytes(int32_type->decompose(r + 10)), atomic_cell::make_live(*bytes_type, t, bytes(), member));
+                m.set_clustered_cell(ck, col("st"), std::move(sw).finish());
+            }
+            if (r % 4 == 0) {
+                collection_mutation_writer lw(tombstone{});
+                lw.push_back(managed_bytes(list_key1), atomic_cell::make_live(*utf8_type, t, utf8_type->decompose(sstring("first")), member));
+                lw.push_back(managed_bytes(list_key2), atomic_cell::make_live(*utf8_type, t, utf8_type->decompose(sstring("second")), member));
+                m.set_clustered_cell(ck, col("l"), std::move(lw).finish());
+            }
+            if (r % 5 == 1) {
+                collection_mutation_writer uw(r == 6 ? tombstone(t - 1, deletion_time) : tombstone{});
+                uw.push_back(managed_bytes(serialize_field_index(0)), atomic_cell::make_live(*int32_type, t, int32_type->decompose(r), member));
+                uw.push_back(managed_bytes(serialize_field_index(1)), r == 6
+                        ? atomic_cell::make_dead(t, deletion_time)
+                        : atomic_cell::make_live(*utf8_type, t, utf8_type->decompose(sstring("b")), expiry, ttl, member));
+                m.set_clustered_cell(ck, col("u"), std::move(uw).finish());
+            }
+            if (r % 2 == 1) {
+                const auto& f_type = static_cast<const list_type_impl&>(*col("f").type);
+                const auto f = make_list_value(col("f").type, list_type_impl::native_type{data_value(r), data_value(r + 1)});
+                m.set_clustered_cell(ck, col("f"), atomic_cell::make_live(f_type, t, f.serialize_nonnull()));
+            }
+        }
+        muts.push_back(std::move(m));
+    }
+    std::ranges::sort(muts, mutation_decorated_key_less_comparator());
+    for (size_t i = muts.size() - 2; i < muts.size(); ++i) {
+        for (const auto& row : muts[i].partition().clustered_rows()) {
+            const auto c1 = row.key().explode(*s)[0];
+            if (!c1.empty()) {
+                muts[i].set_clustered_cell(row.key(), col("late"), atomic_cell::make_live(*int32_type, ts, c1));
+            }
+        }
+    }
+    return muts;
+}
+
+// Writes the golden sstable of `c` to `dir` with the current writer, checks
+// that it has late chunks if the case asks for them, and returns the number
+// of dictionary fallbacks.
+uint64_t write_golden_sstable(test_env& env, const golden_case& c, const sstring& dir) {
+    std::filesystem::remove_all(dir.c_str());
+    std::filesystem::create_directories(dir.c_str());
+    auto s = golden_table(c.algorithm);
+    const auto muts = golden_mutations(s);
+    const auto before = parquet::local_shard_stats;
+    auto sst = env.make_sstable(s, dir, generation_type(1), mu_parquet);
+    auto cfg = env.manager().configure_writer("test");
+    if (c.tweak) {
+        c.tweak(cfg);
+    }
+    sst->write_components(make_mutation_reader_from_mutations(s, env.make_reader_permit(), muts), muts.size(), s, cfg, encoding_stats{}).get();
+    const auto& stats = parquet::local_shard_stats;
+    BOOST_REQUIRE_EQUAL(stats.late_chunks_written > before.late_chunks_written, c.many_row_groups);
+    const auto fallbacks = stats.dictionary_fallbacks - before.dictionary_fallbacks;
+    testlog.info("wrote the golden sstable {}, with {} dictionary fallbacks", c.name, fallbacks);
+    return fallbacks;
+}
+
+// Reads the golden sstable of `c` in `dir`, and compares it with
+// golden_mutations().
+void check_golden_sstable(test_env& env, const golden_case& c, const sstring& dir) {
+    testlog.info("checking the golden sstable {}", c.name);
+    auto s = golden_table(c.algorithm);
+    const auto muts = golden_mutations(s);
+    auto sst = env.make_sstable(s, dir, generation_type(1), mu_parquet);
+    sst->load(s->get_sharder()).get();
+
+    const auto& summary = sst->get_parquet_file_summary();
+    BOOST_REQUIRE_EQUAL(summary.rows() > 0, true);
+    BOOST_REQUIRE_EQUAL(summary.row_groups() > 1, c.many_row_groups);
+    bool late = false;
+    bool dictionary = false;
+    for (parquet::leaf_index l = 0; l < summary.columns().size(); ++l) {
+        BOOST_REQUIRE(summary.column(l).codec == c.codec);
+        late |= summary.column(l).first_in_place > 0;
+        for (uint32_t g = 0; g < summary.row_groups(); ++g) {
+            dictionary |= summary.has_dictionary(g, l);
+        }
+    }
+    BOOST_REQUIRE_EQUAL(late, c.many_row_groups);
+    BOOST_REQUIRE(dictionary);
+    if (c.dictionary_fallback) {
+        const auto v = summary.find_column({"v"});
+        BOOST_REQUIRE(v);
+        BOOST_REQUIRE(summary.has_dictionary(0, *v));
+    }
+
+    auto permit = env.make_reader_permit();
+    assert_that(sst->make_full_scan_reader(s, permit)).produces(muts).produces_end_of_stream();
+    assert_that(sst->make_reader(s, permit, query::full_partition_range, s->full_slice())).produces(muts).produces_end_of_stream();
+    const auto rs = s->make_reversed();
+    const auto reversed_slice = query::reverse_slice(*s, s->full_slice());
+    for (const auto& m : muts) {
+        const auto pr = dht::partition_range::make_singular(m.decorated_key());
+        assert_that(sst->make_reader(s, permit, pr, s->full_slice())).produces(m).produces_end_of_stream();
+        check_equal(read_all(sst->make_reader(rs, permit, pr, reversed_slice)), {reverse(m)});
+    }
+    BOOST_REQUIRE(validate_checksums_and_digests(sst, permit).get().status == validate_checksums_status::valid);
+    BOOST_REQUIRE_EQUAL(validation_errors(env, sst), 0);
+}
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_golden_sstables) {
+    test_env::do_with_async([] (test_env& env) {
+        const char* output_dir = std::getenv(golden_output_dir_variable);
+        const sstring root = output_dir ? output_dir : golden_dir;
+        std::map<std::string_view, uint64_t> fallbacks;
+        for (const auto& c : golden_cases) {
+            const auto dir = fmt::format("{}/{}", root, c.name);
+            if (output_dir) {
+                fallbacks[c.name] = write_golden_sstable(env, c, dir);
+                if (c.dictionary_fallback) {
+                    BOOST_REQUIRE_GT(fallbacks[c.name], fallbacks.at("small_row_groups"));
+                }
+            }
+            check_golden_sstable(env, c, dir);
+        }
     }).get();
 }
