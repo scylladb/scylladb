@@ -27,7 +27,14 @@ struct object_storage_metrics_labels {
     std::string type;
     std::string endpoint;
     std::string class_name;
+    std::string client_id;
 };
+
+// A number unique to each object storage client on this shard. Its metrics carry
+// it as a label, so that two clients serving one endpoint, such as the client of
+// a dropped endpoint and the one made after the endpoint is added back, report
+// side by side.
+uint64_t next_object_storage_client_id();
 
 // The bytes an object storage client has moved to and from objects. The client
 // counts them, because only it sees the transfers; its owner reports them.
