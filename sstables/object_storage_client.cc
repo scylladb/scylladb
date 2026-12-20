@@ -117,29 +117,20 @@ static std::string endpoint_label(const db::object_storage_endpoint_param& ep) {
     return fmt::format("{}:{}", url.host, url.port);
 }
 
-// Bytes moved to and from objects. The backends count them, and the storage
-// manager keeps one client wrapper per endpoint per shard, so the labels are
-// unique here.
+// Bytes moved to and from objects. The backends count them.
 class object_storage_byte_metrics {
     seastar::metrics::metric_groups _metrics;
 public:
-    object_storage_byte_metrics(const db::object_storage_endpoint_param& ep, std::function<utils::object_storage_bytes()> bytes) {
+    object_storage_byte_metrics(const db::object_storage_endpoint_param& ep, uint64_t client_id, std::function<utils::object_storage_bytes()> bytes) {
         namespace sm = seastar::metrics;
-        std::vector<sm::label_instance> labels{sm::label("type")(ep.type()), sm::label("endpoint")(endpoint_label(ep))};
-        try {
-            _metrics.add_group("object_storage", {
-                sm::make_counter("total_read_bytes", [bytes] { return bytes().read; },
-                        sm::description("Total number of bytes read from objects"), labels),
-                sm::make_counter("total_write_bytes", [bytes] { return bytes().written; },
-                        sm::description("Total number of bytes written to objects"), labels),
-            });
-        } catch (const seastar::metrics::double_registration& e) {
-            // An endpoint dropped from the configuration keeps its client for as
-            // long as sstables reference it, so a client created after the same
-            // endpoint is added back can find the labels taken. Losing the metrics
-            // is not a reason to fail the operation that created the client.
-            osclog.warn("Not reporting object storage bytes for {}: {}", ep.key(), e.what());
-        }
+        std::vector<sm::label_instance> labels{sm::label("type")(ep.type()), sm::label("endpoint")(endpoint_label(ep)),
+                sm::label("client_id")(fmt::to_string(client_id))};
+        _metrics.add_group("object_storage", {
+            sm::make_counter("total_read_bytes", [bytes] { return bytes().read; },
+                    sm::description("Total number of bytes read from objects"), labels),
+            sm::make_counter("total_write_bytes", [bytes] { return bytes().written; },
+                    sm::description("Total number of bytes written to objects"), labels),
+        });
     }
 };
 
@@ -156,7 +147,7 @@ public:
     s3_client_wrapper(const db::object_storage_endpoint_param& ep, shard_client_factory cf, s3::group_connections connections)
         : _client(make_s3_client(ep, std::bind_front(&s3_client_wrapper::shard_client, this), std::move(connections)))
         , _cf(std::move(cf))
-        , _byte_metrics(ep, [this] { return _client->bytes(); })
+        , _byte_metrics(ep, _client->client_id(), [this] { return _client->bytes(); })
     {
         _client->report_object_storage_metrics({.type = ep.type(), .endpoint = endpoint_label(ep)});
     }
@@ -237,6 +228,7 @@ static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage
 class gs_client_wrapper : public sstables::object_storage_client {
     shared_ptr<gcp::storage::client> _client;
     std::function<shared_ptr<gcp::storage::client>()> _shard_client;
+    uint64_t _client_id;
     utils::object_storage_metrics_labels _metrics_labels;
     object_storage_byte_metrics _byte_metrics;
 public:
@@ -249,8 +241,9 @@ public:
             }
             return dynamic_pointer_cast<gs_client_wrapper>(lc)->_client;
         })
-        , _metrics_labels{.type = ep.type(), .endpoint = endpoint_label(ep), .class_name = "all"}
-        , _byte_metrics(ep, [this] { return _client->bytes(); })
+        , _client_id(utils::next_object_storage_client_id())
+        , _metrics_labels{.type = ep.type(), .endpoint = endpoint_label(ep), .class_name = "all", .client_id = fmt::to_string(_client_id)}
+        , _byte_metrics(ep, _client_id, [this] { return _client->bytes(); })
     {
         // One http client serves every scheduling group on this shard, hence the
         // fixed class label.
