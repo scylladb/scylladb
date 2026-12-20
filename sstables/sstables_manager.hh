@@ -115,6 +115,9 @@ class storage_manager : public peering_sharded_service<storage_manager> {
     // The clients that talk to the object storage, one per address. Endpoints that
     // have the same address share one.
     std::unordered_map<sstring, object_storage_endpoint> _address_clients;
+    // The clients of addresses dropped from the config. Open sstables or a backup in
+    // progress may still use them, so they are closed only in stop().
+    std::vector<shared_ptr<object_storage_client>> _retired_clients;
     std::unique_ptr<config_updater_sync> _config_updater;
     std::unique_ptr<connections_updater_sync> _connections_updater;
     seastar::metrics::metric_groups metrics;

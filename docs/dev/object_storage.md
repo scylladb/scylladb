@@ -52,7 +52,9 @@ object_storage_endpoints:
 The `storage_manager` keeps one client per address, and entries with the same
 `uri` share it. An sstable that is already open, and an upload in progress,
 keep the client they were opened with. When no entry names an address any
-more, the `storage_manager` drops its client from the map.
+more, the `storage_manager` retires its client: whoever holds it keeps using
+it, with the credentials it had, and the client is closed when the node stops.
+An entry that names the address again gets a new client.
 
 A live update of the list (from `scylla.yaml` on SIGHUP, from `system.config`,
 or from cluster config) can change only the credentials of an entry that keeps
