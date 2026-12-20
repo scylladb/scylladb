@@ -2058,6 +2058,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_cluster_config_manager = defer_verbose_shutdown("cluster config manager", [] {
                 cluster_config_manager.stop().get();
             });
+            db.invoke_on_all([] (replica::database& db) {
+                db.plug_cluster_config_manager(cluster_config_manager.local());
+            }).get();
+            auto unplug_cluster_config_manager = defer_verbose_shutdown("cluster config manager in the database", [&db] {
+                db.invoke_on_all([] (replica::database& db) { db.unplug_cluster_config_manager(); }).get();
+            });
             // Stopped before the manager, which unregisters its callbacks.
             static sharded<db::cluster_config_db_config_bridge> cluster_config_db_config_bridge;
             cluster_config_db_config_bridge.start(std::ref(cluster_config_manager), std::ref(*cfg)).get();
@@ -2408,6 +2414,10 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // A keyspace on object storage needs its endpoint to open its sstables, and the
             // endpoint list can come from cluster config. The config tables are system tables,
             // so what they held at shutdown can be applied before the user keyspaces load.
+            // Loading also reshards and reshapes, and the flush after the commitlog replay
+            // below writes sstables, all in the format that each table chooses from the
+            // cluster config (sstables_manager::choose_sstable_version()). Until the first
+            // refresh, every table chooses the native format.
             cluster_config_manager.local().refresh().get();
 
             checkpoint(stop_signal, "loading non-system sstables");

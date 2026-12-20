@@ -69,6 +69,7 @@ config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
+config_value parse_sstable_data_format(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -262,6 +263,17 @@ constexpr std::array registry_options = {
         .default_value = 0.05,
         .valid_range = floating_point_range::make({0}, {1}),
     },
+    // sstables_manager::choose_sstable_version() reads it on demand for every new sstable.
+    // Its feature also gates the Parquet format: see that function.
+    option{
+        .name = option_name::sstable_data_format,
+        .description = "The format of the Data file of new sstables of a table: 'native' or 'parquet'. "
+                "It affects only sstables written after the change. System tables and compact storage tables ignore it",
+        .scopes = table_oriented_scopes,
+        .default_value = std::string_view("native"),
+        .custom_parser = parse_sstable_data_format,
+        .custom_expected_description = "'native' or 'parquet'",
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
@@ -441,6 +453,13 @@ config_value parse_auto_scrub_period_seconds(std::string_view value) {
 config_value parse_compaction_controller(std::string_view value) {
     if (value != "backlog_proportional" && value != "rate_matching") {
         throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
+    }
+    return value;
+}
+
+config_value parse_sstable_data_format(std::string_view value) {
+    if (value != "native" && value != "parquet") {
+        throw marshal_exception("unknown sstable data format");
     }
     return value;
 }
