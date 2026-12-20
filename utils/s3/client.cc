@@ -2719,13 +2719,14 @@ client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, 
             objects_per_page, entries_batch)
 {}
 
-client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch)
+client::bucket_lister::bucket_lister(shared_ptr<client> client, sstring bucket, sstring prefix, lister::filter_type filter, size_t objects_per_page, size_t entries_batch, seastar::abort_source* as)
     : _client(std::move(client))
     , _bucket(std::move(bucket))
     , _prefix(std::move(prefix))
     , _max_keys(format("{}", objects_per_page))
     , _filter(std::move(filter))
     , _queue(entries_batch)
+    , _as(as)
 {
 }
 
@@ -2785,6 +2786,9 @@ future<> client::bucket_lister::start_listing() {
 
         std::vector<sstring> names;
         try {
+            if (_as) {
+                _as->check();
+            }
             co_await _client->make_request(std::move(req),
                 [&names, &continuation_token] (const http::reply& reply, input_stream<char>&& in) mutable -> future<> {
                     auto input = std::move(in);
@@ -2792,9 +2796,10 @@ future<> client::bucket_lister::start_listing() {
                     auto list = parse_list_of_objects(std::move(body));
                     names = std::move(list.first);
                     continuation_token = std::move(list.second);
-                }, http::reply::status_type::ok);
+                }, http::reply::status_type::ok, _as);
         } catch (...) {
-            _queue.abort(std::current_exception());
+            // A page interrupted by the abort fails with an I/O error; report the abort instead.
+            _queue.abort(_as && _as->abort_requested() ? _as->abort_requested_exception_ptr() : std::current_exception());
             co_return;
         }
 

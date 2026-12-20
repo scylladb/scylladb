@@ -994,6 +994,49 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_list_objects, local_gcs_wrapper, *che
     }
 }
 
+// SCYLLADB-7518: an abort during a listing ends it before the next page is requested.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_list_objects_abort, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& env = *this;
+    auto ep = db::object_storage_endpoint_param(db::object_storage_endpoint_param::gs_storage{
+        .endpoint = env.endpoint,
+        .credentials_file = "none",
+    });
+
+    seastar::semaphore memory{16 * 1024 * 1024};
+    auto client = sstables::make_object_storage_client(ep, memory, [] {
+        return seastar::shared_ptr<sstables::object_storage_client>{};
+    });
+
+    auto dir = make_name();
+    constexpr size_t n_objects = 4;
+    for (size_t i = 0; i < n_objects; ++i) {
+        auto name = fmt::format("{}/{}", dir, i);
+        env.objects_to_delete.emplace_back(name);
+        co_await create_object_of_size(env.client(), env.bucket, name, 128);
+    }
+
+    abort_source as;
+    auto lister = client->make_object_lister(env.bucket, dir + "/", [] (const std::filesystem::path&, const directory_entry&) { return true; }, &as);
+    std::exception_ptr ex;
+    size_t listed = 0;
+    try {
+        // All objects fit in the first page, so the abort is seen when the next one is due.
+        while (co_await lister.get()) {
+            if (++listed == 1) {
+                as.request_abort();
+            }
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await lister.close();
+    co_await client->close();
+
+    BOOST_REQUIRE_EQUAL(listed, n_objects);
+    BOOST_REQUIRE(ex);
+    BOOST_REQUIRE_THROW(std::rethrow_exception(ex), abort_requested_exception);
+}
+
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_delete_object, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
     auto& env = *this;
     auto& c = env.client();
