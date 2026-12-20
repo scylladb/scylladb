@@ -14,20 +14,17 @@
 #include <seastar/http/client.hh>
 
 #include "utils/object_storage_metrics.hh"
-#include "utils/log.hh"
-
-static logging::logger oslog("object_storage_metrics");
 
 using namespace seastar;
 
 utils::http_client_metrics::http_client_metrics(const seastar::http::client& http, object_storage_metrics_labels labels) {
     namespace sm = seastar::metrics;
-    auto endpoint = labels.endpoint;
     auto type_label = sm::label("type")(std::move(labels.type));
     auto ep_label = sm::label("endpoint")(std::move(labels.endpoint));
     auto sg_label = sm::label("class")(std::move(labels.class_name));
+    auto id_label = sm::label("client_id")(std::move(labels.client_id));
     auto method_label = sm::label("method");
-    std::vector<sm::label_instance> label_set{type_label, ep_label, sg_label};
+    std::vector<sm::label_instance> label_set{type_label, ep_label, sg_label, id_label};
 
     std::vector<sm::metric_definition> defs;
 
@@ -70,13 +67,10 @@ utils::http_client_metrics::http_client_metrics(const seastar::http::client& htt
                 (sm::skip_when_empty::yes));
     }
 
-    try {
-        _metrics.add_group("object_storage", defs);
-    } catch (const seastar::metrics::double_registration& e) {
-        // An endpoint dropped from the configuration keeps its client for as long
-        // as anything references it, so a client created after the same endpoint
-        // is added back can find the labels taken. Reporting metrics is not worth
-        // failing whatever operation created the client.
-        oslog.warn("Not reporting object storage metrics for {}: {}", endpoint, e.what());
-    }
+    _metrics.add_group("object_storage", defs);
+}
+
+uint64_t utils::next_object_storage_client_id() {
+    static thread_local uint64_t next = 0;
+    return next++;
 }
