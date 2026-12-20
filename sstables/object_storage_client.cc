@@ -10,10 +10,12 @@
 #include <string>
 #include <optional>
 
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/core/units.hh>
 #include <fmt/core.h>
 
 #include "utils/log.hh"
@@ -30,6 +32,7 @@
 #include "utils/lister.hh"
 #include "utils/http.hh"
 #include "utils/object_storage_metrics.hh"
+#include "utils/error_injection.hh"
 
 #include <seastar/core/metrics.hh>
 
@@ -368,9 +371,26 @@ public:
 
         auto upload_one = [this, as, &up, &f](object_name name, uint64_t offset, uint64_t size) -> future<> {
             uint64_t pos = offset;
-            auto sink = make_upload_sink(std::move(name), object_storage_attributes{}, as);
+            // Aborted when the piece fails, so that close() drains the chunks
+            // in flight without committing what was uploaded as the whole piece.
+            abort_source piece_as;
+            optimized_optional<abort_source::subscription> forward_abort;
+            if (as) {
+                forward_abort = as->subscribe([&piece_as] () noexcept { piece_as.request_abort(); });
+                if (as->abort_requested()) {
+                    piece_as.request_abort();
+                }
+            }
+            auto sink = make_upload_sink(std::move(name), object_storage_attributes{}, &piece_as);
+            std::exception_ptr ex;
+            try {
             while (size > 0) {
                 auto rem = std::min(size, size_t(64*1024));
+                if (pos - offset >= 8_MiB) {
+                    utils::get_local_injector().inject("gcs_upload_file_read_error", [] {
+                        throw std::system_error(EIO, std::system_category(), "injected read error");
+                    });
+                }
                 auto buf = co_await f.dma_read_bulk<char>(pos, rem);
                 auto n = buf.size();
                 if (n == 0) {
@@ -382,7 +402,20 @@ public:
                 size -= n;
             }
             co_await sink.flush();
-            co_await sink.close();
+            } catch (...) {
+                ex = std::current_exception();
+                piece_as.request_abort();
+            }
+            try {
+                co_await sink.close();
+            } catch (...) {
+                if (!ex) {
+                    ex = std::current_exception();
+                }
+            }
+            if (ex) {
+                std::rethrow_exception(ex);
+            }
         };
         constexpr size_t chunk_size = 8*1024*1024;
 
