@@ -169,7 +169,16 @@ with newer ones and are wrong at large cardinalities)
     string32 = string32_size byte*
     string32_size = be32
 
-There are currently no defined attributes.
+The encryption extension (`ent/encryption/encryption.cc`) defines these
+attributes:
+
+- `scylla_encryption_options`: the encryption options of the table, as a
+  `map<string, string>` serialized with the IDL serializer.
+- `scylla_key_id`: the ID of the key, as the key provider gives it.
+- `encrypted_components`: a bit mask of the component types with
+  file-level encryption, other than the Data file, as a 32-bit
+  little-endian integer. Bit `i` stands for the component type with the
+  value `i` of `sstables::component_type`.
 
 ## run_identifier subcomponent
 
