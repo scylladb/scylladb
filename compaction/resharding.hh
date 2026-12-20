@@ -41,7 +41,9 @@ using reshard_candidates = utils::chunked_vector<reshard_candidate>;
 // total work, so that the work is spread over all shards when there's enough free space.
 //
 // Only sstables of the same resharding group are resharded together. The sstables are sorted on their group,
-// and then taken in order: a job takes the next sstables of its group as long as they fit in its limits. If not
+// and then on their first token, so that a job reshards sstables close to each other in the token space, which
+// overlap more, leaving less work to reshape. They're taken in that order: a job takes the next sstables of its
+// group as long as they fit in its limits. If not
 // even the next sstable fits, it's resharded alone if it fits in the free space left, or if no job is running,
 // so that resharding always makes progress. Otherwise, the shard has to wait for a running job to be done.
 class reshard_job_builder {

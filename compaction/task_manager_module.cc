@@ -94,7 +94,7 @@ reshard_job_builder::reshard_job_builder(reshard_candidates sstables, size_t max
     , _max_sstables_per_job(std::max(max_sstables_per_job, size_t(1)))
     , _shard_count(shard_count)
 {
-    std::ranges::stable_sort(_sstables, std::less{}, &reshard_candidate::group);
+    std::ranges::sort(_sstables, std::less{}, [] (const reshard_candidate& c) { return std::tie(c.group, c.info.first_token); });
     auto total_size = std::ranges::fold_left(_sstables | std::views::transform([] (const reshard_candidate& c) { return c.info.bytes_on_disk; }), uint64_t(0), std::plus{});
     _fair_share = std::max((total_size + _shard_count - 1) / _shard_count, uint64_t(1));
 }

@@ -819,14 +819,15 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_job_builder) {
         constexpr unsigned shard_count = 8;
         constexpr size_t max_sstables_per_job = 32;
 
-        // Open infos of sstables of the given sizes, and resharding groups if given. Each is told apart by its
-        // generation, which is its index, counted from 1.
-        auto make_infos = [&] (const std::vector<uint64_t>& sizes, const std::vector<int64_t>& groups = {}) {
+        // Open infos of sstables of the given sizes, and resharding groups and first tokens if given. Each is told
+        // apart by its generation, which is its index, counted from 1.
+        auto make_infos = [&] (const std::vector<uint64_t>& sizes, const std::vector<int64_t>& groups = {}, const std::vector<int64_t>& first_tokens = {}) {
             compaction::reshard_candidates infos;
             for (size_t i = 0; i < sizes.size(); ++i) {
                 auto info = sst->get_open_info().get();
                 info.bytes_on_disk = sizes[i];
                 info.generation = sstables::generation_type(i + 1);
+                info.first_token = dht::token(first_tokens.empty() ? int64_t(i) : first_tokens[i]);
                 infos.push_back(compaction::reshard_candidate{.group = groups.empty() ? 0 : groups[i], .info = std::move(info)});
             }
             return infos;
@@ -920,6 +921,19 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_job_builder) {
             BOOST_REQUIRE(job);
             BOOST_REQUIRE_EQUAL(generations(*job), std::vector<int64_t>({1, 3, 5}));
             BOOST_REQUIRE(builder.empty());
+        }
+
+        // Within a group, sstables are resharded in the order of their first token.
+        {
+            auto builder = compaction::reshard_job_builder(make_infos(std::vector<uint64_t>(6, 10 * MB), {0, 0, 0, 1, 1, 1}, {30, 10, 20, 5, -5, 0}), 2, 1);
+            std::vector<std::vector<int64_t>> jobs;
+            while (!builder.empty()) {
+                auto job = builder.next_job(std::numeric_limits<uint64_t>::max());
+                BOOST_REQUIRE(job);
+                jobs.push_back(generations(*job));
+                builder.job_done(job->bytes_on_disk);
+            }
+            BOOST_REQUIRE_EQUAL(jobs, std::vector<std::vector<int64_t>>({{2, 3}, {1}, {5, 6}, {4}}));
         }
 
         // Shards take turns: a shard's job is done when its turn comes, and it asks for another. When it has to
