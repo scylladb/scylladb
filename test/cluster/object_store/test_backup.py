@@ -264,6 +264,53 @@ async def test_backup_is_abortable_in_s3_client(manager: ScyllaClusterManager, o
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_backup_fails_on_first_failed_upload(manager: ScyllaClusterManager, object_storage):
+    '''a failed upload aborts the backup on every shard, and the backup reports that failure
+
+    Nothing retries a failed file, so the backup has failed already, and the
+    files other shards would upload after it are wasted (SCYLLADB-7322).
+    '''
+    objconf = object_storage.create_endpoint_conf()
+    cfg = {'enable_user_defined_functions': False,
+           'object_storage_endpoints': objconf,
+           'task_ttl_in_seconds': 300
+           }
+    cmd = ['--smp', '2', '--logger-log-level', 'snapshots=trace:task_manager=trace:api=info']
+    server = await manager.server_add(config=cfg, cmdline=cmd)
+    cql = manager.get_cql()
+    cf = 'test_cf'
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': '1'}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} ( name text primary key, value text );")
+        for batch in range(3):
+            await asyncio.gather(*(cql.run_async(f"INSERT INTO {ks}.{cf} ( name, value ) VALUES ('{batch}-{i}', 'v');") for i in range(20)))
+            await manager.api.flush_keyspace(server.ip_addr, ks)
+        snap_name, files = await take_snapshot_on_one_server(ks, server, manager, logger)
+        assert len(files) > 1
+
+        # Every worker stops at the breakpoint after starting one file. The one on shard 0
+        # fails, the one on shard 1 waits and then runs into the abort.
+        await manager.api.enable_injection(server.ip_addr, 'backup_task_pause', one_shot=False)
+        await manager.api.enable_injection(server.ip_addr, 'backup_task_upload_failure', one_shot=False, parameters={'shard': 0})
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
+        prefix = unique_name('backup_')
+        tid = await manager.api.backup(server.ip_addr, ks, cf, snap_name, object_storage.address, object_storage.bucket_name, prefix)
+
+        await log.wait_for(r'shard 0:.*Aborting the backup worker', r'shard 1:.*Aborting the backup worker', from_mark=mark, timeout=60)
+        await manager.api.message_injection(server.ip_addr, 'backup_task_upload_failure')
+        await manager.api.message_injection(server.ip_addr, 'backup_task_pause')
+        status = await manager.api.wait_task(server.ip_addr, tid)
+        assert status is not None and status['state'] == 'failed', f'Backup did not fail: {status}'
+        assert 'injected upload failure' in status['error'], f'Unexpected backup error: {status}'
+
+        uploaded = bucket_objects(object_storage, f'{prefix}/')
+        assert not uploaded, f'Backup kept uploading after a failure: {sorted(uploaded)}'
+        # Only the failure that caused the abort is an error; the uploads it aborted are not.
+        errors = await log.grep(r'Error uploading', from_mark=mark)
+        assert len(errors) == 1 and 'injected upload failure' in errors[0][0], f'Unexpected upload errors: {errors}'
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_backup_waits_for_sstable_deletion_notification(manager: ScyllaClusterManager, object_storage):
     '''a backup worker must outlive the sstable-deletion notifications it started
 
