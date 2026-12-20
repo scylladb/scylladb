@@ -1161,6 +1161,37 @@ SEASTAR_THREAD_TEST_CASE(test_client_list_objects_incomplete_proxy) {
     client_list_objects_incomplete(make_proxy_client);
 }
 
+// SCYLLADB-7518: an abort during a listing ends it before the remaining pages are requested.
+void client_list_objects_abort(const client_maker_function& client_maker) {
+    s3_test_fixture guard(client_maker);
+    auto client = guard.client();
+    const sstring& bucket = guard.bucket();
+    const sstring prefix("testprefix/");
+
+    populate_bucket(client, bucket, prefix, 12);
+
+    abort_source as;
+    // Pages of 5 into a queue of 2: the lister stays blocked inside the first page until it is drained.
+    s3::client::bucket_lister lister(client, bucket, prefix, [] (const fs::path&, const directory_entry&) { return true; }, 5, 2, &as);
+    auto close_lister = deferred_close(lister);
+
+    BOOST_REQUIRE(lister.get().get());
+    as.request_abort();
+
+    size_t listed = 1;
+    BOOST_REQUIRE_THROW(while (lister.get().get()) { ++listed; }, abort_requested_exception);
+    // The abort drops what the lister had queued, so only an upper bound holds: nothing past the first page.
+    BOOST_REQUIRE_LE(listed, 5);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_abort_s3) {
+    client_list_objects_abort(make_s3_client);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_client_list_objects_abort_proxy) {
+    client_list_objects_abort(make_proxy_client);
+}
+
 // Not using s3_test_fixture here — the test intentionally targets a
 // non-existent bucket, so there is no bucket to create or clean up.
 void client_broken_bucket(const client_maker_function& client_maker) {

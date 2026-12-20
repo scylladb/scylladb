@@ -100,7 +100,8 @@ public:
     virtual future<bool> object_exists(object_name name, abort_source* as = nullptr) = 0;
     virtual future<object_storage_attributes> get_object_metadata(object_name name, abort_source* as = nullptr) = 0;
 
-    virtual abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type) = 0;
+    // Unlike the other operations, the lister keeps the abort source: it must outlive the lister, until close() resolves.
+    virtual abstract_lister make_object_lister(std::string bucket, std::string prefix, lister::filter_type, abort_source* = nullptr) = 0;
 
     virtual future<> upload_file(std::filesystem::path path, object_name, utils::upload_progress& up, seastar::abort_source* = nullptr) = 0;
 
