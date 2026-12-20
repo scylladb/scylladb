@@ -292,12 +292,6 @@ consteval auto filter_sstable_versions() {
     return r;
 }
 
-// Whether test/resource/sstables has sstables of version `v`. A Parquet
-// Data file gets them once its format is frozen.
-constexpr bool has_test_resource_sstables(sstable_version_types v) {
-    return !has_parquet_data_file(v);
-}
-
 // How a test of the sstables in test/resource/sstables gets the sstable of
 // a version.
 enum class resource_sstable_source {
@@ -314,13 +308,13 @@ struct resource_sstable_variant {
 };
 
 // The sstables that the tests of test/resource/sstables read: the stored
-// sstable of every version that has one, and the `mu` sstable rewritten to
-// `mu_parquet`. The rewritten ones check the writer and the reader of
-// `mu_parquet` against the same assertions.
+// sstable of every version, and the `mu` sstable rewritten to `mu_parquet`.
+// The stored `mu_parquet` sstables guard the reading of files that an older
+// build wrote. The rewritten ones check the current writer against the same
+// assertions.
 inline constexpr auto resource_sstable_variants = [] {
-    constexpr auto stored = filter_sstable_versions<all_sstable_versions, has_test_resource_sstables>();
-    std::array<resource_sstable_variant, stored.size() + 1> r{};
-    std::ranges::transform(stored, r.begin(), [] (sstable_version_types v) {
+    std::array<resource_sstable_variant, all_sstable_versions.size() + 1> r{};
+    std::ranges::transform(all_sstable_versions, r.begin(), [] (sstable_version_types v) {
         return resource_sstable_variant{v};
     });
     r.back() = {sstable_version_types::mu_parquet, resource_sstable_source::rewritten};

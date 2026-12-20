@@ -84,6 +84,17 @@ inline sstring get_test_dir(const sstring& name, const schema_ptr s)
     return seastar::format("test/resource/sstables/{}/{}/{}-1c6ace40fad111e7b9cf000000000002", name, s->ks_name(), s->cf_name());
 }
 
+// The directory of the sstables of `version` among the resource sstables
+// `name`. A Parquet sstable has the same file names as a `mu` sstable of
+// the same generation, except for its Data file, so the Parquet sstables
+// are in a tree of their own: test/resource/sstables/parquet.
+inline sstring get_test_dir(const sstring& name, const schema_ptr s, sstable_version_types version)
+{
+    return has_parquet_data_file(version)
+            ? seastar::format("test/resource/sstables/parquet/{}/{}/{}-1c6ace40fad111e7b9cf000000000002", name, s->ks_name(), s->cf_name())
+            : get_test_dir(name, s);
+}
+
 // Loads the sstable `generation` of the resource sstables `name`, as
 // `variant` says, for reading with the schema `s`. `write_schema` is the
 // schema that the sstable was written with, if it differs from `s`. The
@@ -97,12 +108,12 @@ inline sstring get_test_dir(const sstring& name, const schema_ptr s)
 inline shared_sstable load_resource_sstable(test_env& env, schema_ptr s, const sstring& name, generation_type::int_t generation,
         resource_sstable_variant variant, schema_ptr write_schema = nullptr) {
     if (variant.source == resource_sstable_source::stored) {
-        return env.reusable_sst(s, get_test_dir(name, s), generation, variant.version).get();
+        return env.reusable_sst(s, get_test_dir(name, s, variant.version), generation, variant.version).get();
     }
     if (!write_schema) {
         write_schema = s;
     }
-    auto source = env.reusable_sst(write_schema, get_test_dir(name, write_schema), generation, sstable_version_types::mu).get();
+    auto source = env.reusable_sst(write_schema, get_test_dir(name, write_schema, sstable_version_types::mu), generation, sstable_version_types::mu).get();
     auto cfg = env.manager().configure_writer();
     cfg.parquet_row_group_size = 1;
     cfg.parquet_page_set_size = 1;
