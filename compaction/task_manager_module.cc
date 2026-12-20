@@ -219,33 +219,33 @@ future<> reshard(sstables::sstable_directory& dir, reshard_job job, replica::tab
     // silently skipping and leaving SSTables orphaned.
     auto& cm = table.get_compaction_manager();
     co_await cm.run_custom_job(t, compaction_type::Reshard, "Reshard compaction", [&] (compaction_data& info, compaction_progress_monitor& progress_monitor) -> future<> {
-            co_await utils::get_local_injector().inject("reshard_compaction_wait", [&] (auto& handler) -> future<> {
-                if (handler.get("table") != std::string_view(table.schema()->cf_name())) {
-                    co_return;
-                }
-                tasks::tmlogger.info("reshard_compaction_wait: waiting");
-                try {
-                    co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5), &info.abort);
-                } catch (const abort_requested_exception&) {
-                    // The job was stopped. Let the compaction writer notice it at the first
-                    // fragment and throw compaction_stopped_exception, as it does without the
-                    // injection.
-                }
-                tasks::tmlogger.info("reshard_compaction_wait: released");
-            });
-            auto erm = table.get_effective_replication_map(); // keep alive around compaction.
+        co_await utils::get_local_injector().inject("reshard_compaction_wait", [&] (auto& handler) -> future<> {
+            if (handler.get("table") != std::string_view(table.schema()->cf_name())) {
+                co_return;
+            }
+            tasks::tmlogger.info("reshard_compaction_wait: waiting");
+            try {
+                co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5), &info.abort);
+            } catch (const abort_requested_exception&) {
+                // The job was stopped. Let the compaction writer notice it at the first
+                // fragment and throw compaction_stopped_exception, as it does without the
+                // injection.
+            }
+            tasks::tmlogger.info("reshard_compaction_wait: released");
+        });
+        auto erm = table.get_effective_replication_map(); // keep alive around compaction.
 
-            compaction_descriptor desc(sstlist);
-            desc.options = compaction_type_options::make_reshard(vnodes_resharding);
-            desc.creator = creator;
-            desc.sharder = &erm->get_sharder(*table.schema());
-            desc.owned_ranges = owned_ranges_ptr;
+        compaction_descriptor desc(sstlist);
+        desc.options = compaction_type_options::make_reshard(vnodes_resharding);
+        desc.creator = creator;
+        desc.sharder = &erm->get_sharder(*table.schema());
+        desc.owned_ranges = owned_ranges_ptr;
 
-            auto result = co_await compact_sstables(std::move(desc), info, t, progress_monitor);
-            // input sstables are moved, to guarantee their resources are released once we're done
-            // resharding them.
-            co_await when_all_succeed(dir.collect_output_unshared_sstables(std::move(result.new_sstables), sstables::sstable_directory::can_be_remote::yes), dir.remove_sstables(std::move(sstlist))).discard_result();
-        }, parent_info, throw_if_stopping::yes);
+        auto result = co_await compact_sstables(std::move(desc), info, t, progress_monitor);
+        // input sstables are moved, to guarantee their resources are released once we're done
+        // resharding them.
+        co_await when_all_succeed(dir.collect_output_unshared_sstables(std::move(result.new_sstables), sstables::sstable_directory::can_be_remote::yes), dir.remove_sstables(std::move(sstlist))).discard_result();
+    }, parent_info, throw_if_stopping::yes);
 }
 
 struct table_tasks_info {
