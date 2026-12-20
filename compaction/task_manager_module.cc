@@ -6,11 +6,14 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <seastar/core/condition-variable.hh>
+#include <seastar/core/semaphore.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 
 #include "compaction/task_manager_module.hh"
 #include "compaction/compaction_manager.hh"
+#include "compaction/resharding.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "sstables/sstables.hh"
@@ -20,29 +23,6 @@
 #include "replica/compaction_group.hh"
 
 using namespace std::chrono_literals;
-
-namespace replica {
-
-// Helper structure for resharding.
-//
-// Describes the sstables (represented by their foreign_sstable_open_info) that are shared and
-// need to be resharded. Each shard will keep one such descriptor, that contains the list of
-// SSTables assigned to it, and their total size. The total size is used to make sure we are
-// fairly balancing SSTables among shards.
-struct reshard_shard_descriptor {
-    sstables::sstable_directory::sstable_open_info_vector info_vec;
-    uint64_t uncompressed_data_size = 0;
-
-    bool total_size_smaller(const reshard_shard_descriptor& rhs) const {
-        return uncompressed_data_size < rhs.uncompressed_data_size;
-    }
-
-    uint64_t size() const {
-        return uncompressed_data_size;
-    }
-};
-
-} // namespace replica
 
 namespace compaction {
 
@@ -57,11 +37,9 @@ collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<r
     // Each sharded object has its own shared SSTables. We can use a clever algorithm in which they
     // all distributely figure out which SSTables to exchange, but we'll keep it simple and move all
     // their foreign_sstable_open_info to a coordinator (the shard who called this function). We can
-    // move in bulk and that's efficient. That shard can then distribute the work among all the
+    // move in bulk and that's efficient. That shard can then hand out the work to all the
     // others who will reshard.
     auto coordinator = this_shard_id();
-    // We will first move all of the foreign open info to temporary storage so that we can sort
-    // them. We want to distribute bigger sstables first.
     const auto* sorted_owned_ranges_ptr = owned_ranges_ptr.get();
     co_await dir.invoke_on_all([&] (sstables::sstable_directory& d) -> future<> {
         auto shared_sstables = d.retrieve_shared_sstables();
@@ -94,75 +72,139 @@ collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<r
     co_return info_vec;
 }
 
-// Given a vector of shared sstables to be resharded, distribute it among all shards.
-// The vector is first sorted to make sure that we are moving the biggest SSTables first.
-//
-// Returns a reshard_shard_descriptor per shard indicating the work that each shard has to do.
-future<std::vector<replica::reshard_shard_descriptor>>
-distribute_reshard_jobs(sstables::sstable_directory::sstable_open_info_vector source) {
-    auto destinations = std::vector<replica::reshard_shard_descriptor>(this_smp_shard_count());
+// A resharding job writes as much as it reads, and its input is only deleted once it's done, so it
+// temporarily needs free space for its whole input. When a node boots, resharding runs alone in the
+// system: resharding jobs are serialized on each shard by the maintenance semaphore, and nothing else
+// writes. So resharding can take most of the free space, leaving some for the metadata of its output,
+// which is written for every shard owning its data.
+static constexpr float reshard_target_space_overhead = 0.7f;
 
-    std::sort(source.begin(), source.end(), [] (const sstables::foreign_sstable_open_info& a, const sstables::foreign_sstable_open_info& b) {
-        // Sort on descending SSTable sizes.
-        return a.uncompressed_data_size > b.uncompressed_data_size;
-    });
+// Resharding of sstables from the upload directory (nodetool refresh) runs online, alongside writes and
+// regular compaction, so it takes a smaller share of the free space, but still larger than reshape, which
+// targets 10%.
+static constexpr float online_reshard_target_space_overhead = 0.4f;
 
-    for (auto& info : source) {
-        // Choose the stable shard owner with the smallest amount of accumulated work.
-        // Note that for sstables that need cleanup via resharding, owners may contain
-        // a single shard.
-        auto shard_it = std::ranges::min_element(info.owners, [&] (const shard_id& lhs, const shard_id& rhs) {
-            return destinations[lhs].total_size_smaller(destinations[rhs]);
-        });
-        auto& dest = destinations[*shard_it];
-        dest.uncompressed_data_size += info.uncompressed_data_size;
-        dest.info_vec.push_back(std::move(info));
-        co_await coroutine::maybe_yield();
-    }
-
-    co_return destinations;
+reshard_job_builder::reshard_job_builder(utils::chunked_vector<sstables::foreign_sstable_open_info> sstables, size_t max_sstables_per_job, unsigned shard_count)
+    : _sstables(std::move(sstables))
+    , _max_sstables_per_job(std::max(max_sstables_per_job, size_t(1)))
+    , _shard_count(shard_count)
+{
+    auto total_size = std::ranges::fold_left(_sstables | std::views::transform(&sstables::foreign_sstable_open_info::bytes_on_disk), uint64_t(0), std::plus{});
+    _fair_share = std::max((total_size + _shard_count - 1) / _shard_count, uint64_t(1));
 }
 
-// reshards a collection of SSTables.
+std::optional<reshard_job> reshard_job_builder::next_job(uint64_t budget) {
+    if (empty() || _running_jobs >= _shard_count) {
+        on_internal_error(tasks::tmlogger, fmt::format("reshard_job_builder: next job requested with {} sstables left and {} jobs running on {} shards",
+                _sstables.size() - _next, _running_jobs, _shard_count));
+    }
+    auto available = budget - std::min(budget, _reserved_bytes);
+    auto max_job_size = available / (_shard_count - _running_jobs);
+
+    reshard_job job;
+    auto take_next = [&] {
+        auto& info = _sstables[_next++];
+        job.bytes_on_disk += info.bytes_on_disk;
+        job.info_vec.push_back(std::move(info));
+    };
+    while (!empty() && job.info_vec.size() < _max_sstables_per_job && job.bytes_on_disk < _fair_share
+            && job.bytes_on_disk + _sstables[_next].bytes_on_disk <= max_job_size) {
+        take_next();
+    }
+    if (job.info_vec.empty()) {
+        // The next sstable doesn't fit in the shard's share. It's resharded alone if it fits in the free space
+        // left, or if no job is running, so that resharding always makes progress.
+        if (_running_jobs && _sstables[_next].bytes_on_disk > available) {
+            return std::nullopt;
+        }
+        take_next();
+    }
+    ++_running_jobs;
+    _reserved_bytes += job.bytes_on_disk;
+    return job;
+}
+
+void reshard_job_builder::job_done(uint64_t bytes_on_disk) noexcept {
+    --_running_jobs;
+    _reserved_bytes -= bytes_on_disk;
+}
+
+// Hands out the resharding jobs of a table to the shards, one at a time, as they ask for them. It lives on
+// the coordinator shard, which measures the free space every time it builds a job, as the space reclaimed
+// by deletions, like the input of finished jobs, can be reused.
+class reshard_coordinator {
+    reshard_job_builder _builder;
+    const sstables::storage& _storage;
+    float _space_overhead;
+    shard_id _shard = this_shard_id();
+    // Serializes building jobs, so that a measurement of the free space is used for one job only.
+    semaphore _build_lock{1};
+    condition_variable _job_done;
+    bool _stopped = false;
+
+    future<std::optional<reshard_job>> do_next_job() {
+        while (!_stopped && !_builder.empty()) {
+            auto units = co_await get_units(_build_lock, 1);
+            if (_stopped || _builder.empty()) {
+                break;
+            }
+            uint64_t budget = (co_await _storage.free_space()) * _space_overhead;
+            if (auto job = _builder.next_job(budget)) {
+                co_return job;
+            }
+            units.return_all();
+            co_await _job_done.wait();
+        }
+        co_return std::nullopt;
+    }
+public:
+    reshard_coordinator(reshard_job_builder builder, const sstables::storage& storage, float space_overhead)
+        : _builder(std::move(builder))
+        , _storage(storage)
+        , _space_overhead(space_overhead)
+    {}
+
+    // Returns the next job for the calling shard, waiting for running jobs to be done if there isn't
+    // enough free space for it, or std::nullopt if there's nothing left to reshard.
+    future<std::optional<reshard_job>> next_job() {
+        return smp::submit_to(_shard, [this] { return do_next_job(); });
+    }
+
+    // Reports that a job of the calling shard is done, so its space can be reused. If it failed, no
+    // more jobs are handed out.
+    future<> job_done(uint64_t bytes_on_disk, bool failed) {
+        return smp::submit_to(_shard, [this, bytes_on_disk, failed] {
+            _builder.job_done(bytes_on_disk);
+            _stopped |= failed;
+            _job_done.broadcast();
+        });
+    }
+
+    // Stops handing out jobs, after a failure of the calling shard.
+    future<> stop() {
+        return smp::submit_to(_shard, [this] {
+            _stopped = true;
+            _job_done.broadcast();
+        });
+    }
+};
+
+// Reshards the sstables of a job, in a single compaction round.
 //
 // A reference to the compaction manager must be passed so we can register with it. Knowing
 // which table is being processed is a requirement of the compaction manager, so this must be
 // passed too.
 //
-// We will reshard max_sstables_per_job at once.
-//
 // A creator function must be passed that will create an SSTable object in the correct shard,
 // and an I/O priority must be specified.
-future<> reshard(sstables::sstable_directory& dir, sstables::sstable_directory::sstable_open_info_vector shared_info, replica::table& table,
+future<> reshard(sstables::sstable_directory& dir, reshard_job job, replica::table& table,
                            compaction::compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr owned_ranges_ptr, bool vnodes_resharding, tasks::task_info parent_info)
 {
-    // Resharding doesn't like empty sstable sets, so bail early. There is nothing
-    // to reshard in this shard.
-    if (shared_info.empty()) {
-        co_return;
-    }
-
-    // We want to reshard many SSTables at a time for efficiency. However if we have too many we may
-    // be risking OOM.
-    auto max_sstables_per_job = table.schema()->max_compaction_threshold();
-    auto num_jobs = (shared_info.size() + max_sstables_per_job - 1) / max_sstables_per_job;
-    auto sstables_per_job = shared_info.size() / num_jobs;
-
-    std::vector<std::vector<sstables::shared_sstable>> buckets;
-    buckets.reserve(num_jobs);
-    buckets.emplace_back();
-    co_await coroutine::parallel_for_each(shared_info, [&] (sstables::foreign_sstable_open_info& info) -> future<> {
-        auto sst = co_await dir.load_foreign_sstable(info);
-        // Last bucket gets leftover SSTables
-        if ((buckets.back().size() >= sstables_per_job) && (buckets.size() < num_jobs)) {
-            buckets.emplace_back();
-        }
-        buckets.back().push_back(std::move(sst));
+    std::vector<sstables::shared_sstable> sstlist;
+    sstlist.reserve(job.info_vec.size());
+    co_await coroutine::parallel_for_each(job.info_vec, [&] (sstables::foreign_sstable_open_info& info) -> future<> {
+        sstlist.push_back(co_await dir.load_foreign_sstable(info));
     });
-    // There is a semaphore inside the compaction manager in run_resharding_jobs. So we
-    // parallel_for_each so the statistics about pending jobs are updated to reflect all
-    // jobs. But only one will run in parallel at a time
-    //
     // The compaction group view is used here only for job registration and gate-holding;
     // resharding never reads or writes the group's own SSTables. With static (vnode)
     // sharding there is exactly one group per shard; with tablets there may be many.
@@ -176,8 +218,7 @@ future<> reshard(sstables::sstable_directory& dir, sstables::sstable_directory::
     // out-of-space prevention disabling compaction), we must fail loudly rather than
     // silently skipping and leaving SSTables orphaned.
     auto& cm = table.get_compaction_manager();
-    co_await coroutine::parallel_for_each(buckets, [&] (std::vector<sstables::shared_sstable>& sstlist) mutable {
-        return cm.run_custom_job(t, compaction_type::Reshard, "Reshard compaction", [&] (compaction_data& info, compaction_progress_monitor& progress_monitor) -> future<> {
+    co_await cm.run_custom_job(t, compaction_type::Reshard, "Reshard compaction", [&] (compaction_data& info, compaction_progress_monitor& progress_monitor) -> future<> {
             co_await utils::get_local_injector().inject("reshard_compaction_wait", [&] (auto& handler) -> future<> {
                 if (handler.get("table") != std::string_view(table.schema()->cf_name())) {
                     co_return;
@@ -205,7 +246,6 @@ future<> reshard(sstables::sstable_directory& dir, sstables::sstable_directory::
             // resharding them.
             co_await when_all_succeed(dir.collect_output_unshared_sstables(std::move(result.new_sstables), sstables::sstable_directory::can_be_remote::yes), dir.remove_sstables(std::move(sstlist))).discard_result();
         }, parent_info, throw_if_stopping::yes);
-    });
 }
 
 struct table_tasks_info {
@@ -1107,14 +1147,19 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_shard_reshaping
 }
 
 static future<> run_table_resharding_compaction(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr owned_ranges_ptr, bool vnodes_resharding, std::optional<uint64_t>& expected_workload, tasks::task_info task_info) {
-    auto all_jobs = co_await collect_all_shared_sstables(dir, db, keyspace, table, owned_ranges_ptr);
-    auto destinations = co_await distribute_reshard_jobs(std::move(all_jobs));
-
-    uint64_t total_size = std::ranges::fold_left(destinations | std::views::transform(std::mem_fn(&replica::reshard_shard_descriptor::size)), uint64_t(0), std::plus{});
-    expected_workload = total_size;
-    if (total_size == 0) {
+    auto shared_sstables = co_await collect_all_shared_sstables(dir, db, keyspace, table, owned_ranges_ptr);
+    if (shared_sstables.empty()) {
+        // The directory of an sstable state might not even exist, so its free space can't be queried.
+        expected_workload = 0;
         co_return;
     }
+
+    uint64_t total_size = std::ranges::fold_left(shared_sstables | std::views::transform(&sstables::foreign_sstable_open_info::uncompressed_data_size), uint64_t(0), std::plus{});
+    expected_workload = total_size;
+
+    auto space_overhead = dir.local().state() == sstables::sstable_state::upload ? online_reshard_target_space_overhead : reshard_target_space_overhead;
+    auto max_sstables_per_job = db.local().find_column_family(keyspace, table).schema()->max_compaction_threshold();
+    auto coordinator = reshard_coordinator(reshard_job_builder(std::move(shared_sstables), max_sstables_per_job, this_smp_shard_count()), dir.local().get_storage(), space_overhead);
 
     auto start = std::chrono::steady_clock::now();
     dblog.info("Resharding {} for {}.{}", utils::pretty_printed_data_size(total_size), keyspace, table);
@@ -1126,7 +1171,7 @@ static future<> run_table_resharding_compaction(sharded<sstables::sstable_direct
         if (owned_ranges_ptr) {
             local_owned_ranges_ptr = make_lw_shared<const dht::token_range_vector>(*owned_ranges_ptr);
         }
-        auto task = co_await compaction_module.start_shard_resharding_compaction(dir, local_db, keyspace, table, creator, std::move(local_owned_ranges_ptr), vnodes_resharding, destinations, task_info);
+        auto task = co_await compaction_module.start_shard_resharding_compaction(dir, local_db, keyspace, table, creator, std::move(local_owned_ranges_ptr), vnodes_resharding, coordinator, task_info);
         co_await task->done();
     }));
 
@@ -1135,7 +1180,7 @@ static future<> run_table_resharding_compaction(sharded<sstables::sstable_direct
 }
 
 future<tasks::task_manager::task_ptr> task_manager_module::start_table_resharding_compaction(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr owned_ranges_ptr, bool vnodes_resharding, tasks::task_info parent_info) {
-    // The action finds out the workload once it has distributed the sstables among the shards.
+    // The action finds out the workload once it has collected the sstables to reshard.
     auto expected_workload = make_lw_shared<std::optional<uint64_t>>();
     tasks::task_manager::task_builder task_builder{shared_from_this(), resharding_compaction_task_type};
     task_builder.set_scope("table")
@@ -1156,25 +1201,43 @@ future<tasks::task_manager::task_ptr> task_manager_module::start_table_reshardin
     });
 }
 
-static future<> run_shard_resharding_compaction(sharded<sstables::sstable_directory>& dir, replica::database& db, std::string keyspace, std::string table_name, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr local_owned_ranges_ptr, bool vnodes_resharding, std::vector<replica::reshard_shard_descriptor>& destinations, tasks::task_info task_info) {
+static future<> run_shard_resharding_compaction(sharded<sstables::sstable_directory>& dir, replica::database& db, std::string keyspace, std::string table_name, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr local_owned_ranges_ptr, bool vnodes_resharding, reshard_coordinator& coordinator, tasks::task_info task_info) {
     auto& table = db.find_column_family(keyspace, table_name);
-    auto info_vec = std::move(destinations[this_shard_id()].info_vec);
-    co_await reshard(dir.local(), std::move(info_vec), table, creator, std::move(local_owned_ranges_ptr), vnodes_resharding, task_info);
+    std::exception_ptr ex;
+    try {
+        while (auto job = co_await coordinator.next_job()) {
+            auto bytes_on_disk = job->bytes_on_disk;
+            std::exception_ptr job_ex;
+            try {
+                co_await reshard(dir.local(), std::move(*job), table, creator, local_owned_ranges_ptr, vnodes_resharding, task_info);
+            } catch (...) {
+                job_ex = std::current_exception();
+            }
+            co_await coordinator.job_done(bytes_on_disk, bool(job_ex));
+            if (job_ex) {
+                std::rethrow_exception(std::move(job_ex));
+            }
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        co_await coordinator.stop();
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
     co_await dir.local().move_foreign_sstables(dir);
 }
 
-future<tasks::task_manager::task_ptr> task_manager_module::start_shard_resharding_compaction(sharded<sstables::sstable_directory>& dir, replica::database& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr local_owned_ranges_ptr, bool vnodes_resharding, std::vector<replica::reshard_shard_descriptor>& destinations, tasks::task_info parent_info) {
+future<tasks::task_manager::task_ptr> task_manager_module::start_shard_resharding_compaction(sharded<sstables::sstable_directory>& dir, replica::database& db, std::string keyspace, std::string table, compaction_sstable_creator_fn creator, compaction::owned_ranges_ptr local_owned_ranges_ptr, bool vnodes_resharding, reshard_coordinator& coordinator, tasks::task_info parent_info) {
+    // The shard's workload isn't known in advance, as jobs are handed out as shards become free.
     tasks::task_manager::task_builder task_builder{shared_from_this(), resharding_compaction_task_type};
     task_builder.set_scope("shard")
                 .set_keyspace(keyspace)
                 .set_table(table)
                 .set_progress_units("bytes")
-                .set_parent_info(parent_info)
-                .set_workload_fn([workload = destinations[this_shard_id()].size()] () -> future<std::optional<double>> {
-                    co_return workload;
-                });
-    return std::move(task_builder).build([&dir, &db, keyspace = std::move(keyspace), table = std::move(table), creator = std::move(creator), local_owned_ranges_ptr = std::move(local_owned_ranges_ptr), vnodes_resharding, &destinations] (tasks::task_manager::task::impl& self) {
-        return run_shard_resharding_compaction(dir, db, keyspace, table, creator, local_owned_ranges_ptr, vnodes_resharding, destinations, self.info());
+                .set_parent_info(parent_info);
+    return std::move(task_builder).build([&dir, &db, keyspace = std::move(keyspace), table = std::move(table), creator = std::move(creator), local_owned_ranges_ptr = std::move(local_owned_ranges_ptr), vnodes_resharding, &coordinator] (tasks::task_manager::task::impl& self) {
+        return run_shard_resharding_compaction(dir, db, keyspace, table, creator, local_owned_ranges_ptr, vnodes_resharding, coordinator, self.info());
     });
 }
 

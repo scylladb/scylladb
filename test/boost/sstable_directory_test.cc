@@ -8,7 +8,9 @@
 
 
 #include <fmt/format.h>
+#include <deque>
 #include <functional>
+#include <set>
 #include <seastar/core/smp.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/util/file.hh>
@@ -20,6 +22,7 @@
 #include <seastar/testing/test_fixture.hh>
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstable_directory.hh"
+#include "compaction/resharding.hh"
 #include "replica/distributed_loader.hh"
 #include "replica/global_table_ptr.hh"
 #include "test/lib/sstable_utils.hh"
@@ -27,6 +30,7 @@
 #include "test/lib/tmpdir.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
+#include "test/lib/random_utils.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "test/lib/cql_assertions.hh"
@@ -798,8 +802,160 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_respect_max_threshol
             return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
         };
         distributed_loader_for_tests::reshard(sstdir, e.db(), "ks", "cf", std::move(make_sstable)).get();
-        verify_that_all_sstables_are_local(sstdir, 2 * this_smp_shard_count() * this_smp_shard_count()).get();
+        // The sstables are about the same size, and there's plenty of free space, so the jobs are only limited by
+        // max_threshold, and each writes an sstable to every shard.
+        auto max_threshold = cf.schema()->max_compaction_threshold();
+        auto jobs = (num_sstables + max_threshold - 1) / max_threshold;
+        verify_that_all_sstables_are_local(sstdir, jobs * this_smp_shard_count()).get();
       });
+    });
+}
+
+SEASTAR_TEST_CASE(sstable_directory_reshard_job_builder) {
+    return sstables::test_env::do_with_async([] (test_env& env) {
+        auto sst = make_sstable_for_this_shard(std::bind(new_env_sstable, std::ref(env)));
+
+        constexpr uint64_t MB = 1024 * 1024;
+        constexpr unsigned shard_count = 8;
+        constexpr size_t max_sstables_per_job = 32;
+
+        // Open infos of sstables of the given sizes. Each is told apart by its generation, which is its index.
+        auto make_infos = [&] (const std::vector<uint64_t>& sizes) {
+            utils::chunked_vector<sstables::foreign_sstable_open_info> infos;
+            for (size_t i = 0; i < sizes.size(); ++i) {
+                auto info = sst->get_open_info().get();
+                info.bytes_on_disk = sizes[i];
+                info.generation = sstables::generation_type(i + 1);
+                infos.push_back(std::move(info));
+            }
+            return infos;
+        };
+        auto job_size = [] (const compaction::reshard_job& job) {
+            auto size = std::ranges::fold_left(job.info_vec | std::views::transform(&sstables::foreign_sstable_open_info::bytes_on_disk), uint64_t(0), std::plus{});
+            BOOST_REQUIRE_EQUAL(job.bytes_on_disk, size);
+            return size;
+        };
+        auto generations = [] (const compaction::reshard_job& job) {
+            return job.info_vec | std::views::transform([] (const auto& info) { return info.generation.as_int(); }) | std::ranges::to<std::vector>();
+        };
+
+        // Plenty of space: every shard gets a job, of max_threshold sstables at most, which stops once it reaches
+        // its fair share of the work, and the jobs take the sstables in order.
+        {
+            std::vector<uint64_t> sizes(100, 10 * MB);
+            auto total = std::ranges::fold_left(sizes, uint64_t(0), std::plus{});
+            auto builder = compaction::reshard_job_builder(make_infos(sizes), max_sstables_per_job, shard_count);
+            int64_t next_generation = 1;
+            for (unsigned shard = 0; shard < shard_count; ++shard) {
+                auto job = builder.next_job(std::numeric_limits<uint64_t>::max());
+                BOOST_REQUIRE(job);
+                BOOST_REQUIRE(!job->info_vec.empty());
+                BOOST_REQUIRE_LE(job->info_vec.size(), max_sstables_per_job);
+                // 100 sstables of 10MB on 8 shards: 13 sstables reach the fair share of 125MB.
+                BOOST_REQUIRE_EQUAL(job->info_vec.size(), std::min<size_t>(13, sizes.size() + 1 - next_generation));
+                BOOST_REQUIRE_LT(job_size(*job) - 10 * MB, (total + shard_count - 1) / shard_count);
+                for (auto generation : generations(*job)) {
+                    BOOST_REQUIRE_EQUAL(generation, next_generation++);
+                }
+            }
+        }
+
+        // Space for 2 sstables per shard: the space is shared equally, so every shard gets a job of 2 sstables, and
+        // they all run in parallel, rather than the first shards taking it all up to their fair share.
+        {
+            std::vector<uint64_t> sizes(100, 10 * MB);
+            auto builder = compaction::reshard_job_builder(make_infos(sizes), max_sstables_per_job, shard_count);
+            uint64_t reserved = 0;
+            for (unsigned shard = 0; shard < shard_count; ++shard) {
+                auto job = builder.next_job(160 * MB);
+                BOOST_REQUIRE(job);
+                BOOST_REQUIRE_EQUAL(job->info_vec.size(), 2);
+                reserved += job_size(*job);
+            }
+            BOOST_REQUIRE_EQUAL(reserved, 160 * MB);
+        }
+
+        // An sstable bigger than the budget is resharded alone when no job is running, and blocks others meanwhile.
+        {
+            auto builder = compaction::reshard_job_builder(make_infos({300 * MB, 10 * MB}), max_sstables_per_job, shard_count);
+            auto job = builder.next_job(200 * MB);
+            BOOST_REQUIRE(job);
+            BOOST_REQUIRE_EQUAL(generations(*job), std::vector<int64_t>({1}));
+            BOOST_REQUIRE(!builder.next_job(200 * MB));
+            builder.job_done(job->bytes_on_disk);
+            job = builder.next_job(200 * MB);
+            BOOST_REQUIRE(job);
+            BOOST_REQUIRE_EQUAL(generations(*job), std::vector<int64_t>({2}));
+            BOOST_REQUIRE(builder.empty());
+        }
+
+        // Space for 4 sstables at a time: they run on 4 shards, each alone, as the space shared by the 8 shards
+        // is smaller than an sstable, and the others wait until a job is done.
+        {
+            std::vector<uint64_t> sizes(20, 10 * MB);
+            auto builder = compaction::reshard_job_builder(make_infos(sizes), max_sstables_per_job, shard_count);
+            std::vector<compaction::reshard_job> running;
+            for (unsigned shard = 0; shard < 4; ++shard) {
+                auto job = builder.next_job(40 * MB);
+                BOOST_REQUIRE(job);
+                BOOST_REQUIRE_EQUAL(job->info_vec.size(), 1);
+                running.push_back(std::move(*job));
+            }
+            BOOST_REQUIRE(!builder.next_job(40 * MB));
+            // The budget is measured again for every job, so space freed by deletions is reused right away.
+            BOOST_REQUIRE(builder.next_job(50 * MB));
+            builder.job_done(running.back().bytes_on_disk);
+            BOOST_REQUIRE(builder.next_job(50 * MB));
+        }
+
+        // Shards take turns: a shard's job is done when its turn comes, and it asks for another. When it has to
+        // wait, the oldest running job is done. For random sstable sizes and budgets, every sstable is resharded
+        // exactly once, the running jobs never need more than the budget, unless a single job runs, and with
+        // enough budget for all sstables at once, every shard gets a job.
+        for (auto budget : {50 * MB, 500 * MB, 5000 * MB, std::numeric_limits<uint64_t>::max()}) {
+            std::vector<uint64_t> sizes;
+            for (unsigned i = 0; i < 300; ++i) {
+                sizes.push_back(tests::random::get_int<uint64_t>(1, 100 * MB));
+            }
+            auto total = std::ranges::fold_left(sizes, uint64_t(0), std::plus{});
+            auto builder = compaction::reshard_job_builder(make_infos(sizes), max_sstables_per_job, shard_count);
+            std::vector<std::optional<compaction::reshard_job>> running(shard_count);
+            std::deque<unsigned> running_order;
+            std::vector<unsigned> jobs_per_shard(shard_count);
+            std::set<int64_t> resharded;
+            uint64_t running_size = 0;
+            auto finish = [&] (unsigned shard) {
+                builder.job_done(running[shard]->bytes_on_disk);
+                running_size -= running[shard]->bytes_on_disk;
+                running[shard].reset();
+                std::erase(running_order, shard);
+            };
+            for (unsigned shard = 0; !builder.empty(); shard = (shard + 1) % shard_count) {
+                if (running[shard]) {
+                    finish(shard);
+                }
+                auto job = builder.next_job(budget);
+                if (!job) {
+                    BOOST_REQUIRE(!running_order.empty());
+                    finish(running_order.front());
+                    continue;
+                }
+                BOOST_REQUIRE(!job->info_vec.empty());
+                BOOST_REQUIRE_LE(job->info_vec.size(), max_sstables_per_job);
+                for (auto generation : generations(*job)) {
+                    BOOST_REQUIRE(resharded.insert(generation).second);
+                }
+                running_size += job_size(*job);
+                BOOST_REQUIRE(running_size <= budget || running_order.empty());
+                running[shard] = std::move(job);
+                running_order.push_back(shard);
+                ++jobs_per_shard[shard];
+            }
+            BOOST_REQUIRE_EQUAL(resharded.size(), sizes.size());
+            if (budget >= total) {
+                BOOST_REQUIRE(std::ranges::all_of(jobs_per_shard, [] (unsigned jobs) { return jobs > 0; }));
+            }
+        }
     });
 }
 
