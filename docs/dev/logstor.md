@@ -117,6 +117,8 @@ CREATE TABLE keyspace.user_profiles (
 ) WITH storage_engine = 'logstor';
 ```
 
+Logstor tables can be created only in a keyspace with tablets enabled.
+
 Logstor tables cannot be created in strongly consistent keyspaces (`consistency = 'global'`) yet.
 
 Logstor does not encrypt its files yet (SCYLLADB-2394), so a logstor table cannot use encryption at rest:
