@@ -10,6 +10,7 @@
 
 import pytest
 import requests
+from test.pylib.sstable_files import is_data_file
 
 from . import nodetool, rest_api
 from .util import new_test_table
@@ -50,5 +51,5 @@ def test_sstables_by_key(cql, test_keyspace, scylla_only, key_type, cql_key, key
             response.raise_for_status()
             return response.json()
         [sstable] = sstables_by_key(key)
-        assert f'/{ks}/{cf}-' in sstable and sstable.endswith('-Data.db')
+        assert f'/{ks}/{cf}-' in sstable and is_data_file(sstable)
         assert sstables_by_key(missing_key) == []

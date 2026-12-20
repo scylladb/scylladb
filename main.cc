@@ -1331,6 +1331,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             dbcfg.backup_scheduling_group = create_scheduling_group("backup", "bckp", 200, maintenance_supergroup).get();
             dbcfg.export_import_scheduling_group = create_scheduling_group("export_import", "exim", 200, maintenance_supergroup).get();
             dbcfg.available_memory = memory::stats().total_memory();
+            dbcfg.test_sstable_data_format_default = sstables::test_sstable_data_format_default_from_env();
 
             // Make sure to initialize the scheduling group keys at a point where we are sure
             // that nobody will be creating scheduling groups (e.g. service levels controller can do that).

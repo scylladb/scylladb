@@ -150,6 +150,11 @@ public:
     bool ms_listen = false;
     bool clean_data_dir_before_test = true;
     bool strongly_consistent_tables = false;
+    // The data format of new sstables of a table for which no scope stores the
+    // `sstable_data_format` cluster config option, "native" or "parquet". When
+    // disengaged, the environment variable SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT
+    // decides. See sstables::test_sstable_data_format_default_from_env().
+    std::optional<sstring> test_sstable_data_format_default;
 
     std::optional<db_clock::duration> batchlog_replay_timeout;
     std::chrono::milliseconds batchlog_delay = std::chrono::milliseconds(0);

@@ -12,7 +12,6 @@
 # Cassandra to check their assumptions.
 #############################################################################
 
-import glob
 import math
 import os
 import re
@@ -28,6 +27,8 @@ from cassandra import ConsistencyLevel, ReadFailure, ReadTimeout, Unauthorized, 
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import AlreadyExists, InvalidRequest
 from cassandra.query import SimpleStatement, UNSET_VALUE
+
+from test.pylib.sstable_files import glob_data_files
 
 from . import nodetool
 from .test_logs import logfile, logfile_path, wait_for_log
@@ -2400,7 +2401,7 @@ def test_incompressible_data_deflate(cql, test_keyspace):
 # The data files of a table's sstables
 def sstable_data_files(scylla_data_dir, table):
     ks, cf = table.split('.')
-    data_files = glob.glob(os.path.join(scylla_data_dir, ks, f'{cf}-*', '*-Data.db'))
+    data_files = glob_data_files(os.path.join(scylla_data_dir, ks, f'{cf}-*'))
     # The callers flushed the table, so there must be sstables. Without
     # this check, a test checking each sstable would check nothing.
     assert data_files, f'no sstables found for {table}'

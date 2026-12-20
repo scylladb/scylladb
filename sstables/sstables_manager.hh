@@ -256,6 +256,11 @@ public:
         utils::updateable_value<uint32_t> large_data_records_per_sstable = utils::updateable_value<uint32_t>(10);
         bool ignore_component_digest_mismatch = false;
         bool enable_dangerous_direct_import_of_cassandra_counters = false;
+        // For tests only: the data format of new sstables of a table for which
+        // no scope stores the `sstable_data_format` cluster config option,
+        // "native" or "parquet". See choose_sstable_version() and
+        // test_sstable_data_format_default_from_env().
+        sstring test_sstable_data_format_default = "native";
         // Registers the metrics of the manager, labeled with its name.
         bool register_metrics = false;
     };
@@ -442,11 +447,15 @@ public:
     // the `sstable_format` node option does not apply. The option resolves
     // through the table, its keyspace, and the cluster, in this order. A
     // materialized view or a secondary index follows the table scope of its
-    // base table. Some tables never get Parquet: see may_use_parquet(). The
-    // option is read for every new sstable, so a change takes effect on the
-    // next one. At startup, until the cluster config manager has loaded the
-    // option, every table gets the native format. This covers the resharding
-    // of sstables and the flush after the commitlog replay.
+    // base table. When no scope stores the option, the test-only
+    // `config::test_sstable_data_format_default` applies. Some tables never get
+    // Parquet: see may_use_parquet(). The option is read for every new
+    // sstable, so a change takes effect on the next one. At startup, until the
+    // cluster config manager has loaded the option, every table gets the
+    // native format. The node loads it from its local copy of the cluster
+    // config before it loads the user tables, so the resharding of sstables
+    // and the flush after the commitlog replay get the format that each table
+    // had when the node stopped.
     //
     // Otherwise, the version follows these rules.
     //
@@ -622,5 +631,16 @@ private:
     // Allow testing private methods/variables via test_env_sstables_manager
     friend class test_env_sstables_manager;
 };
+
+// For tests only: reads the environment variable
+// SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT, which sets
+// sstables_manager::config::test_sstable_data_format_default. A test runner
+// sets it once, and every node and every cql_test_env that the runner starts
+// inherits it. Returns "native" when the variable is unset or empty, and
+// throws std::invalid_argument when it is neither "native" nor "parquet".
+// Call it once, before the database starts, so that an invalid value fails
+// the startup and the choice of the version of each new sstable does not
+// call getenv().
+sstring test_sstable_data_format_default_from_env();
 
 }   // namespace sstables

@@ -3899,6 +3899,15 @@ static sstables::sstable_version_set check_samples(const utils::chunked_vector<t
     return versions;
 }
 
+// make_table_for_sampling() chooses the version of each sstable with the
+// `sstable_format` option, which a table with Parquet sstables does not
+// consult. So the tests that use it pin the native format.
+static cql_test_config native_format_config() {
+    cql_test_config cfg;
+    cfg.test_sstable_data_format_default = "native";
+    return cfg;
+}
+
 // Creates the table ks.`name` with chunks of 1 KiB. For each format in
 // `formats`, writes an sstable of about 4 MiB of data, in that format. Then a
 // `mu` sstable on each shard has dozens of sampled chunks.
@@ -3959,7 +3968,7 @@ SEASTAR_TEST_CASE(test_sample_data_files_mixed_formats) {
             BOOST_REQUIRE_GT(samples.size(), 0);
             check_samples(samples, data_files, chunk_size);
         }
-    });
+    }, native_format_config());
 }
 
 // Checks that sample_data_files() draws with replacement: a request for more
@@ -3995,7 +4004,7 @@ SEASTAR_TEST_CASE(test_sample_data_files_with_replacement) {
                 BOOST_REQUIRE_LT(distinct.size(), samples.size());
             }
         }
-    });
+    }, native_format_config());
 }
 
 // The Data file of a `mu_parquet` sstable holds encoded and compressed Parquet
@@ -4030,7 +4039,12 @@ SEASTAR_TEST_CASE(test_sample_data_files_skips_parquet_data_files) {
         t.flush().get();
         const auto samples = db.sample_data_files(s->id(), chunk_size, n_chunks).get();
         BOOST_REQUIRE_EQUAL(samples.size(), n_chunks);
-    });
+    }, [] {
+        // The flush above must write a native sstable.
+        cql_test_config cfg;
+        cfg.test_sstable_data_format_default = "native";
+        return cfg;
+    }());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

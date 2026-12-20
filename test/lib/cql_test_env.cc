@@ -711,6 +711,9 @@ private:
             } else {
                 dbcfg.available_memory = memory::stats().total_memory();
             }
+            dbcfg.test_sstable_data_format_default = cfg_in.test_sstable_data_format_default
+                    ? *cfg_in.test_sstable_data_format_default
+                    : sstables::test_sstable_data_format_default_from_env();
 
             dbcfg.compaction_scheduling_group = scheduling_groups.compaction_scheduling_group;
             dbcfg.maintenance_compaction_scheduling_group = scheduling_groups.maintenance_compaction_scheduling_group;

@@ -12,6 +12,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error_one_shot, HTTPError, read_barrier
 from test.pylib.util import wait_for_cql_and_get_hosts, unique_name, wait_for
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_count, TabletReplicas
+from test.pylib.sstable_files import glob_data_files, sstable_prefix
 from test.cluster.util import reconnect_driver, create_new_test_keyspace, new_test_keyspace, get_topology_version, get_topology_coordinator
 from test.cqlpy.cassandra_tests.validation.entities.secondary_index_test import dotestCreateAndDropIndex
 
@@ -646,7 +647,7 @@ async def test_tablet_cleanup_failure(manager: ScyllaClusterManager):
         # The cleanup deletes the sstables, but their files are removed in the
         # background, once the last reference to each sstable is dropped.
         async def no_sstables_left():
-            ssts = glob.glob(os.path.join(table_dir, "*-Data.db"))
+            ssts = glob_data_files(table_dir)
             logger.info(f"Sstables left: {ssts}")
             return True if not ssts else None
         await wait_for(no_sstables_left, time.time() + 60)
@@ -1258,8 +1259,8 @@ async def test_tablet_load_and_stream(manager: ScyllaClusterManager, primary_rep
         logger.info("Moving sstables to upload dir of destination table")
         table_upload_dir = os.path.join(dst_table_dir, "upload")
         moved_files = []
-        for sst in glob.glob(os.path.join(table_dir, "*-Data.db")):
-            for src_path in glob.glob(os.path.join(table_dir, sst.removesuffix("-Data.db") + "*")):
+        for sst in glob_data_files(table_dir):
+            for src_path in glob.glob(sstable_prefix(sst) + "*"):
                 dst_path = os.path.join(table_upload_dir, os.path.basename(src_path))
                 logger.info(f"Moving sstable file {src_path} to {dst_path}")
                 os.rename(src_path, dst_path)
@@ -2067,8 +2068,8 @@ async def test_tablet_load_and_stream_and_split_synchronization(manager: ScyllaC
         def move_sstables_to_upload(table_dir: str):
             logger.info("Moving sstables to upload dir")
             table_upload_dir = os.path.join(table_dir, "upload")
-            for sst in glob.glob(os.path.join(table_dir, "*-Data.db")):
-                for src_path in glob.glob(os.path.join(table_dir, sst.removesuffix("-Data.db") + "*")):
+            for sst in glob_data_files(table_dir):
+                for src_path in glob.glob(sstable_prefix(sst) + "*"):
                     dst_path = os.path.join(table_upload_dir, os.path.basename(src_path))
                     logger.info(f"Moving sstable file {src_path} to {dst_path}")
                     os.rename(src_path, dst_path)

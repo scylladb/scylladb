@@ -11,6 +11,7 @@ import time
 
 from ..cqlpy.util import new_test_table, new_test_keyspace
 from test.rest_api.rest_util import scylla_inject_error
+from test.pylib.sstable_files import is_data_file, sstable_prefix
 
 def do_test_column_family_attribute_api_table(cql, this_dc, rest_api, api_name):
     ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
@@ -92,7 +93,7 @@ def test_column_family_tombstone_gc_correctness(cql, this_dc, rest_api):
             # 5 Expect that tombstone was not purged
             resp = rest_api.send("GET", f"column_family/sstables/by_key/{test_keyspace}:{test_table}?key=1")
             resp.raise_for_status()
-            assert "-Data.db" in resp.json()[0]
+            assert is_data_file(resp.json()[0])
 
 def test_column_family_major_compaction(cql, this_dc, rest_api):
     ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
@@ -173,7 +174,7 @@ def test_sstables_total_disk_space_sanity(cql, this_dc, rest_api):
 
             total_real_size = 0
             for sst in sstables:
-                sstname = os.path.basename(sst).removesuffix('-big-Data.db')
+                sstname = os.path.basename(sstable_prefix(sst))
                 dirname = os.path.dirname(sst)
                 print(f'Collecting {sstname}')
                 for f in os.listdir(dirname):

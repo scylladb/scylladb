@@ -33,6 +33,7 @@ import yaml
 
 from test import llvm_profile_env
 from test.pylib.object_storage import s3_server
+from test.pylib.sstable_files import glob_data_files, is_data_file, sstable_prefix
 
 
 def simple_no_clustering_table(cql, keyspace):
@@ -188,6 +189,12 @@ def dropped_column_table(cql, keyspace):
     return table, schema
 
 
+def sstable_component_path(data_file, component):
+    """The path of the component `component` (e.g. "TOC.txt") of the sstable
+    whose Data file is `data_file`."""
+    return sstable_prefix(data_file) + component
+
+
 def get_sstables_for_table(data_dir, keyspace, table):
     def sstable_has_no_temporary_toc(sst):
         path, basename = os.path.split(sst)
@@ -198,7 +205,7 @@ def get_sstables_for_table(data_dir, keyspace, table):
 
         return os.path.exists(os.path.join(path, toc_basename)) and not os.path.exists(os.path.join(path, temporary_toc_basename))
 
-    return list(filter(sstable_has_no_temporary_toc, glob.glob(os.path.join(data_dir, keyspace, table + '-*', '*-Data.db'))))
+    return list(filter(sstable_has_no_temporary_toc, glob_data_files(os.path.join(data_dir, keyspace, table + '-*'))))
 
 @contextlib.contextmanager
 def scylla_sstable(table_factory, cql, ks, data_dir, s3_server=None, copy_to_s3=False, everywhere=False):
@@ -251,7 +258,7 @@ def upload_folder_to_s3(folder_path, s3_server):
         for file in files:
             file_path = os.path.join(root, file)
             s3_key = os.path.join(prefix, os.path.relpath(file_path, folder_path))
-            if file.endswith('-Data.db'):
+            if is_data_file(file):
                 sstables.append(f"s3://{s3_server.bucket_name}/{s3_key}")
             bucket.upload_file(file_path, s3_key)
     return sstables
@@ -469,7 +476,7 @@ def test_scylla_sstable_write_cql_query_file_reader(cql, test_keyspace, scylla_p
                                               "--output-dir", tmp_dir,
                                               "--logger-log-level", "scylla-sstable=trace"], text=True).strip()
 
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, f"*-{generation}-big")
         assert len(sstable_files) == 1
         sstable_file = sstable_files[0]
 
@@ -528,7 +535,7 @@ def test_scylla_sstable_write_cql(cql, test_keyspace, scylla_path):
                                               "--output-dir", tmp_dir,
                                               "--logger-log-level", "scylla-sstable=trace"], text=True).strip()
 
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, f"*-{generation}-big")
         assert len(sstable_files) == 1
         sstable_file = sstable_files[0]
 
@@ -608,7 +615,7 @@ def test_scylla_sstable_write_cql_large_input(scylla_path):
         generations = out.strip().split("\n")
         assert len(generations) == math.ceil(total_size / memory_limit)
 
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"??-*-???-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, "??-*-???")
 
         assert(len(sstable_files) == len(generations))
 
@@ -639,7 +646,7 @@ def test_scylla_sstable_type_above_default_nesting_limit(scylla_path):
                                               "--input-format", "cql",
                                               "--input-file", input_file,
                                               "--output-dir", tmp_dir], text=True).strip()
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, f"*-{generation}-big")
         assert len(sstable_files) == 1
 
         result = json.loads(subprocess.check_output([scylla_path, "sstable", "query",
@@ -726,7 +733,7 @@ def test_scylla_sstable_write_json(cql, test_keyspace, scylla_path, scylla_data_
 
             subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", schema_file, "--input-format", "json", "--input-file", input_file, "--output-dir", tmp_dir, '--logger-log-level', 'scylla-sstable=trace'])
 
-            sstable_files = glob.glob(os.path.join(tmp_dir, f"??-*-???-Data.db"))
+            sstable_files = glob_data_files(tmp_dir, "??-*-???")
             assert len(sstable_files) == 1
             sstable_file = sstable_files[0]
 
@@ -1157,7 +1164,7 @@ class TestScyllaSsstableSchemaLoadingBase:
         for c in sstable_components:
             shutil.copy(c, temp_workdir)
 
-        return glob.glob(os.path.join(temp_workdir, "*-Data.db"))[0]
+        return glob_data_files(temp_workdir)[0]
 
 
 @contextlib.contextmanager
@@ -1179,7 +1186,7 @@ def _prepare_sstable(cql, scylla_data_dir, table, write_fun=None):
         nodetool.flush_keyspace(cql, "system_schema")
         nodetool.flush_keyspace(cql, keyspace_name)
 
-        sstables = glob.glob(os.path.join(scylla_data_dir, keyspace_name, table_name + "-*", "*-Data.db"))
+        sstables = glob_data_files(os.path.join(scylla_data_dir, keyspace_name, table_name + "-*"))
         yield sstables[0]
 
 
@@ -1636,7 +1643,7 @@ def scrub_good_sstable(scylla_path, scrub_workdir, scrub_schema_file):
             ]
             json.dump(sst_json, f)
         subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", scrub_schema_file, "--input-format", "json", "--output-dir", tmp_dir, "--input-file", sst_json_path])
-        ssts = glob.glob(os.path.join(tmp_dir, "*-Data.db"))
+        ssts = glob_data_files(tmp_dir)
         assert len(ssts) == 1
         yield ssts[0]
 
@@ -1659,7 +1666,7 @@ def scrub_bad_sstable(scylla_path, scrub_workdir, scrub_schema_file):
             ]
             json.dump(sst_json, f)
         subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", scrub_schema_file, "--output-dir", tmp_dir, "--input-format", "json", "--input-file", sst_json_path, "--validation-level", "none"])
-        ssts = glob.glob(os.path.join(tmp_dir, "*-Data.db"))
+        ssts = glob_data_files(tmp_dir)
         assert len(ssts) == 1
         yield ssts[0]
 
@@ -1673,7 +1680,7 @@ def subprocess_check_error(args, pattern):
 
 
 def check_scrub_output_dir(sst_dir, num_sstables):
-    assert len(glob.glob(os.path.join(sst_dir, "*-Data.db"))) == num_sstables
+    assert len(glob_data_files(sst_dir)) == num_sstables
 
 
 def test_scrub_no_sstables(scylla_path, scrub_schema_file):
@@ -1907,6 +1914,8 @@ def test_scylla_sstable_format_version(cql, test_keyspace, scylla_data_dir):
     #
     # an sstable component filename looks like:
     #  me-3g8w_00qf_4pbog2i7h2c7am0uoe-big-Data.db
+    # or, for an sstable whose Data file is a Parquet file:
+    #  mu-3g8w_00qf_4pbog2i7h2c7am0uoe-big-Data.parquet
     sstable_re = re.compile(r"""(?P<version>la|m[cdestu])- # the sstable version
                                 (?P<id>[^-]+)-          # sstable identifier
                                 (?P<format>\w+)-        # format: 'big'
@@ -1917,8 +1926,11 @@ def test_scylla_sstable_format_version(cql, test_keyspace, scylla_data_dir):
             matched = sstable_re.match(stem)
             assert matched is not None, f"unmatched sstable component path: {fn}"
             sstable_version = matched["version"]
-            # "mt" is currently the default sstable format version.
-            assert sstable_version == "mt", f"unexpected sstable format: {sstable_version}"
+            # "mt" is currently the default sstable format version. A Parquet
+            # Data file, which tests can make the default with
+            # SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT, is always "mu".
+            expected_version = "mu" if fn.endswith("-Data.parquet") else "mt"
+            assert sstable_version == expected_version, f"unexpected sstable format: {sstable_version}"
 
 def test_create_local_key_file(scylla_path):
     with tempfile.TemporaryDirectory() as dir:
@@ -2352,7 +2364,9 @@ def test_scylla_sstable_upgrade(cql, test_keyspace, scylla_path, scylla_data_dir
         # The tool's default target version comes from its own configuration,
         # which may differ from the server's, so to check the "nothing to do"
         # case, explicitly ask for the version the server wrote the sstables in.
-        versions = {os.path.basename(sst).split('-')[0] for sst in sstables}
+        # The file name holds the disk version, which is `mu` for an sstable
+        # whose Data file is a Parquet file. The tool calls that `mu_parquet`.
+        versions = {"mu_parquet" if sst.endswith("-Data.parquet") else os.path.basename(sst).split('-')[0] for sst in sstables}
         assert len(versions) == 1
         same_version = ["--sstable-version", versions.pop()]
 
@@ -2393,7 +2407,7 @@ def test_scylla_sstable_upgrade_ignore_digest_mismatch(cql, test_keyspace, scyll
         assert len(sstables) >= 1
         sst = sstables[0]
 
-        stats_file = sst.replace("-Data.db", "-Statistics.db")
+        stats_file = sstable_component_path(sst, "Statistics.db")
         assert os.path.exists(stats_file), f"Statistics file not found: {stats_file}"
         with open(stats_file, "ab") as f:
             f.write(b'\x00')
@@ -2556,9 +2570,8 @@ def test_scylla_sstable_split(cql, test_keyspace, scylla_path, scylla_data_dir):
             # Parse output to find generated sstables
             split_sstables = []
             for line in out.strip().split('\n'):
-                m = re.match(r"^\s+(.+/[^/]+-Data\.db)\s*$", line)
-                if m:
-                    split_sstables.append(m.group(1))
+                if line[:1].isspace() and is_data_file(line.strip()):
+                    split_sstables.append(line.strip())
 
             # Should have created 2 output sstables (N+1 for N split tokens)
             assert len(split_sstables) == 2, f"Expected 2 output sstables, got {len(split_sstables)}"
@@ -2617,47 +2630,50 @@ def test_scylla_sstable_layout(cql, test_keyspace, scylla_path, scylla_data_dir)
 
         # sstables which are not sealed yet cannot be loaded, they are left out
         # of the table directory's content
-        unsealed = os.path.join(table_dir, "mc-999-big-")
+        # the sstables have the version and the Data component name of sstables[0]
+        version = os.path.basename(sstables[0]).split("-")[0]
+        data = sstables[0].removeprefix(sstable_prefix(sstables[0]))
+        unsealed = os.path.join(table_dir, f"{version}-999-big-")
         try:
-            for component in ("Data.db", "TOC.txt.tmp"):
+            for component in (data, "TOC.txt.tmp"):
                 shutil.copy(sstables[0], unsealed + component)
             assert sorted(sst["name"] for ssts in layout(table_dir).values() for sst in ssts) == sorted(laid_out)
         finally:
-            for component in ("Data.db", "TOC.txt.tmp"):
+            for component in (data, "TOC.txt.tmp"):
                 os.unlink(unsealed + component)
 
         # an sstable can be deleted by the running scylla between being listed
         # and being loaded, leaving components of it missing; it fails the
         # operation, unless --ignore-incomplete-sstables asks for it to be left out
-        deleted = os.path.join(table_dir, "mc-998-big-")
+        deleted = os.path.join(table_dir, f"{version}-998-big-")
         try:
             # a sealed sstable, but the components its TOC lists are gone
-            shutil.copy(sstables[0], deleted + "Data.db")
-            shutil.copy(sstables[0].replace("-Data.db", "-TOC.txt"), deleted + "TOC.txt")
-            for args in ([table_dir], [deleted + "Data.db"] + sstables):
+            shutil.copy(sstables[0], deleted + data)
+            shutil.copy(sstable_component_path(sstables[0], "TOC.txt"), deleted + "TOC.txt")
+            for args in ([table_dir], [deleted + data] + sstables):
                 subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file] + args,
                                        "--ignore-incomplete-sstables")
             assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", table_dir).values()
                           for sst in ssts) == sorted(laid_out)
-            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", deleted + "Data.db",
+            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", deleted + data,
                                                          *sstables).values()
                           for sst in ssts) == sorted(laid_out)
         finally:
-            for component in ("Data.db", "TOC.txt"):
+            for component in (data, "TOC.txt"):
                 os.unlink(deleted + component)
 
         # an sstable whose TOC is gone, which a deletion removes first: without
         # the TOC, the name of the Data component is not known, so the error
         # names the TOC
-        no_toc = os.path.join(table_dir, "mc-997-big-")
+        no_toc = os.path.join(table_dir, f"{version}-997-big-")
         try:
-            shutil.copy(sstables[0], no_toc + "Data.db")
-            subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file, no_toc + "Data.db"] + sstables,
+            shutil.copy(sstables[0], no_toc + data)
+            subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file, no_toc + data] + sstables,
                                    f"Could not load SSTable: {re.escape(no_toc)}TOC.txt, its components are missing")
-            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", no_toc + "Data.db", *sstables).values()
+            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", no_toc + data, *sstables).values()
                           for sst in ssts) == sorted(laid_out)
         finally:
-            os.unlink(no_toc + "Data.db")
+            os.unlink(no_toc + data)
 
         # only the selected columns are reported, in the order they were selected
         for sst in [sst for ssts in layout("--columns", "size,name", *sstables).values() for sst in ssts]:
