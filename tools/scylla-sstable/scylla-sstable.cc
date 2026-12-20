@@ -70,6 +70,7 @@
 #include "dht/token-sharding.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/pretty_printers.hh"
+#include "utils/utf8.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
 
@@ -1795,7 +1796,13 @@ public:
         _writer.StartObject();
         for (const auto& [k, v] : val.map) {
             _writer.Key(disk_string_to_string(k));
-            _writer.String(disk_string_to_string(v));
+            // A binary value, such as the bit mask of encrypted_components,
+            // would not be valid JSON.
+            if (utils::utf8::validate(v.value)) {
+                _writer.String(disk_string_to_string(v));
+            } else {
+                _writer.String(fmt::format("0x{}", to_hex(v.value)));
+            }
         }
         _writer.EndObject();
     }

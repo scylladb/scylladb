@@ -580,7 +580,7 @@ The content is dumped in JSON, using the following schema:
     $SSTABLE := {
         "sharding": [$SHARDING_METADATA, ...],
         "features": $FEATURES_METADATA,
-        "extension_attributes": { "$key": String, ...}
+        "extension_attributes": { "$key": String, ...} // a value that is not valid UTF-8 is in hex, with the prefix 0x
         "run_identifier": String, // UUID
         "large_data_stats": {"$key": $LARGE_DATA_STATS_METADATA, ...}
         "sstable_origin": String
