@@ -38,6 +38,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/gcs_fixture.hh"
+#include "test/lib/eventually.hh"
 
 namespace fs = std::filesystem;
 
@@ -219,6 +220,106 @@ static db::object_storage_endpoint_param make_s3_endpoint(std::string name, uint
 static db::object_storage_endpoint_param make_gs_endpoint(std::string name, uint16_t port) {
     return db::object_storage_endpoint_param(db::object_storage_endpoint_param::gs_storage{
             .endpoint = fmt::format("http://127.0.0.1:{}", port), .credentials_file = "none", .name = std::move(name)});
+}
+
+// SCYLLADB-6881: dropping an endpoint from the config destroyed its client without
+// close(). The connections in the client's pool outlived it, and the first one the
+// server shut down wrote into the destroyed http client.
+static void test_dropped_endpoint_client_is_closed(make_endpoint_fn make_endpoint) {
+    // Static credentials keep the S3 provider chain off IMDS/STS.
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+
+    test_object_server server("dropped_endpoint_test");
+    auto stop_server = defer([&] () noexcept { server.server.stop().get(); });
+
+    db::config cfg;
+    auto ep = make_endpoint("", server.port());
+    cfg.object_storage_endpoints({ep});
+
+    sharded<sstables::storage_manager> sstm;
+    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    bool sstm_stopped = false;
+    auto stop_sstm = defer([&] () noexcept {
+        if (!sstm_stopped) {
+            sstm.stop().get();
+        }
+    });
+
+    // The request leaves its connection in the client's pool.
+    BOOST_REQUIRE(sstm.local().get_endpoint_client(ep.key())->object_exists(object_name("bucket", "object")).get());
+    BOOST_REQUIRE_EQUAL(server.server.current_connections(), 1);
+
+    cfg.object_storage_endpoints({});
+    BOOST_REQUIRE(!sstm.local().is_known_endpoint(ep.key()));
+
+    sstm_stopped = true;
+    sstm.stop().get();
+    // A closed client has closed its connections.
+    BOOST_CHECK(eventually_true([&] { return server.server.current_connections() == 0; }));
+}
+
+// SCYLLADB-6881: a name dropped and added back at another address must get a new
+// client, while whoever took the old client before the drop keeps using it.
+static void test_readded_endpoint_gets_new_client(make_endpoint_fn make_endpoint) {
+    tests::tmp_set_env access_key("AWS_ACCESS_KEY_ID", "test");
+    tests::tmp_set_env secret_key("AWS_SECRET_ACCESS_KEY", "test");
+
+    test_object_server old_server("readded_endpoint_old");
+    auto stop_old_server = defer([&] () noexcept { old_server.server.stop().get(); });
+    test_object_server new_server("readded_endpoint_new");
+    auto stop_new_server = defer([&] () noexcept { new_server.server.stop().get(); });
+
+    db::config cfg;
+    cfg.object_storage_endpoints({make_endpoint("store", old_server.port())});
+
+    sharded<sstables::storage_manager> sstm;
+    sstm.start(std::ref(cfg), sstables::storage_manager::config{.skip_metrics_registration = true}).get();
+    bool sstm_stopped = false;
+    auto stop_sstm = defer([&] () noexcept {
+        if (!sstm_stopped) {
+            sstm.stop().get();
+        }
+    });
+
+    const object_name object("bucket", "object");
+    // Stands for an sstable opened before the drop.
+    auto old_client = sstm.local().get_endpoint_client("store");
+    BOOST_REQUIRE(old_client->object_exists(object).get());
+
+    cfg.object_storage_endpoints({});
+    cfg.object_storage_endpoints({make_endpoint("store", new_server.port())});
+
+    auto new_client = sstm.local().get_endpoint_client("store");
+    BOOST_REQUIRE(new_client != old_client);
+    BOOST_REQUIRE(new_client->object_exists(object).get());
+    BOOST_REQUIRE_EQUAL(new_server.server.current_connections(), 1);
+    BOOST_REQUIRE(old_client->object_exists(object).get());
+    BOOST_REQUIRE_EQUAL(old_server.server.current_connections(), 1);
+
+    old_client = {};
+    new_client = {};
+    sstm_stopped = true;
+    sstm.stop().get();
+    BOOST_CHECK(eventually_true([&] {
+        return old_server.server.current_connections() == 0 && new_server.server.current_connections() == 0;
+    }));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_dropped_s3_endpoint_client_is_closed) {
+    test_dropped_endpoint_client_is_closed(make_s3_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_dropped_gs_endpoint_client_is_closed) {
+    test_dropped_endpoint_client_is_closed(make_gs_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_readded_s3_endpoint_gets_new_client) {
+    test_readded_endpoint_gets_new_client(make_s3_endpoint);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_readded_gs_endpoint_gets_new_client) {
+    test_readded_endpoint_gets_new_client(make_gs_endpoint);
 }
 
 // The number of series of an object_storage metric for one endpoint.
