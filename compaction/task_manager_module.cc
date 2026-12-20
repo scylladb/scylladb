@@ -29,9 +29,9 @@ namespace compaction {
 // Collects shared SSTables from all shards and sstables that require cleanup and returns a vector containing them all.
 // This function assumes that the list of SSTables can be fairly big so it is careful to
 // manipulate it in a do_for_each loop (which yields) instead of using standard accumulators.
-future<sstables::sstable_directory::sstable_open_info_vector>
+future<reshard_candidates>
 collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<replica::database>& db, sstring ks_name, sstring table_name, compaction::owned_ranges_ptr owned_ranges_ptr) {
-    auto info_vec = sstables::sstable_directory::sstable_open_info_vector();
+    auto candidates = reshard_candidates();
 
     // We want to make sure that each distributed object reshards about the same amount of data.
     // Each sharded object has its own shared SSTables. We can use a clever algorithm in which they
@@ -42,34 +42,39 @@ collect_all_shared_sstables(sharded<sstables::sstable_directory>& dir, sharded<r
     auto coordinator = this_shard_id();
     const auto* sorted_owned_ranges_ptr = owned_ranges_ptr.get();
     co_await dir.invoke_on_all([&] (sstables::sstable_directory& d) -> future<> {
-        auto shared_sstables = d.retrieve_shared_sstables();
-        sstables::sstable_directory::sstable_open_info_vector need_cleanup;
+        const auto& cs = db.local().find_column_family(ks_name, table_name).get_compaction_strategy();
+        reshard_candidates to_reshard;
+        // The group is determined on the shard that created the open info, where its components live.
+        auto add = [&] (sstables::foreign_sstable_open_info info) {
+            const auto& stats = *info.components->statistics.contents.at(sstables::metadata_type::Stats);
+            auto group = cs.get_resharding_group(static_cast<const sstables::stats_metadata&>(stats));
+            to_reshard.emplace_back(group, std::move(info));
+        };
+        for (auto& info : d.retrieve_shared_sstables()) {
+            add(std::move(info));
+            co_await coroutine::maybe_yield();
+        }
         if (sorted_owned_ranges_ptr) {
             co_await d.filter_sstables([&] (sstables::shared_sstable sst) -> future<bool> {
                 if (needs_cleanup(sst, *sorted_owned_ranges_ptr)) {
-                    need_cleanup.push_back(co_await sst->get_open_info());
+                    add(co_await sst->get_open_info());
                     co_return false;
                 }
                 co_return true;
             });
         }
-        if (shared_sstables.empty() && need_cleanup.empty()) {
+        if (to_reshard.empty()) {
             co_return;
         }
         co_await smp::submit_to(coordinator, [&] () -> future<> {
-            info_vec.reserve(info_vec.size() + shared_sstables.size() + need_cleanup.size());
-            for (auto& info : shared_sstables) {
-                info_vec.emplace_back(std::move(info));
-                co_await coroutine::maybe_yield();
-            }
-            for (auto& info : need_cleanup) {
-                info_vec.emplace_back(std::move(info));
+            for (auto& candidate : to_reshard) {
+                candidates.emplace_back(std::move(candidate));
                 co_await coroutine::maybe_yield();
             }
         });
     });
 
-    co_return info_vec;
+    co_return candidates;
 }
 
 // A resharding job writes as much as it reads, and its input is only deleted once it's done, so it
@@ -84,12 +89,13 @@ static constexpr float reshard_target_space_overhead = 0.7f;
 // targets 10%.
 static constexpr float online_reshard_target_space_overhead = 0.4f;
 
-reshard_job_builder::reshard_job_builder(utils::chunked_vector<sstables::foreign_sstable_open_info> sstables, size_t max_sstables_per_job, unsigned shard_count)
+reshard_job_builder::reshard_job_builder(reshard_candidates sstables, size_t max_sstables_per_job, unsigned shard_count)
     : _sstables(std::move(sstables))
     , _max_sstables_per_job(std::max(max_sstables_per_job, size_t(1)))
     , _shard_count(shard_count)
 {
-    auto total_size = std::ranges::fold_left(_sstables | std::views::transform(&sstables::foreign_sstable_open_info::bytes_on_disk), uint64_t(0), std::plus{});
+    std::ranges::stable_sort(_sstables, std::less{}, &reshard_candidate::group);
+    auto total_size = std::ranges::fold_left(_sstables | std::views::transform([] (const reshard_candidate& c) { return c.info.bytes_on_disk; }), uint64_t(0), std::plus{});
     _fair_share = std::max((total_size + _shard_count - 1) / _shard_count, uint64_t(1));
 }
 
@@ -102,19 +108,20 @@ std::optional<reshard_job> reshard_job_builder::next_job(uint64_t budget) {
     auto max_job_size = available / (_shard_count - _running_jobs);
 
     reshard_job job;
+    const auto group = _sstables[_next].group;
     auto take_next = [&] {
-        auto& info = _sstables[_next++];
+        auto& info = _sstables[_next++].info;
         job.bytes_on_disk += info.bytes_on_disk;
         job.info_vec.push_back(std::move(info));
     };
-    while (!empty() && job.info_vec.size() < _max_sstables_per_job && job.bytes_on_disk < _fair_share
-            && job.bytes_on_disk + _sstables[_next].bytes_on_disk <= max_job_size) {
+    while (!empty() && _sstables[_next].group == group && job.info_vec.size() < _max_sstables_per_job && job.bytes_on_disk < _fair_share
+            && job.bytes_on_disk + _sstables[_next].info.bytes_on_disk <= max_job_size) {
         take_next();
     }
     if (job.info_vec.empty()) {
         // The next sstable doesn't fit in the shard's share. It's resharded alone if it fits in the free space
         // left, or if no job is running, so that resharding always makes progress.
-        if (_running_jobs && _sstables[_next].bytes_on_disk > available) {
+        if (_running_jobs && _sstables[_next].info.bytes_on_disk > available) {
             return std::nullopt;
         }
         take_next();
@@ -1154,7 +1161,7 @@ static future<> run_table_resharding_compaction(sharded<sstables::sstable_direct
         co_return;
     }
 
-    uint64_t total_size = std::ranges::fold_left(shared_sstables | std::views::transform(&sstables::foreign_sstable_open_info::uncompressed_data_size), uint64_t(0), std::plus{});
+    uint64_t total_size = std::ranges::fold_left(shared_sstables | std::views::transform([] (const reshard_candidate& c) { return c.info.uncompressed_data_size; }), uint64_t(0), std::plus{});
     expected_workload = total_size;
 
     auto space_overhead = dir.local().state() == sstables::sstable_state::upload ? online_reshard_target_space_overhead : reshard_target_space_overhead;

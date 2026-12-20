@@ -23,6 +23,14 @@ struct reshard_job {
     uint64_t bytes_on_disk = 0;
 };
 
+// A shared sstable to be resharded, with its resharding group (see compaction_strategy::get_resharding_group()).
+struct reshard_candidate {
+    int64_t group;
+    sstables::foreign_sstable_open_info info;
+};
+
+using reshard_candidates = utils::chunked_vector<reshard_candidate>;
+
 // Builds the resharding jobs of a table, one at a time, as shards become free to run them.
 //
 // A job needs free space for its whole input until it's done, as its input is only deleted then. So a job
@@ -32,11 +40,12 @@ struct reshard_job {
 // max_sstables_per_job sstables, and stops taking sstables once it reaches a shard's fair share of the
 // total work, so that the work is spread over all shards when there's enough free space.
 //
-// The sstables are taken in order: a job takes the next sstables as long as they fit in its limits. If not
+// Only sstables of the same resharding group are resharded together. The sstables are sorted on their group,
+// and then taken in order: a job takes the next sstables of its group as long as they fit in its limits. If not
 // even the next sstable fits, it's resharded alone if it fits in the free space left, or if no job is running,
 // so that resharding always makes progress. Otherwise, the shard has to wait for a running job to be done.
 class reshard_job_builder {
-    utils::chunked_vector<sstables::foreign_sstable_open_info> _sstables;
+    reshard_candidates _sstables;
     // The next sstable to be resharded.
     size_t _next = 0;
     size_t _max_sstables_per_job;
@@ -45,7 +54,7 @@ class reshard_job_builder {
     unsigned _running_jobs = 0;
     uint64_t _reserved_bytes = 0;
 public:
-    reshard_job_builder(utils::chunked_vector<sstables::foreign_sstable_open_info> sstables, size_t max_sstables_per_job, unsigned shard_count);
+    reshard_job_builder(reshard_candidates sstables, size_t max_sstables_per_job, unsigned shard_count);
 
     // Whether all sstables were handed out in jobs.
     bool empty() const noexcept {

@@ -819,14 +819,15 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_job_builder) {
         constexpr unsigned shard_count = 8;
         constexpr size_t max_sstables_per_job = 32;
 
-        // Open infos of sstables of the given sizes. Each is told apart by its generation, which is its index.
-        auto make_infos = [&] (const std::vector<uint64_t>& sizes) {
-            utils::chunked_vector<sstables::foreign_sstable_open_info> infos;
+        // Open infos of sstables of the given sizes, and resharding groups if given. Each is told apart by its
+        // generation, which is its index, counted from 1.
+        auto make_infos = [&] (const std::vector<uint64_t>& sizes, const std::vector<int64_t>& groups = {}) {
+            compaction::reshard_candidates infos;
             for (size_t i = 0; i < sizes.size(); ++i) {
                 auto info = sst->get_open_info().get();
                 info.bytes_on_disk = sizes[i];
                 info.generation = sstables::generation_type(i + 1);
-                infos.push_back(std::move(info));
+                infos.push_back(compaction::reshard_candidate{.group = groups.empty() ? 0 : groups[i], .info = std::move(info)});
             }
             return infos;
         };
@@ -908,17 +909,32 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_job_builder) {
             BOOST_REQUIRE(builder.next_job(50 * MB));
         }
 
+        // Sstables of different groups are never resharded together, and the groups are resharded in order.
+        {
+            auto builder = compaction::reshard_job_builder(make_infos(std::vector<uint64_t>(6, 10 * MB), {1, 0, 1, 0, 1, 0}), max_sstables_per_job, 1);
+            auto job = builder.next_job(std::numeric_limits<uint64_t>::max());
+            BOOST_REQUIRE(job);
+            BOOST_REQUIRE_EQUAL(generations(*job), std::vector<int64_t>({2, 4, 6}));
+            builder.job_done(job->bytes_on_disk);
+            job = builder.next_job(std::numeric_limits<uint64_t>::max());
+            BOOST_REQUIRE(job);
+            BOOST_REQUIRE_EQUAL(generations(*job), std::vector<int64_t>({1, 3, 5}));
+            BOOST_REQUIRE(builder.empty());
+        }
+
         // Shards take turns: a shard's job is done when its turn comes, and it asks for another. When it has to
-        // wait, the oldest running job is done. For random sstable sizes and budgets, every sstable is resharded
-        // exactly once, the running jobs never need more than the budget, unless a single job runs, and with
-        // enough budget for all sstables at once, every shard gets a job.
+        // wait, the oldest running job is done. For random sstable sizes, groups and budgets, every sstable is
+        // resharded exactly once, with sstables of its group only, the running jobs never need more than the
+        // budget, unless a single job runs, and with enough budget for all sstables at once, every shard gets a job.
         for (auto budget : {50 * MB, 500 * MB, 5000 * MB, std::numeric_limits<uint64_t>::max()}) {
             std::vector<uint64_t> sizes;
+            std::vector<int64_t> groups;
             for (unsigned i = 0; i < 300; ++i) {
                 sizes.push_back(tests::random::get_int<uint64_t>(1, 100 * MB));
+                groups.push_back(tests::random::get_int<int64_t>(0, 2));
             }
             auto total = std::ranges::fold_left(sizes, uint64_t(0), std::plus{});
-            auto builder = compaction::reshard_job_builder(make_infos(sizes), max_sstables_per_job, shard_count);
+            auto builder = compaction::reshard_job_builder(make_infos(sizes, groups), max_sstables_per_job, shard_count);
             std::vector<std::optional<compaction::reshard_job>> running(shard_count);
             std::deque<unsigned> running_order;
             std::vector<unsigned> jobs_per_shard(shard_count);
@@ -944,6 +960,7 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_job_builder) {
                 BOOST_REQUIRE_LE(job->info_vec.size(), max_sstables_per_job);
                 for (auto generation : generations(*job)) {
                     BOOST_REQUIRE(resharded.insert(generation).second);
+                    BOOST_REQUIRE_EQUAL(groups[generation - 1], groups[generations(*job).front() - 1]);
                 }
                 running_size += job_size(*job);
                 BOOST_REQUIRE(running_size <= budget || running_order.empty());
