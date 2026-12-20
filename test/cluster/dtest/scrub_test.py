@@ -21,6 +21,7 @@ import uuid
 import pytest
 
 from dtest_class import Tester, create_cf, create_ks
+from test.pylib.sstable_files import sstable_prefix
 
 logger = logging.getLogger(__name__)
 KEYSPACE = "ks"
@@ -60,7 +61,7 @@ class TestHelper(Tester):
         ret = []
         logger.debug(f"Checking sstables in {path}")
 
-        for ext in ("*.db", "*.txt", "*.adler32", "*.sha1"):
+        for ext in ("*.db", "*.parquet", "*.txt", "*.crc32", "*.adler32", "*.sha1"):
             for fname in glob.glob(os.path.join(path, ext)):
                 bname = os.path.basename(fname)
                 if "-scylla." in bname.lower():
@@ -70,12 +71,18 @@ class TestHelper(Tester):
 
     def delete_non_essential_sstable_files(self, table):
         """
-        Delete all sstable files except for the -Data.db file and the
-        -Statistics.db file (only available in >= 3.0)
+        Delete all sstable files except for the Data file, the partition
+        index, and the -Statistics.db file (only available in >= 3.0)
         """
         # NOTE: TOC file is essential for ScyllaDB, also any component in the
         # TOC is required, so we need to remove deleted components from the TOC too.
         # See https://github.com/scylladb/scylladb/issues/21145
+        #
+        # A Parquet sstable (a Data.parquet file) also needs Scylla.db, which
+        # locates the Parquet footer. Scylla.db holds the digest of the TOC, so
+        # the TOC cannot be rewritten, and every component it lists that the
+        # load reads must be kept. Only Digest.crc32 is deleted.
+        parquet_components = ["Data.parquet", "Partitions.db", "Rows.db", "Statistics.db", "Scylla.db", "Filter.db", "TOC.txt"]
 
         sstable_re = re.compile(
             r"""(?P<version>la|m[cdestu]|n[a-b]|o[a]|d[a])- # the sstable version
@@ -90,6 +97,11 @@ class TestHelper(Tester):
             # Collect removed TOCs, to be restored later.
             fullname = os.path.join(self.get_table_path(table), fname)
             matched = sstable_re.fullmatch(os.path.basename(fname))
+            if matched and os.path.exists(sstable_prefix(fullname) + "Data.parquet"):
+                if matched["component"] not in parquet_components:
+                    logger.debug(f"Deleting {fullname}")
+                    os.remove(fullname)
+                continue
             if matched and matched["component"] == "TOC.txt":
                 if matched["version"] in ["ms", "mt", "mu", "da"]:
                     bti_tocs.append(fullname)

@@ -1359,7 +1359,7 @@ def test_option_on_sc_table(cql, sc_keyspace, option):
         assert rows == [(1, 2)]
 
 
-# The Data.db files of the table's sstables, read from Scylla's data directory.
+# The Data files of the table's sstables, read from Scylla's data directory.
 def read_data_files(scylla_data_dir, table):
     keyspace_name, table_name = table.split('.')
     contents = []
@@ -1377,7 +1377,7 @@ def test_encryption_on_sc_table(cql, sc_keyspace, scylla_data_dir, temp_workdir)
     """
     encryption = ("scylla_encryption_options = {'key_provider': 'LocalFileSystemKeyProviderFactory',"
                   f" 'secret_key_file': '{temp_workdir}/data_encryption_key'}}")
-    # Without compression, a Data.db file that is not encrypted holds the
+    # Without compression, a Data file that is not encrypted holds the
     # written value as it is.
     no_compression = "compression = {'sstable_compression': ''}"
     schema = "pk int PRIMARY KEY, v text"

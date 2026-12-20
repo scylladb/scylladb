@@ -16,6 +16,12 @@ from test.pylib.rest_client import ScyllaMetrics
 
 logger = logging.getLogger(__name__)
 
+# Dictionary compression applies only to native sstables: a Parquet Data
+# file is not sampled for training, and its pages do not use the
+# dictionaries. So the tests pin the native format whatever
+# SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT says.
+NATIVE_FORMAT_ENV = {'SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT': 'native'}
+
 TIMEOUT = 600
 
 async def get_metrics(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> list[ScyllaMetrics]:
@@ -65,7 +71,7 @@ async def test_autoretrain_dict(manager: ScyllaClusterManager):
         '--sstable-compression-dictionaries-retrain-period-in-seconds=1',
         '--sstable-compression-dictionaries-autotrainer-tick-period-in-seconds=1',
         f'--sstable-compression-dictionaries-min-training-dataset-bytes={int(uncompressed_size/2)}',
-    ], auto_rack_dc="dc1", config=cfg)
+    ], auto_rack_dc="dc1", config=cfg, append_env=NATIVE_FORMAT_ENV)
 
     logger.info("Creating table")
     cql = manager.get_cql()

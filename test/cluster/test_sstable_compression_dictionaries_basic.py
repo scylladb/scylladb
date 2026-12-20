@@ -16,6 +16,12 @@ from cassandra.cluster import ConsistencyLevel, Session as CassandraSession
 
 logger = logging.getLogger(__name__)
 
+# Dictionary compression applies only to native sstables: a Parquet Data
+# file is not sampled for training, and its pages do not use the
+# dictionaries. So the tests pin the native format whatever
+# SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT says.
+NATIVE_FORMAT_ENV = {'SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT': 'native'}
+
 async def get_metrics(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> list[ScyllaMetrics]:
     return await asyncio.gather(*[manager.metrics.query(s.ip_addr) for s in servers])
 
@@ -101,7 +107,7 @@ async def test_retrain_dict(manager: ScyllaClusterManager):
 
     servers = (await manager.servers_add(2, cmdline=[
         *common_debug_cli_options,
-    ], auto_rack_dc="dc1"))
+    ], auto_rack_dc="dc1", append_env=NATIVE_FORMAT_ENV))
 
     logger.info("Creating table")
     cql = manager.get_cql()
@@ -212,7 +218,7 @@ async def test_estimate_compression_ratios(manager: ScyllaClusterManager):
 
     servers = (await manager.servers_add(2, cmdline=[
         *common_debug_cli_options,
-    ], auto_rack_dc="dc1"))
+    ], auto_rack_dc="dc1", append_env=NATIVE_FORMAT_ENV))
 
     cql = manager.get_cql()
 
@@ -313,7 +319,7 @@ async def test_dict_memory_limit(manager: ScyllaClusterManager):
         *common_debug_cli_options,
         '--smp=2',
         '--sstable-compression-dictionaries-memory-budget-fraction=1.0',
-    ]))
+    ], append_env=NATIVE_FORMAT_ENV))
 
     # Derive the fraction so the budget lands on `intended_dict_memory_bugdet`.
     shard_memory = await get_shard_total_memory(manager, servers[0])
@@ -410,7 +416,7 @@ async def test_sstable_compression_dictionaries_enable_writing(manager: ScyllaCl
     """
     servers = await manager.servers_add(1, [
         *common_debug_cli_options,
-    ])
+    ], append_env=NATIVE_FORMAT_ENV)
 
     # Create keyspace and table
     logger.info("Creating tables")

@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.sstable_files import glob_data_files
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import wait_for
 from test.cluster.util import create_new_test_keyspace, get_topology_coordinator
@@ -73,7 +74,7 @@ async def test_resurrection_while_file_streaming(manager: ScyllaClusterManager):
         files = set()
         node_workdir = await manager.server_get_workdir(server_id)
         table_dir = glob.glob(os.path.join(node_workdir, 'data', 'test', 'test-*'))[0]
-        for f in glob.glob(os.path.join(table_dir, '*-Data.db')):
+        for f in glob_data_files(table_dir):
             files.add(os.path.basename(f))
         return files
 

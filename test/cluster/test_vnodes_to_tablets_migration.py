@@ -31,6 +31,7 @@ from test.pylib.object_storage import Storage
 from test.pylib.util import get_enabled_features, unique_name, wait_for, wait_for_feature, wait_for_cql_and_get_hosts, wait_for_view
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.sstable_files import glob_data_files
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.object_store.test_backup import topo, create_cluster, take_snapshot, do_backup, \
@@ -51,7 +52,7 @@ def get_sstable_token_ranges(scylla_path: str, scylla_yaml: str, sstable_data_fi
     Args:
         scylla_path: Path to the scylla executable.
         scylla_yaml: Path to the scylla.yaml config file.
-        sstable_data_files: List of SSTable Data.db file paths.
+        sstable_data_files: List of SSTable Data file paths.
 
     Returns:
         A list of (first_token, last_token) tuples, one per SSTable.
@@ -422,7 +423,7 @@ async def test_migration(manager: ScyllaClusterManager, scale_timeout):
         scylla_path = await manager.server_get_exe(server.server_id)
         scylla_yaml = os.path.join(node_workdir, "conf", "scylla.yaml")
         table_data_dir = glob.glob(os.path.join(node_workdir, "data", ks, "test-*"))[0]
-        pre_migration_sstables = glob.glob(os.path.join(table_data_dir, "*-Data.db"))
+        pre_migration_sstables = glob_data_files(table_data_dir)
         assert len(pre_migration_sstables) == num_shards * num_flushes
         pre_migration_ranges = get_sstable_token_ranges(scylla_path, scylla_yaml, pre_migration_sstables)
         cross_vnode_count = sum(1 for first, last in pre_migration_ranges
@@ -464,7 +465,7 @@ async def test_migration(manager: ScyllaClusterManager, scale_timeout):
         cql, _ = await manager.get_ready_cql(servers)
 
         # After restart, resharding should have produced new SSTables
-        post_restart_sstables = glob.glob(os.path.join(table_data_dir, "*-Data.db"))
+        post_restart_sstables = glob_data_files(table_data_dir)
         logger.info(f"Post-restart SSTable count: {len(post_restart_sstables)}")
 
         post_restart_ranges = get_sstable_token_ranges(scylla_path, scylla_yaml, post_restart_sstables)
@@ -699,7 +700,7 @@ async def test_migration_rollback_via_config_override(manager: ScyllaClusterMana
 
         logger.info("Verifying that the forward resharding happened")
         upgraded_ranges = get_sstable_token_ranges(scylla_path, scylla_yaml,
-                                                   glob.glob(os.path.join(table_data_dir, "*-Data.db")))
+                                                   glob_data_files(table_data_dir))
         for i, (first, last) in enumerate(upgraded_ranges):
             assert sstable_within_single_range(first, last, tablet_boundaries), \
                 f"SSTable {i} with token range [{first}, {last}] spans multiple tablet ranges " \
@@ -738,7 +739,7 @@ async def test_migration_rollback_via_config_override(manager: ScyllaClusterMana
 
         logger.info("Verifying that the SSTables were resharded back off the vnode boundaries")
         rolled_back_ranges = get_sstable_token_ranges(scylla_path, scylla_yaml,
-                                                      glob.glob(os.path.join(table_data_dir, "*-Data.db")))
+                                                      glob_data_files(table_data_dir))
         cross_tablet_count = sum(1 for first, last in rolled_back_ranges
                                  if not sstable_within_single_range(first, last, tablet_boundaries))
         assert cross_tablet_count > 0, \
@@ -4527,11 +4528,11 @@ async def create_pending_staging_sstables(manager: ScyllaClusterManager, cql, se
 
     logger.info("Repairing the table while staging processing fails on the node")
     workdir = await manager.server_get_workdir(server.server_id)
-    staging_glob = os.path.join(workdir, "data", ks, "t-*", "staging", "*-Data.db")
+    staging_dir = os.path.join(workdir, "data", ks, "t-*", "staging")
     await manager.api.enable_injection(server.ip_addr, FAIL_STAGING_INJECTION, one_shot=False)
     await manager.api.repair(server.ip_addr, ks, 't')
-    assert glob.glob(staging_glob), "Expected the repair to write staging sstables on the node"
-    return staging_glob
+    assert glob_data_files(staging_dir), "Expected the repair to write staging sstables on the node"
+    return staging_dir
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -4577,7 +4578,7 @@ async def test_migration_with_pending_staging_sstables(manager: ScyllaClusterMan
                             "WHERE pk IS NOT NULL AND c IS NOT NULL PRIMARY KEY (pk, c)")
         await wait_for_view(cql, 'mv', 2)
 
-        staging_glob = await create_pending_staging_sstables(manager, cql, server, ks, num_keys)
+        staging_dir = await create_pending_staging_sstables(manager, cql, server, ks, num_keys)
 
         logger.info("Starting the migration and upgrading both nodes")
         await manager.api.create_vnode_tablet_migration(other.ip_addr, ks)
@@ -4587,14 +4588,14 @@ async def test_migration_with_pending_staging_sstables(manager: ScyllaClusterMan
             await manager.server_restart(s.server_id)
             await reconnect_driver(manager)
             cql, _ = await manager.get_ready_cql(servers)
-        assert glob.glob(staging_glob), "Expected the staging sstables to survive the upgrade"
+        assert glob_data_files(staging_dir), "Expected the staging sstables to survive the upgrade"
 
         logger.info("Letting staging processing succeed")
         await manager.server_remove_config_option(server.server_id, "error_injections_at_startup")
         await manager.api.disable_injection(server.ip_addr, FAIL_STAGING_INJECTION)
 
         async def staging_processed():
-            return True if not glob.glob(staging_glob) else None
+            return True if not glob_data_files(staging_dir) else None
         await wait_for(staging_processed, time.time() + 60)
 
         logger.info("Verifying that the view on the node has all the rows")
@@ -4642,7 +4643,7 @@ async def test_migration_rollback_with_pending_staging_sstables(manager: ScyllaC
                             "WHERE pk IS NOT NULL AND c IS NOT NULL PRIMARY KEY (pk, c)")
         await wait_for_view(cql, 'mv', 2)
 
-        staging_glob = await create_pending_staging_sstables(manager, cql, server, ks, num_keys)
+        staging_dir = await create_pending_staging_sstables(manager, cql, server, ks, num_keys)
 
         logger.info("Starting the migration and upgrading the node")
         await manager.api.create_vnode_tablet_migration(other.ip_addr, ks)
@@ -4651,7 +4652,7 @@ async def test_migration_rollback_with_pending_staging_sstables(manager: ScyllaC
         await manager.server_restart(server.server_id)
         await reconnect_driver(manager)
         cql, _ = await manager.get_ready_cql(servers)
-        assert glob.glob(staging_glob), "Expected the staging sstables to survive the upgrade"
+        assert glob_data_files(staging_dir), "Expected the staging sstables to survive the upgrade"
 
         logger.info("Rolling back the migration")
         await manager.api.downgrade_node_to_vnodes(server.ip_addr)
@@ -4665,7 +4666,7 @@ async def test_migration_rollback_with_pending_staging_sstables(manager: ScyllaC
         await manager.api.disable_injection(server.ip_addr, FAIL_STAGING_INJECTION)
 
         async def staging_processed():
-            return True if not glob.glob(staging_glob) else None
+            return True if not glob_data_files(staging_dir) else None
         await wait_for(staging_processed, time.time() + 60)
 
         logger.info("Verifying that the view on the node has all the rows")

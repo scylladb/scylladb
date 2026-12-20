@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from test import DEBUG_AND_SANITIZE_MODES
 from test.cluster.dtest.ccmlib.common import ArgumentError, Blocking, wait_for, BIN_DIR
 from test.pylib.internal_types import ServerUpState
+from test.pylib.sstable_files import DATA_COMPONENTS, glob_data_files, sstable_prefix
 
 if TYPE_CHECKING:
     from test.pylib.internal_types import ServerInfo
@@ -657,9 +658,9 @@ class ScyllaNode:
         if not os.path.exists(keyspace_dir):
             raise ArgumentError(f"Unknown keyspace {keyspace}")
 
-        files = glob.glob(os.path.join(keyspace_dir, cf_glob, "*big-Data.db"))
+        files = glob_data_files(os.path.join(keyspace_dir, cf_glob), "*big")
         for f in files:
-            if os.path.exists(f.replace('Data.db', 'Compacted')):
+            if os.path.exists(sstable_prefix(f) + 'Compacted'):
                 files.remove(f)
         if ignore_unsealed or cleanup_unsealed:
             # sstablelevelreset tries to open all sstables under the configured
@@ -674,11 +675,11 @@ class ScyllaNode:
                         os.remove(unsealed)
                 else:
                     self.info(f"get_sstables: Ignoring unsealed SSTable: {toc_tmp}")
-                data_sst = toc_tmp.replace('TOC.txt.tmp', 'Data.db')
-                try:
-                    files.remove(data_sst)
-                except ValueError:
-                    pass
+                for data_sst in (toc_tmp.replace('TOC.txt.tmp', c) for c in DATA_COMPONENTS):
+                    try:
+                        files.remove(data_sst)
+                    except ValueError:
+                        pass
         return files
 
     def __gather_sstables(self, datafiles=None, keyspace=None, columnfamilies=None):
@@ -758,7 +759,7 @@ class ScyllaNode:
             self.take_snapshot(keyspace=keyspace, tag=tag, tables=list(column_families))
             sstables = []
             for column_family in column_families:
-                sstables.extend(glob.glob(os.path.join(self.get_path(), 'data', keyspace, f"{column_family}-*/snapshots/{tag}/*-Data.db")))
+                sstables.extend(glob_data_files(os.path.join(self.get_path(), 'data', keyspace, f"{column_family}-*/snapshots/{tag}")))
         else:
             sstables = self.__gather_sstables(datafiles, keyspace, column_families)
             tag = None

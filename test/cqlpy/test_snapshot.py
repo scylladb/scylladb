@@ -13,6 +13,8 @@ from contextlib import ExitStack, contextmanager
 import pytest
 import requests
 
+from test.pylib.sstable_files import glob_data_files
+
 from . import nodetool, rest_api
 from .util import new_test_keyspace, new_test_table, unique_name
 
@@ -180,7 +182,7 @@ def test_listsnapshots_several_keyspaces(cql, scylla_data_dir, scylla_only):
             # into one, which may finish before the snapshot links the files.
             def data_files(tag, table):
                 ks, cf = table.split('.')
-                return {os.path.basename(f) for f in glob.glob(os.path.join(scylla_data_dir, ks, f'{cf}-*', 'snapshots', tag, '*-Data.db'))}
+                return {os.path.basename(f) for f in glob_data_files(os.path.join(scylla_data_dir, ks, f'{cf}-*', 'snapshots', tag))}
             for (first_tag, ks), (second_tag, _) in zip(tags[:len(tables)], tags[len(tables):]):
                 for table in tables[ks]:
                     assert data_files(second_tag, table) - data_files(first_tag, table)
@@ -606,8 +608,8 @@ def test_snapshot_skip_flush(cql, test_keyspace, scylla_data_dir, scylla_only):
         try:
             snapshots_dir = os.path.join(table_dir(cql, scylla_data_dir, table), 'snapshots')
             assert os.path.isdir(os.path.join(snapshots_dir, tag1))
-            assert glob.glob(os.path.join(snapshots_dir, tag1, '*-Data.db')) == []
-            assert glob.glob(os.path.join(snapshots_dir, tag2, '*-Data.db')) != []
+            assert glob_data_files(os.path.join(snapshots_dir, tag1)) == []
+            assert glob_data_files(os.path.join(snapshots_dir, tag2)) != []
         finally:
             nodetool.del_snapshot(cql, tag1)
             nodetool.del_snapshot(cql, tag2)

@@ -10,6 +10,7 @@ from aiohttp.client_exceptions import ServerDisconnectedError
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError, read_barrier
 from test.pylib.skip_types import skip_env
+from test.pylib.sstable_files import glob_data_files, sstable_prefix
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_info
 from test.pylib.repair import create_table_insert_data_for_repair
 from test.pylib.util import start_writes, scale_timeout_by_mode
@@ -604,15 +605,15 @@ async def test_staging_backlog_is_preserved_with_file_based_streaming(manager: S
         def move_sstables_to_staging(table_dir: str):
             table_staging_dir = os.path.join(table_dir, "staging")
             logger.info(f"Moving sstables to staging dir: {table_staging_dir}")
-            for sst in glob.glob(os.path.join(table_dir, "*-Data.db")):
-                for src_path in glob.glob(os.path.join(table_dir, sst.removesuffix("-Data.db") + "*")):
+            for sst in glob_data_files(table_dir):
+                for src_path in glob.glob(sstable_prefix(sst) + "*"):
                     dst_path = os.path.join(table_staging_dir, os.path.basename(src_path))
                     logger.info(f"Moving sstable file {src_path} to {dst_path}")
                     os.rename(src_path, dst_path)
 
         def sstable_count_in_staging(table_dir: str):
             table_staging_dir = os.path.join(table_dir, "staging")
-            return len(glob.glob(os.path.join(table_staging_dir, "*-Data.db")))
+            return len(glob_data_files(table_staging_dir))
 
         move_sstables_to_staging(s0_table_dir)
         s0_sstables_in_staging = sstable_count_in_staging(s0_table_dir)
