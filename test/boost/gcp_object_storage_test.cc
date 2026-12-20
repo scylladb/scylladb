@@ -23,8 +23,12 @@
 #include <seastar/core/reactor.hh>
 #include <seastar/core/file.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/condition-variable.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/core/with_timeout.hh>
+#include <seastar/core/when_all.hh>
 #include <seastar/http/client.hh>
+#include <seastar/http/httpd.hh>
 #include <seastar/http/reply.hh>
 #include <seastar/http/request.hh>
 #include <seastar/util/short_streams.hh>
@@ -32,6 +36,8 @@
 
 #include "ent/encryption/symmetric_key.hh"
 #include "ent/encryption/encrypted_file_impl.hh"
+#include "ent/encryption/encryption.hh"
+#include "test/lib/exception_utils.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
@@ -1407,3 +1413,108 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics_across_config_update, local_g
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+namespace {
+
+// A token endpoint that holds every request until released.
+class held_token_handler : public httpd::handler_base {
+    unsigned _requests = 0;
+    condition_variable _arrived;
+    shared_promise<> _release;
+    bool _released = false;
+public:
+    future<> wait_for_requests(unsigned n) {
+        return _arrived.wait(std::chrono::seconds(60), [this, n] { return _requests >= n; });
+    }
+    void release() {
+        if (!std::exchange(_released, true)) {
+            _release.set_value();
+        }
+    }
+    future<std::unique_ptr<http::reply>> handle(const sstring&, std::unique_ptr<http::request>, std::unique_ptr<http::reply> rep) override {
+        ++_requests;
+        _arrived.broadcast();
+        co_await _release.get_shared_future();
+        rep->write_body("json", R"({"access_token": "source-token", "expires_in": 3600})");
+        co_return rep;
+    }
+};
+
+} // namespace
+
+// Two requests can resolve the same unresolved credentials concurrently. With an
+// impersonated credentials file, the second resolution replaced the credentials
+// while the first one was refreshing their source credentials, and that refresh
+// then wrote its token into the freed source credentials.
+// Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-7470
+SEASTAR_THREAD_TEST_CASE(test_gcp_credentials_concurrent_resolve_of_impersonated_file) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return;
+#endif
+    // add_default_handler() does not take ownership, so the handler must outlive the server.
+    held_token_handler handler;
+    httpd::http_server server("gcp_token_server");
+    server._routes.add_default_handler(&handler);
+    listen_options lo;
+    lo.reuse_address = true;
+    // Only this shard accepts; the default spreads connections over all shards.
+    lo.set_fixed_cpu(this_shard_id());
+    auto ss = seastar::listen(socket_address(net::inet_address("127.0.0.1"), 0), lo);
+    const auto port = ss.local_address().port();
+    server.listen(std::move(ss)).get();
+    auto stop_server = defer([&] () noexcept {
+        handler.release();
+        server.stop().get();
+    });
+
+    // The source service account signs its token request, so it needs a real RSA key.
+    auto key = encryption::read_text_file_fully("test/pylib/resources/scylla.key").get();
+    auto source = rjson::empty_object();
+    rjson::add(source, "type", "service_account");
+    rjson::add(source, "client_id", "1");
+    rjson::add(source, "client_email", "source@test.iam.gserviceaccount.com");
+    rjson::add(source, "private_key_id", "1");
+    rjson::add(source, "private_key", rjson::from_string(std::string_view(key.get(), key.size())));
+    rjson::add(source, "token_uri", rjson::from_string(fmt::format("http://127.0.0.1:{}/token", port)));
+    auto json = rjson::empty_object();
+    rjson::add(json, "type", "impersonated_service_account");
+    rjson::add(json, "service_account_impersonation_url",
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/target@test.iam.gserviceaccount.com:generateAccessToken");
+    rjson::add(json, "source_credentials", std::move(source));
+
+    tmpdir tmp;
+    auto path = (tmp.path() / "impersonated.json").string();
+    encryption::write_text_file_fully(path, rjson::print(json)).get();
+
+    // The IAM endpoint of a credentials file cannot be overridden, so fail the request to it.
+    utils::get_local_injector().enable("gcp_impersonation_fail_iam_request");
+    auto disable_injection = defer([] () noexcept {
+        utils::get_local_injector().disable("gcp_impersonation_fail_iam_request");
+    });
+
+    // refresh() takes the scope by reference and suspends, so it must outlive both calls.
+    const std::string scope = "https://www.googleapis.com/auth/devstorage.read_write";
+    auto creds = google_credentials::uninitialized_from_file(path);
+    auto refreshes = when_all(creds.refresh(scope), creds.refresh(scope));
+    bool collected = false;
+    // A destroyed future does not stop its refresh: settle both before creds and scope go.
+    auto settle = defer([&] () noexcept {
+        handler.release();
+        if (!collected) {
+            auto [f1, f2] = refreshes.get();
+            f1.ignore_ready_future();
+            f2.ignore_ready_future();
+        }
+    });
+
+    // Both refreshes have resolved the file and wait for a source token.
+    handler.wait_for_requests(2).get();
+    handler.release();
+
+    auto [f1, f2] = refreshes.get();
+    collected = true;
+    for (auto* f : {&f1, &f2}) {
+        BOOST_REQUIRE_EXCEPTION(std::move(*f).get(), std::runtime_error, exception_predicate::message_equals("injected IAM request failure"));
+    }
+}
