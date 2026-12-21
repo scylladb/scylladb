@@ -321,7 +321,7 @@ future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(task
     res.status = {
         .task_id = id,
         .kind = tasks::task_kind::cluster,
-        .is_abortable = co_await is_abortable(std::move(hint)),
+        .is_abortable = co_await is_abortable(hint),
         .keyspace = schema->ks_name(),
         .table = schema->cf_name(),
     };
