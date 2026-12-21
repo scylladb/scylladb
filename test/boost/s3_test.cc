@@ -19,6 +19,7 @@
 #include <seastar/core/fstream.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/http/exception.hh>
+#include <seastar/net/api.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/util/short_streams.hh>
@@ -280,7 +281,7 @@ void client_put_get_object(const client_maker_function& client_maker, std::strin
     BOOST_REQUIRE(std::difftime(st.last_modified, gc_clock::to_time_t(gc_clock::now())) < 24*3600);
 
     testlog.info("Get object content\n");
-    temporary_buffer<char> res = cln->get_object_contiguous(name).get();
+    temporary_buffer<char> res = cln->get_object_contiguous(name, s3::range{ 0, sz }).get();
     BOOST_REQUIRE_EQUAL(to_sstring(std::move(res)), sstring("1234567890"));
 
     testlog.info("Get object part\n");
@@ -298,6 +299,62 @@ void client_put_get_object(const client_maker_function& client_maker, std::strin
 
 SEASTAR_THREAD_TEST_CASE(test_client_put_get_object_s3) {
     client_put_get_object(make_s3_client);
+}
+
+// A contiguous read must not trust the server's Content-Length: the server below
+// answers a 10-byte range with a valid Content-Range, claims a 1 TiB body and
+// sends more than was asked for. The read must allocate and read only the range.
+// Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-4256
+SEASTAR_THREAD_TEST_CASE(test_client_get_object_contiguous_reads_only_the_range) {
+    static constexpr uint64_t claimed_length = 1_TiB;
+    listen_options lo;
+    lo.reuse_address = true;
+    // Only this shard accepts; the default spreads connections over all shards.
+    lo.set_fixed_cpu(this_shard_id());
+    auto ss = seastar::listen(socket_address(net::inet_address("127.0.0.1"), 0), lo);
+    const auto port = ss.local_address().port();
+
+    auto server = seastar::async([&ss] {
+        auto ar = ss.accept().get();
+        auto in = ar.connection.input();
+        auto out = ar.connection.output();
+        try {
+            sstring head;
+            while (head.find("\r\n\r\n") == sstring::npos) {
+                auto buf = in.read().get();
+                if (buf.empty()) {
+                    throw std::runtime_error("connection closed before the request head");
+                }
+                head += sstring(buf.get(), buf.size());
+            }
+            out.write(fmt::format("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/{}\r\nContent-Length: {}\r\n\r\n",
+                    claimed_length, claimed_length)).get();
+            out.write("0123456789").get();
+            out.write(sstring(1_MiB, 'x')).get();
+            out.flush().get();
+            // The client closes the connection once it stops reading.
+            while (!in.read().get().empty()) {
+            }
+        } catch (...) {
+            testlog.info("Server connection ended with {}", std::current_exception());
+        }
+        out.close().handle_exception([] (auto) {}).get();
+    });
+    auto stop_server = defer([&] () noexcept {
+        ss.abort_accept();
+        server.get();
+    });
+
+    s3::endpoint_config cfg = {
+        .port = port,
+        .use_https = false,
+        .region = "us-east-1",
+    };
+    auto cln = s3::client::make("127.0.0.1", make_lw_shared<s3::endpoint_config>(std::move(cfg)), make_test_retry_strategy());
+    auto close_client = deferred_close(*cln);
+
+    auto res = cln->get_object_contiguous("/bucket/object", s3::range{ 0, 10 }).get();
+    BOOST_REQUIRE_EQUAL(to_sstring(std::move(res)), sstring("0123456789"));
 }
 
 SEASTAR_THREAD_TEST_CASE(test_client_put_get_object_proxy) {
@@ -1964,7 +2021,7 @@ SEASTAR_THREAD_TEST_CASE(test_client_config_update_keeps_max_connections_s3) {
     cln->update_group_connections({{std::string(s3::general_pool_name), 8}});
 
     parallel_for_each(std::views::iota(0, 8), [&] (int) {
-        return cln->get_object_contiguous(name).discard_result();
+        return cln->get_object_contiguous(name, s3::range{ 0, 10 }).discard_result();
     }).get();
     BOOST_REQUIRE_EQUAL(sum_s3_metric("s3_nr_connections").value(), 1);
 }

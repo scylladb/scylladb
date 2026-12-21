@@ -882,7 +882,8 @@ SEASTAR_TEST_CASE(test_s3_gzip_truncated_object_is_rejected, *boost::unit_test::
         auto items = parse_items({ R"({"id": 1})", R"({"id": 2})" });
         co_await write_object(alternator::s3_target_config{ client, complete_object_name }, items, alternator::gzip_compression{});
 
-        auto complete = co_await client->get_object_contiguous(complete_object_name);
+        auto complete_size = co_await client->get_object_size(complete_object_name);
+        auto complete = co_await client->get_object_contiguous(complete_object_name, s3::range{ 0, complete_size });
         BOOST_REQUIRE_GT(complete.size(), gzip_trailer_size);
         complete.trim(complete.size() - gzip_trailer_size);
         co_await client->put_object(truncated_object_name, std::move(complete));
