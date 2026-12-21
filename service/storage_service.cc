@@ -4269,6 +4269,7 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
                     " availability.", ks_name);
         }
         co_await validate_keyspace_views_for_tablets_migration(db, get_system_keyspace(), _topology_state_machine._topology, ks_name);
+        validate_keyspace_cdc_for_tablets_migration(db, _feature_service, _topology_state_machine._topology, ks_name);
 
         // A keyspace whose tables all have a map has nothing left to prepare, so don't
         // queue a request which would do nothing.
