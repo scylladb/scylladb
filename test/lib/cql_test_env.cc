@@ -56,6 +56,7 @@
 #include "db/cluster_config_db_config_bridge.hh"
 #include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "schema/schema_builder.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
@@ -710,6 +711,9 @@ private:
             } else {
                 dbcfg.available_memory = memory::stats().total_memory();
             }
+            dbcfg.test_sstable_data_format_default = cfg_in.test_sstable_data_format_default
+                    ? *cfg_in.test_sstable_data_format_default
+                    : sstables::test_sstable_data_format_default_from_env();
 
             dbcfg.compaction_scheduling_group = scheduling_groups.compaction_scheduling_group;
             dbcfg.maintenance_compaction_scheduling_group = scheduling_groups.maintenance_compaction_scheduling_group;
@@ -849,6 +853,12 @@ private:
             auto stop_cluster_config_manager = defer_verbose_shutdown("cluster config manager", [this] {
                 _cluster_config_manager.stop().get();
             });
+            _db.invoke_on_all([this] (replica::database& db) {
+                db.plug_cluster_config_manager(_cluster_config_manager.local());
+            }).get();
+            auto unplug_cluster_config_manager = defer_verbose_shutdown("cluster config manager in the database", [this] {
+                _db.invoke_on_all([] (replica::database& db) { db.unplug_cluster_config_manager(); }).get();
+            });
             _cluster_config_db_config_bridge.start(std::ref(_cluster_config_manager), std::ref(*cfg)).get();
             auto stop_cluster_config_db_config_bridge = defer_verbose_shutdown("cluster config db::config bridge", [this] {
                 _cluster_config_db_config_bridge.stop().get();
@@ -857,6 +867,22 @@ private:
             auto stop_compaction_cluster_config_listener = defer_verbose_shutdown("compaction cluster config listener", [this] {
                 _compaction_cluster_config_listener.stop().get();
             });
+            // Must stop before the manager, which the registrations point to.
+            sharded<db::cluster_config_manager::config_callback_registration> parquet_writer_memory_fraction_registrations;
+            parquet_writer_memory_fraction_registrations.start().get();
+            auto stop_parquet_writer_memory_fraction_registrations = defer([&] () noexcept {
+                parquet_writer_memory_fraction_registrations.stop().get();
+            });
+            parquet_writer_memory_fraction_registrations.invoke_on_all([this] (db::cluster_config_manager::config_callback_registration& registration) {
+                registration = _cluster_config_manager.local().register_config_callback(
+                        sstring(db::cluster_config_registry::option_name::parquet_writer_memory_fraction),
+                        [this] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+                    const double fraction = db::cluster_config_registry::to_floating_point(opt, value);
+                    _db.local().get_user_sstables_manager().set_parquet_writer_memory_fraction(fraction);
+                    _db.local().get_system_sstables_manager().set_parquet_writer_memory_fraction(fraction);
+                    return make_ready_future<>();
+                });
+            }).get();
 
             _elc_notif.start().get();
             auto stop_elc_notif = defer_verbose_shutdown("lifecycle notifier", [this] { _elc_notif.stop().get(); });

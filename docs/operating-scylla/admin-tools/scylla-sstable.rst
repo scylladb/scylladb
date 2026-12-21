@@ -385,6 +385,10 @@ The content is dumped in JSON, using the following schema:
 ``pos`` is a ``$PHYSICAL_POSITION`` for compressed SStables of the ``mu``
 format, and a ``Uint64`` otherwise.
 
+For an SStable whose data component is a Parquet file (``Data.parquet``), the index
+stores the ordinal of the partition's first row in place of a byte position, and
+the entry has the key ``"row"`` in place of ``"pos"``.
+
 dump-compression-info
 ^^^^^^^^^^^^^^^^^^^^^
 
@@ -419,6 +423,18 @@ chunk. It stores a random sample of the chunk offsets, ``sampled_offsets``. The
 writer keeps each chunk with a probability of ``1 / sampling_denominator``,
 except the chunks near the end of the data.
 
+An SStable whose data component is a Parquet file (``Data.parquet``) has no compression-info
+component: each page of the file is compressed on its own, and the file records the compression
+codec of each column. For such an SStable, the operation logs that the component does not exist,
+and dumps the compression codecs that the columns use, for example ``ZSTD`` or ``LZ4_RAW``:
+
+.. code-block:: none
+    :class: hide-copy-button
+
+    $SSTABLE := {
+        "parquet_codecs": [String, ...]
+    }
+
 .. _scylla sstable dump-summary:
 
 dump-summary
@@ -428,6 +444,10 @@ Dumps the content of the summary component. The summary is a sampled index of th
 content of the index-component (an index of the index). The sampling rate is chosen
 such that this file is small enough to be kept in memory even for very large
 SStables.
+
+An SStable whose data component is a Parquet file (``Data.parquet``) has a trie index and no summary
+component. For such an SStable, the operation logs that the component does not exist, and dumps
+``null``.
 
 The content is dumped in JSON, using the following schema:
 
@@ -580,7 +600,7 @@ The content is dumped in JSON, using the following schema:
     $SSTABLE := {
         "sharding": [$SHARDING_METADATA, ...],
         "features": $FEATURES_METADATA,
-        "extension_attributes": { "$key": String, ...}
+        "extension_attributes": { "$key": String, ...} // a value that is not valid UTF-8 is in hex, with the prefix 0x
         "run_identifier": String, // UUID
         "large_data_stats": {"$key": $LARGE_DATA_STATS_METADATA, ...}
         "sstable_origin": String
@@ -591,6 +611,7 @@ The content is dumped in JSON, using the following schema:
         "large_data_records": [$LARGE_DATA_RECORD, ...]
         "scrub_time": int64
         "incompatible_features": [Uint64, ...]
+        "parquet_data_file": $PARQUET_DATA_FILE // sstables with a Parquet Data file only
     }
 
     $SHARDING_METADATA := {
@@ -624,6 +645,14 @@ The content is dumped in JSON, using the following schema:
         "elements_count": Uint64,    // rows (partition_size, rows_in_partition) or collection elements (cell_size, elements_in_collection), 0 for row_size
         "range_tombstones": Uint64,  // range tombstones (partition_size records only, 0 otherwise)
         "dead_rows": Uint64          // dead rows (partition_size records only, 0 otherwise)
+    }
+
+    $PARQUET_DATA_FILE := {
+        "rows": Uint64,              // Parquet rows in the Data file
+        "raw_size": Uint64,          // total raw size of the rows, in bytes
+        "file_size": Uint64,         // size of the Data file (of its plaintext, if encrypted)
+        "footer_size": Uint64,       // size of the serialized Parquet FileMetaData
+        "footer_crc32": Uint         // CRC-32 of the serialized Parquet FileMetaData
     }
 
 .. _scylla-sstable-dump-operation:
@@ -714,7 +743,14 @@ Scrub has several modes:
 * **segregate** - Fixes partition/row/mutation-fragment out-of-order errors by segregating the output into as many SStables as required so that the content of each output SStable is properly ordered.
 * **validate** - Validates the content of the SStable and component digests, reporting any corruptions found. Writes no output SStables. In this mode, scrub has the same outcome as the `validate operation <scylla-sstable-validate-operation_>`_ - and the validate operation is recommended over scrub.
 
-Output SStables are written to the directory specified via ``--output-dir``. They will be written with the ``BIG`` format and the highest supported SStable format, with random generation.
+Output SStables are written to the directory specified via ``--output-dir``, with random generation.
+They keep the data format of the input SStables: native (``Data.db``), or Parquet (``Data.parquet``).
+Their version is the one that ScyllaDB would choose for that data format.
+The data format can be changed with ``--sstable-data-format``, whose values are ``native`` and ``parquet``.
+The version can be changed with ``--sstable-version``. For example, ``--sstable-version mu_parquet`` writes ``mu`` SStables whose data component is a Parquet file.
+If both options are given, the version must have the data format.
+If the input SStables have different data formats, ``--sstable-data-format`` or ``--sstable-version`` is required, except in the **validate** mode.
+When the schema is loaded from the SStable, the output keeps its compression: for a Parquet SStable, the schema's compression is the one that gives the compression codec of its pages.
 
 validate-checksums
 ^^^^^^^^^^^^^^^^^^
@@ -731,6 +767,13 @@ This operation reads the entire ``Data.db`` and validates both kinds of checksum
 Errors found are logged to stderr. The output contains an object for each SStable that indicates if the SStable has checksums (false only for uncompressed SStables
 for which ``CRC.db`` is not present in ``TOC.txt``), if the SStable has a digest, and if the SStable matches all checksums and the digest. If no digest is available,
 validation will proceed using only the per-chunk checksums.
+
+An SStable whose data component is a Parquet file (``Data.parquet``) has no ``CRC.db`` and no
+compressed chunks: each page of the file carries its own checksum. For such an SStable, this
+operation validates the checksum of every page and the digest, and reports ``"has_checksums": true``.
+The checksum of the file's footer is checked when the SStable is loaded, as the digests of the
+other components are. If it does not match, the operation fails with "Could not load SSTable"
+instead of reporting the SStable as invalid.
 
 The content is dumped in JSON, using the following schema:
 
@@ -749,6 +792,8 @@ decompress
 ^^^^^^^^^^
 
 Decompress Data.db if compressed (no-op if not compressed). The decompressed data is written to Data.db.decompressed.
+An SStable whose data component is a Parquet file (``Data.parquet``) is skipped: its pages carry their own compression.
+The operation writes no decompressed or decrypted copy of such a data component.
 For example, for the SStable:
 
 .. code-block:: console
@@ -820,7 +865,8 @@ Produces a single output SSTable.
 Output SSTables
 ~~~~~~~~~~~~~~~
 
-The output SStable will use the BIG format, the highest supported SStable format and a random UUID generation, which is printed to stdout.
+The output SStable will use the BIG format, the highest supported SStable format, the native data format, and a random UUID generation, which is printed to stdout.
+The data format can be changed with ``--sstable-data-format``, whose values are ``native`` and ``parquet``, and the version with ``--sstable-version``.
 By default, they are placed in the local directory, which can be changed with ``--output-dir``.
 If any output SStable clashes with an existing SStable, the write will fail.
 
@@ -979,7 +1025,11 @@ upgrade
 
 Offline, scylla-sstable variant of :doc:`nodetool upgradesstables </operating-scylla/nodetool-commands/upgradesstables/>`.
 Rewrites the input SSTable(s) to the latest supported version and latest schema version.
-The SSTable version to be used can be overridden with the ``--version`` flag, allowing for switching sstables between all versions supported for writing (some SSTable versions are supported for reading only).
+Each output SSTable keeps the data format of its input SSTable: native (``Data.db``), or Parquet (``Data.parquet``).
+So by default, a Parquet SSTable is rewritten as a ``mu_parquet`` SSTable.
+The data format can be overridden with the ``--sstable-data-format`` flag, whose values are ``native`` and ``parquet``.
+The SSTable version to be used can be overridden with the ``--sstable-version`` flag, allowing for switching sstables between all versions supported for writing (some SSTable versions are supported for reading only).
+If both flags are given, the version must have the data format.
 
 SSTables which are already on the designated version are skipped. To force rewriting *all* SSTables, use the ``--all`` flag. 
 
@@ -1017,7 +1067,9 @@ It is possible that certain input SSTable(s) won't have any content left after t
 
 By default, each input sstable is filtered individually. Use ``--merge`` to filter the combined content of all input sstables, producing a single output SSTable.
 
-Output sstables use the latest supported sstable format (can be changed with ``--sstable-version``).
+Output sstables keep the data format of their input sstables, and use the latest supported sstable format for it.
+The data format can be changed with ``--sstable-data-format`` (``native`` or ``parquet``), and the version with ``--sstable-version`` (``mu_parquet`` asks for a Parquet data component).
+With ``--merge``, input sstables of different data formats need one of these options.
 
 split
 ^^^^^
@@ -1038,7 +1090,10 @@ For N split tokens, N+1 output SSTables will be generated:
 
 By default, each input SSTable is split individually. Use ``--merge`` to split the combined content of all input SSTables, producing a single set of output SSTables.
 
-Output SSTables use the latest supported sstable format (can be changed with ``--sstable-version``) and are written to the directory specified by ``--output-dir``.
+Output SSTables keep the data format of their input SSTables, and use the latest supported sstable format for it.
+The data format can be changed with ``--sstable-data-format`` (``native`` or ``parquet``), and the version with ``--sstable-version`` (``mu_parquet`` asks for a Parquet data component).
+With ``--merge``, input SSTables of different data formats need one of these options.
+Output SSTables are written to the directory specified by ``--output-dir``.
 
 **Examples:**
 
@@ -1111,6 +1166,8 @@ comma-separated list of column names, or ``all`` for all of them. The order of
 the SSTables within each group is selected with ``--sort``, which takes a
 comma-separated list of ``column[:asc|desc]``, in decreasing order of relevance.
 Run ``scylla sstable layout --help`` for the list of supported columns.
+The ``version`` column shows ``mu_parquet`` for a ``mu`` SStable whose data component is a Parquet
+file (``Data.parquet``).
 
 Whether a tombstone counts as expired depends on the ``tombstone_gc`` mode of
 the table, which is reported in the header. The mode is the one the table

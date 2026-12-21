@@ -2316,12 +2316,16 @@ async def test_drop_keyspace_while_split(manager: ScyllaClusterManager):
 
     # create a table so that it has at least 2 tablets (and storage groups) per shard
     ks = await create_new_test_keyspace(cql, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 4};")
-    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int);")
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int, v blob);")
 
     await manager.api.disable_autocompaction(servers[0].ip_addr, ks)
 
+    # The tablets must exceed the split threshold, twice the target tablet
+    # size, in every sstable format. The random values cannot be compressed,
+    # so they make each tablet several times larger than the threshold.
+    rng = random.Random(0)
     keys = range(2048)
-    await asyncio.gather(*[cql.run_async(f'INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k});') for k in keys])
+    await asyncio.gather(*[cql.run_async(f'INSERT INTO {ks}.test (pk, c, v) VALUES ({k}, {k}, 0x{rng.randbytes(100).hex()});') for k in keys])
     await manager.api.flush_keyspace(servers[0].ip_addr, ks)
 
     await manager.api.enable_injection(servers[0].ip_addr, 'truncate_compaction_disabled_wait', one_shot=False)

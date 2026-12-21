@@ -8,6 +8,7 @@ from collections import defaultdict
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import load_tablet_sstables_repaired_at, load_tablet_repair_time, create_table_insert_data_for_repair
 from test.pylib.tablets import get_all_tablet_replicas
+from test.pylib.sstable_files import glob_data_files, sstable_prefix
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import reconnect_driver, get_topology_coordinator, ensure_group0_leader_on, new_test_keyspace, new_test_table, trigger_stepdown, create_new_test_keyspace
 from test.pylib.util import wait_for_cql_and_get_hosts
@@ -79,8 +80,7 @@ def get_sstables_repaired_at(m, token):
     return m[str(token)]
 
 def get_sstables(workdir, ks, table):
-    base_pattern = os.path.join(workdir, "data", f"{ks}*", f"{table}-*","*-Data.db")
-    sstables = glob.glob(base_pattern)
+    sstables = glob_data_files(os.path.join(workdir, "data", f"{ks}*", f"{table}-*"))
     # Leave out the sstables which have a TOC.txt.tmp:
     # - Unsealed sstables. For example, a node stopped during an intra-node
     #   tablet migration may leave behind sstables that the migration cloned but
@@ -92,7 +92,7 @@ def get_sstables(workdir, ks, table):
     #   last.
     # An sstable with neither TOC.txt nor TOC.txt.tmp is a bug, so it is kept,
     # and fails the dump.
-    return [sst for sst in sstables if not os.path.exists(sst.removesuffix('-Data.db') + '-TOC.txt.tmp')]
+    return [sst for sst in sstables if not os.path.exists(sstable_prefix(sst) + 'TOC.txt.tmp')]
 
 async def get_sst_status(run, log, from_mark=None):
     sst_add = await log.grep(rf'.*Added sst.*for incremental repair', from_mark=from_mark)

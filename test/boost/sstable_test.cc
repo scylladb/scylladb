@@ -15,6 +15,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/file.hh>
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/generation_type.hh"
@@ -22,8 +23,10 @@
 #include "sstables/key.hh"
 #include "sstables/open_info.hh"
 #include "sstables/version.hh"
+#include "sstables/sstable_version.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
+#include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/random_schema.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
@@ -35,12 +38,15 @@
 #include "replica/database.hh"
 #include "test/boost/sstable_test.hh"
 #include "test/lib/tmpdir.hh"
+#include "test/lib/simple_schema.hh"
+#include "readers/from_mutations.hh"
 #include "partition_slice_builder.hh"
 #include "sstables/sstable_mutation_reader.hh"
 #include "sstables/binary_search.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/trie/bti_index.hh"
+#include "sstables/trie/bti_page_footer.hh"
 #include "sstables/consumer.hh"
 
 #include <boost/range/combine.hpp>
@@ -193,8 +199,8 @@ static future<> check_component_integrity(component_type component) {
     tmpdir tmp;
     auto load_gen = sstables::generation_type(1);
     auto [gen1, gen2] = co_await write_sst_info(make_schema_for_compressed_sstable(), "test/resource/sstables/compressed", tmp.path().string(), load_gen);
-    auto file_path_a = sstable::filename("test/resource/sstables/compressed", "ks", "cf", la, load_gen, big, component);
-    auto file_path_b = sstable::filename(tmp.path().string(), "ks", "cf", la, gen2, big, component);
+    auto file_path_a = sstable::filename("test/resource/sstables/compressed", "ks", "cf", la, load_gen, component);
+    auto file_path_b = sstable::filename(tmp.path().string(), "ks", "cf", la, gen2, component);
     auto eq = co_await tests::compare_files(file_path_a, file_path_b);
     BOOST_REQUIRE(eq);
 }
@@ -516,10 +522,9 @@ static schema_ptr large_partition_schema() {
     return s;
 }
 
-static future<shared_sstable> load_large_partition_sst(test_env& env, const sstables::sstable::version_types version) {
-    auto s = large_partition_schema();
-    auto dir = get_test_dir("large_partition", s);
-    return env.reusable_sst(std::move(s), std::move(dir), 3, version);
+// Must run in a thread.
+static shared_sstable load_large_partition_sst(test_env& env, const resource_sstable_variant& variant) {
+    return load_resource_sstable(env, large_partition_schema(), "large_partition", 3, variant);
 }
 
 // This is a rudimentary test that reads an sstable exported from Cassandra
@@ -527,13 +532,13 @@ static future<shared_sstable> load_large_partition_sst(test_env& env, const ssta
 // is read from disk, as an unparsed array, and doesn't actually use it to
 // search for anything.
 SEASTAR_TEST_CASE(promoted_index_read) {
-  return for_each_sstable_version([] (const sstables::sstable::version_types version) {
-    if (!has_summary_and_index(version)) {
+  return for_each_resource_sstable_variant([] (const resource_sstable_variant& variant) {
+    if (!has_summary_and_index(variant.version)) {
         // This test is so basic that updating it to support `ms` sstables is not worth the effort.
         return make_ready_future<>();
     }
-    return test_env::do_with_async([version] (test_env& env) {
-        auto sstp = load_large_partition_sst(env, version).get();
+    return test_env::do_with_async([variant] (test_env& env) {
+        auto sstp = load_large_partition_sst(env, variant);
         std::vector<sstables::test::index_entry> vec = sstables::test(sstp).read_indexes(env.make_reader_permit()).get();
         BOOST_REQUIRE(vec.size() == 1);
         BOOST_REQUIRE(vec[0].promoted_index_size > 0);
@@ -640,9 +645,9 @@ static future<int> count_rows(test_env& env, sstable_ptr sstp, schema_ptr s, sst
 // of read from disk, add printouts to the row reading code.
 SEASTAR_TEST_CASE(sub_partition_read) {
   schema_ptr s = large_partition_schema();
-  return for_each_sstable_version([s] (const sstables::sstable::version_types version) {
-    return test_env::do_with_async([s, version] (test_env& env) {
-        auto sstp = load_large_partition_sst(env, version).get();
+  return for_each_resource_sstable_variant([s] (const resource_sstable_variant& variant) {
+    return test_env::do_with_async([s, variant] (test_env& env) {
+        auto sstp = load_large_partition_sst(env, variant);
         {
             auto nrows = count_rows(env, sstp, s, "v1", "18wX", "18xB").get();
             // there should be 5 rows (out of 13520 = 20*26*26) in this range:
@@ -709,9 +714,9 @@ SEASTAR_TEST_CASE(sub_partition_read) {
 // sstable, there is actually just one partition).
 SEASTAR_TEST_CASE(sub_partitions_read) {
   schema_ptr s = large_partition_schema();
-  return for_each_sstable_version([s] (const sstables::sstable::version_types version) {
-   return test_env::do_with_async([s, version] (test_env& env) {
-        auto sstp = load_large_partition_sst(env, version).get();
+  return for_each_resource_sstable_variant([s] (const resource_sstable_variant& variant) {
+   return test_env::do_with_async([s, variant] (test_env& env) {
+        auto sstp = load_large_partition_sst(env, variant);
         auto nrows = count_rows(env, sstp, s, "18wX", "18xB").get();
         BOOST_REQUIRE(nrows == 5);
    });
@@ -951,7 +956,7 @@ BOOST_AUTO_TEST_CASE(test_empty_key_view_comparison) {
     BOOST_CHECK(lf.begin() == lf.end());
 }
 
-static sstables::entry_descriptor make_entry_descriptor(sstables::generation_type gen, sstables::sstable_version_types version, sstables::sstable_format_types format, sstables::component_type component) {
+static sstables::entry_descriptor make_entry_descriptor(sstables::generation_type gen, sstables::sstable_disk_version_types version, sstables::component_type component) {
     optimized_optional<sstables::sstable_id> sid;
     if (gen.is_uuid_based()) {
         sid = sstables::sstable_id(gen.as_uuid());
@@ -960,7 +965,6 @@ static sstables::entry_descriptor make_entry_descriptor(sstables::generation_typ
         gen,
         sid,
         version,
-        format,
         component
     };
 }
@@ -980,8 +984,7 @@ BOOST_AUTO_TEST_CASE(test_parse_path_good) {
             "truncated",
             make_entry_descriptor(
                 generation_type{2},
-                sstable_version_types::mc,
-                sstable_format_types::big,
+                sstable_disk_version_types::mc,
                 component_type::Data
             )
         },
@@ -991,8 +994,7 @@ BOOST_AUTO_TEST_CASE(test_parse_path_good) {
             "scylla_local",
             make_entry_descriptor(
                 generation_type{3},
-                sstable_version_types::mc,
-                sstable_format_types::big,
+                sstable_disk_version_types::mc,
                 component_type::Summary
             )
         },
@@ -1002,8 +1004,7 @@ BOOST_AUTO_TEST_CASE(test_parse_path_good) {
             "cdc_generation_timestamps",
             make_entry_descriptor(
                 generation_type::from_string("3g9p_0938_0ecz429c6f019i7yuf"),
-                sstable_version_types::me,
-                sstable_format_types::big,
+                sstable_disk_version_types::me,
                 component_type::Index
             )
          },
@@ -1013,8 +1014,7 @@ BOOST_AUTO_TEST_CASE(test_parse_path_good) {
             "columns",
             make_entry_descriptor(
                 generation_type::from_string("3g9r_04ux_4be4w2d7t8bg6u7nok"),
-                sstable_version_types::md,
-                sstable_format_types::big,
+                sstable_disk_version_types::md,
                 component_type::Statistics
             )
         },
@@ -1024,8 +1024,38 @@ BOOST_AUTO_TEST_CASE(test_parse_path_good) {
             "columns",
             make_entry_descriptor(
                 generation_type::from_string("3g9r_04ux_4be4w2d7t8bg6u7nok"),
-                sstable_version_types::md,
-                sstable_format_types::big,
+                sstable_disk_version_types::md,
+                component_type::Unknown
+            )
+        },
+        {
+            "/scylla/ks/cf-38c19fd0fb863310a4b70d0cc66628aa/mu-3g9r_04ux_4be4w2d7t8bg6u7nok-big-Data.parquet",
+            "ks",
+            "cf",
+            make_entry_descriptor(
+                generation_type::from_string("3g9r_04ux_4be4w2d7t8bg6u7nok"),
+                sstable_disk_version_types::mu,
+                component_type::Data
+            )
+        },
+        {
+            "/scylla/ks/cf-38c19fd0fb863310a4b70d0cc66628aa/mu-3g9r_04ux_4be4w2d7t8bg6u7nok-big-Data.db",
+            "ks",
+            "cf",
+            make_entry_descriptor(
+                generation_type::from_string("3g9r_04ux_4be4w2d7t8bg6u7nok"),
+                sstable_disk_version_types::mu,
+                component_type::Data
+            )
+        },
+        {
+            // Only `mu` can have a Parquet Data file.
+            "/scylla/ks/cf-38c19fd0fb863310a4b70d0cc66628aa/mt-3g9r_04ux_4be4w2d7t8bg6u7nok-big-Data.parquet",
+            "ks",
+            "cf",
+            make_entry_descriptor(
+                generation_type::from_string("3g9r_04ux_4be4w2d7t8bg6u7nok"),
+                sstable_disk_version_types::mt,
                 component_type::Unknown
             )
         }
@@ -1036,7 +1066,7 @@ BOOST_AUTO_TEST_CASE(test_parse_path_good) {
         BOOST_CHECK_EQUAL(cf, expected_cf);
         BOOST_CHECK_EQUAL(expected_desc.generation, desc.generation);
         BOOST_CHECK_EQUAL(expected_desc.version, desc.version);
-        BOOST_CHECK_EQUAL(expected_desc.format, desc.format);
+        BOOST_CHECK_EQUAL(expected_desc.format(), desc.format());
         BOOST_CHECK_EQUAL(expected_desc.component, desc.component);
     }
 }
@@ -1062,10 +1092,186 @@ BOOST_AUTO_TEST_CASE(test_parse_path_bad) {
         "/scylla/system/truncated-38c19fd0fb863310a4b70d0cc66628aa/mc-i~am~not~an~id-big-Data.db",
         "/scylla/system/truncated~38c19fd0fb863310a4b70d0cc66628aa/mc-2--Data.db",
         "/scylla/system/truncated~38c19fd0fb863310a4b70d0cc66628aa/mc-2-grand-Data.db",
+        // `big` is the only format.
+        "/scylla/system/truncated-38c19fd0fb863310a4b70d0cc66628aa/mu-3g9r_04ux_4be4w2d7t8bg6u7nok-parquet-Data.parquet",
+        // `mu_parquet` is not a name of a version in a file name.
+        "/scylla/system/truncated-38c19fd0fb863310a4b70d0cc66628aa/mu_parquet-3g9r_04ux_4be4w2d7t8bg6u7nok-big-Data.parquet",
     };
     for (auto path : paths) {
         BOOST_CHECK(!parse_path(path).has_value());
     }
+}
+
+BOOST_AUTO_TEST_CASE(test_resolve_version) {
+    for (auto v : all_sstable_versions) {
+        BOOST_CHECK_EQUAL(resolve_version(disk_version_of(v), parquet_data_file(has_parquet_data_file(v))), v);
+    }
+    BOOST_CHECK_EQUAL(disk_version_of(sstable_version_types::mu_parquet), sstable_disk_version_types::mu);
+    BOOST_CHECK_THROW(resolve_version(sstable_disk_version_types::mt, parquet_data_file::yes), std::invalid_argument);
+
+    BOOST_CHECK_EQUAL(version_and_format_from_strings("mu", "big"), sstable_disk_version_types::mu);
+    BOOST_CHECK_THROW(version_and_format_from_strings("mu", "parquet"), std::out_of_range);
+    BOOST_CHECK_THROW(version_and_format_from_strings("mu_parquet", "big"), std::out_of_range);
+
+    // A stored name is that of the disk version. Logs and the options of the
+    // tools tell the variant apart.
+    BOOST_CHECK_EQUAL(fmt::to_string(disk_version_of(sstable_version_types::mu_parquet)), "mu");
+    BOOST_CHECK_EQUAL(fmt::to_string(sstable_version_types::mu_parquet), "mu_parquet");
+    BOOST_CHECK_EQUAL(fmt::to_string(sstable_version_types::mu), "mu");
+    for (auto v : all_sstable_versions) {
+        BOOST_CHECK_EQUAL(version_from_display_name(fmt::to_string(v)), v);
+    }
+}
+
+// `mu_parquet` has the index and the metadata of `mu`, but a Parquet Data file.
+BOOST_AUTO_TEST_CASE(test_mu_parquet_predicates) {
+    constexpr auto mu_parquet = sstable_version_types::mu_parquet;
+    constexpr auto mu = sstable_version_types::mu;
+    BOOST_CHECK(has_parquet_data_file(mu_parquet));
+    BOOST_CHECK(!has_parquet_data_file(mu));
+    BOOST_CHECK(!has_mx_data_file(mu_parquet));
+    BOOST_CHECK(!has_kl_data_file(mu_parquet));
+    BOOST_CHECK(!has_compression_info_or_crc(mu_parquet));
+    BOOST_CHECK(has_compression_info_or_crc(mu));
+    BOOST_CHECK(!has_m_format_checksums(mu_parquet));
+    BOOST_CHECK(!supports_compact_storage(mu_parquet));
+    BOOST_CHECK(is_writable(mu_parquet));
+    for (auto pred : {has_summary_and_index, has_mx_promoted_index, has_serialization_header, has_compaction_ancestors,
+            has_correct_max_deletion_time, has_correct_min_max_column_names, has_originating_host_id, has_m_format_filter,
+            uses_legacy_dk_order, index_keys_have_canonical_nans_and_varints, supports_incompatible_features,
+            writes_columns_in_schema_order}) {
+        BOOST_CHECK_EQUAL(pred(mu_parquet), pred(mu));
+    }
+    BOOST_CHECK_EQUAL(trie::bti_index_has_page_footers(mu_parquet), trie::bti_index_has_page_footers(mu));
+    // The index of a Parquet Data file holds row ordinals, and the Data file
+    // has no chunks to frame.
+    BOOST_CHECK(!index_holds_physical_positions(mu_parquet));
+    BOOST_CHECK(!chunk_has_length_framing(mu_parquet));
+}
+
+BOOST_AUTO_TEST_CASE(test_mu_parquet_file_names) {
+    const auto gen = generation_type::from_string("3g9r_04ux_4be4w2d7t8bg6u7nok");
+    const auto mu_parquet = sstable_version_types::mu_parquet;
+    const auto mu = sstable_version_types::mu;
+    BOOST_CHECK_EQUAL(sstable::component_basename("ks", "cf", mu_parquet, gen, component_type::Data), "mu-3g9r_04ux_4be4w2d7t8bg6u7nok-big-Data.parquet");
+    BOOST_CHECK_EQUAL(sstable::component_basename("ks", "cf", mu, gen, component_type::Data), "mu-3g9r_04ux_4be4w2d7t8bg6u7nok-big-Data.db");
+
+    const auto& mu_parquet_components = sstable_version_constants::get_component_map(mu_parquet);
+    for (const auto& [type, name] : sstable_version_constants::get_component_map(mu)) {
+        auto expect = type != component_type::CompressionInfo && type != component_type::CRC;
+        BOOST_CHECK_EQUAL(mu_parquet_components.contains(type), expect);
+        if (!expect) {
+            continue;
+        }
+        BOOST_CHECK_EQUAL(mu_parquet_components.at(type), type == component_type::Data ? "Data.parquet" : name);
+        auto path = sstable::filename("/scylla/ks/cf-38c19fd0fb863310a4b70d0cc66628aa", "ks", "cf", mu_parquet, gen, type);
+        auto [desc, ks, cf] = parse_path(std::string(path)).value();
+        BOOST_CHECK_EQUAL(desc.version, sstable_disk_version_types::mu);
+        BOOST_CHECK_EQUAL(desc.format(), sstable_format_types::big);
+        BOOST_CHECK_EQUAL(desc.generation, gen);
+        BOOST_CHECK_EQUAL(desc.component, type);
+    }
+    BOOST_CHECK_EQUAL(mu_parquet_components.size() + 2, sstable_version_constants::get_component_map(mu).size());
+}
+
+// A `mu_parquet` sstable loads and reads back what was written. A compact
+// storage table cannot load it, because the reader takes the column names
+// from the serialization header, which a dense table does not follow.
+SEASTAR_TEST_CASE(test_mu_parquet_load) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("ck", int32_type, column_kind::clustering_key)
+                .with_column("v", int32_type)
+                .build();
+        auto mut = mutation(s, partition_key::from_single_value(*s, int32_type->decompose(1)));
+        mut.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(2)), "v", data_value(3), api::new_timestamp());
+
+        auto sst = env.make_sstable(s, sstable_version_types::mu_parquet);
+        BOOST_CHECK_EQUAL(sst->get_format(), sstable_format_types::big);
+        BOOST_CHECK_EQUAL(sst->get_disk_version(), sstable_disk_version_types::mu);
+        auto rd = make_mutation_reader_from_mutations(s, env.make_reader_permit(), mut);
+        sst->write_components(std::move(rd), 1, s, env.manager().configure_writer("test"), encoding_stats{}).get();
+
+        auto sst2 = env.make_sstable(s, sst->generation(), sstable_version_types::mu_parquet);
+        sst2->load(s->get_sharder()).get();
+        assert_that(sst2->make_reader(s, env.make_reader_permit(), query::full_partition_range, s->full_slice()))
+                .produces(mut)
+                .produces_end_of_stream();
+
+        auto compact = schema_builder(s).with(schema_builder::compact_storage::yes).build();
+        auto sst3 = env.make_sstable(compact, sst->generation(), sstable_version_types::mu_parquet);
+        BOOST_REQUIRE_EXCEPTION(sst3->load(compact->get_sharder()).get(), std::runtime_error,
+                exception_predicate::message_contains("compact storage table"));
+    });
+}
+
+// Replaces the TOC of `sst` with what `modify` makes of it.
+static void rewrite_toc(const shared_sstable& sst, std::function<sstring (sstring)> modify) {
+    const auto toc_path = fmt::to_string(sst->toc_filename());
+    auto toc = modify(util::read_entire_file_contiguous(toc_path).get());
+    auto f = open_file_dma(toc_path, open_flags::wo | open_flags::truncate).get();
+    auto out = make_file_output_stream(std::move(f)).get();
+    out.write(toc).get();
+    out.flush().get();
+    out.close().get();
+}
+
+// An sstable made with the disk version, as a loader makes it, resolves the
+// version from the name of the Data component in the TOC. An sstable made
+// with the version checks that the TOC agrees with it.
+SEASTAR_TEST_CASE(test_resolve_version_from_toc) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("v", int32_type)
+                .build();
+        auto mut = mutation(s, partition_key::from_single_value(*s, int32_type->decompose(1)));
+        mut.set_cell(clustering_key::make_empty(), "v", data_value(3), api::new_timestamp());
+
+        for (auto version : {sstable_version_types::mu, sstable_version_types::mu_parquet}) {
+            auto other = version == sstable_version_types::mu ? sstable_version_types::mu_parquet : sstable_version_types::mu;
+            auto sst = make_sstable_containing(env.make_sstable(s, version), {mut}).get();
+
+            auto loaded = env.make_sstable(s, sst->generation(), sstable_disk_version_types::mu);
+            BOOST_REQUIRE_EQUAL(loaded->get_disk_version(), sstable_disk_version_types::mu);
+            loaded->load(s->get_sharder()).get();
+            BOOST_REQUIRE_EQUAL(loaded->get_version(), version);
+            BOOST_REQUIRE(loaded->get_filename().format().ends_with(version == sstable_version_types::mu ? "-Data.db" : "-Data.parquet"));
+            assert_that(loaded->make_reader(s, env.make_reader_permit(), query::full_partition_range, s->full_slice()))
+                    .produces(mut)
+                    .produces_end_of_stream();
+
+            auto mismatched = env.make_sstable(s, sst->generation(), other);
+            BOOST_REQUIRE_EXCEPTION(mismatched->load(s->get_sharder()).get(), malformed_sstable_exception,
+                    exception_predicate::message_contains("TOC lists the components of version"));
+        }
+
+        // Before the TOC is read, every component but Data can be named. Asking
+        // for the version or for the Data component is an internal error, which
+        // aborts a test.
+        auto sst = make_sstable_containing(env.make_sstable(s, sstable_version_types::mu), {mut}).get();
+        auto unresolved = env.make_sstable(s, sst->generation(), sstable_disk_version_types::mu);
+        BOOST_REQUIRE(fmt::to_string(unresolved->toc_filename()).ends_with("-big-TOC.txt"));
+        BOOST_REQUIRE(fmt::to_string(unresolved->get_filename(component_type::Statistics)).ends_with("-big-Statistics.db"));
+
+        // A TOC with both names of the Data component.
+        rewrite_toc(sst, [] (sstring toc) { return toc + "Data.parquet\n"; });
+        auto both = env.make_sstable(s, sst->generation(), sstable_disk_version_types::mu);
+        BOOST_REQUIRE_EXCEPTION(both->load(s->get_sharder()).get(), malformed_sstable_exception,
+                exception_predicate::message_contains("TOC lists both Data.db and Data.parquet"));
+
+        // Only `mu` can have a Parquet Data file.
+        auto mt = make_sstable_containing(env.make_sstable(s, sstable_version_types::mt), {mut}).get();
+        rewrite_toc(mt, [] (sstring toc) {
+            auto i = toc.find("Data.db");
+            BOOST_REQUIRE(i != sstring::npos);
+            return toc.substr(0, i) + "Data.parquet" + toc.substr(i + std::string_view("Data.db").size());
+        });
+        auto mt_parquet = env.make_sstable(s, mt->generation(), sstable_disk_version_types::mt);
+        BOOST_REQUIRE_EXCEPTION(mt_parquet->load(s->get_sharder()).get(), malformed_sstable_exception,
+                exception_predicate::message_contains("sstable version mt cannot have a Parquet Data file"));
+    });
 }
 
 using compress_sstable = tests::random_schema_specification::compress_sstable;
@@ -1110,7 +1316,7 @@ static future<> test_component_digest_persistence(component_type component, ssta
 
         sst_original = nullptr;
 
-        auto sst_reopened = env.make_sstable(schema, dir_path, entry_desc.generation, entry_desc.version, entry_desc.format);
+        auto sst_reopened = env.make_sstable(schema, dir_path, entry_desc.generation, entry_desc.version);
         sst_reopened->load(schema->get_sharder()).get();
 
         auto loaded_digest = sst_reopened->get_component_digest(component);
@@ -1335,7 +1541,7 @@ static future<> test_component_digest_validation(component_type component, sstab
         BOOST_REQUIRE(sstables::validate_checksums_and_digests(sst, env.make_reader_permit()).get().status == validate_checksums_status::invalid);
 
         // Loading the sstable should detect the digest mismatch
-        auto sst_corrupted = env.make_sstable(schema, dir_path, entry_desc.generation, entry_desc.version, entry_desc.format);
+        auto sst_corrupted = env.make_sstable(schema, dir_path, entry_desc.generation, entry_desc.version);
         BOOST_REQUIRE_EXCEPTION(sst_corrupted->load(schema->get_sharder()).get(), malformed_sstable_exception,
             exception_predicate::message_contains(expected_message));
     });
@@ -1400,7 +1606,7 @@ SEASTAR_TEST_CASE(test_incompatible_features) {
         });
         sst = nullptr;
 
-        auto sst_reopened = env.make_sstable(schema, dir_path, entry_desc.generation, entry_desc.version, entry_desc.format);
+        auto sst_reopened = env.make_sstable(schema, dir_path, entry_desc.generation, entry_desc.version);
         BOOST_REQUIRE_EXCEPTION(sst_reopened->load(schema->get_sharder()).get(), std::runtime_error,
             exception_predicate::message_contains("uses incompatible features unknown to this version of Scylla: 100"));
     });
@@ -1478,7 +1684,7 @@ SEASTAR_TEST_CASE(test_mu_index_page_checksums) {
 
             // Loading the sstable again reads the trailer from disk.
             sst = nullptr;
-            auto sst_reopened = env.make_sstable(s, dir_path, entry_desc.generation, entry_desc.version, entry_desc.format);
+            auto sst_reopened = env.make_sstable(s, dir_path, entry_desc.generation, entry_desc.version);
             BOOST_REQUIRE_EXCEPTION(sst_reopened->load(s->get_sharder()).get(), sstables::malformed_sstable_exception, bad_partitions_page);
         }
     });

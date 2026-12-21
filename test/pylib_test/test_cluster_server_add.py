@@ -140,6 +140,14 @@ async def test_launcher(cluster, method: str) -> None:
 
 
 @BOTH
+async def test_append_env(cluster, method: str) -> None:
+    cluster, calls = cluster
+    await add_one(cluster, method, append_env={"KEY": "value"})
+
+    assert calls.added[0]["append_env"] == {"KEY": "value"}
+
+
+@BOTH
 async def test_without_driver_the_up_state_is_capped(cluster, method: str) -> None:
     cluster, calls = cluster
     await add_one(cluster, method, connect_driver=False)

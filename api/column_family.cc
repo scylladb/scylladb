@@ -19,6 +19,7 @@
 #include <vector>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/http/exception.hh>
+#include "sstables/compressor.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/metadata_collector.hh"
@@ -484,7 +485,15 @@ sstable_info(sharded<replica::database>& db, std::unique_ptr<http::request> req)
                             info.data_size = sstable->ondisk_data_size();
                             info.index_size = sstable->index_size();
                             info.filter_size = sstable->filter_size();
-                            info.version = sstable->get_version();
+                            info.version = sstable->get_disk_version();
+                            // The disk version of a Parquet sstable is that of a
+                            // native one (mu), so the data format is a property.
+                            if (sstables::has_parquet_data_file(sstable->get_version())) {
+                                ss::mapper e;
+                                e.key = "data_format";
+                                e.value = "parquet";
+                                info.properties.push(std::move(e));
+                            }
 
                             if (sstable->has_component(sstables::component_type::CompressionInfo)) {
                                 const auto& cp = sstable->get_compression().get_compressor();
@@ -506,6 +515,25 @@ sstable_info(sharded<replica::database>& db, std::unique_ptr<http::request> req)
                                     e.value = sstring(cp.name());
                                     nm.attributes.push(std::move(e));
                                 }
+                                info.extended_properties.push(std::move(nm));
+                            } else if (const auto pc = sstable->get_parquet_compression()) {
+                                // A Parquet Data file has no CompressionInfo.db. Its
+                                // footer records the compression codec of each column,
+                                // and the writer uses the codec of the table's compression
+                                // for all of them. The footer does not record the
+                                // level or the use of dictionaries, so only the
+                                // algorithm is reported, as for a native sstable
+                                // without the hidden options.
+                                ss::named_maps nm;
+                                nm.group = "compression_parameters";
+                                ss::mapper e;
+                                e.key = compression_parameters::SSTABLE_COMPRESSION;
+                                e.value = pc->algorithm;
+                                nm.attributes.push(std::move(e));
+                                ss::mapper c;
+                                c.key = "parquet_codec";
+                                c.value = pc->codec;
+                                nm.attributes.push(std::move(c));
                                 info.extended_properties.push(std::move(nm));
                             }
 
@@ -1378,7 +1406,7 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
 
     hs::get_chosen_sstable_version.set(r, [&db] (std::unique_ptr<http::request> req) {
         return smp::submit_to(0, [&db] {
-            auto format = db.local().get_user_sstables_manager().get_preferred_sstable_version();
+            auto format = db.local().get_user_sstables_manager().choose_default_sstable_version();
             return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
         });
     });

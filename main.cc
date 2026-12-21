@@ -1331,6 +1331,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             dbcfg.backup_scheduling_group = create_scheduling_group("backup", "bckp", 200, maintenance_supergroup).get();
             dbcfg.export_import_scheduling_group = create_scheduling_group("export_import", "exim", 200, maintenance_supergroup).get();
             dbcfg.available_memory = memory::stats().total_memory();
+            dbcfg.test_sstable_data_format_default = sstables::test_sstable_data_format_default_from_env();
 
             // Make sure to initialize the scheduling group keys at a point where we are sure
             // that nobody will be creating scheduling groups (e.g. service levels controller can do that).
@@ -2058,6 +2059,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_cluster_config_manager = defer_verbose_shutdown("cluster config manager", [] {
                 cluster_config_manager.stop().get();
             });
+            db.invoke_on_all([] (replica::database& db) {
+                db.plug_cluster_config_manager(cluster_config_manager.local());
+            }).get();
+            auto unplug_cluster_config_manager = defer_verbose_shutdown("cluster config manager in the database", [&db] {
+                db.invoke_on_all([] (replica::database& db) { db.unplug_cluster_config_manager(); }).get();
+            });
             // Stopped before the manager, which unregisters its callbacks.
             static sharded<db::cluster_config_db_config_bridge> cluster_config_db_config_bridge;
             cluster_config_db_config_bridge.start(std::ref(cluster_config_manager), std::ref(*cfg)).get();
@@ -2112,6 +2119,23 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                         sstring(db::cluster_config_registry::option_name::lsa_background_reclaim_goal_in_mb),
                         [] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
                     logalloc::shard_tracker().set_background_reclaim_goal_in_mb(db::cluster_config_registry::to_integer(opt, value));
+                    return make_ready_future<>();
+                });
+            }).get();
+
+            // Must stop before cluster_config_manager, which the registrations point to.
+            sharded<db::cluster_config_manager::config_callback_registration> parquet_writer_memory_fraction_registrations;
+            parquet_writer_memory_fraction_registrations.start().get();
+            auto stop_parquet_writer_memory_fraction_registrations = defer([&] () noexcept {
+                parquet_writer_memory_fraction_registrations.stop().get();
+            });
+            parquet_writer_memory_fraction_registrations.invoke_on_all([&db] (db::cluster_config_manager::config_callback_registration& registration) {
+                registration = cluster_config_manager.local().register_config_callback(
+                        sstring(db::cluster_config_registry::option_name::parquet_writer_memory_fraction),
+                        [&db] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+                    const double fraction = db::cluster_config_registry::to_floating_point(opt, value);
+                    db.local().get_user_sstables_manager().set_parquet_writer_memory_fraction(fraction);
+                    db.local().get_system_sstables_manager().set_parquet_writer_memory_fraction(fraction);
                     return make_ready_future<>();
                 });
             }).get();
@@ -2391,6 +2415,10 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // A keyspace on object storage needs its endpoint to open its sstables, and the
             // endpoint list can come from cluster config. The config tables are system tables,
             // so what they held at shutdown can be applied before the user keyspaces load.
+            // Loading also reshards and reshapes, and the flush after the commitlog replay
+            // below writes sstables, all in the format that each table chooses from the
+            // cluster config (sstables_manager::choose_sstable_version()). Until the first
+            // refresh, every table chooses the native format.
             cluster_config_manager.local().refresh().get();
 
             checkpoint(stop_signal, "loading non-system sstables");
@@ -3176,6 +3204,7 @@ int main(int ac, char** av) {
         {"perf-load-balancing", perf::scylla_tablet_load_balancing_main, "run tablet load balancer tests"},
         {"perf-simple-query", perf::scylla_simple_query_main, "run performance tests by sending simple queries to this server"},
         {"perf-sstable", perf::scylla_sstable_main, "run performance tests by exercising sstable related operations on this server"},
+        {"perf-sstable-datasets", perf::scylla_sstable_datasets_main, "compare sstable formats and compression on a dataset loaded from JSON lines"},
         {"perf-compaction-efficiency", perf::scylla_compaction_efficiency_main, "benchmark compaction strategy efficiency with simulated workloads"},
         {"perf-alternator", perf::alternator(scylla_main, &after_init_func), "run performance tests on full alternator stack"},
         {"perf-cql-raw", perf::perf_cql_raw(scylla_main, &after_init_func), "run performance tests using raw CQL protocol frames"}

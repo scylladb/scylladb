@@ -342,6 +342,14 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``parquet_writer_memory_fraction``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The fraction of a shard's memory that the writers of Parquet SSTables on the shard share
+       for their row group buffers. A writer's row groups are at most this budget divided by the
+       number of such writers, and at least one page set. Nothing waits for the budget. ``0``
+       makes every row group one page set long. Range: ``0`` to ``1``. Default: ``0.05``. A
+       writer applies a change at its next page set boundary.
    * - ``compaction_controller``
      - text
      - ``CLUSTER``
@@ -394,6 +402,43 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``sstable_data_format``
+     - text
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The format of the data of new SSTables of a table: ``native`` or ``parquet``. Default:
+       ``native``. It applies to SSTables written after the change. System tables and tables with
+       ``COMPACT STORAGE`` ignore it. A materialized view or a secondary index follows its base
+       table. See :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
+   * - ``parquet_row_group_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The largest row group of new Parquet SSTables of a table, in KiB. Range: ``1`` to
+       ``1048576``. Default: ``1024``. The memory budget of the writers
+       (``parquet_writer_memory_fraction``) can make row groups smaller. See
+       :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
+   * - ``parquet_page_set_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The size of a page set of new Parquet SSTables of a table, in KiB. Range: ``1`` to ``1024``.
+       Default: ``128``.
+   * - ``parquet_min_page_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The smallest page of a column of new Parquet SSTables of a table, in KiB. Range: ``0`` to
+       ``1024``. Default: ``8``.
+   * - ``parquet_dictionary_page_size_limit_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The size limit of a dictionary page of new Parquet SSTables of a table, in KiB. ``0``
+       disables dictionary encoding. Range: ``0`` to ``1024``. Default: ``4``.
+   * - ``parquet_max_streamed_row_group_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The largest row group of a Parquet SSTable of a table that compaction, repair, streaming,
+       view building, and scrub read whole, in KiB of the Data file. They read larger row groups
+       page by page. ``0`` makes them read every row group page by page. Range: ``0`` to
+       ``1048576``. Default: ``2048``. It applies to reads that start after the change. See
+       :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
 
 .. _cql-cluster-config-yaml-options:
 

@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <seastar/core/scheduling.hh>
+#include <seastar/core/sstring.hh>
 
 namespace replica {
 
@@ -30,6 +31,8 @@ struct database_config {
     // Shared by the Alternator export to S3 and import from S3 jobs.
     seastar::scheduling_group export_import_scheduling_group;
     size_t available_memory;
+    // For tests only: see sstables::sstables_manager::config::test_sstable_data_format_default.
+    seastar::sstring test_sstable_data_format_default = "native";
 };
 
 } // namespace replica

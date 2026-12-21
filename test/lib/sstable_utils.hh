@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <optional>
 
 #include "sstables/sstables.hh"
@@ -55,6 +57,12 @@ public:
         return metadata ? &*metadata : nullptr;
     }
 
+    // The open Data file, which readers read through. A test can wrap it,
+    // for example to count the reads.
+    file& data_file() {
+        return _sst->_data_file;
+    }
+
     std::unique_ptr<index_reader> make_index_reader(reader_permit permit) {
         return std::make_unique<index_reader>(_sst, std::move(permit));
     }
@@ -96,6 +104,10 @@ public:
 
     future<> read_statistics() {
         return _sst->read_statistics();
+    }
+
+    future<> read_scylla_metadata() {
+        return _sst->read_scylla_metadata();
     }
 
     future<> read_summary() noexcept {
@@ -271,11 +283,57 @@ inline auto replacer_fn_no_op() {
     return [](compaction::compaction_completion_desc desc) -> void {};
 }
 
+// The versions of `Versions` for which `Pred` is true.
+template <const auto& Versions, auto Pred>
+consteval auto filter_sstable_versions() {
+    constexpr size_t n = std::ranges::count_if(Versions, Pred);
+    std::array<sstable_version_types, n> r{};
+    std::ranges::copy_if(Versions, r.begin(), Pred);
+    return r;
+}
+
+// How a test of the sstables in test/resource/sstables gets the sstable of
+// a version.
+enum class resource_sstable_source {
+    // The sstable of the version in test/resource/sstables.
+    stored,
+    // The `mu` sstable in test/resource/sstables, rewritten to the version by
+    // the current writer.
+    rewritten,
+};
+
+struct resource_sstable_variant {
+    sstable_version_types version;
+    resource_sstable_source source = resource_sstable_source::stored;
+};
+
+// The sstables that the tests of test/resource/sstables read: the stored
+// sstable of every version, and the `mu` sstable rewritten to `mu_parquet`.
+// The stored `mu_parquet` sstables guard the reading of files that an older
+// build wrote. The rewritten ones check the current writer against the same
+// assertions.
+inline constexpr auto resource_sstable_variants = [] {
+    std::array<resource_sstable_variant, all_sstable_versions.size() + 1> r{};
+    std::ranges::transform(all_sstable_versions, r.begin(), [] (sstable_version_types v) {
+        return resource_sstable_variant{v};
+    });
+    r.back() = {sstable_version_types::mu_parquet, resource_sstable_source::rewritten};
+    return r;
+}();
+
+// The writable versions that can store a compact storage table.
+inline constexpr auto writable_sstable_versions_with_compact_storage = filter_sstable_versions<writable_sstable_versions, supports_compact_storage>();
+
+// The writable versions whose Data file has the mx layout, for the tests
+// of that layout and of its CompressionInfo.db and CRC.db.
+inline constexpr auto writable_sstable_versions_with_mx_data_file = filter_sstable_versions<writable_sstable_versions, has_mx_data_file>();
+
+// Runs `action` for each of resource_sstable_variants.
 template<typename AsyncAction>
-requires requires (AsyncAction aa, sstables::sstable::version_types& c) { { aa(c) } -> std::same_as<future<>>; }
+requires requires (AsyncAction aa, const resource_sstable_variant& v) { { aa(v) } -> std::same_as<future<>>; }
 inline
-future<> for_each_sstable_version(AsyncAction action) {
-    return seastar::do_for_each(all_sstable_versions, std::move(action));
+future<> for_each_resource_sstable_variant(AsyncAction action) {
+    return seastar::do_for_each(resource_sstable_variants, std::move(action));
 }
 
 } // namespace sstables

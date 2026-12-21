@@ -153,6 +153,35 @@ command-line options and cluster topology. All test
 execution is delegated to pytest; `test.py` itself is a thin wrapper
 that builds the appropriate pytest arguments.
 
+### Running tests with Parquet sstables
+
+The environment variable `SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT` makes
+Parquet the default format of new sstables. Its values are `native` (the
+default) and `parquet`. It applies to every table for which no scope
+stores the `sstable_data_format` cluster config option. System tables and
+compact storage tables ignore it. Scylla reads it once at startup, in
+every build mode, and fails to start if the value is invalid.
+
+Every Scylla node that `test.py` starts, and every `cql_test_env` in a
+boost test, inherits the variable. So one command runs boost tests, cqlpy
+tests, and cluster tests with Parquet as the default:
+
+    $ SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT=parquet ./test.py --mode=dev test/cqlpy/test_null.py
+
+Tests that create sstables through `test_env` choose the version
+themselves, and the variable does not affect them. A test that needs a
+fixed default sets it for the test only: a boost test sets
+`test_sstable_data_format_default` in its `cql_test_config`, and a
+cluster test passes the variable in `append_env` to `server_add()`.
+
+The Data file of a Parquet sstable is named `Data.parquet`, not `Data.db`.
+A test that finds sstables by their Data files matches both names with the
+helpers in `test/pylib/sstable_files.py`: `DATA_COMPONENTS`,
+`is_data_file()`, `glob_data_files()`, and `glob_live_data_files()`. A glob
+of `*-Data.*` would also match other files, such as
+`...-Data.db.decompressed`. `sstable_prefix()` gives the prefix of the files
+of an sstable from the path of any of its components.
+
 ## How it works
 
 `test.py` is a thin wrapper around `pytest`. On start it invokes `ninja`
@@ -248,6 +277,16 @@ can be tested with a single command:
 Note that tests which have no executable of their own are built into
 `test/boost/combined_tests`, so `--build` can build a lot more than the test
 selected.
+
+Some tests need Arrow C++, the reference implementation of Parquet. They
+link it, and Scylla does not. Conan provides Arrow (see `conandata.yml`), so
+every build with Conan builds these tests. With `configure.py --no-conan`,
+Arrow comes from the system, and it is optional. When it is missing,
+configure.py and CMake print a notice and do not build these tests.
+`test.py` then skips them with "needs an optional dependency which the
+build system did not find". To run them, install Arrow C++ with its Parquet
+library, and run configure.py or cmake again. A suite lists such tests in
+`optional_tests` in its `test_config.yaml`.
 
 ### Debugging unit tests
 

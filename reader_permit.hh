@@ -179,6 +179,12 @@ public:
     query::max_result_size max_result_size() const;
     void set_max_result_size(query::max_result_size);
 
+    // A bulk read reads whole sstables, or a large part of each, in order:
+    // compaction, repair, streaming, and view building. An sstable reader may read ahead
+    // more for it. A permit is not for a bulk read until this is set.
+    bool bulk_read() const noexcept;
+    void set_bulk_read() noexcept;
+
     void on_start_sstable_read() noexcept;
     void on_finish_sstable_read() noexcept;
 

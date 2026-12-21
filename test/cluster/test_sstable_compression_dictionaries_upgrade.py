@@ -25,6 +25,12 @@ from cassandra.query import SimpleStatement
 
 logger = logging.getLogger(__name__)
 
+# Dictionary compression applies only to native sstables: a Parquet Data
+# file is not sampled for training, and its pages do not use the
+# dictionaries. So the tests pin the native format whatever
+# SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT says.
+NATIVE_FORMAT_ENV = {'SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT': 'native'}
+
 
 async def test_upgrade_and_rollback(manager: ScyllaClusterManager, scylla_2025_1: ScyllaVersionDescription, scylla_binary: pathlib.Path):
 
@@ -35,7 +41,7 @@ async def test_upgrade_and_rollback(manager: ScyllaClusterManager, scylla_2025_1
         '--logger-log-level=database=debug',
         '--abort-on-seastar-bad-alloc',
         '--dump-memory-diagnostics-on-alloc-failure-kind=all',
-    ], config={'rf_rack_valid_keyspaces': False}, version=scylla_2025_1))
+    ], config={'rf_rack_valid_keyspaces': False}, version=scylla_2025_1, append_env=NATIVE_FORMAT_ENV))
 
     logger.info("Creating tables")
     cql = manager.get_cql()

@@ -14,10 +14,16 @@ from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import ScyllaMetrics
 from test.pylib.util import wait_for_feature
-from test.pylib.sstable_files import glob_live_sstable_files
+from test.pylib.sstable_files import glob_live_sstable_files, is_data_file
 
 # main logger
 logger = logging.getLogger(__name__)
+
+# The tests check the native version that the `sstable_format` option
+# chooses. A table with Parquet sstables never consults the option, so the
+# tests pin the native format whatever SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT
+# says.
+NATIVE_FORMAT_ENV = {'SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT': 'native'}
 
 async def get_metrics(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> list[ScyllaMetrics]:
     return await asyncio.gather(*[manager.metrics.query(s.ip_addr) for s in servers])
@@ -51,7 +57,7 @@ async def check_output_format(workdirs: list[str], ks: str, cf: str, expected_ve
         rows = [x for x in sstable_set if x.endswith('Rows.db')]
         index = [x for x in sstable_set if x.endswith('Index.db')]
         summary = [x for x in sstable_set if x.endswith('Summary.db')]
-        data = [x for x in sstable_set if x.endswith('Data.db')]
+        data = [x for x in sstable_set if is_data_file(x)]
         if bti_expected:
             assert len(partitions) > 0
             assert len(rows) > 0
@@ -62,7 +68,7 @@ async def check_output_format(workdirs: list[str], ks: str, cf: str, expected_ve
             assert len(rows) == 0
             assert len(index) > 0
             assert len(summary) > 0
-        assert data, "no Data.db files found"
+        assert data, "no Data files found"
         versions = {sstable_version_of(d) for d in data}
         assert versions == {expected_version}, (
             f"expected sstables of version {expected_version!r}, got {versions!r}"
@@ -150,7 +156,7 @@ async def test_bti_index_output_format(manager: ScyllaClusterManager) -> None:
     ks = "ks"
     cf = "t"
 
-    servers = await manager.servers_add(1, config={
+    servers = await manager.servers_add(1, append_env=NATIVE_FORMAT_ENV, config={
         'error_injections_at_startup': [
             {
                 'name': 'suppress_features',
@@ -219,7 +225,7 @@ async def test_bti_index_read_path(manager: ScyllaClusterManager) -> None:
     # driver's polling mechanism for traces is only reliable if the entire statement
     # runs on a single shard (it only waits for the coordinator, not replicas, to
     # write their events). We aren't testing any multi-shard mechanisms here anyway.
-    servers = await manager.servers_add(1, cmdline=['--smp=1'], config={
+    servers = await manager.servers_add(1, cmdline=['--smp=1'], append_env=NATIVE_FORMAT_ENV, config={
         'error_injections_at_startup': [
             {'name': 'suppress_features', 'value': 'MT_SSTABLE_FORMAT'},
         ],

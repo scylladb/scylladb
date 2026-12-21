@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <set>
+#include <span>
 #include <fmt/chrono.h>
 #include <fmt/ostream.h>
 #include <fmt/ranges.h>
@@ -44,6 +45,8 @@
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
 #include "sstables/index_reader.hh"
+#include "sstables/parquet/compression.hh"
+#include "sstables/parquet/file_summary.hh"
 #include "sstables/sstable_version.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/consumer.hh"
@@ -70,6 +73,7 @@
 #include "dht/token-sharding.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/pretty_printers.hh"
+#include "utils/utf8.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
 
@@ -647,10 +651,9 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
                         sstables::object_storage_sstable_version_attribute,
                         sstables::object_storage_sstable_format_attribute));
                 }
-                auto version = sstables::version_from_string(version_it->second);
-                auto format = sstables::format_from_string(format_it->second);
+                auto version = sstables::version_and_format_from_strings(version_it->second, format_it->second);
                 ed = sstables::entry_descriptor(sstables::generation_type(sid_uuid), sstables::sstable_id(sid_uuid),
-                        version, format, sstables::sstable::component_from_sstring(version, component));
+                        version, sstables::sstable::component_from_sstring(version, component));
             }
         } else {
             auto ed_result = sstables::parse_path(sst_path, schema->ks_name(), schema->cf_name());
@@ -671,7 +674,7 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
             const auto dir_path = sst_path.parent_path();
             options = data_dictionary::make_local_options(dir_path);
         }
-        auto sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, options), ed->generation, ed->sid, sstables::sstable_state::normal, ed->version, ed->format);
+        auto sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, options), ed->generation, ed->sid, sstables::sstable_state::normal, ed->version);
 
         try {
             auto open_cfg = sstables::sstable_open_config{
@@ -683,12 +686,13 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
             auto ex = std::current_exception();
             const auto incomplete = components_are_missing(ex);
             if (incomplete && ignore_incomplete_sstables) {
-                sst_log.warn("Skipping SSTable {}, its components are missing: {:t}", sst->get_filename(), ex);
+                // The TOC may be gone, so the name of the Data component may be unknown.
+                sst_log.warn("Skipping SSTable {}, its components are missing: {:t}", sst->toc_filename(), ex);
                 co_return;
             }
             // Print each individual error here since parallel_for_each
             // will propagate only one of them up the stack.
-            auto msg = fmt::format("Could not load SSTable: {}{}", sst->get_filename(), incomplete
+            auto msg = fmt::format("Could not load SSTable: {}{}", sst->toc_filename(), incomplete
                     ? ", its components are missing, pass --ignore-incomplete-sstables to skip it" : "");
             fmt::print(std::cerr, "{}: {:t}\n", msg, ex);
             throw_with_nested(std::runtime_error(msg));
@@ -1065,6 +1069,46 @@ void consume_sstables(schema_ptr schema, reader_permit permit, std::vector<sstab
     }
 }
 
+// The version of the output sstables made from the content of `inputs`.
+//
+// --sstable-version chooses the version, and --sstable-data-format chooses
+// the format of the Data file (`native` or `parquet`). If both are given,
+// they must agree. Without them, the output keeps the data format of the
+// inputs. An operation that writes sstables from other input passes no
+// inputs, and gets the native format. The tool has no cluster config, so
+// choose_sstable_version() gives the native version that ScyllaDB would
+// choose.
+sstables::sstable_version_types choose_output_sstable_version(const bpo::variables_map& vm, const sstables::sstables_manager& sst_man,
+        const schema& s, std::span<const sstables::shared_sstable> inputs) {
+    std::optional<bool> parquet;
+    if (vm.contains("sstable-data-format")) {
+        const auto& format = vm["sstable-data-format"].as<std::string>();
+        if (format != "native" && format != "parquet") {
+            throw std::invalid_argument(fmt::format("invalid sstable-data-format {}, expected native or parquet", format));
+        }
+        parquet = format == "parquet";
+    }
+    if (vm.contains("sstable-version")) {
+        const auto& name = vm["sstable-version"].as<std::string>();
+        const auto version = sstables::version_from_display_name(name);
+        if (parquet && *parquet != sstables::has_parquet_data_file(version)) {
+            throw std::invalid_argument(fmt::format("sstable-version {} does not have the sstable-data-format {}",
+                    name, vm["sstable-data-format"].as<std::string>()));
+        }
+        return version;
+    }
+    if (!parquet && !inputs.empty()) {
+        parquet = sstables::has_parquet_data_file(inputs.front()->get_version());
+        for (const auto& sst : inputs) {
+            if (sstables::has_parquet_data_file(sst->get_version()) != *parquet) {
+                throw std::invalid_argument("the input sstables have different data formats,"
+                        " choose the data format of the output with --sstable-data-format");
+            }
+        }
+    }
+    return parquet.value_or(false) ? sstables::sstable_version_types::mu_parquet : sst_man.choose_sstable_version(s);
+}
+
 class scylla_sstable_compaction_group_view : public compaction::compaction_group_view {
     struct dummy_compaction_backlog_tracker : public compaction::compaction_backlog_tracker::impl {
         virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override { }
@@ -1087,25 +1131,28 @@ private:
     std::string _group_id;
     condition_variable _staging_done_condition;
     mutable sstable_generation_generator _generation_generator;
+    std::optional<sstables::sstable_version_types> _version;
 
 private:
     sstables::shared_sstable do_make_sstable() const {
-        const auto format = sstables::sstable_format_types::big;
-        const auto version = _sst_man.get_preferred_sstable_version();
+        const auto version = _version.value_or(_sst_man.choose_sstable_version(*_schema));
         auto generation = _generation_generator();
-        auto sst_name = sstables::sstable::filename(_output_dir, _schema->ks_name(), _schema->cf_name(), version, generation, format, component_type::Data);
+        auto sst_name = sstables::sstable::filename(_output_dir, _schema->ks_name(), _schema->cf_name(), version, generation, component_type::Data);
         if (file_exists(sst_name).get()) {
             throw std::runtime_error(fmt::format("cannot create output sstable {}, file already exists", sst_name));
         }
         auto local = data_dictionary::make_local_options(_output_dir);
-        return _sst_man.make_sstable(_schema, _sst_man.attach_table_storage(*_schema, local), generation, sstables::sstable_state::normal, version, format);
+        return _sst_man.make_sstable(_schema, _sst_man.attach_table_storage(*_schema, local), generation, sstables::sstable_state::normal, version);
     }
     sstables::sstable_writer_config do_configure_writer(sstring origin) const {
         return _sst_man.configure_writer(std::move(origin));
     }
 
 public:
-    scylla_sstable_compaction_group_view(schema_ptr schema, reader_permit permit, sstables::sstables_manager& sst_man, std::string output_dir)
+    // `version` is the version of the output sstables, by default the one
+    // that ScyllaDB would choose.
+    scylla_sstable_compaction_group_view(schema_ptr schema, reader_permit permit, sstables::sstables_manager& sst_man, std::string output_dir,
+            std::optional<sstables::sstable_version_types> version = std::nullopt)
         : _schema(std::move(schema))
         , _permit(std::move(permit))
         , _sst_man(sst_man)
@@ -1118,6 +1165,7 @@ public:
         , _backlog_tracker(std::make_unique<dummy_compaction_backlog_tracker>())
         , _group_id("dummy-group")
         , _generation_generator()
+        , _version(version)
     { }
     virtual dht::token_range token_range() const noexcept override { return dht::token_range::make(dht::first_token(), dht::last_token()); }
     virtual const schema_ptr& schema() const noexcept override { return _schema; }
@@ -1221,7 +1269,11 @@ void scrub_operation(schema_ptr schema, reader_permit permit, const std::vector<
         validate_output_dir(output_dir);
     }
 
-    scylla_sstable_compaction_group_view compaction_group_view(schema, permit, sst_man, output_dir);
+    // Validation writes no output, so its inputs may have different data formats.
+    const auto version = scrub_mode != compaction::compaction_type_options::scrub::mode::validate
+        ? std::optional(choose_output_sstable_version(vm, sst_man, *schema, sstables))
+        : std::nullopt;
+    scylla_sstable_compaction_group_view compaction_group_view(schema, permit, sst_man, output_dir, version);
 
     auto compaction_descriptor = compaction::compaction_descriptor(std::move(sstables));
     compaction_descriptor.options = compaction::compaction_type_options::make_scrub(scrub_mode, compaction::compaction_type_options::scrub::quarantine_invalid_sstables::no, compaction::compaction_type_options::scrub::drop_unfixable_sstables::no, compaction::compaction_type_options::scrub::update_scrub_time::no);
@@ -1238,6 +1290,9 @@ void scrub_operation(schema_ptr schema, reader_permit permit, const std::vector<
 void write_index_component(schema_ptr schema, reader_permit permit, const sstables::shared_sstable& sst, json_writer& writer) {
     auto idx_reader = sst->make_index_reader(permit);
     auto close_idx_reader = deferred_close(*idx_reader);
+    // The index of a Parquet Data file stores row ordinals, not byte
+    // positions, so they get their own key.
+    const auto pos_key = sstables::has_parquet_data_file(sst->get_version()) ? "row" : "pos";
 
     writer.StartArray();
 
@@ -1251,7 +1306,7 @@ void write_index_component(schema_ptr schema, reader_permit permit, const sstabl
             writer.Key("key");
             writer.DataKey(*schema, *pkey);
         }
-        writer.Key("pos");
+        writer.Key(pos_key);
         if (pos.is_physical()) {
             // Physical positions (used by compressed sstables) are a
             // (chunk_position, extent_hint, offset_within_chunk) tuple rather
@@ -1296,6 +1351,25 @@ sstring disk_string_to_string(const sstables::disk_string<Integer>& ds) {
 }
 
 void write_compression_info_component(const sstables::shared_sstable& sst, json_writer& writer) {
+    // A Parquet Data file has no CompressionInfo.db: each page carries its
+    // own compression, and the footer records the compression codec of each
+    // column.
+    if (sstables::has_parquet_data_file(sst->get_version())) {
+        sst_log.info("Sstable {} has a Parquet Data file and no CompressionInfo.db, printing the compression codecs of its columns", sst->get_filename());
+        std::set<std::string_view> codecs;
+        for (const auto& c : sst->get_parquet_file_summary().columns()) {
+            codecs.insert(sstables::parquet::codec_name(c.codec));
+        }
+        writer.StartObject();
+        writer.Key("parquet_codecs");
+        writer.StartArray();
+        for (const auto& c : codecs) {
+            writer.String(c);
+        }
+        writer.EndArray();
+        writer.EndObject();
+        return;
+    }
     const auto& compression = sst->get_compression();
 
     writer.StartObject();
@@ -1344,6 +1418,11 @@ void dump_compression_info_operation(schema_ptr schema, reader_permit permit, co
 }
 
 void write_summary_component(schema_ptr schema, const sstables::shared_sstable& sst, json_writer& writer) {
+    if (sstables::has_parquet_data_file(sst->get_version())) {
+        sst_log.info("Sstable {} has a Parquet Data file and a trie index, which have no Summary.db", sst->get_filename());
+        writer.Null();
+        return;
+    }
     auto& summary = sst->get_summary();
 
     writer.StartObject();
@@ -1713,6 +1792,7 @@ const char* to_string(sstables::scylla_metadata_type t) {
         case sstables::scylla_metadata_type::LargeDataRecords: return "large_data_records";
         case sstables::scylla_metadata_type::ScrubTime: return "scrub_time";
         case sstables::scylla_metadata_type::IncompatibleFeatures: return "incompatible_features";
+        case sstables::scylla_metadata_type::ParquetDataFile: return "parquet_data_file";
     }
     std::abort();
 }
@@ -1795,7 +1875,13 @@ public:
         _writer.StartObject();
         for (const auto& [k, v] : val.map) {
             _writer.Key(disk_string_to_string(k));
-            _writer.String(disk_string_to_string(v));
+            // A binary value, such as the bit mask of encrypted_components,
+            // would not be valid JSON.
+            if (utils::utf8::validate(v.value)) {
+                _writer.String(disk_string_to_string(v));
+            } else {
+                _writer.String(fmt::format("0x{}", to_hex(v.value)));
+            }
         }
         _writer.EndObject();
     }
@@ -1921,6 +2007,21 @@ public:
             _writer.Uint64(w);
         }
         _writer.EndArray();
+    }
+
+    void operator()(const sstables::scylla_metadata::parquet_data_file& p) const {
+        _writer.StartObject();
+        _writer.Key("rows");
+        _writer.Uint64(p.rows);
+        _writer.Key("raw_size");
+        _writer.Uint64(p.raw_size);
+        _writer.Key("file_size");
+        _writer.Uint64(p.file_size);
+        _writer.Key("footer_size");
+        _writer.Uint64(p.footer_size);
+        _writer.Key("footer_crc32");
+        _writer.Uint(p.footer_crc32);
+        _writer.EndObject();
     }
 };
 
@@ -2114,6 +2215,11 @@ void decompress_operation(schema_ptr schema, reader_permit permit, const std::ve
     }
 
     for (const auto& sst : sstables) {
+        if (sstables::has_parquet_data_file(sst->get_version())) {
+            sst_log.info("Sstable {} has a Parquet Data file, whose pages carry their own compression, nothing to do."
+                    " No decompressed or decrypted copy of a Parquet Data file is written.", sst->get_filename());
+            continue;
+        }
         if (!sst->get_compression()) {
             sst_log.info("Sstable {} is not compressed, nothing to do", sst->get_filename());
             continue;
@@ -2354,16 +2460,13 @@ void write_operation(schema_ptr schema, reader_permit permit, const std::vector<
     auto input_format = get_input_format_from_options(vm, input_format::cql);
     auto memory_limit = vm["memory-limit"].as<size_t>();
     auto output_dir = vm["output-dir"].as<std::string>();
-    auto format = sstables::sstable_format_types::big;
-    auto version = vm.contains("sstable-version")
-        ? version_from_string(vm["sstable-version"].as<std::string>())
-        : manager.get_preferred_sstable_version();
+    auto version = choose_output_sstable_version(vm, manager, *schema, {});
 
     auto consume_reader = [&] (mutation_reader reader, size_t partition_count_estimate) -> future<> {
         auto generation = sstables::generation_type(utils::UUID_gen::get_time_UUID());
 
         {
-            auto sst_name = sstables::sstable::filename(output_dir, schema->ks_name(), schema->cf_name(), version, generation, format, component_type::Data);
+            auto sst_name = sstables::sstable::filename(output_dir, schema->ks_name(), schema->cf_name(), version, generation, component_type::Data);
             if (co_await file_exists(sst_name)) {
                 throw std::invalid_argument(fmt::format("cannot create output sstable {}, file already exists", sst_name));
             }
@@ -2372,7 +2475,7 @@ void write_operation(schema_ptr schema, reader_permit permit, const std::vector<
         auto writer_cfg = manager.configure_writer("scylla-sstable");
         writer_cfg.validation_level = validation_level;
         auto local = data_dictionary::make_local_options(output_dir);
-        auto sst = manager.make_sstable(schema, manager.attach_table_storage(*schema, local), generation, sstables::sstable_state::normal, version, format);
+        auto sst = manager.make_sstable(schema, manager.attach_table_storage(*schema, local), generation, sstables::sstable_state::normal, version);
 
         co_await sst->write_components(std::move(reader), partition_count_estimate, schema, writer_cfg, encoding_stats{});
 
@@ -2684,12 +2787,8 @@ void upgrade_operation(schema_ptr schema, reader_permit permit, const std::vecto
 
     const auto local = data_dictionary::make_local_options(output_dir);
 
-    const auto new_format = sstables::sstable_format_types::big;
-    const auto new_version = vm.contains("sstable-version")
-        ? sstables::version_from_string(vm["sstable-version"].as<std::string>())
-        : sst_man.get_preferred_sstable_version();
-
     for (const auto& sst : sstables) {
+        const auto new_version = choose_output_sstable_version(vm, sst_man, *schema, std::span(&sst, 1));
         if (sst->get_version() == new_version && !all) {
             fmt::print(std::cout, "Nothing to do for sstable {}, skipping (use --all to force upgrade all sstables).\n", sst->get_filename());
             continue;
@@ -2698,7 +2797,7 @@ void upgrade_operation(schema_ptr schema, reader_permit permit, const std::vecto
         const auto new_generation = sstables::generation_type(utils::UUID_gen::get_time_UUID());
 
         auto writer_cfg = sst_man.configure_writer("scylla-sstable");
-        auto new_sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, local), new_generation, sstables::sstable_state::normal, new_version, new_format);
+        auto new_sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, local), new_generation, sstables::sstable_state::normal, new_version);
 
         new_sst->write_components(
                 sst->make_full_scan_reader(schema, permit),
@@ -2726,11 +2825,13 @@ void dump_schema_operation(schema_ptr schema, reader_permit permit, const std::v
 struct named_mutation_source {
     sstring name;
     mutation_source source;
+    // The sstables whose content the source reads.
+    std::vector<sstables::shared_sstable> inputs;
 };
 
 std::vector<named_mutation_source> create_mutation_sources(const std::vector<sstables::shared_sstable>& sstables, bool merge) {
     auto sources = sstables
-        | std::views::transform([] (const sstables::shared_sstable& sst) { return named_mutation_source{fmt::to_string(sst->get_filename()), sst->as_mutation_source()}; })
+        | std::views::transform([] (const sstables::shared_sstable& sst) { return named_mutation_source{fmt::to_string(sst->get_filename()), sst->as_mutation_source(), {sst}}; })
         | std::ranges::to<std::vector<named_mutation_source>>();
 
     if (merge) {
@@ -2738,7 +2839,7 @@ std::vector<named_mutation_source> create_mutation_sources(const std::vector<sst
         auto sources_to_merge = named_sources
             | std::views::transform([] (const named_mutation_source& ms) { return ms.source; })
             | std::ranges::to<std::vector<mutation_source>>();
-        sources.push_back(named_mutation_source{"<combined>", make_combined_mutation_source(std::move(sources_to_merge))});
+        sources.push_back(named_mutation_source{"<combined>", make_combined_mutation_source(std::move(sources_to_merge)), sstables});
     }
 
     return sources;
@@ -2760,11 +2861,6 @@ void filter_operation(schema_ptr schema, reader_permit permit, const std::vector
 
     const auto local = data_dictionary::make_local_options(output_dir);
 
-    const auto new_format = sstables::sstable_format_types::big;
-    const auto new_version = vm.contains("sstable-version")
-        ? sstables::version_from_string(vm["sstable-version"].as<std::string>())
-        : sst_man.get_preferred_sstable_version();
-
     auto sources = create_mutation_sources(sstables, vm.count("merge"));
 
     const auto partitions = get_partitions(schema, vm);
@@ -2776,7 +2872,8 @@ void filter_operation(schema_ptr schema, reader_permit permit, const std::vector
         return make_filtering_reader(source.make_mutation_reader(schema, permit), [&] (const dht::decorated_key& dk) { return (include == partitions.contains(dk)); });
     };
 
-    for (const auto& [name, source] : sources) {
+    for (const auto& [name, source, inputs] : sources) {
+        const auto new_version = choose_output_sstable_version(vm, sst_man, *schema, inputs);
         fmt::print(std::cout, "Filtering {}... ", name);
 
         auto reader = make_reader(source);
@@ -2791,7 +2888,7 @@ void filter_operation(schema_ptr schema, reader_permit permit, const std::vector
         const auto new_generation = sstables::generation_type(utils::UUID_gen::get_time_UUID());
 
         auto writer_cfg = sst_man.configure_writer("scylla-sstable");
-        auto new_sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, local), new_generation, sstables::sstable_state::normal, new_version, new_format);
+        auto new_sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, local), new_generation, sstables::sstable_state::normal, new_version);
 
         new_sst->write_components(
                 std::move(reader),
@@ -2821,11 +2918,6 @@ void split_operation(schema_ptr schema, reader_permit permit, const std::vector<
 
     const auto local = data_dictionary::make_local_options(output_dir);
 
-    const auto new_format = sstables::sstable_format_types::big;
-    const auto new_version = vm.contains("sstable-version")
-        ? sstables::version_from_string(vm["sstable-version"].as<std::string>())
-        : sst_man.get_preferred_sstable_version();
-
     // Parse split tokens
     auto split_token_strings = vm["split-token"].as<std::vector<sstring>>();
     std::vector<dht::token> split_tokens;
@@ -2853,14 +2945,15 @@ void split_operation(schema_ptr schema, reader_permit permit, const std::vector<
         return std::distance(split_tokens.begin(), it);
     };
 
-    for (const auto& [name, source] : sources) {
+    for (const auto& [name, source, inputs] : sources) {
+        const auto new_version = choose_output_sstable_version(vm, sst_man, *schema, inputs);
         fmt::print(std::cout, "Splitting {}...\n", name);
 
         std::vector<std::string> output_files;
 
         auto consumer = [&] (mutation_reader reader) -> future<> {
             const auto new_generation = sstables::generation_type(utils::UUID_gen::get_time_UUID());
-            auto new_sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, local), new_generation, sstables::sstable_state::normal, new_version, new_format);
+            auto new_sst = sst_man.make_sstable(schema, sst_man.attach_table_storage(*schema, local), new_generation, sstables::sstable_state::normal, new_version);
 
             auto writer_cfg = sst_man.configure_writer("scylla-sstable");
 
@@ -3011,14 +3104,19 @@ fmt::format(R"(
 Read and re-write the sstable, getting rid of or fixing broken parts, depending
 on the selected mode.
 Output sstables are written to the directory specified via `--output-dir`.
-They will be written with the BIG format and the highest supported sstable
-format, with generations chosen by scylla-sstable.
+They keep the data format of the input sstables, with the version that
+ScyllaDB would choose for that format (can be changed with
+--sstable-data-format and --sstable-version), with generations chosen by
+scylla-sstable. Input sstables of different data formats need
+--sstable-data-format.
 
 For more information, see: {}
 )", doc_link("operating-scylla/admin-tools/scylla-sstable#scrub")),
             {
                     typed_option<std::string>("scrub-mode", "scrub mode to use, one of (abort, skip, segregate, validate)"),
                     typed_option<std::string>("output-dir", ".", "directory to place the scrubbed sstables to"),
+                    typed_option<std::string>("sstable-version", "sstable version to use, defaults to the version that ScyllaDB would choose for the data format"),
+                    typed_option<std::string>("sstable-data-format", "data format of the output sstables, one of (native, parquet), defaults to the data format of the input sstables"),
             }},
             scrub_operation},
 /* validate-checksums */
@@ -3098,7 +3196,8 @@ Output SSTables
 ---------------
 
 The output sstable(s) will use the BIG format, the highest supported sstable
-format (can be changed with --sstable-version) and random UUID generation
+format, the native data format (can be changed with --sstable-data-format and
+--sstable-version) and random UUID generation
 (printed to stdout). By default it is placed in the local directory, can be
 changed with --output-dir. If the output sstable clashes with an existing
 sstable, the write will fail.
@@ -3111,7 +3210,8 @@ For more information, see: {}
                     typed_option<size_t>("memory-limit", 1 << 20, "the maximum amount of memory in bytes to use for the memtable buffering the query results (default 1MiB)"),
                     typed_option<std::string>("output-dir", ".", "directory to place the output sstable(s) to"),
                     typed_option<std::string>("validation-level", "clustering_key", "degree of validation on the output, one of (partition_region, token, partition_key, clustering_key)"),
-                    typed_option<std::string>("sstable-version", "SSTable format version, (e.g. \"me\", \"mu\")"),
+                    typed_option<std::string>("sstable-version", "SSTable format version, (e.g. \"me\", \"mu\", \"mu_parquet\")"),
+                    typed_option<std::string>("sstable-data-format", "data format of the output sstable, one of (native, parquet), defaults to native"),
             }},
             write_operation},
 /* script */
@@ -3191,9 +3291,13 @@ schema via the schema-file option. Do this with care as incompatible changes to
 columns, can cause crashes or data-loss. Also, not all schema options can be
 directly expressed in CQL. Editing schema options (the part after WITH) is safe.
 
-The sstable version can be selected manually with the --sstable-version option,
-by default the latest supported version is used. Valid options are sstable
-versions which are supported for writing: mc, md, me, ms, mt, mu.
+By default, each output sstable keeps the data format of its input sstable,
+and gets the latest supported version of that format. The data format can be
+selected manually with the --sstable-data-format option: native, or parquet
+for a Parquet Data file. The sstable version can be selected manually with the
+--sstable-version option. Valid options are sstable versions which are
+supported for writing: mc, md, me, ms, mt, mu, and mu_parquet, which is mu with
+a Parquet Data file.
 
 Mapping of input sstables to output sstables is printed to stdout.
 
@@ -3201,7 +3305,8 @@ For more information, see: {}
 )", doc_link("operating-scylla/admin-tools/scylla-sstable#upgrade")),
             {
                 typed_option<std::string>("output-dir", ".", "directory to place the output sstable(s) to"),
-                typed_option<std::string>("sstable-version", "sstable version to use, defaults to the same version as ScyllaDB would"),
+                typed_option<std::string>("sstable-version", "sstable version to use, defaults to the version that ScyllaDB would choose for the data format"),
+                typed_option<std::string>("sstable-data-format", "data format of the output sstables, one of (native, parquet), defaults to the data format of the input sstables"),
                 typed_option<>("all", "upgrade all sstables, even if they are already at the requested version"),
                 typed_option<>("ignore-component-digest-mismatch", "ignore component digest mismatches when loading sstables;"
                         " useful for recovering sstables with corrupted non-vital components or working around bugs in digest calculation"),
@@ -3269,14 +3374,17 @@ the filtering. These input sstable(s) will not have a matching output sstable.
 By default, each input sstable is filtered individually. Use --merge to filter
 the combined content of all input sstables, producing a single output sstable.
 
-Output sstables use the latest supported sstable format (can be changed with
---sstable-version).
+Output sstables keep the data format of their input sstables, and use the
+latest supported sstable format for it (can be changed with
+--sstable-data-format and --sstable-version). With --merge, input sstables of
+different data formats need --sstable-data-format.
 
 For more information, see: {}
 )", doc_link("operating-scylla/admin-tools/scylla-sstable#filter")),
             {
                 typed_option<std::string>("output-dir", ".", "directory to place the output sstable(s) to"),
-                typed_option<std::string>("sstable-version", "sstable version to use, defaults to the same version as ScyllaDB would"),
+                typed_option<std::string>("sstable-version", "sstable version to use, defaults to the version that ScyllaDB would choose for the data format"),
+                typed_option<std::string>("sstable-data-format", "data format of the output sstables, one of (native, parquet), defaults to the data format of the input sstables"),
                 typed_option<>("include", "include only the specified partition(s) in the output, discard the rest"),
                 typed_option<>("exclude", "exclude the specified partition(s) from the output, keep the rest"),
                 typed_option<>("merge", "combine all sstable(s) into a single output sstable"),
@@ -3305,14 +3413,18 @@ By default, each input sstable is split individually. Use --merge to split
 the combined content of all input sstables, producing a single set of output
 sstables.
 
-Output sstables use the latest supported sstable format (can be changed with
---sstable-version) and are written to the directory specified by --output-dir.
+Output sstables keep the data format of their input sstables, and use the
+latest supported sstable format for it (can be changed with
+--sstable-data-format and --sstable-version). With --merge, input sstables of
+different data formats need --sstable-data-format. Output sstables are written
+to the directory specified by --output-dir.
 
 For more information, see: {}
 )", doc_link("operating-scylla/admin-tools/scylla-sstable#split")),
             {
                 typed_option<std::string>("output-dir", ".", "directory to place the output sstable(s) to"),
-                typed_option<std::string>("sstable-version", "sstable version to use, defaults to the same version as ScyllaDB would"),
+                typed_option<std::string>("sstable-version", "sstable version to use, defaults to the version that ScyllaDB would choose for the data format"),
+                typed_option<std::string>("sstable-data-format", "data format of the output sstables, one of (native, parquet), defaults to the data format of the input sstables"),
                 typed_option<std::vector<sstring>>("split-token,t", "token boundary for splitting (can be specified multiple times)"),
                 typed_option<>("merge", "combine all input sstable(s) into a single stream before splitting"),
             }},

@@ -4907,8 +4907,9 @@ class scylla_sstables(gdb.Command):
 
         Should mirror `sstables::sstable::component_basename()`.
         """
-        old_format = '{keyspace}-{table}-{version}-{generation}-Data.db'
-        new_format = '{version}-{generation}-{format}-Data.db'
+        old_format = '{keyspace}-{table}-{version}-{generation}-{data}'
+        new_format = '{version}-{generation}-big-{data}'
+        # Indexed by `sstables::sstable_disk_version_types`.
         version_to_format = {
             'ka': old_format,
             'la': new_format,
@@ -4919,18 +4920,20 @@ class scylla_sstables(gdb.Command):
             'mt': new_format,
             'mu': new_format,
         }
-        format_to_str = ['big']
         schema = schema_ptr(sst['_schema'])
-        int_type = gdb.lookup_type('int')
-        version_number = int(sst['_version'])
-        version_name = list(version_to_format)[version_number]
+        version_name = list(version_to_format)[int(sst['_disk_version'])]
+        # The version is resolved from the TOC, see `sstables::sstable::read_toc()`.
+        # Only `mu_parquet` has a Data file named Data.parquet.
+        version = std_optional(sst['_version'])
+        mu_parquet = int(gdb.parse_and_eval('sstables::sstable_version_types::mu_parquet'))
+        data = 'Data.parquet' if version and int(version.get()) == mu_parquet else 'Data.db'
         generation = sst['_generation']
         return version_to_format[version_name].format(
                 keyspace=str(schema.ks_name)[1:-1],
                 table=str(schema.cf_name)[1:-1],
                 version=version_name,
                 generation=generation,
-                format=format_to_str[int(sst['_format'].cast(int_type))],
+                data=data,
             )
 
     def invoke(self, arg, from_tty):
@@ -6031,8 +6034,10 @@ class scylla_sstable_summary(gdb.Command):
             sst = shared_sstable_get(arg).dereference()
         else:
             sst = arg
-        ms_version = int(gdb.parse_and_eval('sstables::sstable_version_types::ms'))
-        if int(sst['_version']) >= ms_version:
+        # Versions are not ordered: list the ones with the trie index.
+        trie_index_versions = [int(gdb.parse_and_eval(f'sstables::sstable_version_types::{v}')) for v in ('ms', 'mt', 'mu', 'mu_parquet')]
+        version = std_optional(sst['_version'])
+        if version and int(version.get()) in trie_index_versions:
             footer_opt = std_optional(sst['_partitions_db_footer'])
             if not footer_opt:
                 gdb.write("sstable uses ms format but partitions db footer is not loaded.\n")

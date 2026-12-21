@@ -70,6 +70,7 @@ inline constexpr std::string_view auto_scrub_period_seconds = "auto_scrub_period
 inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds = "repair_hints_batchlog_flush_timeout_in_seconds";
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
 inline constexpr std::string_view lsa_background_reclaim_goal_in_mb = "lsa_background_reclaim_goal_in_mb";
+inline constexpr std::string_view parquet_writer_memory_fraction = "parquet_writer_memory_fraction";
 inline constexpr std::string_view tablet_repair_max_shards_percent = "tablet_repair_max_shards_percent";
 inline constexpr std::string_view compaction_controller = "compaction_controller";
 inline constexpr std::string_view compaction_rate_matching_controller_shadow_mode = "compaction_rate_matching_controller_shadow_mode";
@@ -79,6 +80,12 @@ inline constexpr std::string_view compaction_rate_matching_controller_responsive
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_repair_threshold_size_fraction";
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
+inline constexpr std::string_view sstable_data_format = "sstable_data_format";
+inline constexpr std::string_view parquet_row_group_size_in_kb = "parquet_row_group_size_in_kb";
+inline constexpr std::string_view parquet_page_set_size_in_kb = "parquet_page_set_size_in_kb";
+inline constexpr std::string_view parquet_min_page_size_in_kb = "parquet_min_page_size_in_kb";
+inline constexpr std::string_view parquet_dictionary_page_size_limit_in_kb = "parquet_dictionary_page_size_limit_in_kb";
+inline constexpr std::string_view parquet_max_streamed_row_group_size_in_kb = "parquet_max_streamed_row_group_size_in_kb";
 
 }
 

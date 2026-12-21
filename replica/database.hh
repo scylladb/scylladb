@@ -162,6 +162,7 @@ class large_data_handler;
 class system_table_corrupt_data_handler;
 class nop_corrupt_data_handler;
 class system_keyspace;
+class cluster_config_manager;
 
 struct snapshot_entries;
 
@@ -1017,6 +1018,8 @@ public:
     // When compaction_time is engaged, the reader's output will be compacted, with the provided query time.
     // This compaction doesn't do tombstone garbage collection.
     // Reads the full slice, unless `slice` is given, which must outlive the reader.
+    // Streaming and repair read large parts of each sstable, in order, so
+    // every overload marks the permit as a bulk read (reader_permit::set_bulk_read()).
     mutation_reader make_streaming_reader(schema_ptr schema, reader_permit permit,
             const dht::partition_range_vector& ranges, gc_clock::time_point compaction_time,
             const query::partition_slice* slice = nullptr) const;
@@ -2277,6 +2280,12 @@ public:
     }
 
     sstables::sstables_manager& get_sstables_manager(const schema& s) const;
+
+    // Lets the sstables managers read the cluster config options that decide
+    // the format of new sstables (see sstables_manager::choose_sstable_version()).
+    // The cluster config manager must stay alive until it is unplugged.
+    void plug_cluster_config_manager(const db::cluster_config_manager& ccm) noexcept;
+    void unplug_cluster_config_manager() noexcept;
 
     // Selects the sstables_manager by keyspace name alone, so it's possible to
     // get an sstables manager even if the live table doesnt exist anymore (but its snapshots do).

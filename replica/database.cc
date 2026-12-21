@@ -384,7 +384,9 @@ database::view_update_read_concurrency_sem() {
     return *sem;
 }
 
-static auto configure_sstables_manager(const db::config& cfg, const database_config& db_cfg) {
+// Only the user manager registers its metrics: they describe the writers of
+// Parquet Data files, and system tables never use Parquet.
+static auto configure_sstables_manager(const db::config& cfg, const database_config& db_cfg, bool register_metrics) {
     return sstables::sstables_manager::config {
         .available_memory = db_cfg.available_memory,
         .enable_sstable_key_validation = cfg.enable_sstable_key_validation(),
@@ -399,6 +401,8 @@ static auto configure_sstables_manager(const db::config& cfg, const database_con
         .large_data_records_per_sstable = cfg.compaction_large_data_records_per_sstable,
         .ignore_component_digest_mismatch = cfg.ignore_component_digest_mismatch(),
         .enable_dangerous_direct_import_of_cassandra_counters = cfg.enable_dangerous_direct_import_of_cassandra_counters(),
+        .test_sstable_data_format_default = db_cfg.test_sstable_data_format_default,
+        .register_metrics = register_metrics,
     };
 }
 
@@ -491,8 +495,8 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
     , _nop_large_data_handler(std::make_unique<db::nop_large_data_handler>())
     , _corrupt_data_handler(std::make_unique<db::system_table_corrupt_data_handler>(db::system_table_corrupt_data_handler::config{.entry_ttl = std::chrono::days(10)}, db::corrupt_data_handler::register_metrics::yes))
     , _nop_corrupt_data_handler(std::make_unique<db::nop_corrupt_data_handler>(db::corrupt_data_handler::register_metrics::no))
-    , _user_sstables_manager(std::make_unique<sstables::sstables_manager>("user", *_large_data_handler, *_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group, &sstm))
-    , _system_sstables_manager(std::make_unique<sstables::sstables_manager>("system", *_nop_large_data_handler, *_nop_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group, &sstm))
+    , _user_sstables_manager(std::make_unique<sstables::sstables_manager>("user", *_large_data_handler, *_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg, true), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group, &sstm))
+    , _system_sstables_manager(std::make_unique<sstables::sstables_manager>("system", *_nop_large_data_handler, *_nop_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg, false), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group, &sstm))
     , _result_memory_limiter(dbcfg.available_memory / 10)
     , _data_listeners(std::make_unique<db::data_listeners>())
     , _mnotifier(mn)
@@ -1253,6 +1257,16 @@ static bool is_system_table(std::string_view ks_name) {
 
 static bool is_system_table(const schema& s) {
     return is_system_table(s.ks_name());
+}
+
+void database::plug_cluster_config_manager(const db::cluster_config_manager& ccm) noexcept {
+    _user_sstables_manager->plug_cluster_config_manager(ccm);
+    _system_sstables_manager->plug_cluster_config_manager(ccm);
+}
+
+void database::unplug_cluster_config_manager() noexcept {
+    _user_sstables_manager->unplug_cluster_config_manager();
+    _system_sstables_manager->unplug_cluster_config_manager();
 }
 
 sstables::sstables_manager& database::get_sstables_manager(const schema& s) const {
@@ -4635,6 +4649,11 @@ static file_input_stream_options sample_read_options(const sstables::sstable& ss
 // The number of `chunk_size`-sized units of data of an sstable. It is the weight
 // of the sstable in the draw of sample_data_files().
 static uint64_t sample_units(const sstables::sstable& sst, uint64_t chunk_size) {
+    // A Parquet Data file is not sampled. Its bytes are encoded and
+    // compressed pages, and there are no trained dictionaries for it.
+    if (!sst.can_sample_data_for_dictionary()) {
+        return 0;
+    }
     if (!sst.uses_physical_positions()) {
         return sst.data_size() / chunk_size;
     }

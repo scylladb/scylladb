@@ -18,6 +18,7 @@ from test.pylib.rest_client import ScyllaMetricsClient
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.object_storage import format_tuples, keyspace_options
+from test.pylib.sstable_files import DATA_COMPONENTS, is_data_file
 from test.cqlpy.rest_api import scylla_inject_error
 from test.cluster.test_alternator import alternator_config, get_alternator, unique_table_name
 from test.cluster.test_config import wait_for_config
@@ -929,13 +930,16 @@ async def test_stream_sink_abort_on_object_storage(manager: ScyllaClusterManager
 
         # The aborted streaming attempt failed while writing the TOC,
         # so on object storage it left behind only
-        # a partial TOC.txt.tmp object and never wrote a Data.db.
+        # a partial TOC.txt object and never wrote a Data.db. The stream
+        # sink writes the TOC as the TOC.txt object, because object storage
+        # has no TemporaryTOC object.
         # A fully streamed sstable always has a
-        # Data.db, so any generation in the bucket lacking one is an orphan.
+        # Data.db (or Data.parquet, for a Parquet Data file), so any
+        # generation in the bucket lacking one is an orphan.
         #
         # Poll until the bucket settles: the migrated-away source sstable may
         # still be mid-wipe, but soon disappears entirely.
-        # With the fix the leaked TOC.txt.tmp is gone so the condition converges;
+        # With the fix abort() deletes the leaked TOC.txt so the condition converges;
         # without it the orphan persists and wait_for times out.
         async def no_orphaned_objects():
             components, refs = get_components_and_refs()
@@ -945,7 +949,7 @@ async def test_stream_sink_abort_on_object_storage(manager: ScyllaClusterManager
                 if len(refset) > 1: 
                     raise RuntimeError(f"Too many refs: {gen=} refs={refset} comps={components[gen]}")
             orphans = {gen for gen, comps in components.items()
-                       if "Data.db" not in comps}
+                       if comps.isdisjoint(DATA_COMPONENTS)}
             return None if orphans else True
 
         try:
@@ -1265,7 +1269,7 @@ async def test_scylla_sstable_layout_of_object_storage_table(manager: ScyllaClus
         # the table keeps nothing in the data dir, so the sstables it described
         # can only have been the ones the registry named
         local = [f for _, _, files in os.walk(os.path.join(workdir, "data", ks))
-                 for f in files if f.endswith("-Data.db")]
+                 for f in files if is_data_file(f)]
         assert not local, f"{ks} has sstables in the data dir: {local}"
 
 

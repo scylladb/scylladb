@@ -11,6 +11,7 @@ import collections
 import datetime
 import glob
 import itertools
+import fnmatch
 import functools
 import json
 import math
@@ -33,6 +34,7 @@ import yaml
 
 from test import llvm_profile_env
 from test.pylib.object_storage import s3_server
+from test.pylib.sstable_files import glob_data_files, is_data_file, sstable_prefix
 
 
 def simple_no_clustering_table(cql, keyspace):
@@ -188,6 +190,12 @@ def dropped_column_table(cql, keyspace):
     return table, schema
 
 
+def sstable_component_path(data_file, component):
+    """The path of the component `component` (e.g. "TOC.txt") of the sstable
+    whose Data file is `data_file`."""
+    return sstable_prefix(data_file) + component
+
+
 def get_sstables_for_table(data_dir, keyspace, table):
     def sstable_has_no_temporary_toc(sst):
         path, basename = os.path.split(sst)
@@ -198,7 +206,7 @@ def get_sstables_for_table(data_dir, keyspace, table):
 
         return os.path.exists(os.path.join(path, toc_basename)) and not os.path.exists(os.path.join(path, temporary_toc_basename))
 
-    return list(filter(sstable_has_no_temporary_toc, glob.glob(os.path.join(data_dir, keyspace, table + '-*', '*-Data.db'))))
+    return list(filter(sstable_has_no_temporary_toc, glob_data_files(os.path.join(data_dir, keyspace, table + '-*'))))
 
 @contextlib.contextmanager
 def scylla_sstable(table_factory, cql, ks, data_dir, s3_server=None, copy_to_s3=False, everywhere=False):
@@ -251,7 +259,7 @@ def upload_folder_to_s3(folder_path, s3_server):
         for file in files:
             file_path = os.path.join(root, file)
             s3_key = os.path.join(prefix, os.path.relpath(file_path, folder_path))
-            if file.endswith('-Data.db'):
+            if is_data_file(file):
                 sstables.append(f"s3://{s3_server.bucket_name}/{s3_key}")
             bucket.upload_file(file_path, s3_key)
     return sstables
@@ -469,7 +477,7 @@ def test_scylla_sstable_write_cql_query_file_reader(cql, test_keyspace, scylla_p
                                               "--output-dir", tmp_dir,
                                               "--logger-log-level", "scylla-sstable=trace"], text=True).strip()
 
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, f"*-{generation}-big")
         assert len(sstable_files) == 1
         sstable_file = sstable_files[0]
 
@@ -528,7 +536,7 @@ def test_scylla_sstable_write_cql(cql, test_keyspace, scylla_path):
                                               "--output-dir", tmp_dir,
                                               "--logger-log-level", "scylla-sstable=trace"], text=True).strip()
 
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, f"*-{generation}-big")
         assert len(sstable_files) == 1
         sstable_file = sstable_files[0]
 
@@ -608,7 +616,7 @@ def test_scylla_sstable_write_cql_large_input(scylla_path):
         generations = out.strip().split("\n")
         assert len(generations) == math.ceil(total_size / memory_limit)
 
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"??-*-???-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, "??-*-???")
 
         assert(len(sstable_files) == len(generations))
 
@@ -639,7 +647,7 @@ def test_scylla_sstable_type_above_default_nesting_limit(scylla_path):
                                               "--input-format", "cql",
                                               "--input-file", input_file,
                                               "--output-dir", tmp_dir], text=True).strip()
-        sstable_files = glob.glob(os.path.join(tmp_dir, f"*-{generation}-big-Data.db"))
+        sstable_files = glob_data_files(tmp_dir, f"*-{generation}-big")
         assert len(sstable_files) == 1
 
         result = json.loads(subprocess.check_output([scylla_path, "sstable", "query",
@@ -726,7 +734,7 @@ def test_scylla_sstable_write_json(cql, test_keyspace, scylla_path, scylla_data_
 
             subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", schema_file, "--input-format", "json", "--input-file", input_file, "--output-dir", tmp_dir, '--logger-log-level', 'scylla-sstable=trace'])
 
-            sstable_files = glob.glob(os.path.join(tmp_dir, f"??-*-???-Data.db"))
+            sstable_files = glob_data_files(tmp_dir, "??-*-???")
             assert len(sstable_files) == 1
             sstable_file = sstable_files[0]
 
@@ -1157,7 +1165,7 @@ class TestScyllaSsstableSchemaLoadingBase:
         for c in sstable_components:
             shutil.copy(c, temp_workdir)
 
-        return glob.glob(os.path.join(temp_workdir, "*-Data.db"))[0]
+        return glob_data_files(temp_workdir)[0]
 
 
 @contextlib.contextmanager
@@ -1179,7 +1187,7 @@ def _prepare_sstable(cql, scylla_data_dir, table, write_fun=None):
         nodetool.flush_keyspace(cql, "system_schema")
         nodetool.flush_keyspace(cql, keyspace_name)
 
-        sstables = glob.glob(os.path.join(scylla_data_dir, keyspace_name, table_name + "-*", "*-Data.db"))
+        sstables = glob_data_files(os.path.join(scylla_data_dir, keyspace_name, table_name + "-*"))
         yield sstables[0]
 
 
@@ -1636,7 +1644,7 @@ def scrub_good_sstable(scylla_path, scrub_workdir, scrub_schema_file):
             ]
             json.dump(sst_json, f)
         subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", scrub_schema_file, "--input-format", "json", "--output-dir", tmp_dir, "--input-file", sst_json_path])
-        ssts = glob.glob(os.path.join(tmp_dir, "*-Data.db"))
+        ssts = glob_data_files(tmp_dir)
         assert len(ssts) == 1
         yield ssts[0]
 
@@ -1659,7 +1667,7 @@ def scrub_bad_sstable(scylla_path, scrub_workdir, scrub_schema_file):
             ]
             json.dump(sst_json, f)
         subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", scrub_schema_file, "--output-dir", tmp_dir, "--input-format", "json", "--input-file", sst_json_path, "--validation-level", "none"])
-        ssts = glob.glob(os.path.join(tmp_dir, "*-Data.db"))
+        ssts = glob_data_files(tmp_dir)
         assert len(ssts) == 1
         yield ssts[0]
 
@@ -1673,7 +1681,7 @@ def subprocess_check_error(args, pattern):
 
 
 def check_scrub_output_dir(sst_dir, num_sstables):
-    assert len(glob.glob(os.path.join(sst_dir, "*-Data.db"))) == num_sstables
+    assert len(glob_data_files(sst_dir)) == num_sstables
 
 
 def test_scrub_no_sstables(scylla_path, scrub_schema_file):
@@ -1907,6 +1915,8 @@ def test_scylla_sstable_format_version(cql, test_keyspace, scylla_data_dir):
     #
     # an sstable component filename looks like:
     #  me-3g8w_00qf_4pbog2i7h2c7am0uoe-big-Data.db
+    # or, for an sstable whose Data file is a Parquet file:
+    #  mu-3g8w_00qf_4pbog2i7h2c7am0uoe-big-Data.parquet
     sstable_re = re.compile(r"""(?P<version>la|m[cdestu])- # the sstable version
                                 (?P<id>[^-]+)-          # sstable identifier
                                 (?P<format>\w+)-        # format: 'big'
@@ -1917,8 +1927,11 @@ def test_scylla_sstable_format_version(cql, test_keyspace, scylla_data_dir):
             matched = sstable_re.match(stem)
             assert matched is not None, f"unmatched sstable component path: {fn}"
             sstable_version = matched["version"]
-            # "mt" is currently the default sstable format version.
-            assert sstable_version == "mt", f"unexpected sstable format: {sstable_version}"
+            # "mt" is currently the default sstable format version. A Parquet
+            # Data file, which tests can make the default with
+            # SCYLLA_TEST_SSTABLE_DATA_FORMAT_DEFAULT, is always "mu".
+            expected_version = "mu" if fn.endswith("-Data.parquet") else "mt"
+            assert sstable_version == expected_version, f"unexpected sstable format: {sstable_version}"
 
 def test_create_local_key_file(scylla_path):
     with tempfile.TemporaryDirectory() as dir:
@@ -2352,7 +2365,9 @@ def test_scylla_sstable_upgrade(cql, test_keyspace, scylla_path, scylla_data_dir
         # The tool's default target version comes from its own configuration,
         # which may differ from the server's, so to check the "nothing to do"
         # case, explicitly ask for the version the server wrote the sstables in.
-        versions = {os.path.basename(sst).split('-')[0] for sst in sstables}
+        # The file name holds the disk version, which is `mu` for an sstable
+        # whose Data file is a Parquet file. The tool calls that `mu_parquet`.
+        versions = {"mu_parquet" if sst.endswith("-Data.parquet") else os.path.basename(sst).split('-')[0] for sst in sstables}
         assert len(versions) == 1
         same_version = ["--sstable-version", versions.pop()]
 
@@ -2393,7 +2408,7 @@ def test_scylla_sstable_upgrade_ignore_digest_mismatch(cql, test_keyspace, scyll
         assert len(sstables) >= 1
         sst = sstables[0]
 
-        stats_file = sst.replace("-Data.db", "-Statistics.db")
+        stats_file = sstable_component_path(sst, "Statistics.db")
         assert os.path.exists(stats_file), f"Statistics file not found: {stats_file}"
         with open(stats_file, "ab") as f:
             f.write(b'\x00')
@@ -2556,9 +2571,8 @@ def test_scylla_sstable_split(cql, test_keyspace, scylla_path, scylla_data_dir):
             # Parse output to find generated sstables
             split_sstables = []
             for line in out.strip().split('\n'):
-                m = re.match(r"^\s+(.+/[^/]+-Data\.db)\s*$", line)
-                if m:
-                    split_sstables.append(m.group(1))
+                if line[:1].isspace() and is_data_file(line.strip()):
+                    split_sstables.append(line.strip())
 
             # Should have created 2 output sstables (N+1 for N split tokens)
             assert len(split_sstables) == 2, f"Expected 2 output sstables, got {len(split_sstables)}"
@@ -2617,34 +2631,50 @@ def test_scylla_sstable_layout(cql, test_keyspace, scylla_path, scylla_data_dir)
 
         # sstables which are not sealed yet cannot be loaded, they are left out
         # of the table directory's content
-        unsealed = os.path.join(table_dir, "mc-999-big-")
+        # the sstables have the version and the Data component name of sstables[0]
+        version = os.path.basename(sstables[0]).split("-")[0]
+        data = sstables[0].removeprefix(sstable_prefix(sstables[0]))
+        unsealed = os.path.join(table_dir, f"{version}-999-big-")
         try:
-            for component in ("Data.db", "TOC.txt.tmp"):
+            for component in (data, "TOC.txt.tmp"):
                 shutil.copy(sstables[0], unsealed + component)
             assert sorted(sst["name"] for ssts in layout(table_dir).values() for sst in ssts) == sorted(laid_out)
         finally:
-            for component in ("Data.db", "TOC.txt.tmp"):
+            for component in (data, "TOC.txt.tmp"):
                 os.unlink(unsealed + component)
 
         # an sstable can be deleted by the running scylla between being listed
         # and being loaded, leaving components of it missing; it fails the
         # operation, unless --ignore-incomplete-sstables asks for it to be left out
-        deleted = os.path.join(table_dir, "mc-998-big-")
+        deleted = os.path.join(table_dir, f"{version}-998-big-")
         try:
             # a sealed sstable, but the components its TOC lists are gone
-            shutil.copy(sstables[0], deleted + "Data.db")
-            shutil.copy(sstables[0].replace("-Data.db", "-TOC.txt"), deleted + "TOC.txt")
-            for args in ([table_dir], [deleted + "Data.db"] + sstables):
+            shutil.copy(sstables[0], deleted + data)
+            shutil.copy(sstable_component_path(sstables[0], "TOC.txt"), deleted + "TOC.txt")
+            for args in ([table_dir], [deleted + data] + sstables):
                 subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file] + args,
                                        "--ignore-incomplete-sstables")
             assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", table_dir).values()
                           for sst in ssts) == sorted(laid_out)
-            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", deleted + "Data.db",
+            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", deleted + data,
                                                          *sstables).values()
                           for sst in ssts) == sorted(laid_out)
         finally:
-            for component in ("Data.db", "TOC.txt"):
+            for component in (data, "TOC.txt"):
                 os.unlink(deleted + component)
+
+        # an sstable whose TOC is gone, which a deletion removes first: without
+        # the TOC, the name of the Data component is not known, so the error
+        # names the TOC
+        no_toc = os.path.join(table_dir, f"{version}-997-big-")
+        try:
+            shutil.copy(sstables[0], no_toc + data)
+            subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file, no_toc + data] + sstables,
+                                   f"Could not load SSTable: {re.escape(no_toc)}TOC.txt, its components are missing")
+            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", no_toc + data, *sstables).values()
+                          for sst in ssts) == sorted(laid_out)
+        finally:
+            os.unlink(no_toc + data)
 
         # only the selected columns are reported, in the order they were selected
         for sst in [sst for ssts in layout("--columns", "size,name", *sstables).values() for sst in ssts]:
@@ -2800,3 +2830,305 @@ def test_scylla_sstable_layout_tablets(cql, test_keyspace_tablets, scylla_path, 
                     assert sst["tablet"] is not None
                     assert sst["shard"] == shard_id
                 assert groups[0]["name"] == f"TABLET #{sst['tablet']}, SHARD #{shard_id}"
+
+
+# Tests of the operations of scylla-sstable on sstables whose Data file is a
+# Parquet file (version `mu_parquet`: `mu` with the Data file Data.parquet).
+# The `write` operation writes the same content as a `mu_parquet` sstable and
+# as a native one, and the operations
+# compare the two where they should agree.
+
+PARQUET_SCHEMA = ("CREATE TABLE ks.tbl (pk int, ck int, v text, s int STATIC, m map<int, text>, PRIMARY KEY (pk, ck))"
+                  " WITH compression = {'sstable_compression': 'ZstdCompressor'}")
+
+
+def write_parquet_test_sstables(scylla_path, tmp_dir):
+    """Writes the same content as a `mu_parquet` sstable and as an `me` sstable. Returns the schema file and the two Data files."""
+    schema_file = os.path.join(tmp_dir, "schema.cql")
+    with open(schema_file, "w") as f:
+        f.write(PARQUET_SCHEMA)
+    statements = []
+    for pk in range(10):
+        statements.append(f"UPDATE tbl USING TIMESTAMP 100 SET s = {pk} WHERE pk = {pk}")
+        for ck in range(20):
+            statements.append(f"INSERT INTO tbl (pk, ck, v, m) VALUES ({pk}, {ck}, 'value {ck}', {{{ck}: 'x'}}) USING TIMESTAMP {100 + ck}")
+        # The range covers no row: whether the memtable keeps a shadowed
+        # row of a dead collection depends on timing, so the two writes could differ.
+        statements.append(f"DELETE FROM tbl USING TIMESTAMP 200 WHERE pk = {pk} AND ck > 30 AND ck < 40")
+    input_file = os.path.join(tmp_dir, "input.cql")
+    with open(input_file, "w") as f:
+        f.write(";\n".join(statements))
+    data_files = []
+    for version in ("mu_parquet", "me"):
+        out_dir = os.path.join(tmp_dir, version)
+        os.mkdir(out_dir)
+        subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", schema_file, "--input-format", "cql",
+                               "--input-file", input_file, "--output-dir", out_dir, "--sstable-version", version])
+        files = glob_data_files(out_dir)
+        assert len(files) == 1
+        data_files.append(files[0])
+    assert os.path.basename(data_files[0]).startswith("mu-") and data_files[0].endswith("-big-Data.parquet")
+    assert not glob.glob(os.path.join(tmp_dir, "mu_parquet", "*-CompressionInfo.db"))
+    return schema_file, data_files[0], data_files[1]
+
+
+def sstable_json(scylla_path, operation, sstable, *args):
+    """Runs an operation that dumps JSON for a single sstable, and returns that sstable's part."""
+    out = subprocess.check_output([scylla_path, "sstable", operation, *args, sstable])
+    return json.loads(out)["sstables"][sstable]
+
+
+def without_deletion_times(dump):
+    """A dump without the deletion times of tombstones. A DELETE takes the
+    current time as its deletion time, so two writes of the same input may
+    differ there."""
+    if isinstance(dump, dict):
+        return {k: without_deletion_times(v) for k, v in dump.items() if k != "deletion_time"}
+    if isinstance(dump, list):
+        return [without_deletion_times(v) for v in dump]
+    return dump
+
+
+def dump_data(scylla_path, sstable, *args):
+    return without_deletion_times(sstable_json(scylla_path, "dump-data", sstable, *args))
+
+
+def flip_byte(path, offset):
+    with open(path, "r+b") as f:
+        f.seek(offset)
+        b = f.read(1)
+        f.seek(offset)
+        f.write(bytes([b[0] ^ 0x5a]))
+
+
+def test_scylla_sstable_parquet_dump(cql, scylla_path):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, native = write_parquet_test_sstables(scylla_path, tmp_dir)
+        schema_args = ["--schema-file", schema_file]
+
+        # The reader of a Parquet Data file produces the same content.
+        assert dump_data(scylla_path, pq, *schema_args) == dump_data(scylla_path, native, *schema_args)
+
+        # The index stores row ordinals, under the key "row".
+        index = sstable_json(scylla_path, "dump-index", pq, *schema_args)
+        assert len(index) == 10
+        assert all("row" in e and "pos" not in e for e in index)
+        assert index[0]["row"] == 0
+        assert [e["row"] for e in index] == sorted(e["row"] for e in index)
+
+        # There is no CompressionInfo.db: the compression codec of the Parquet
+        # file is dumped instead.
+        assert sstable_json(scylla_path, "dump-compression-info", pq, *schema_args) == {"parquet_codecs": ["ZSTD"]}
+        # There is no Summary.db.
+        assert sstable_json(scylla_path, "dump-summary", pq, *schema_args) is None
+
+        statistics = sstable_json(scylla_path, "dump-statistics", pq, *schema_args)
+        assert statistics["stats"]["rows_count"] == sstable_json(scylla_path, "dump-statistics", native, *schema_args)["stats"]["rows_count"]
+
+        metadata = sstable_json(scylla_path, "dump-scylla-metadata", pq, *schema_args)
+        parquet = metadata["parquet_data_file"]
+        assert parquet["file_size"] == os.path.getsize(pq)
+        assert parquet["rows"] > 0
+        assert "parquet_data_file" not in sstable_json(scylla_path, "dump-scylla-metadata", native, *schema_args)
+
+        # The schema loaded from the sstable keeps the table's compression,
+        # which the compression codec of the Parquet file gives.
+        schema = subprocess.check_output([scylla_path, "sstable", "dump-schema", pq], text=True)
+        assert "ZstdCompressor" in schema
+
+
+def test_scylla_sstable_parquet_query_and_shard_of(cql, scylla_path):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, native = write_parquet_test_sstables(scylla_path, tmp_dir)
+        query = [scylla_path, "sstable", "query", "--schema-file", schema_file, "--output-format", "json"]
+        assert json.loads(subprocess.check_output(query + [pq])) == json.loads(subprocess.check_output(query + [native]))
+        shard_of = [scylla_path, "sstable", "shard-of", "--schema-file", schema_file, "--vnodes", "--shards", "4"]
+        assert (json.loads(subprocess.check_output(shard_of + [pq]))["sstables"][pq] ==
+                json.loads(subprocess.check_output(shard_of + [native]))["sstables"][native])
+
+
+def test_scylla_sstable_parquet_validate(cql, scylla_path):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, _ = write_parquet_test_sstables(scylla_path, tmp_dir)
+        schema_args = ["--schema-file", schema_file]
+        assert sstable_json(scylla_path, "validate", pq, *schema_args) == {"errors": 0, "valid": True}
+        assert sstable_json(scylla_path, "validate-checksums", pq, *schema_args) == {"has_checksums": True, "has_digest": True, "valid": True}
+
+        # A byte in the middle of the pages. The footer's location is in
+        # the last 8 bytes of the file: its length, and the magic bytes.
+        flip_byte(pq, os.path.getsize(pq) // 4)
+        res = sstable_json(scylla_path, "validate-checksums", pq, *schema_args)
+        assert res["valid"] is False
+        assert res["has_checksums"] is True
+        res = sstable_json(scylla_path, "validate", pq, *schema_args)
+        assert res["valid"] is False
+        assert res["errors"] > 0
+
+
+def test_scylla_sstable_parquet_ignore_footer_checksum_mismatch(cql, scylla_path):
+    """A footer checksum mismatch stops the load of a Parquet sstable, as a
+    digest mismatch of a component does. --ignore-component-digest-mismatch
+    turns it into a warning, so that `upgrade` can rewrite the sstable."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, native = write_parquet_test_sstables(scylla_path, tmp_dir)
+        schema_args = ["--schema-file", schema_file]
+
+        # Change a letter of the created_by string, so that the footer still
+        # parses and only its checksum shows the damage. The footer's length
+        # is in the last 8 bytes of the file, before the magic bytes.
+        with open(pq, "rb") as f:
+            data = f.read()
+        footer_offset = len(data) - 8 - int.from_bytes(data[-8:-4], "little")
+        pos = data.rfind(b"scylla", footer_offset)
+        assert pos >= footer_offset
+        flip_byte(pq, pos)
+
+        upgrade = [scylla_path, "sstable", "upgrade", *schema_args, "--all", "--sstable-version", "mu_parquet"]
+        out_dir = os.path.join(tmp_dir, "upgraded")
+        os.mkdir(out_dir)
+        res = subprocess.run(upgrade + ["--output-dir", out_dir, pq], capture_output=True, text=True)
+        assert res.returncode != 0
+        assert "footer checksum" in res.stderr
+        assert not glob_data_files(out_dir)
+
+        res = subprocess.run(upgrade + ["--ignore-component-digest-mismatch", "--logger-log-level", "sstable=warn", "--output-dir", out_dir, pq],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert "footer checksum mismatch" in res.stderr
+        upgraded = glob_data_files(out_dir)
+        assert len(upgraded) == 1
+        assert dump_data(scylla_path, upgraded[0], *schema_args) == dump_data(scylla_path, native, *schema_args)
+
+
+def test_scylla_sstable_parquet_scrub(cql, scylla_path):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, native = write_parquet_test_sstables(scylla_path, tmp_dir)
+        for version, pattern in (("mu_parquet", "mu-*-big-Data.parquet"), ("me", "me-*-big-Data.db")):
+            out_dir = os.path.join(tmp_dir, f"scrubbed-{version}")
+            os.mkdir(out_dir)
+            # Without --schema-file, the schema, and so the compression, come from the sstable.
+            subprocess.check_call([scylla_path, "sstable", "scrub", "--scrub-mode", "abort", "--output-dir", out_dir,
+                                   "--sstable-version", version, pq])
+            scrubbed = glob_data_files(out_dir)
+            assert len(scrubbed) == 1
+            assert fnmatch.fnmatch(os.path.basename(scrubbed[0]), pattern)
+            schema_args = ["--schema-file", schema_file]
+            assert dump_data(scylla_path, scrubbed[0], *schema_args) == dump_data(scylla_path, native, *schema_args)
+            if version == "mu_parquet":
+                assert sstable_json(scylla_path, "dump-compression-info", scrubbed[0]) == {"parquet_codecs": ["ZSTD"]}
+            else:
+                assert sstable_json(scylla_path, "dump-compression-info", scrubbed[0])["name"].endswith("ZstdCompressor")
+
+
+def test_scylla_sstable_keeps_data_format(cql, scylla_path):
+    """The operations that rewrite sstables keep the data format of their
+    input, unless --sstable-data-format or --sstable-version chooses another.
+    The tool has no cluster config, so before this default it wrote native
+    sstables from Parquet ones."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, native = write_parquet_test_sstables(scylla_path, tmp_dir)
+        schema_args = ["--schema-file", schema_file]
+        expected = dump_data(scylla_path, native, *schema_args)
+
+        def run(operation, *args, inputs):
+            out_dir = tempfile.mkdtemp(dir=tmp_dir)
+            res = subprocess.run([scylla_path, "sstable", operation, *schema_args, "--output-dir", out_dir, *args, *inputs],
+                                 capture_output=True, text=True)
+            return res, glob_data_files(out_dir)
+
+        def formats(data_files):
+            return sorted("parquet" if f.endswith("-Data.parquet") else "native" for f in data_files)
+
+        def check(operation, *args, inputs, expected_formats):
+            res, outputs = run(operation, *args, inputs=inputs)
+            assert res.returncode == 0, res.stderr
+            assert formats(outputs) == expected_formats
+            for f in outputs:
+                assert dump_data(scylla_path, f, *schema_args) == expected
+
+        def check_error(operation, *args, inputs, error):
+            res, outputs = run(operation, *args, inputs=inputs)
+            assert res.returncode != 0
+            assert error in res.stderr
+            assert not outputs
+
+        # upgrade rewrites each sstable on its own. A Parquet sstable already
+        # has the version of its data format, so it needs --all.
+        check("upgrade", inputs=[pq, native], expected_formats=["native"])
+        check("upgrade", "--all", inputs=[pq, native], expected_formats=["native", "parquet"])
+        check("upgrade", "--sstable-data-format", "native", inputs=[pq], expected_formats=["native"])
+        check("upgrade", "--sstable-data-format", "parquet", inputs=[native], expected_formats=["parquet"])
+        check("upgrade", "--sstable-data-format", "parquet", "--sstable-version", "mu_parquet", inputs=[native],
+              expected_formats=["parquet"])
+        check_error("upgrade", "--sstable-data-format", "parquet", "--sstable-version", "me", inputs=[native],
+                    error="sstable-version me does not have the sstable-data-format parquet")
+        check_error("upgrade", "--sstable-data-format", "orc", inputs=[native], error="invalid sstable-data-format orc")
+
+        # scrub writes the content of all its inputs together.
+        check("scrub", "--scrub-mode", "abort", inputs=[pq], expected_formats=["parquet"])
+        check("scrub", "--scrub-mode", "abort", inputs=[native], expected_formats=["native"])
+        check_error("scrub", "--scrub-mode", "abort", inputs=[pq, native], error="the input sstables have different data formats")
+        check("scrub", "--scrub-mode", "abort", "--sstable-data-format", "parquet", inputs=[pq, native],
+              expected_formats=["parquet"])
+        res, _ = run("scrub", "--scrub-mode", "validate", inputs=[pq, native])
+        assert res.returncode == 0, res.stderr
+
+        # filter and split rewrite each sstable on its own, or all of them
+        # together with --merge.
+        # pk 1000 is not in the sstables, so the output has all of their content.
+        absent_pk = subprocess.check_output([scylla_path, "types", "serialize", "--full-compound", "-t", "Int32Type", "--", "1000"]).strip().decode()
+        exclude = ["--exclude", "--partition", absent_pk]
+        # Every token is above the split token, so each output has all the content of its input.
+        split = ["--split-token", str(-2**63 + 1)]
+        check("filter", *exclude, inputs=[pq, native], expected_formats=["native", "parquet"])
+        check_error("filter", *exclude, "--merge", inputs=[pq, native], error="the input sstables have different data formats")
+        check("filter", *exclude, "--merge", "--sstable-data-format", "native", inputs=[pq, native], expected_formats=["native"])
+        check("split", *split, inputs=[pq, native], expected_formats=["native", "parquet"])
+        check_error("split", *split, "--merge", inputs=[pq, native], error="the input sstables have different data formats")
+        check("split", *split, "--merge", "--sstable-data-format", "parquet", inputs=[pq, native], expected_formats=["parquet"])
+
+        # write has no input sstables, so it writes native sstables by default.
+        input_file = os.path.join(tmp_dir, "input.cql")
+        check("write", "--input-format", "cql", "--input-file", input_file, inputs=[], expected_formats=["native"])
+        check("write", "--input-format", "cql", "--input-file", input_file, "--sstable-data-format", "parquet", inputs=[],
+              expected_formats=["parquet"])
+
+
+def test_scylla_sstable_parquet_decompress(cql, scylla_path):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, pq, _ = write_parquet_test_sstables(scylla_path, tmp_dir)
+        res = subprocess.run([scylla_path, "sstable", "decompress", "--schema-file", schema_file, pq], capture_output=True, text=True)
+        assert res.returncode == 0
+        assert "Parquet Data file" in res.stderr
+        assert not os.path.exists(f"{pq}.decompressed")
+
+
+def test_scylla_sstable_parquet_encrypted(cql, scylla_path):
+    """File-level encryption wraps a Parquet Data file as any other component:
+    the file on disk is not a Parquet file, and scylla-sstable reads it as it
+    reads an encrypted native sstable."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        schema_file, plain, _ = write_parquet_test_sstables(scylla_path, tmp_dir)
+        key_file = os.path.join(tmp_dir, "secret_key")
+        encrypted_schema_file = os.path.join(tmp_dir, "encrypted_schema.cql")
+        with open(encrypted_schema_file, "w") as f:
+            f.write(PARQUET_SCHEMA + f" AND scylla_encryption_options = {{'key_provider': 'LocalFileSystemKeyProviderFactory', "
+                                     f"'secret_key_file': '{key_file}', 'cipher_algorithm': 'AES/CBC/PKCS5Padding', 'secret_key_strength': 128}}")
+        out_dir = os.path.join(tmp_dir, "encrypted")
+        os.mkdir(out_dir)
+        subprocess.check_call([scylla_path, "sstable", "write", "--schema-file", encrypted_schema_file, "--input-format", "cql",
+                               "--input-file", os.path.join(tmp_dir, "input.cql"), "--output-dir", out_dir, "--sstable-version", "mu_parquet"])
+        encrypted = glob.glob(os.path.join(out_dir, "*-Data.parquet"))
+        assert len(encrypted) == 1
+        encrypted = encrypted[0]
+
+        with open(plain, "rb") as f:
+            assert f.read(4) == b"PAR1"
+        with open(encrypted, "rb") as f:
+            data = f.read()
+            assert data[:4] != b"PAR1" and data[-4:] != b"PAR1"
+
+        schema_args = ["--schema-file", encrypted_schema_file]
+        assert dump_data(scylla_path, encrypted, *schema_args) == dump_data(scylla_path, plain, "--schema-file", schema_file)
+        assert sstable_json(scylla_path, "validate-checksums", encrypted, *schema_args) == {"has_checksums": True, "has_digest": True, "valid": True}
+        assert sstable_json(scylla_path, "validate", encrypted, *schema_args) == {"errors": 0, "valid": True}

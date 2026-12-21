@@ -1,0 +1,8 @@
+Scylla.db
+Filter.db
+Data.parquet
+Rows.db
+Partitions.db
+Digest.crc32
+Statistics.db
+TOC.txt

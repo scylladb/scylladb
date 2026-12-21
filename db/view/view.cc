@@ -2249,6 +2249,8 @@ view_builder::view_builder(replica::database& db, db::system_keyspace& sys_ks, s
         , _vug(vug)
         , _permit(_db.get_reader_concurrency_semaphore().make_tracking_only_permit(nullptr, "view_builder", db::no_timeout, {}))
 {
+    // The build steps read the base sstables whole, in token order.
+    _permit.set_bulk_read();
     setup_metrics();
     _mnotifier.register_listener(&_drop_listener);
 }
