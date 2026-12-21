@@ -5807,7 +5807,9 @@ future<locator::tablet_map> build_tablet_map_for_migration(
         shard_load.emplace(node.host_id(), std::move(shards));
     });
 
-    std::ranges::sort(tablets, std::ranges::greater(), &tablet_desc::token_range_size);
+    co_await utils::sort_gently(tablets, [] (const tablet_desc& a, const tablet_desc& b) {
+        return a.token_range_size > b.token_range_size;
+    });
 
     for (const auto& tablet : tablets) {
         locator::tablet_replica_set tablet_replicas;
