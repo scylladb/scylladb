@@ -14,7 +14,10 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/do_with.hh>
+#include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/collection-concepts.hh"
+#include "utils/incremental_sorter.hh"
 
 using namespace seastar;
 
@@ -338,6 +341,24 @@ future<> reserve_gently(internal::gently_reservable auto& container, size_t size
         container.reserve_partial(size);
         return seastar::make_ready_future();
     });
+}
+
+// sort_gently sorts a random-access range in place, like std::sort does, but without stalling:
+// it does a bounded amount of work at a time (see utils::incremental_sorter) and yields
+// in between when necessary. The sort is not stable.
+//
+// The range must be kept alive, and must not be accessed by others,
+// until the returned future resolves.
+//
+// If the comparator, or moving or swapping the elements, throws, the exception is returned
+// in the future, and the range is left in a valid but unspecified state, as with std::sort.
+template <std::ranges::random_access_range Range, typename Compare = std::ranges::less>
+requires std::sortable<std::ranges::iterator_t<Range>, Compare>
+future<> sort_gently(Range& range, Compare comp = Compare()) {
+    incremental_sorter sorter(std::ranges::begin(range), std::ranges::end(range), std::move(comp));
+    while (!sorter.step()) {
+        co_await seastar::coroutine::maybe_yield();
+    }
 }
 
 }
