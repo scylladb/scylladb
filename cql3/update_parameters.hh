@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <optional>
 #include <unordered_map>
 
 #include "gc_clock.hh"
@@ -81,7 +82,10 @@ public:
         // (see find_row()), the container is never iterated, so an unordered
         // map is enough. Note that the CAS result set is ordered by iterating
         // the statements of the CAS request, not this map.
-        std::unordered_map<key, row, key_hash, key_equal> rows;
+        using rows_map = std::unordered_map<key, row, key_hash, key_equal>;
+        // Engaged by add_row() on the first prefetched row. Most writes prefetch nothing,
+        // and an empty map still copies and releases four lw_shared_ptrs to the key types per write.
+        std::optional<rows_map> rows;
         schema_ptr schema;
         shared_ptr<cql3::selection::selection> selection;
     public:
@@ -90,6 +94,7 @@ public:
         // on whether clustering key is empty or not.
         // A particular cell within the row can then be found using a column id.
         const row* find_row(const partition_key& pkey, const clustering_key& ckey) const;
+        void add_row(key row_key, row prefetched_row);
     };
     // Note: value (mutation) only required to contain the rows we are interested in
 private:
