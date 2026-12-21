@@ -4101,6 +4101,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         const auto* nts = validate_keyspace_for_migration(_db, ks_name, _topo_sm._topology);
         validate_rf_for_tablets_migration(_db, tmptr, *nts, ks_name);
         co_await validate_keyspace_views_for_tablets_migration(_db, _sys_ks, _topo_sm._topology, ks_name);
+        validate_keyspace_cdc_for_tablets_migration(_db, _feature_service, _topo_sm._topology, ks_name);
         auto& ks = _db.find_keyspace(ks_name);
         const auto erm = ks.get_static_effective_replication_map();
 
