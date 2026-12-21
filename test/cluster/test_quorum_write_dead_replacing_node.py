@@ -15,6 +15,10 @@ and only A and B could give them. {A, B} is a quorum of both the old set
 The test kills the replacing node with SIGKILL while it streams the user
 table, with no error injection. A low stream_io_throughput_mb_per_sec keeps
 the streaming window open long enough for the test to kill D mid-stream.
+
+With coordinator_dc="dc2" the writes come from a node of a second DC. A write
+from dc2 reaches dc1 through one dc1 replica, the forwarder, which passes the
+write on to the other dc1 replicas.
 """
 import asyncio
 import itertools
@@ -80,10 +84,12 @@ async def tablet_stages(cql, host, keyspace: str) -> set[str]:
 
 
 @pytest.mark.parametrize("replication", ["vnodes", "tablets"])
-async def test_quorum_writes_while_replacing_node_is_dead(manager: ScyllaClusterManager, replication: str) -> None:
-    """Kills D mid-stream, then writes through A at QUORUM, LOCAL_QUORUM and EACH_QUORUM before and after A
-    marks D dead. All writes must succeed. A CL=ALL write must fail with Unavailable in both phases, because
-    the replaced replica never acks."""
+@pytest.mark.parametrize("coordinator_dc", ["dc1", "dc2"])
+async def test_quorum_writes_while_replacing_node_is_dead(manager: ScyllaClusterManager, replication: str,
+                                                          coordinator_dc: str) -> None:
+    """Kills D mid-stream, then writes through the write coordinator at QUORUM, LOCAL_QUORUM and EACH_QUORUM before and
+    after the write coordinator marks D dead. The write coordinator is A, or a dc2 node. All writes must succeed. A
+    CL=ALL write must fail with Unavailable in both phases, because the replaced replica never acks."""
     config = {'stream_io_throughput_mb_per_sec': STREAM_THROUGHPUT_MB_PER_SEC}
     if replication == "vnodes":
         config['ring_delay_ms'] = VNODE_RING_DELAY_MS
@@ -91,8 +97,12 @@ async def test_quorum_writes_while_replacing_node_is_dead(manager: ScyllaCluster
     cmdline = ['--logger-log-level', 'raft_topology=debug']
     servers = await manager.servers_add(3, config=config, cmdline=cmdline, auto_rack_dc="dc1")
     server_a, _, server_c = servers
+    write_coordinator = server_a
+    if coordinator_dc == "dc2":
+        servers += await manager.servers_add(3, config=config, cmdline=cmdline, auto_rack_dc="dc2")
+        write_coordinator = servers[3]
     cql = manager.get_cql()
-    host_a = (await wait_for_cql_and_get_hosts(cql, [server_a], time.time() + 60))[0]
+    write_coordinator_host = (await wait_for_cql_and_get_hosts(cql, [write_coordinator], time.time() + 60))[0]
 
     tablets = "{'enabled': false}" if replication == "vnodes" else "{'enabled': true, 'initial': 1}"
     keyspace = await create_new_test_keyspace(
@@ -112,8 +122,8 @@ async def test_quorum_writes_while_replacing_node_is_dead(manager: ScyllaCluster
     fresh_keys = itertools.count(ROW_COUNT)
 
     async def write_at_each_level(phase: str) -> list[tuple[str, str, str]]:
-        """Writes one row per consistency level through A. Returns the failed writes."""
-        results = await asyncio.gather(*(cql.run_async(insert, (next(fresh_keys), b"x"), host=host_a, timeout=WRITE_TIMEOUT_SEC)
+        """Writes one row per consistency level through the write coordinator. Returns the failed writes."""
+        results = await asyncio.gather(*(cql.run_async(insert, (next(fresh_keys), b"x"), host=write_coordinator_host, timeout=WRITE_TIMEOUT_SEC)
                                          for insert in inserts.values()), return_exceptions=True)
         return [(phase, ConsistencyLevel.value_to_name[consistency_level], f"{type(result).__name__}: {str(result)[:300]}")
                 for consistency_level, result in zip(inserts, results) if isinstance(result, Exception)]
@@ -121,16 +131,16 @@ async def test_quorum_writes_while_replacing_node_is_dead(manager: ScyllaCluster
     async def assert_cl_all_unavailable() -> None:
         """CL=ALL needs an ack from the replaced replica, so a CL=ALL write must fail with Unavailable."""
         with pytest.raises(NoHostAvailable) as excinfo:
-            await cql.run_async(insert_all, (next(fresh_keys), b"x"), host=host_a, timeout=WRITE_TIMEOUT_SEC)
+            await cql.run_async(insert_all, (next(fresh_keys), b"x"), host=write_coordinator_host, timeout=WRITE_TIMEOUT_SEC)
         # The driver wraps the coordinator's error in NoHostAvailable when the write targets one host.
         assert all(isinstance(error, Unavailable) for error in excinfo.value.errors.values()), excinfo.value.errors
 
     async def assert_replace_in_progress() -> None:
         """Asserts that D is still a pending replica. The writes test the fix only while D is pending."""
         if replication == "vnodes":
-            assert await transition_state(cql, host_a) in VNODE_TRANSITION_STATES_WITH_PENDING_REPLICA
+            assert await transition_state(cql, write_coordinator_host) in VNODE_TRANSITION_STATES_WITH_PENDING_REPLICA
         else:
-            stages = await tablet_stages(cql, host_a, keyspace)
+            stages = await tablet_stages(cql, write_coordinator_host, keyspace)
             assert stages and stages <= TABLET_STAGES_WITH_PENDING_REPLICA, stages
 
     logger.info("Killing C (%s), the node to replace", server_c.ip_addr)
@@ -145,23 +155,24 @@ async def test_quorum_writes_while_replacing_node_is_dead(manager: ScyllaCluster
     if replication == "vnodes":
         log_d = await manager.server_open_log(server_d.server_id)
         await log_d.wait_for(f"replace_with_repair: started with keyspace={keyspace}", timeout=300)
-        assert await transition_state(cql, host_a) == "write both read old"
+        assert await transition_state(cql, write_coordinator_host) == "write both read old"
     else:
         async def tablet_rebuild_started() -> bool | None:
-            return True if await tablet_stages(cql, host_a, keyspace) & {"rebuild_repair", "streaming"} else None
+            return True if await tablet_stages(cql, write_coordinator_host, keyspace) & {"rebuild_repair", "streaming"} else None
         await wait_for(tablet_rebuild_started, time.time() + 300)
 
     logger.info("Killing D (%s), the replacing node, during streaming", server_d.ip_addr)
     await manager.server_stop(server_d.server_id, convict=False)
 
-    # A sends writes to D until A convicts D. Before the fix these writes timed out waiting for D's ack.
-    assert server_d.ip_addr in await manager.api.get_alive_endpoints(server_a.ip_addr)
-    failures = await write_at_each_level("D alive for A")
+    # The write coordinator sends writes to D until it convicts D. Before the fix these writes timed out waiting for D's ack.
+    # From dc2 a QUORUM write also timed out, because D, the last dc1 target, forwarded the write to A and B.
+    assert server_d.ip_addr in await manager.api.get_alive_endpoints(write_coordinator.ip_addr)
+    failures = await write_at_each_level("D alive for the write coordinator")
     await assert_cl_all_unavailable()
     await assert_replace_in_progress()
-    await manager.server_not_sees_other_server(server_a.ip_addr, server_d.ip_addr)
-    # Before the fix A rejected these writes with Unavailable while D stayed pending.
-    failures += await write_at_each_level("D dead for A")
+    await manager.server_not_sees_other_server(write_coordinator.ip_addr, server_d.ip_addr)
+    # Before the fix the write coordinator rejected these writes with Unavailable while D stayed pending.
+    failures += await write_at_each_level("D dead for the write coordinator")
     await assert_cl_all_unavailable()
     await assert_replace_in_progress()
     assert not failures
