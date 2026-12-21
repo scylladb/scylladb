@@ -575,7 +575,7 @@ void tablet_metadata::set_tablet_map(table_id id, tablet_map map) {
     }
 }
 
-future<> tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
+void tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
     check_shard();
     if (auto it = _table_groups.find(id); it != _table_groups.end()) {
         // Allow changing a base table to be a co-located table of another base table, if it doesn't have any other co-located tables.
@@ -603,7 +603,6 @@ future<> tablet_metadata::set_colocated_table(table_id id, table_id base_id) {
     } else if (it->second != base_id) {
         on_internal_error(tablet_logger, format("Cannot set base table {} for table {} because it already has base table {}", base_id, id, it->second));
     }
-    co_return;
 }
 
 void tablet_metadata::drop_tablet_map(table_id id) {

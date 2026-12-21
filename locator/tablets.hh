@@ -1054,7 +1054,7 @@ public:
     void set_balancing_enabled(bool value) { _balancing_enabled = value; }
     void set_resize_enabled(bool value) { _resize_enabled = value; }
     void set_tablet_map(table_id, tablet_map);
-    future<> set_colocated_table(table_id id, table_id base_id);
+    void set_colocated_table(table_id id, table_id base_id);
     void drop_tablet_map(table_id);
 
     // Allow mutating a tablet_map

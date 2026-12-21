@@ -958,7 +958,7 @@ SEASTAR_TEST_CASE(test_tablet_metadata_persistence_with_colocated_tables) {
             }
 
             // Add table2 as a co-located table of table1
-            tm.set_colocated_table(table2, table1).get();
+            tm.set_colocated_table(table2, table1);
 
             const auto& tmap1 = tm.get_tablet_map(table1);
             const auto& tmap2 = tm.get_tablet_map(table2);
@@ -4472,11 +4472,11 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_colocated_tablets) {
 
         tablet_map tmap1 = co_await tmap.clone_gently();
         tmeta.set_tablet_map(table1, std::move(tmap1));
-        co_await tmeta.set_colocated_table(table2, table1);
+        tmeta.set_colocated_table(table2, table1);
 
         tablet_map tmap3 = co_await tmap.clone_gently();
         tmeta.set_tablet_map(table3, std::move(tmap3));
-        co_await tmeta.set_colocated_table(table4, table3);
+        tmeta.set_colocated_table(table4, table3);
     });
 
     auto& stm = e.shared_token_metadata().local();
@@ -6147,7 +6147,7 @@ SEASTAR_THREAD_TEST_CASE(test_split_and_merge_of_colocated_tables) {
 
             tablet_map tmap1 = co_await tmap.clone_gently();
             tmeta.set_tablet_map(table1, std::move(tmap1));
-            co_await tmeta.set_colocated_table(table2, table1);
+            tmeta.set_colocated_table(table2, table1);
         });
 
         auto& stm = e.shared_token_metadata().local();
@@ -6239,7 +6239,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_stats_complete_for_colocated_tables_after_res
 
             tablet_map tmap1 = co_await tmap.clone_gently();
             tmeta.set_tablet_map(table1, std::move(tmap1));
-            co_await tmeta.set_colocated_table(table2, table1);
+            tmeta.set_colocated_table(table2, table1);
         });
 
         auto& stm = e.shared_token_metadata().local();
@@ -6321,11 +6321,11 @@ SEASTAR_THREAD_TEST_CASE(test_load_stats_complete_for_colocated_tables_after_mig
 
             tablet_map tmap1 = co_await tmap.clone_gently();
             tmeta.set_tablet_map(table1, std::move(tmap1));
-            co_await tmeta.set_colocated_table(table2, table1);
+            tmeta.set_colocated_table(table2, table1);
 
             tablet_map tmap3 = co_await tmap.clone_gently();
             tmeta.set_tablet_map(table3, std::move(tmap3));
-            co_await tmeta.set_colocated_table(table4, table3);
+            tmeta.set_colocated_table(table4, table3);
         });
 
         auto& stm = e.shared_token_metadata().local();
@@ -6373,7 +6373,7 @@ SEASTAR_THREAD_TEST_CASE(test_per_shard_goal_uses_correct_desired_count_for_colo
 
             tablet_map tmap1 = co_await tmap.clone_gently();
             tmeta.set_tablet_map(table1, std::move(tmap1));
-            co_await tmeta.set_colocated_table(table2, table1);
+            tmeta.set_colocated_table(table2, table1);
         });
 
         auto& stm = e.shared_token_metadata().local();
@@ -6717,7 +6717,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_stats_tablet_reconcile_colocated) {
         auto colocated = add_table(e, ks_name).get();
 
         mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
-            co_await tmeta.set_colocated_table(colocated, base);
+            tmeta.set_colocated_table(colocated, base);
+            co_return;
         });
 
         auto& stm = e.shared_token_metadata().local();

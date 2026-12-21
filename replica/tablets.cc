@@ -1111,7 +1111,8 @@ struct tablet_metadata_builder {
         // Set co-located tables after setting all other tablet maps to ensure the tablet map
         // of the base table is found.
         for (auto&& [table, base_table] : base_tables) {
-            co_await tm.set_colocated_table(table, base_table);
+            tm.set_colocated_table(table, base_table);
+            co_await coroutine::maybe_yield();
         }
     }
 };
