@@ -4991,8 +4991,11 @@ void storage_proxy::send_to_live_endpoints(storage_proxy::response_id_type respo
                 on_internal_error(slogger, fmt::format("Node {} was not found in topology", dest));
             }
             const auto& dc = node->dc_rack().dc;
-            // read repair writes do not go through coordinator since mutations are per destination
-            if (handler.read_repair_write() || dc == local_dc) {
+            // read repair writes do not go through coordinator since mutations are per destination.
+            // A replica that does not count toward CL gets the write directly. As the forwarder, a dead replacing node
+            // would keep the write from the other replicas of its DC. A forwarder reports the failures of its whole
+            // forward list under its own id, so the forwarder and its forward list must all count toward CL.
+            if (handler.read_repair_write() || dc == local_dc || !handler.counts_toward_cl(dest)) {
                 local.emplace_back(host_id_vector_replica_set({dest}));
             } else {
                 dc_groups[dc].push_back(dest);
