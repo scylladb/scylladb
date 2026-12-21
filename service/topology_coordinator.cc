@@ -1900,6 +1900,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                             }
                         }
 
+                        for (const auto& table : old_md->tables()) {
+                            if (!cdc::is_log_schema(*table)) {
+                                continue;
+                            }
+                            if (tablet_metadata.is_base_table(table->id())
+                                    || !_cdc_gens.get_cdc_metadata().has_only_vnode_streams_set(table->id())) {
+                                throw std::runtime_error(fmt::format(
+                                    "CDC log table {}.{} was prepared for the migration by a version that didn't support"
+                                    " CDC tables. Roll the migration back and start it again.",
+                                    ks_name, table->cf_name()));
+                            }
+                        }
+
                         // All nodes have been migrated. ALTER the keyspace to use tablets.
                         auto new_md = data_dictionary::keyspace_metadata::new_keyspace(
                             old_md->name(),
