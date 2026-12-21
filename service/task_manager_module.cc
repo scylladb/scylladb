@@ -325,6 +325,9 @@ future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(task
         .keyspace = schema->ks_name(),
         .table = schema->cf_name(),
     };
+    // Tests pass a timeout scaled to the build mode, in seconds.
+    auto get_status_timeout = std::chrono::seconds(utils::get_local_injector().inject_parameter<int64_t>("tablet_virtual_task_get_status", "timeout").value_or(60));
+    co_await utils::get_local_injector().inject("tablet_virtual_task_get_status", utils::wait_for_message(get_status_timeout));
     size_t sched_nr = 0;
     auto tmptr = _ss.get_token_metadata_ptr();
     auto& tmap = tmptr->tablets().get_tablet_map(table);
