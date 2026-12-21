@@ -963,15 +963,18 @@ private:
 /// (represents a snapshot) and references obtained through this are guaranteed
 /// to remain valid as long as the containing token_metadata_ptr is held.
 ///
-/// Copy constructor can be invoked across shards.
+/// Copy and mutate an instance only on the shard which created it. Other shards share
+/// a published instance through token_metadata.
 class tablet_metadata {
 public:
-    // We want both immutability and cheap updates, so we should use
-    // hierarchical data structure with shared pointers and copy-on-write.
-    using tablet_map_ptr = foreign_ptr<lw_shared_ptr<const tablet_map>>;
-    using table_to_tablet_map = std::unordered_map<table_id, tablet_map_ptr>;
     using table_group_map = std::unordered_map<table_id, table_group_set>;
 private:
+    // We want both immutability and cheap updates, so we should use
+    // hierarchical data structure with shared pointers and copy-on-write.
+    // Tablet maps are shared by the tablet_metadata instances of the shard which built them.
+    using tablet_map_ptr = lw_shared_ptr<const tablet_map>;
+    using table_to_tablet_map = std::unordered_map<table_id, tablet_map_ptr>;
+
     table_to_tablet_map _tablets;
 
     // This map contains all tables by co-location groups. The key is the base table and the value
@@ -987,6 +990,11 @@ private:
 
     // When false, tablet load balancer makes no tablet split or merge decisions.
     bool _resize_enabled = true;
+
+    // The shard which created this instance, the only one which may copy or mutate it.
+    unsigned _shard = this_shard_id();
+
+    void check_shard() const;
 public:
     bool balancing_enabled() const { return _balancing_enabled; }
     bool resize_enabled() const { return _resize_enabled; }
