@@ -14,7 +14,7 @@ from test import DEBUG_MODES
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.repair import create_table_insert_data_for_repair, get_tablet_task_id
-from test.pylib.rest_client import read_barrier
+from test.pylib.rest_client import HTTPError, read_barrier
 from test.pylib.tablets import get_all_tablet_replicas
 from test.cluster.util import create_new_test_keyspace, new_test_keyspace, get_topology_coordinator
 from test.cluster.test_incremental_repair import trigger_tablet_merge
@@ -460,6 +460,47 @@ async def test_tablet_migration_task_failed(manager: ScyllaClusterManager):
     src = replicas[0].replicas[0]
     dst = (src[0], 1 - src[1])
     await asyncio.gather(move_tablet(src, dst), check("intranode_migration", log, mark))
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_tablet_migration_task_status_after_migration_end(manager: ScyllaClusterManager, scale_timeout):
+    """
+    Query the status of a migration task whose migration ends after the task
+    manager found the task, but before the status reads the tablet map.
+    The query must report the task as not found. Reproduces SCYLLADB-7690,
+    where the node crashed on a null transition.
+    """
+    module_name = "tablets"
+    tm = TaskManagerClient(manager.api)
+    ks, servers, host_ids = await prepare_migration_test(manager)
+
+    migration_injection = "handle_tablet_migration_end_migration"
+    status_injection = "tablet_virtual_task_get_status"
+
+    replicas = await get_all_tablet_replicas(manager, servers[0], ks, 'test')
+    assert len(replicas) == 1 and len(replicas[0].replicas) == 1
+    src = replicas[0].replicas[0]
+    dst = (src[0], 1 - src[1])
+
+    await enable_injection(manager, servers, migration_injection)
+    move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, "test", src[0], src[1], dst[0], dst[1], 0))
+
+    migration_tasks = await wait_tasks_created(tm, servers[0], module_name, 1, "intranode_migration", keyspace=ks)
+    task_id = migration_tasks[0].task_id
+
+    log = await manager.server_open_log(servers[0].server_id)
+    mark = await log.mark()
+    await enable_injection(manager, [servers[0]], status_injection, {"timeout": int(scale_timeout(90))})
+    status = asyncio.create_task(tm.get_task_status(servers[0].ip_addr, task_id))
+    await log.wait_for(f"{status_injection}: waiting for message", from_mark=mark)
+
+    await disable_injection(manager, servers, migration_injection)
+    await move
+    await read_barrier(manager.api, servers[0].ip_addr)
+
+    await message_injection(manager, [servers[0]], status_injection)
+    with pytest.raises(HTTPError, match="not found"):
+        await status
+    await disable_injection(manager, [servers[0]], status_injection)
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_task_info_is_none_when_no_running_repair(manager: ScyllaClusterManager):
