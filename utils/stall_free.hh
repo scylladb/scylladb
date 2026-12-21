@@ -361,5 +361,53 @@ future<> sort_gently(Range& range, Compare comp = Compare()) {
     }
 }
 
+// set_union_gently merges two sorted ranges into a new sorted container, like std::set_union does,
+// but without stalling: it yields when necessary.
+//
+// An element that is found in both ranges is taken once, from the left one.
+// So if neither range has duplicates, the result has no duplicates either.
+//
+// The result is a container of the type of the left range.
+// It is unrelated to merge_to_gently above, that merges a list into another, in a seastar thread.
+//
+// Both ranges must be kept alive, and must not be modified,
+// until the returned future resolves, so temporaries are rejected.
+template <std::ranges::forward_range Left, std::ranges::forward_range Right, typename Compare = std::ranges::less>
+requires std::mergeable<std::ranges::iterator_t<const Left>, std::ranges::iterator_t<const Right>, std::back_insert_iterator<Left>, Compare>
+future<Left> set_union_gently(const Left& left, const Right& right, Compare comp = Compare()) {
+    Left result;
+    if constexpr (std::ranges::sized_range<const Left> && std::ranges::sized_range<const Right> && requires (size_t n) { result.reserve(n); }) {
+        result.reserve(std::ranges::size(left) + std::ranges::size(right));
+    }
+    auto left_it = std::ranges::begin(left);
+    const auto left_end = std::ranges::end(left);
+    auto right_it = std::ranges::begin(right);
+    const auto right_end = std::ranges::end(right);
+    while (left_it != left_end || right_it != right_end) {
+        if (right_it == right_end) {
+            result.push_back(*left_it);
+            ++left_it;
+        } else if (left_it == left_end || std::invoke(comp, *right_it, *left_it)) {
+            result.push_back(*right_it);
+            ++right_it;
+        } else {
+            if (!std::invoke(comp, *left_it, *right_it)) {
+                // Equivalent elements, take the left one only.
+                ++right_it;
+            }
+            result.push_back(*left_it);
+            ++left_it;
+        }
+        co_await seastar::coroutine::maybe_yield();
+    }
+    co_return result;
+}
+
+template <typename Left, typename Right, typename Compare = std::ranges::less>
+void set_union_gently(const Left&&, const Right&, Compare = Compare()) = delete;
+
+template <typename Left, typename Right, typename Compare = std::ranges::less>
+void set_union_gently(const Left&, const Right&&, Compare = Compare()) = delete;
+
 }
 

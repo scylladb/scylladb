@@ -6,7 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <algorithm>
 #include <compare>
+#include <numeric>
 #include <random>
 #include <set>
 #include <unordered_set>
@@ -1539,4 +1541,52 @@ SEASTAR_THREAD_TEST_CASE(test_sort_gently_throwing_comparator) {
         utils::sort_gently(v).get();
         BOOST_REQUIRE(std::ranges::is_sorted(v));
     }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_set_union_gently) {
+    using vector_type = utils::chunked_vector<uint64_t, 512>;
+    auto rnd = std::mt19937_64(tests::random::get_int<uint64_t>());
+
+    // Returns a sorted vector of `size` unique values out of [0, 2 * max_size),
+    // so that two such vectors have many values in common.
+    const size_t max_size = 3000;
+    auto make_input = [&] (size_t size) {
+        std::vector<uint64_t> all(2 * max_size);
+        std::iota(all.begin(), all.end(), 0);
+        std::ranges::shuffle(all, rnd);
+        all.resize(size);
+        std::ranges::sort(all);
+        return all;
+    };
+
+    for (size_t left_size : {size_t(0), size_t(1), size_t(100), max_size}) {
+        for (size_t right_size : {size_t(0), size_t(1), size_t(100), max_size}) {
+            const auto left = make_input(left_size);
+            const auto right = make_input(right_size);
+            std::vector<uint64_t> expected;
+            std::ranges::set_union(left, right, std::back_inserter(expected));
+
+            const auto cleft = vector_type(left.begin(), left.end());
+            // The ranges may be of different types. The result is of the left one.
+            std::same_as<vector_type> auto result = utils::set_union_gently(cleft, right).get();
+            BOOST_REQUIRE(std::ranges::equal(result, expected));
+            BOOST_REQUIRE(std::ranges::adjacent_find(result) == result.end());
+
+            std::same_as<std::vector<uint64_t>> auto result2 = utils::set_union_gently(right, cleft).get();
+            BOOST_REQUIRE(std::ranges::equal(result2, expected));
+
+            // A range united with itself is unchanged
+            BOOST_REQUIRE(std::ranges::equal(utils::set_union_gently(cleft, cleft).get(), left));
+        }
+    }
+
+    // Custom comparator. Equivalent elements are taken from the left range.
+    using pair_type = std::pair<int, char>;
+    const std::vector<pair_type> left = {{5, 'l'}, {3, 'l'}, {1, 'l'}};
+    const std::vector<pair_type> right = {{6, 'r'}, {3, 'r'}, {2, 'r'}};
+    const std::vector<pair_type> expected = {{6, 'r'}, {5, 'l'}, {3, 'l'}, {2, 'r'}, {1, 'l'}};
+    auto result = utils::set_union_gently(left, right, [] (const pair_type& a, const pair_type& b) {
+        return a.first > b.first;
+    }).get();
+    BOOST_REQUIRE(result == expected);
 }
