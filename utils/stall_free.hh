@@ -10,10 +10,13 @@
 
 #include <list>
 #include <algorithm>
+#include <functional>
 #include <seastar/core/thread.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/do_with.hh>
+#include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/collection-concepts.hh"
 
 using namespace seastar;
@@ -338,6 +341,36 @@ future<> reserve_gently(internal::gently_reservable auto& container, size_t size
         container.reserve_partial(size);
         return seastar::make_ready_future();
     });
+}
+
+// sort_gently sorts a random-access range in place, like std::sort does, but without stalling.
+// The sort is not stable.
+//
+// It uses heapsort, an element at a time, yielding in between when necessary.
+// That makes it slower than std::sort, also for small ranges, so it is meant for ranges
+// that may be large and that aren't sorted frequently.
+// Use std::sort for ranges that are known to be small.
+//
+// The range must be kept alive, and must not be accessed by others,
+// until the returned future resolves.
+//
+// If the comparator, or moving or swapping the elements, throws, the exception is returned
+// in the future, and the range is left in a valid but unspecified state, as with std::sort.
+template <std::ranges::random_access_range Range, typename Compare = std::ranges::less>
+requires std::sortable<std::ranges::iterator_t<Range>, Compare>
+future<> sort_gently(Range& range, Compare comp = Compare()) {
+    const auto first = std::ranges::begin(range);
+    const auto last = std::ranges::end(range);
+    // [first, it) is a max-heap
+    for (auto it = first; it != last; ) {
+        std::ranges::push_heap(first, ++it, std::ref(comp));
+        co_await seastar::coroutine::maybe_yield();
+    }
+    // [first, it) is a max-heap, [it, last) is sorted and none of its elements is less than those in the heap
+    for (auto it = last; it != first; --it) {
+        std::ranges::pop_heap(first, it, std::ref(comp));
+        co_await seastar::coroutine::maybe_yield();
+    }
 }
 
 }
