@@ -1691,7 +1691,7 @@ public:
         // TODO: we could add other factors in addition to the repair time when
         // picking which tablet to repair, e.g., higher repair priority
         // specified by user, tablet with higher purgeable tombstone ratio.
-        std::sort(plans.begin(), plans.end(), [] (const repair_plan& x, const repair_plan& y) {
+        co_await utils::sort_gently(plans, [] (const repair_plan& x, const repair_plan& y) {
             if (x.is_user_request != y.is_user_request) {
                 return x.is_user_request > y.is_user_request;
             }
