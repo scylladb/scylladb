@@ -246,6 +246,9 @@ struct repair_plan {
     dht::token_range range;
     dht::token last_token;
     db_clock::duration repair_time_diff;
+    // When the tablet started to wait for this repair: the request time of a user request,
+    // the time the tablet passed its auto repair threshold, or else the time of its last repair.
+    db_clock::time_point waiting_since;
     bool is_user_request;
     // none for a user request, which is ordered ahead of every auto repair anyway.
     auto_repair_decision auto_repair;
@@ -1656,18 +1659,27 @@ public:
                 auto is_user_request = bool(info.pending_repair_request)
                         || (info.repair_task_info && info.repair_task_info->is_user_repair_request());
                 auto_repair_decision decision;
+                auto waiting_since = info.repair_time;
                 if (is_user_request) {
                     // This means the user has issued a repair request manually. Select it for repair scheduling.
+                    auto& request = info.repair_task_info && info.repair_task_info->is_user_repair_request()
+                            ? *info.repair_task_info : *info.pending_repair_request;
+                    waiting_since = request.request_time;
                 } else {
                     decision = co_await needs_auto_repair(gid, info, tmap, settings, diff,
                             auto_repair_stats);
                     if (!decision) {
                         co_return;
                     }
+                    // Compared in whole seconds, see needs_auto_repair_by_time().
+                    auto threshold = std::max(settings.threshold, std::chrono::seconds::zero());
+                    if (std::chrono::duration_cast<std::chrono::seconds>(diff) >= threshold) {
+                        waiting_since += threshold;
+                    }
                 }
                 auto range = tmap.get_token_range(id);
                 auto last_token = tmap.get_last_token(id);
-                plans.push_back(repair_plan{gid, info, range, last_token, diff, is_user_request, decision});
+                plans.push_back(repair_plan{gid, info, range, last_token, diff, waiting_since, is_user_request, decision});
                 ++_stats.for_cluster().repairs_produced;
             });
         }
@@ -1721,26 +1733,63 @@ public:
         auto trinfo = tablet_transition_info(locator::tablet_transition_stage::repair,
                 locator::tablet_transition_kind::repair, tablet_replica_set(), {}, service::session_id());
         std::unordered_map<host_id, size_t> repair_limits;
-        // The first candidate rejected by the per-node limit reserves one repair slot on each of
-        // its replica hosts for the rest of the plan, counted like a repair in the plan. Otherwise
-        // lower-priority candidates could take the slots one by one as they become free and the
-        // candidate would never find a free slot on all its hosts.
-        bool reserved = false;
+        // The first candidate rejected by the per-node limit or by the per-shard streaming limit
+        // reserves one repair slot on each of its replica hosts and the streaming load on each of
+        // its replica shards for the rest of the plan, counted like a repair in the plan. Otherwise
+        // lower-priority candidates could take them one by one as they become free and the
+        // candidate would never find all of them free at once.
+        //
+        // The reservation is not counted for a candidate that was last repaired before the
+        // reserving one started to wait, so repairing every tablet once is not slowed down.
+        // The repair time of a tablet is its hints and batchlog flush time, which can be older
+        // than the repair by repair_hints_batchlog_flush_cache_time_in_ms: for that long a
+        // tablet repaired after the reserving one started to wait can still pass.
+        struct reservation {
+            const repair_plan& plan;
+            tablet_migration_streaming_info tmsi;
+        };
+        std::optional<reservation> reserved;
+        auto count_reservation = [&] (bool add) {
+            auto weight = reserved->tmsi.stream_weight;
+            for (auto&& r : reserved->tmsi.read_from) {
+                auto& load = _streaming_load[r].read_load;
+                load = add ? load + weight : load - weight;
+            }
+            for (auto&& r : reserved->tmsi.written_to) {
+                auto& load = _streaming_load[r].write_load;
+                load = add ? load + weight : load - weight;
+            }
+            for (auto&& r : reserved->plan.tinfo.replicas) {
+                auto& count = _repair_count[r.host];
+                count = add ? count + 1 : count - 1;
+            }
+        };
         for (auto& plan : plans) {
             co_await coroutine::maybe_yield();
-            if (!can_accept_repair(plan.tinfo.replicas, repair_limits)) {
-                if (!std::exchange(reserved, true)) {
-                    lblogger.debug("Tablet={} reserves a repair slot on its replica hosts", plan.gid);
-                    apply_repair_count(plan.tinfo.replicas);
-                }
-                continue;
+            bool exempt = reserved && plan.tinfo.repair_time <= reserved->plan.waiting_since;
+            if (exempt) {
+                count_reservation(false);
             }
-            tablet_migration_streaming_info tmsi;
-            tmsi = get_migration_streaming_info(topo, plan.tinfo, trinfo);
-            if (can_accept_load(tmsi)) {
-                apply_load(tmsi);
-                apply_repair_count(plan.tinfo.replicas);
-                ret.add(plan.gid, plan.auto_repair);
+            bool accepted = can_accept_repair(plan.tinfo.replicas, repair_limits);
+            if (accepted || !reserved) {
+                auto rejected_by = "per-node repair limit";
+                auto tmsi = get_migration_streaming_info(topo, plan.tinfo, trinfo);
+                if (accepted && !can_accept_load(tmsi)) {
+                    accepted = false;
+                    rejected_by = "per-shard streaming limit";
+                }
+                if (accepted) {
+                    apply_load(tmsi);
+                    apply_repair_count(plan.tinfo.replicas);
+                    ret.add(plan.gid, plan.auto_repair);
+                } else if (!reserved) {
+                    lblogger.debug("Tablet={} rejected by the {} reserves its replica hosts and shards", plan.gid, rejected_by);
+                    reserved.emplace(plan, std::move(tmsi));
+                    count_reservation(true);
+                }
+            }
+            if (exempt) {
+                count_reservation(true);
             }
         }
 

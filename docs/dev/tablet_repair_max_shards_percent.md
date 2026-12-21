@@ -80,22 +80,45 @@ No new transition stage, system.tablets column or RPC is needed.
 
 Candidates are sorted with user requests first, then by how far past its auto repair
 threshold each tablet is (see [auto repair triggers](auto-repair-triggers.md)), then by
-tablet id. A tablet needs all its replica hosts below their limit in the same plan.
-Without further rules, tablets later in the order that share only some of those hosts could
-take them one by one as they become free, and the earlier tablet would wait for as long as
-such tablets exist.
+tablet id. A tablet needs all its replica hosts below their limit, and all its replica
+shards below the per-shard streaming limit, in the same plan. Without further rules, tablets
+later in the order that share only some of those hosts or shards could take them one by one
+as they become free, and the earlier tablet would wait for as long as such tablets exist.
+With the default limits this happens to a tablet whose replicas are on different shard
+numbers while every shard has another tablet due for repair.
 
-To bound the wait, the first candidate in the order that is rejected by the per-node limit
-reserves one repair slot on each of its replica hosts for the rest of the plan: the slot is
-counted like a repair when later candidates are checked against the limit. A host of the
-tablet that is at its limit starts no new repair, and a host below its limit keeps one slot
-free, so the tablet is scheduled once a repair in progress finishes on each host that is at
-its limit. Later candidates can still use the other free slots of those hosts. The tablet id
-in the sort order keeps the reservation on the same tablet from one plan to the next when
-the other keys are equal.
+To bound the wait, the first candidate in the order that is rejected, by the per-node limit
+or by the per-shard streaming limit, reserves one repair slot on each of its replica hosts
+and the streaming load of a repair on each of its replica shards for the rest of the plan:
+both are counted like a repair when later candidates are checked. A host or shard of the
+tablet that is at its limit starts no new repair, and the free ones are kept free, so the
+tablet is scheduled once the repairs in progress on them finish. Later candidates can still
+use the other free slots of those hosts and their other shards. The tablet id in the sort
+order keeps the reservation on the same tablet from one plan to the next when the other keys
+are equal.
 
-There is one reservation per plan, so at most one slot per host is held back at a time. A
-candidate rejected only by the per-shard streaming limit reserves nothing, as before.
+The reservation is not counted for a candidate that was last repaired before the reserving
+tablet started to wait, that is before its user request was made or before it passed its
+auto repair threshold (or, for a tablet selected before its threshold, before its own last
+repair). Such a candidate is scheduled as if nothing was reserved. The reservation therefore
+keeps tablets from being repaired again and again while another one waits, and it costs
+nothing while every tablet is repaired once, as in a repair of a whole table: there, holding
+shards idle for the waiting tablet would only make the repair longer.
+
+The repair time of a tablet is the time of the hints and batchlog flush its repair used, and
+one flush is reused for up to repair_hints_batchlog_flush_cache_time_in_ms (60 seconds by
+default). A tablet repaired shortly after the reserving one started to wait can therefore
+record an older repair time and pass the reservation again, until a newer flush is used. The
+wait of the reserving tablet is bounded by that time plus one repair of each tablet that
+shares a host or shard with it.
+
+One reservation covers both limits. With a separate reservation per limit a tablet could be
+rejected by one limit in one plan and by the other in the next, and lose the hosts or shards
+it did not reserve each time.
+
+There is one reservation per plan, so at most one slot per host is held back at a time. The
+reservation exists only while the repair plan is made: tablet migrations are planned first
+and can take a shard the tablet waits for, which delays the tablet until the migration ends.
 
 ## Costs
 
@@ -109,11 +132,15 @@ candidate rejected only by the per-shard streaming limit reserves nothing, as be
   higher limit.
 - The option does not shorten the latency impact of a repair on the shards that run it. It
   lowers the number of shards that repair at the same time.
+- The free hosts and shards of the tablet holding the reservation are not given to tablets
+  repaired since it started to wait. They can stay idle until its busy ones are free. This
+  applies with the default value of the option too.
 
 ## Observability
 
 The load balancer logs at debug level when it skips a tablet because a host is at its
-tablet_repair_max_shards_percent limit, counting a slot reserved for an earlier candidate.
+tablet_repair_max_shards_percent limit, counting a slot reserved for an earlier candidate,
+and which tablet takes the reservation together with the limit that rejected it.
 
 ## Compatibility
 
@@ -133,5 +160,12 @@ counters from the transitions in progress.
   rejected by the limit reserves its replica hosts against tablets repaired more recently.
 - test/boost/tablets_test.cc, test_tablet_repair_max_shards_percent_reserves_one_slot: with a limit
   above 1 the reservation takes one slot per host and the other slots stay usable.
+- test/boost/tablets_test.cc, test_tablet_repair_reserves_shards: a tablet rejected by the
+  per-shard streaming limit reserves its replica shards against tablets repaired more recently.
+- test/boost/tablets_test.cc, test_tablet_repair_shard_reservation_takes_host_slots and
+  test_tablet_repair_max_shards_percent_reserves_shards: a tablet rejected by either limit
+  reserves both its hosts and its shards.
+- test/boost/tablets_test.cc, test_tablet_repair_reservation_skips_older_candidates: the
+  reservation is not counted for a tablet last repaired before the reserving one started to wait.
 - test/cluster/test_tablet_repair_max_shards_percent.py: on a live cluster, the per-node limit
   bounds the number of tablets in the repair stage at once.

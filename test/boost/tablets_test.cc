@@ -9574,25 +9574,32 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_repair_max_shards_percent_scales_with_shard
 }
 
 // Six nodes, two per rack, with RF=3 tablets ordered by age, oldest first. placement gives the
-// index of the replica host in each rack, per tablet; tablet i is on shard i of its hosts, so
-// the per-shard streaming limit rejects nothing. plan() runs the repair scheduler once and
-// applies the repairs it schedules.
+// index of the replica host in each rack, per tablet. shards gives the shard of the replica in
+// each rack, per tablet; when empty, tablet i is on shard i of its hosts, so the per-shard
+// streaming limit rejects nothing. plan() runs the repair scheduler once and applies the
+// repairs it schedules.
 class repair_reservation_checker {
     cql_test_env& _e;
     topology_builder _topo;
     // _hosts[rack][i]
     std::vector<std::vector<host_id>> _hosts;
     std::vector<std::array<size_t, 3>> _placement;
+    std::vector<std::array<unsigned, 3>> _shards;
     std::vector<db_clock::time_point> _repair_times;
+    // Request time of the user repair request, per tablet.
+    std::map<size_t, db_clock::time_point> _user_requests;
     table_id _table;
     static constexpr unsigned shard_count = 8;
 public:
-    repair_reservation_checker(cql_test_env& e, std::vector<std::array<size_t, 3>> placement)
+    repair_reservation_checker(cql_test_env& e, std::vector<std::array<size_t, 3>> placement,
+            std::vector<std::array<unsigned, 3>> shards = {})
         : _e(e)
         , _topo(e)
         , _placement(std::move(placement))
+        , _shards(std::move(shards))
     {
         BOOST_REQUIRE(_placement.size() <= shard_count);
+        BOOST_REQUIRE(_shards.empty() || _shards.size() == _placement.size());
         auto dc1 = _topo.dc();
         for (int rack = 0; rack < 3; ++rack) {
             if (rack) {
@@ -9618,6 +9625,15 @@ public:
         _repair_times.at(tablet) = db_clock::now();
     }
 
+    void set_repaired_with(size_t tablet, size_t other, std::chrono::seconds delay = std::chrono::seconds(0)) {
+        _repair_times.at(tablet) = _repair_times.at(other) + delay;
+    }
+
+    // Adds a user repair request issued delay after the last repair of the tablet other.
+    void set_user_request(size_t tablet, size_t other, std::chrono::seconds delay) {
+        _user_requests[tablet] = _repair_times.at(other) + delay;
+    }
+
     // Rebuilds the tablet map with no repair in progress.
     void reset() {
         mutate_tablets(_e, [&] (tablet_metadata& tmeta) -> future<> {
@@ -9625,10 +9641,16 @@ public:
             for (auto tid : tmap.tablet_ids()) {
                 tablet_replica_set replicas;
                 for (size_t rack = 0; rack < 3; ++rack) {
-                    replicas.push_back(tablet_replica{_hosts[rack][_placement[tid.value()][rack]], shard_id(tid.value())});
+                    auto shard = _shards.empty() ? shard_id(tid.value()) : shard_id(_shards[tid.value()][rack]);
+                    replicas.push_back(tablet_replica{_hosts[rack][_placement[tid.value()][rack]], shard});
                 }
                 tablet_info ti{std::move(replicas)};
                 ti.repair_time = _repair_times[tid.value()];
+                if (auto it = _user_requests.find(tid.value()); it != _user_requests.end()) {
+                    auto request = locator::tablet_task_info::make_user_repair_request();
+                    request.request_time = it->second;
+                    ti.repair_task_info = std::make_unique<locator::tablet_task_info>(std::move(request));
+                }
                 tmap.set_tablet(tid, std::move(ti));
             }
             tmeta.set_tablet_map(_table, std::move(tmap));
@@ -9701,6 +9723,149 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_repair_max_shards_percent_reserves_one_slot
         checker.set_repaired_now(1);
         checker.reset();
         BOOST_REQUIRE(checker.plan() == (std::set<size_t>{2, 3}));
+    }, std::move(cfg_in)).get();
+}
+
+// A candidate rejected by the per-shard streaming limit reserves its replica shards, so a
+// candidate repaired more recently cannot take the free ones (SCYLLADB-7310).
+//
+//   t0 {a0:0, b0:0, c0:0}, t1 {a0:0, b1:0, c1:1}, t2 {a1:1, b0:1, c1:1}, t3 {a1:2, b1:2, c0:2}
+// The first plan repairs t0. t1 waits for shard 0 of a0 and reserves shard 1 of c1, so t2 is
+// not scheduled although all its shards are free. t3 shares no shard with t1 and is
+// scheduled. Once t0 is repaired, t1 is scheduled before t2.
+SEASTAR_THREAD_TEST_CASE(test_tablet_repair_reserves_shards) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        repair_reservation_checker checker(e, {{0, 0, 0}, {0, 1, 1}, {1, 0, 1}, {1, 1, 0}},
+                {{0, 0, 0}, {0, 0, 1}, {1, 1, 1}, {2, 2, 2}});
+
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 3}));
+        // t1 still waits for shard 0 of a0 and keeps its reservation.
+        BOOST_REQUIRE(checker.plan().empty());
+
+        checker.set_repaired_now(0);
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{1, 3}));
+    }, std::move(cfg_in)).get();
+}
+
+// The reservation is not counted for a candidate that was last repaired before the reserving
+// one started to wait.
+//
+// The placement of test_tablet_repair_reserves_shards, with t2 last repaired together with
+// t1. t1 waits for shard 0 of a0 and reserves shard 1 of c1, and t2 is scheduled on it anyway.
+// Once t0 and t2 are repaired, t1 is scheduled.
+SEASTAR_THREAD_TEST_CASE(test_tablet_repair_reservation_skips_older_candidates) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        repair_reservation_checker checker(e, {{0, 0, 0}, {0, 1, 1}, {1, 0, 1}, {1, 1, 0}},
+                {{0, 0, 0}, {0, 0, 1}, {1, 1, 1}, {2, 2, 2}});
+        checker.set_repaired_with(2, 1);
+
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 2, 3}));
+        BOOST_REQUIRE(checker.plan().empty());
+
+        checker.set_repaired_now(0);
+        checker.set_repaired_now(2);
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{1, 3}));
+    }, std::move(cfg_in)).get();
+}
+
+// A tablet selected by auto repair starts to wait when it passes the auto repair threshold, not
+// at its last repair.
+//
+// The placement of test_tablet_repair_reserves_shards with a threshold of 500 seconds. t1 waits
+// for shard 0 of a0 and reserves shard 1 of c1. t2 is scheduled on it when last repaired 400
+// seconds after t1, and not when last repaired 600 seconds after t1.
+SEASTAR_THREAD_TEST_CASE(test_tablet_repair_reservation_waits_since_threshold) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(500);
+    do_with_cql_env_thread([] (auto& e) {
+        repair_reservation_checker checker(e, {{0, 0, 0}, {0, 1, 1}, {1, 0, 1}, {1, 1, 0}},
+                {{0, 0, 0}, {0, 0, 1}, {1, 1, 1}, {2, 2, 2}});
+
+        checker.set_repaired_with(2, 1, std::chrono::seconds(400));
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 2, 3}));
+
+        checker.set_repaired_with(2, 1, std::chrono::seconds(600));
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 3}));
+    }, std::move(cfg_in)).get();
+}
+
+// A tablet with a user repair request starts to wait at the request time, not at its last repair.
+//
+// The placement of test_tablet_repair_reserves_shards, with user requests for t0 and t1. t1
+// waits for shard 0 of a0 and reserves shard 1 of c1. t2 is scheduled on it when t1 was
+// requested after the last repair of t2, and not when t1 was requested before it.
+SEASTAR_THREAD_TEST_CASE(test_tablet_repair_reservation_waits_since_user_request) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        repair_reservation_checker checker(e, {{0, 0, 0}, {0, 1, 1}, {1, 0, 1}, {1, 1, 0}},
+                {{0, 0, 0}, {0, 0, 1}, {1, 1, 1}, {2, 2, 2}});
+        checker.set_user_request(0, 2, std::chrono::seconds(100));
+
+        checker.set_user_request(1, 2, std::chrono::seconds(100));
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 2, 3}));
+
+        checker.set_user_request(1, 2, std::chrono::seconds(-100));
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 3}));
+    }, std::move(cfg_in)).get();
+}
+
+// A candidate rejected by the per-shard streaming limit also reserves a repair slot on its
+// replica hosts.
+//
+//   t0 {a0:0, b0:0, c0:0}, t1 {a0:0, b1:1, c1:1}, t2 {a0:2, b1:2, c1:2},
+//   t3 {a1:3, b0:3, c0:3}, t4 {a1:4, b0:4, c0:4}, t5 {a1:5, b1:5, c1:5}
+// With a limit of two repairs per node the plan repairs t0. t1 waits for shard 0 of a0 and
+// takes the second slot of a0, so t2 is not scheduled although its shards are free. t3 and
+// t5 are scheduled, and t4 finds b0 and c0 at their limit.
+SEASTAR_THREAD_TEST_CASE(test_tablet_repair_shard_reservation_takes_host_slots) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        repair_reservation_checker checker(e, {{0, 0, 0}, {0, 1, 1}, {0, 1, 1}, {1, 0, 0}, {1, 0, 0}, {1, 1, 1}},
+                {{0, 0, 0}, {0, 1, 1}, {2, 2, 2}, {3, 3, 3}, {4, 4, 4}, {5, 5, 5}});
+        checker.set_max_shards_percent(25);
+
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 3, 5}));
+    }, std::move(cfg_in)).get();
+}
+
+// A candidate rejected by tablet_repair_max_shards_percent also reserves its replica shards.
+//
+//   t0 {a0:0, b0:0, c0:0}, t1 {a0:1, b0:1, c0:1}, t2 {a0:2, b1:2, c1:2},
+//   t3 {a1:3, b1:2, c1:2}, t4 {a1:4, b1:4, c1:4}, t5 {a1:5, b0:5, c0:5}
+// With a limit of two repairs per node the plan repairs t0 and t1. t2 waits for a0 and
+// reserves shard 2 of b1 and c1, so t3 is not scheduled although its hosts have a free slot.
+// t4 takes the other slot of b1 and c1, and t5 finds b0 and c0 at their limit.
+SEASTAR_THREAD_TEST_CASE(test_tablet_repair_max_shards_percent_reserves_shards) {
+    cql_test_config cfg_in;
+    cfg_in.db_config->auto_repair_enabled_default(true);
+    cfg_in.db_config->auto_repair_threshold_default_in_seconds(1);
+    do_with_cql_env_thread([] (auto& e) {
+        repair_reservation_checker checker(e, {{0, 0, 0}, {0, 0, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 0, 0}},
+                {{0, 0, 0}, {1, 1, 1}, {2, 2, 2}, {3, 2, 2}, {4, 4, 4}, {5, 5, 5}});
+        checker.set_max_shards_percent(25);
+
+        checker.reset();
+        BOOST_REQUIRE(checker.plan() == (std::set<size_t>{0, 1, 4}));
     }, std::move(cfg_in)).get();
 }
 
