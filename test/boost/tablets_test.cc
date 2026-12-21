@@ -4079,6 +4079,7 @@ SEASTAR_THREAD_TEST_CASE(test_merge_does_not_overload_racks) {
     // Because of that, we cannot enable `rf_rack_valid_keyspaces` in this test because we won't
     // be able to create a keyspace.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
@@ -4468,6 +4469,7 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_skipped_on_two_drained_nodes_is_scheduled_o
     cql_test_config cfg{};
     // Keeps all nodes in one rack, so that both drained nodes are in the same plan.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
@@ -7392,6 +7394,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_single_rack) 
     // the `rf_rack_valid_keyspaces` configuration option because we won't be able to create
     // a keyspace with RF > 1.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         const int rf = 2;
@@ -7478,6 +7481,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_decomission) 
     // do that until we've implemented scylladb/scylladb#23737. Besides, the test seems to rely on
     // using just one rack, which makes it incompatible with `rf_rack_valid_keyspaces: true` anyway.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         const int rf = 3;

@@ -36,6 +36,14 @@
 
 BOOST_AUTO_TEST_SUITE(vnodes_to_tablets_migration_test)
 
+// The migration is refused while enforce_rack_list is on, because the migrated
+// keyspace keeps its numeric replication factors. Run the tests with it off,
+// except the one which checks that refusal.
+static future<> do_with_migration_env(std::function<void(cql_test_env&)> func, cql_test_config cfg = {}) {
+    cfg.db_config->enforce_rack_list.set(false);
+    return do_with_cql_env_thread(std::move(func), std::move(cfg));
+}
+
 // Verify that the initial tablet map produced by prepare_for_tablets_migration()
 // contains all vnode token boundaries, the MAX_TOKEN, and the pow2 boundaries
 // needed for convergence to a uniform power-of-two layout.
@@ -108,7 +116,7 @@ static future<> test_tablet_map_creation(std::vector<int64_t> tokens) {
     auto initial_token = fmt::format("{}", fmt::join(tokens, ", "));
     cfg.db_config->initial_token.set(std::move(initial_token));
 
-    return do_with_cql_env_thread([tokens] (cql_test_env& e) {
+    return do_with_migration_env([tokens] (cql_test_env& e) {
         auto ks_name = sstring("test_migration_ks");
         e.execute_cql(format("CREATE KEYSPACE {} "
                 "WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} "
@@ -158,7 +166,7 @@ SEASTAR_TEST_CASE(test_tablet_map_creation_already_pow2_layout) {
     // with no convergence needed.
     cfg.db_config->tablets_initial_scale_factor.set(vnode_count * 2);
 
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks_name = sstring("test_migration_ks");
         e.execute_cql(format("CREATE KEYSPACE {} "
                 "WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} "
@@ -461,7 +469,7 @@ node_spec make_node(const sstring& dc, const sstring& rack, std::vector<uint64_t
 // Test this on a single-node cluster with multiple shards and a dataset that
 // is evenly distributed across shards.
 SEASTAR_TEST_CASE(test_table_size_estimate_singlenode_many_shards) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         BOOST_REQUIRE_MESSAGE(this_smp_shard_count() > 1,
                 "needs more than one shard to make sure all shards are summed");
 
@@ -495,7 +503,7 @@ SEASTAR_TEST_CASE(test_table_size_estimate_singlenode_many_shards) {
 // Test the above cluster setup with a uniformly distributed dataset and token
 // ring. Expect the single-node rack to store 100% of the dataset.
 SEASTAR_TEST_CASE(test_table_size_estimate_singledc_uneven_racks) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto tid = create_vnode_table(e);
         auto local_size = set_local_table_size(e, 1 * 1024 * 1024);
 
@@ -528,7 +536,7 @@ SEASTAR_TEST_CASE(test_table_size_estimate_singledc_uneven_racks) {
 // Test this case with a uniformly distributed dataset and token ring.
 // Expect each node to store 100% of the dataset.
 SEASTAR_TEST_CASE(test_table_size_estimate_multidc) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto tid = create_vnode_table(e);
         auto local_size = set_local_table_size(e, 1 * 1024 * 1024);
 
@@ -547,7 +555,7 @@ SEASTAR_TEST_CASE(test_table_size_estimate_multidc) {
 // A node whose DC does not replicate the keyspace cannot estimate its size.
 // Make sure the estimation function throws.
 SEASTAR_TEST_CASE(test_table_size_estimate_fails_on_rf_0_dc) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto tid = create_vnode_table(e);
         set_local_table_size(e, 1 * 1024 * 1024);
 
@@ -646,7 +654,7 @@ cql_test_config rf_rack_valid_keyspaces_config(bool enabled) {
 // Only NetworkTopologyStrategy supports tablets.
 // The migration must reject other strategies with an error.
 SEASTAR_TEST_CASE(test_prepare_rejects_simple_strategy) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks_name = sstring("test_migration_ks");
         e.execute_cql(format("CREATE KEYSPACE {} "
                 "WITH replication = {{'class': 'SimpleStrategy', 'replication_factor': 1}} "
@@ -664,7 +672,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_simple_strategy) {
 // a datacenter, but tablet allocation rejects it, so the migration must reject
 // such keyspaces, whether RF-rack-validity is enforced or not.
 SEASTAR_TEST_CASE(test_prepare_rejects_rf_larger_than_node_count) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto dc = add_dc(e, {1});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -696,7 +704,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_keyspace_when_rack_list_enforced) {
 // rf_rack_valid_keyspaces is disabled, so the migration must reject a keyspace
 // with views that would not be RF-rack-valid.
 SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_with_views) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto dc = add_dc(e, {2});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
         e.execute_cql("CREATE MATERIALIZED VIEW test_migration_ks.mv AS SELECT * FROM test_migration_ks.t "
@@ -713,7 +721,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_with_views) {
 // RF-rack-valid, so the migration must reject a keyspace that would not be,
 // even without views.
 SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_when_enforced) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto dc = add_dc(e, {2});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -727,7 +735,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_when_enforced) {
 // Without views and with rf_rack_valid_keyspaces disabled, an RF-rack-invalid
 // keyspace is allowed with tablets, so the migration must accept it.
 SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_invalid_keyspace_when_not_enforced) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto dc = add_dc(e, {2});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -741,7 +749,7 @@ SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_invalid_keyspace_when_not_enforce
 // An RF equal to the number of racks is RF-rack-valid, so the migration must
 // accept it even when RF-rack-validity is enforced.
 SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_valid_keyspace) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto dc = add_dc(e, {1, 1});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -756,7 +764,7 @@ SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_valid_keyspace) {
 // the views as co-located with their base table, sharing its tablet map,
 // instead of creating independent tablet maps for them.
 SEASTAR_TEST_CASE(test_colocated_view_tablet_map_creation) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks_name = sstring("test_migration_ks");
         create_vnode_keyspace_with_table(e, ks_name);
         e.execute_cql(format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int)", ks_name)).get();
@@ -805,7 +813,7 @@ SEASTAR_TEST_CASE(test_colocated_view_tablet_map_creation) {
 // its own, derived from the vnodes like the base table's. Views with the
 // same partition key in the same keyspace remain co-located.
 SEASTAR_TEST_CASE(test_non_colocated_view_tablet_map_creation) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks_name = sstring("test_migration_ks");
         create_vnode_keyspace_with_table(e, ks_name);
         // Subscribe before creating the views: wait_until_built() only reports
@@ -868,7 +876,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_unbuilt_view) {
     fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
     return make_ready_future<>();
 #else
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         const auto pause = "view_builder_pause_before_mark_success";
         auto ks_name = sstring("test_migration_ks");
         create_vnode_keyspace_with_table(e, ks_name);
@@ -926,7 +934,7 @@ static void require_rejected_during_migration(cql_test_env& e, const sstring& cq
 }
 
 SEASTAR_TEST_CASE(test_block_table_schema_changes_during_migration) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks = start_migration_with_views(e, "test_migration_ks");
         require_rejected_during_migration(e, format("CREATE TABLE {}.t2 (pk int PRIMARY KEY)", ks));
         require_rejected_during_migration(e, format("DROP KEYSPACE {}", ks));
@@ -938,7 +946,7 @@ SEASTAR_TEST_CASE(test_block_table_schema_changes_during_migration) {
 }
 
 SEASTAR_TEST_CASE(test_block_view_schema_changes_during_migration) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks = start_migration_with_views(e, "test_migration_ks");
         require_rejected_during_migration(e, format("CREATE MATERIALIZED VIEW {}.mv2 AS SELECT * FROM {}.t "
                 "WHERE pk IS NOT NULL AND v IS NOT NULL PRIMARY KEY (pk, v)", ks, ks));
@@ -951,7 +959,7 @@ SEASTAR_TEST_CASE(test_block_view_schema_changes_during_migration) {
 }
 
 SEASTAR_TEST_CASE(test_block_index_schema_changes_during_migration) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto ks = start_migration_with_views(e, "test_migration_ks");
         require_rejected_during_migration(e, format("CREATE INDEX ON {}.t (v)", ks));
         // Altering the backing view of an index doesn't change the set of tables.
@@ -1052,7 +1060,7 @@ SEASTAR_TEST_CASE(test_prepare_splits_tablet_maps_across_commands) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     return make_ready_future<>();
 #endif
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         const sstring ks = "test_migration_ks";
         auto tables = create_vnode_keyspace(e, ks, 5);
@@ -1073,7 +1081,7 @@ SEASTAR_TEST_CASE(test_failed_preparation_drops_its_maps) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     return make_ready_future<>();
 #endif
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         // Fails the request on its second command, once the first table has its map.
         scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
@@ -1103,7 +1111,7 @@ SEASTAR_TEST_CASE(test_no_marking_or_finalizing_mid_preparation) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     return make_ready_future<>();
 #endif
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         const sstring ks = "test_migration_ks";
         auto tables = create_vnode_keyspace(e, ks, 4);
@@ -1129,7 +1137,7 @@ SEASTAR_TEST_CASE(test_preparation_covers_views) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     return make_ready_future<>();
 #endif
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
         const sstring ks = "test_migration_ks";
@@ -1162,7 +1170,7 @@ SEASTAR_TEST_CASE(test_preparation_covers_colocated_views) {
 #ifndef SCYLLA_ENABLE_ERROR_INJECTION
     return make_ready_future<>();
 #endif
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
         const sstring ks = "test_migration_ks";
@@ -1206,7 +1214,7 @@ SEASTAR_TEST_CASE(test_preparation_covers_colocated_views) {
 // tablet map with it, whichever DDL statement drops it; the last table cannot be
 // dropped.
 SEASTAR_TEST_CASE(test_drop_in_migrating_keyspace_drops_tablet_maps) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
+    return do_with_migration_env([] (cql_test_env& e) {
         auto has_map = [&] (table_id id) {
             return e.local_db().get_shared_token_metadata().get()->tablets().has_tablet_map(id);
         };

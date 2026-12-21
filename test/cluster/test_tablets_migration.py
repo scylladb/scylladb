@@ -229,7 +229,7 @@ async def test_tablet_replica_change_without_rack_constraints(manager: ScyllaClu
     one is still rejected, because it reduces availability, the same way the move API does.
     """
     cfg = {'enable_user_defined_functions': False, 'tablets_mode_for_new_keyspaces': 'enabled',
-           'rf_rack_valid_keyspaces': False}
+           'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}
     cfg = storage_config.get_cluster_cfg(cfg)
     servers, hosts_by_rack = await make_rack_aware_cluster(manager, cfg)
 

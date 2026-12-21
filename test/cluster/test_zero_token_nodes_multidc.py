@@ -24,7 +24,8 @@ async def test_zero_token_nodes_multidc_basic(manager: ScyllaClusterManager, zer
     - with tablets, ensuring enough replicas for tables depends on the number of token-owners in a DC, not all nodes
     - client requests in the presence of zero-token nodes succeed (also when zero-token nodes coordinate)
     """
-    normal_cfg = {'endpoint_snitch': 'GossipingPropertyFileSnitch', 'rf_rack_valid_keyspaces': rf_rack_valid_keyspaces}
+    normal_cfg = {'endpoint_snitch': 'GossipingPropertyFileSnitch', 'rf_rack_valid_keyspaces': rf_rack_valid_keyspaces,
+                  'enforce_rack_list': rf_rack_valid_keyspaces}
     zero_token_cfg = normal_cfg | {'join_ring': False}
 
     logging.info('Creating dc1 with 2 token-owning nodes')

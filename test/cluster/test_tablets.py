@@ -48,7 +48,7 @@ async def test_tablet_replication_factor_enough_nodes(manager: ScyllaClusterMana
     # keyspaces being enforced. We could go over this constraint by creating 3 nodes and then
     # decommissioning one of them before attempting to create a table, but if we decide to constraint
     # decommission later on, this test will have to be modified again. Let's simply disable the option.
-    cfg = cfg | {'rf_rack_valid_keyspaces': False}
+    cfg = cfg | {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}
     servers = await manager.servers_add(2, config=cfg)
 
     cql = manager.get_cql()
@@ -484,7 +484,7 @@ async def test_tablets_api_consistency(manager: ScyllaClusterManager, endpoint):
 # In this test, we verify that in a simple scenario with one DC. We explicitly disable
 # enforcing RF-rack-valid keyspaces to be able to perform more flexible alterations.
 async def test_singledc_alter_tablets_rf(manager: ScyllaClusterManager):
-    await manager.server_add(config={"rf_rack_valid_keyspaces": "false", "enable_tablets": "true"}, property_file={"dc": "dc1", "rack": "r1"})
+    await manager.server_add(config={"rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false", "enable_tablets": "true"}, property_file={"dc": "dc1", "rack": "r1"})
     cql = manager.get_cql()
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}") as ks:
@@ -507,7 +507,7 @@ async def test_singledc_alter_tablets_rf(manager: ScyllaClusterManager):
             await change_rf(0) # Trying to decrease the RF by more than 2 should fail.
 
 async def test_arbitrary_multi_rf_change_fails(manager: ScyllaClusterManager):
-    config = {"rf_rack_valid_keyspaces": "false", "enable_tablets": "true", "tablet_load_stats_refresh_interval_in_seconds": 1}
+    config = {"rf_rack_valid_keyspaces": "false", "enforce_rack_list": "false", "enable_tablets": "true", "tablet_load_stats_refresh_interval_in_seconds": 1}
     cmdline = ['--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
     await manager.server_add(config=config, cmdline=cmdline, property_file={"dc": "dc1", "rack": "r1"})
     await manager.server_add(config=config, cmdline=cmdline, property_file={"dc": "dc1", "rack": "r2"})
@@ -720,6 +720,8 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
     config = {
         "tablets_mode_for_new_keyspaces": "enabled",
         "rf_rack_valid_keyspaces": "false",
+        # Start with the option off; the rolling restart below turns it on.
+        "enforce_rack_list": "false",
         "error_injections_at_startup": [injection],
         # The RF change waits until every node has complete tablet load stats; the default 60s refresh dominates the runtime.
         "tablet_load_stats_refresh_interval_in_seconds": 1,

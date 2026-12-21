@@ -714,7 +714,7 @@ async def test_repair_creates_registry_entries(manager: ScyllaClusterManager, s3
     """
     cfg = {
         'object_storage_endpoints': s3_storage.create_endpoint_conf(),
-        'rf_rack_valid_keyspaces': False,
+        'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False,
         'hinted_handoff_enabled': False,
     }
 

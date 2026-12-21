@@ -42,6 +42,11 @@ logger = logging.getLogger(__name__)
 # The tablet map always ends at this token to cover the full ring.
 MAX_TOKEN = 2**63 - 1
 
+# The migration is refused while enforce_rack_list is on, because the migrated
+# keyspace keeps its numeric replication factors. Every node in this file runs
+# with it off; it is spread into each server config below.
+MIGRATION_CFG = {'enforce_rack_list': False}
+
 
 def get_sstable_token_ranges(scylla_path: str, scylla_yaml: str, sstable_data_files: list[str]) -> list[tuple[int, int]]:
     """Run 'scylla sstable dump-scylla-metadata' and return a list of (first_token, last_token) per SSTable.
@@ -392,7 +397,7 @@ async def test_migration(manager: ScyllaClusterManager, scale_timeout):
     num_keys = 5000
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards), '--logger-log-level', 'compaction=debug'], config=cfg)
     server = servers[0]
     host_id = await manager.get_host_id(server.server_id)
@@ -527,7 +532,7 @@ async def test_migration_rollback(manager: ScyllaClusterManager):
     num_keys = 5000
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards), '--logger-log-level', 'compaction=debug'], config=cfg)
     server = servers[0]
     host_id = await manager.get_host_id(server.server_id)
@@ -653,7 +658,7 @@ async def test_migration_rollback_via_config_override(manager: ScyllaClusterMana
     num_keys = 5000
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards)], config=cfg)
     server = servers[0]
     host_id = await manager.get_host_id(server.server_id)
@@ -928,7 +933,7 @@ async def test_migration_multinode(manager: ScyllaClusterManager, scale_timeout)
     logger.info(f"Starting {num_nodes} nodes with {num_shards} shards each, {tokens_per_node} random tokens per node")
 
     servers = []
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     for i in range(1, num_nodes + 1):
         cmdline = [
             '--smp', str(num_shards),
@@ -1081,7 +1086,7 @@ async def test_migration_multidc(manager: ScyllaClusterManager, scale_timeout):
     logger.info("Starting 3 nodes: 1 in dc1 (rack1), 2 in dc2 (rack1, rack2)")
 
     servers = []
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     cmdline = ['--smp', str(num_shards), '--logger-log-level', 'compaction=debug']
 
     # DC1: 1 node, 1 rack
@@ -1369,7 +1374,7 @@ async def test_migration_with_counters(manager: ScyllaClusterManager, scale_time
     racks = [('dc1', 'rack1'), ('dc2', 'rack1'), ('dc2', 'rack2')]
 
     logger.info(f"Starting {len(racks)} nodes in {racks}")
-    servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config={'num_tokens': 16},
+    servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config=MIGRATION_CFG | {'num_tokens': 16},
                                         property_file=[{'dc': dc, 'rack': rack} for dc, rack in racks])
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = [await manager.get_host_id(s.server_id) for s in servers]
@@ -1452,7 +1457,7 @@ async def test_migration_rollback_with_counters(manager: ScyllaClusterManager):
     rack_ids = {rack_counter_id(dc, rack) for dc, rack in racks}
 
     logger.info(f"Starting {len(racks)} nodes in {racks}")
-    servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config={'num_tokens': 16},
+    servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config=MIGRATION_CFG | {'num_tokens': 16},
                                         property_file=[{'dc': dc, 'rack': rack} for dc, rack in racks])
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = [await manager.get_host_id(s.server_id) for s in servers]
@@ -1515,7 +1520,7 @@ async def test_migration_rollback_with_counters(manager: ScyllaClusterManager):
 
 async def setup_single_node(manager: ScyllaClusterManager):
     """Start a single node with random tokens for migration error tests."""
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
     server = await manager.server_add(cmdline=['--smp', '2'], config=cfg)
     cql, _ = await manager.get_ready_cql([server])
     return server, cql
@@ -1719,7 +1724,7 @@ async def test_migration_multiple_keyspaces(manager: ScyllaClusterManager, num_k
     tokens_per_node = 16
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards)], config=cfg)
     server = servers[0]
     host_id = await manager.get_host_id(server.server_id)
@@ -1812,7 +1817,7 @@ async def test_migration_prepare_resumed_after_coordinator_change(manager: Scyll
     """
     num_tables = 4
 
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
     servers = await manager.servers_add(3, cmdline=['--smp', '2'], config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
@@ -1882,7 +1887,7 @@ async def test_migration_prepare_with_replace_between_commands(manager: ScyllaCl
     num_nodes = 3
     num_tables = 4
     cmdline = ['--smp', '2']
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, num_nodes + 1)]
     servers = await manager.servers_add(num_nodes, cmdline=cmdline, config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
@@ -2000,7 +2005,7 @@ async def test_migration_tablet_maps_exceed_command_size(manager: ScyllaClusterM
     # assertion below catches it if that stops being true.
     num_tables = 60
 
-    cfg = {'num_tokens': 512}
+    cfg = MIGRATION_CFG | {'num_tokens': 512}
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
     servers = await manager.servers_add(3, cmdline=['--smp', '2'], config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
@@ -2053,7 +2058,7 @@ async def test_migration_multiple_tables(manager: ScyllaClusterManager, num_tabl
     num_shards = 3
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards)], config=cfg)
     server = servers[0]
 
@@ -2114,7 +2119,7 @@ async def test_tablet_status_in_migration_api(manager: ScyllaClusterManager, sca
     tokens_per_node = 16
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards)], config=cfg)
     server = servers[0]
 
@@ -2228,7 +2233,7 @@ async def test_pow2_convergence_virtual_task(manager: ScyllaClusterManager):
     tokens_per_node = 16
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards)], config=cfg)
     server = servers[0]
 
@@ -2376,7 +2381,7 @@ async def test_migration_with_zero_token_node(manager: ScyllaClusterManager):
     tokens_per_node = 16
 
     logger.info("Starting a token-owning node in dc1")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     server_dc1 = await manager.server_add(cmdline=['--smp', '2'], config=cfg, property_file={"dc": "dc1", "rack": "rack1"})
 
     logger.info("Starting a zero-token node in dc2 (arbiter DC)")
@@ -2494,7 +2499,7 @@ async def test_finalize_refused_while_node_down(manager: ScyllaClusterManager, d
        - Verify that finalization succeeds and the keyspace uses tablets.
     """
     num_keys = 100
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
 
     logger.info("Starting two token-owning nodes in dc1 and a zero-token node in dc2")
     token_owning_servers = [
@@ -2576,7 +2581,7 @@ async def test_no_tablet_routing_before_finalization(manager: ScyllaClusterManag
     num_keys = 64
 
     logger.info(f"Starting {num_nodes} nodes with {num_shards} shards each")
-    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1, 'num_tokens': tokens_per_node,
+    cfg = MIGRATION_CFG | {'tablet_load_stats_refresh_interval_in_seconds': 1, 'num_tokens': tokens_per_node,
            'experimental_features': []}
     servers = [await manager.server_add(cmdline=['--smp', str(num_shards)],
                                         property_file={"dc": "dc1", "rack": f"rack{i}"},
@@ -2682,7 +2687,7 @@ async def test_migration_status_api_with_rf_zero_dc(manager: ScyllaClusterManage
     tokens_per_node = 16
 
     logger.info("Starting one token-owning node in each of dc1 and dc2")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     server_dc1 = await manager.server_add(cmdline=['--smp', '2'], config=cfg, property_file={"dc": "dc1", "rack": "rack1"})
     server_dc2 = await manager.server_add(cmdline=['--smp', '2'], config=cfg, property_file={"dc": "dc2", "rack": "rack1"})
     servers = [server_dc1, server_dc2]
@@ -2783,7 +2788,7 @@ async def test_migration_status_reset_between_migrations(manager: ScyllaClusterM
     num_keys = 100
 
     logger.info("Starting a single node")
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
     servers = await manager.servers_add(1, cmdline=['--smp', '2'], config=cfg)
     server = servers[0]
     host_id = await manager.get_host_id(server.server_id)
@@ -2896,7 +2901,7 @@ async def test_migration_in_mixed_cluster(manager: ScyllaClusterManager):
 
     # The fallback reads system.tablet_sizes, which the coordinator refreshes on its own
     # schedule, so this test does depend on that interval where the others no longer do.
-    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1, 'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'tablet_load_stats_refresh_interval_in_seconds': 1, 'num_tokens': 16}
     suppressed = cfg | {'error_injections_at_startup': [
         {'name': 'suppress_features', 'value': 'TOPOLOGY_CURRENT_STORAGE_MODE'}]}
 
@@ -3040,7 +3045,7 @@ async def test_replace_during_migration(manager: ScyllaClusterManager, rbno_enab
 
     logger.info(f"Starting a cluster with {num_nodes} nodes, {num_shards} shards, "
                 f"{tokens_per_node} tokens per node, rbno_enabled={rbno_enabled}")
-    cfg = {
+    cfg = MIGRATION_CFG | {
         'num_tokens': tokens_per_node,
         'enable_repair_based_node_ops': rbno_enabled,
     }
@@ -3206,7 +3211,7 @@ async def test_replace_during_migration_tablet_followers(manager: ScyllaClusterM
     tokens_per_node = 16
     replaced_cmdline = ['--smp', '2']
     follower_cmdline = ['--smp', '3']
-    cfg = {
+    cfg = MIGRATION_CFG | {
         'num_tokens': tokens_per_node,
         'enable_repair_based_node_ops': rbno_enabled,
     }
@@ -3308,7 +3313,7 @@ async def test_replace_during_migration_tablet_followers_unflushed(manager: Scyl
     num_unflushed_keys = 1000
     replaced_cmdline = ['--smp', '2']
     follower_cmdline = ['--smp', '3']
-    cfg = {
+    cfg = MIGRATION_CFG | {
         'num_tokens': 16,
         'enable_repair_based_node_ops': True,
     }
@@ -3418,7 +3423,7 @@ async def test_replace_during_migration_repairs_tablet_follower(manager: ScyllaC
     """
     num_keys = 1000
     replaced_cmdline = ['--smp', '2']
-    cfg = {
+    cfg = MIGRATION_CFG | {
         'num_tokens': 16,
         'enable_repair_based_node_ops': True,
         'hinted_handoff_enabled': False,
@@ -3488,7 +3493,7 @@ async def test_replace_during_migration_repairs_tablet_follower(manager: ScyllaC
 
 async def test_replace_during_migration_rejects_shard_count_mismatch(manager: ScyllaClusterManager):
     """Verify that node replacement during vnodes-to-tablets migration fails if shard counts do not match."""
-    cfg = {'num_tokens': 1}
+    cfg = MIGRATION_CFG | {'num_tokens': 1}
     replaced_cmdline = ['--smp', '2']
     replacing_cmdline = ['--smp', '1']
 
@@ -3537,7 +3542,7 @@ async def test_replace_during_migration_chunked_updates(manager: ScyllaClusterMa
     num_tokens = 16
     injection = 'topology_coordinator/generate_vnodes_to_tablets_replace_updates/one_table_per_command'
 
-    cfg = {'num_tokens': num_tokens}
+    cfg = MIGRATION_CFG | {'num_tokens': num_tokens}
     cmdline = ['--smp', str(num_shards)]
 
     logger.info("Starting a 3-node cluster (one rack per node)")
@@ -3621,7 +3626,7 @@ async def test_replace_during_migration_separate_commands(manager: ScyllaCluster
     num_tokens = 16
     injection = 'topology_coordinator/update_topology_state_with_replace_tablet_updates/force_split'
 
-    cfg = {'num_tokens': num_tokens}
+    cfg = MIGRATION_CFG | {'num_tokens': num_tokens}
     cmdline = ['--smp', str(num_shards)]
 
     logger.info("Starting a 3-node cluster (one rack per node)")
@@ -3772,7 +3777,7 @@ async def test_request_routing_during_replace(manager: ScyllaClusterManager, sca
     INJECTION_WBRO = 'topology_coordinator/write_both_read_old/before_version_increment'
     INJECTION_WBRN = 'topology_coordinator/write_both_read_new/after_barrier'
 
-    cfg = {
+    cfg = MIGRATION_CFG | {
         'num_tokens': num_tokens,
     }
     cmdline = ['--smp', str(num_shards)]
@@ -3935,7 +3940,7 @@ async def test_replace_rollback_during_migration(manager: ScyllaClusterManager):
     num_shards = 2
     num_tokens = 16
 
-    cfg = {'num_tokens': num_tokens}
+    cfg = MIGRATION_CFG | {'num_tokens': num_tokens}
     cmdline = ['--smp', str(num_shards)]
 
     logger.info("Starting a 3-node cluster (one rack per node)")
@@ -4047,7 +4052,7 @@ async def test_replace_rollback_coordinator_failover(manager: ScyllaClusterManag
     one_table_per_command = 'topology_coordinator/generate_vnodes_to_tablets_replace_updates/one_table_per_command'
     pause = 'topology_coordinator/replace_rollback/pause_after_tablet_batch'
 
-    cfg = {'num_tokens': num_tokens}
+    cfg = MIGRATION_CFG | {'num_tokens': num_tokens}
     cmdline = ['--smp', str(num_shards)]
 
     logger.info("Starting a 3-node cluster (one rack per node)")
@@ -4258,7 +4263,7 @@ async def test_migration_with_views(manager: ScyllaClusterManager, rf: int, num_
     logger.info(f"Starting {num_nodes} node(s) with {num_shards} shards and {tokens_per_node} random tokens")
     # Co-located tables stall each pow2 convergence round until the next load
     # stats refresh (SCYLLADB-5244), so refresh them often.
-    cfg = {'tablet_load_stats_refresh_interval_in_seconds': 1, 'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'tablet_load_stats_refresh_interval_in_seconds': 1, 'num_tokens': tokens_per_node}
     # As many racks as RF keeps the keyspace RF-rack-valid, which views in a
     # tablet keyspace require.
     racks = [{'dc': 'dc1', 'rack': f'rack{i % rf}'} for i in range(num_nodes)]
@@ -4393,7 +4398,7 @@ async def test_migration_rollback_with_views(manager: ScyllaClusterManager):
     num_keys = 200
 
     logger.info(f"Starting a node with {num_shards} shards and {tokens_per_node} random tokens")
-    cfg = {'num_tokens': tokens_per_node}
+    cfg = MIGRATION_CFG | {'num_tokens': tokens_per_node}
     servers = await manager.servers_add(1, cmdline=['--smp', str(num_shards)], config=cfg)
     server = servers[0]
 
@@ -4551,7 +4556,7 @@ async def test_migration_with_pending_staging_sstables(manager: ScyllaClusterMan
     """
     num_keys = 100
 
-    cfg = {'num_tokens': 16, 'hinted_handoff_enabled': False}
+    cfg = MIGRATION_CFG | {'num_tokens': 16, 'hinted_handoff_enabled': False}
     # One node per rack, so that the keyspace is RF-rack-valid once it uses tablets.
     servers = await manager.servers_add(2, cmdline=['--smp', '2'], config=cfg,
                                         property_file=[{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(2)])
@@ -4627,7 +4632,7 @@ async def test_migration_rollback_with_pending_staging_sstables(manager: ScyllaC
     """
     num_keys = 100
 
-    cfg = {'num_tokens': 16, 'hinted_handoff_enabled': False}
+    cfg = MIGRATION_CFG | {'num_tokens': 16, 'hinted_handoff_enabled': False}
     servers = await manager.servers_add(2, cmdline=['--smp', '2'], config=cfg,
                                         property_file=[{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(2)])
     server, other = servers
@@ -4773,7 +4778,7 @@ async def test_migration_with_views_under_writes(manager: ScyllaClusterManager):
     # Gives each row a view key c that differs from its base key pk.
     c_offset = 1_000_000
 
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
     racks = [{'dc': 'dc1', 'rack': f'rack{i % num_racks}'} for i in range(num_racks * nodes_per_rack)]
     servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config=cfg, property_file=racks)
     cql, _ = await manager.get_ready_cql(servers)
@@ -4852,7 +4857,7 @@ async def test_replace_during_migration_with_a_tablets_keyspace(manager: ScyllaC
     against them when it drains the replaced node.
     """
     num_shards = 2
-    cfg = {'num_tokens': 16}
+    cfg = MIGRATION_CFG | {'num_tokens': 16}
     cmdline = ['--smp', str(num_shards)]
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
     servers = await manager.servers_add(3, cmdline=cmdline, config=cfg, property_file=property_file)
@@ -4922,7 +4927,7 @@ async def test_drop_table_during_migration(manager: ScyllaClusterManager, rollba
     num_keys = 100
 
     # auto_snapshot is off in the test config: on, a DROP snapshots the table first.
-    servers = await manager.servers_add(1, cmdline=['--smp', '2'], config={'num_tokens': 8, 'auto_snapshot': True})
+    servers = await manager.servers_add(1, cmdline=['--smp', '2'], config=MIGRATION_CFG | {'num_tokens': 8, 'auto_snapshot': True})
     server = servers[0]
     cql, _ = await manager.get_ready_cql(servers)
 
@@ -5012,7 +5017,7 @@ async def test_truncate_during_migration(manager: ScyllaClusterManager):
 
     # One node per rack: the migration requires the keyspace (RF=2) to be RF-rack-valid.
     # auto_snapshot is off in the test config: on, TRUNCATE and DROP snapshot the table first.
-    servers = [await manager.server_add(cmdline=['--smp', '2'], config={'num_tokens': 8, 'auto_snapshot': True},
+    servers = [await manager.server_add(cmdline=['--smp', '2'], config=MIGRATION_CFG | {'num_tokens': 8, 'auto_snapshot': True},
                                         property_file={"dc": "dc1", "rack": f"rack{i}"})
                for i in range(1, 3)]
     cql, _ = await manager.get_ready_cql(servers)
@@ -5101,7 +5106,7 @@ BACKUP_NUM_KEYS = 50
 async def create_backup_cluster(manager: ScyllaClusterManager, object_storage: Storage, extra_cmdline: list[str] = []):
     """Start a vnode-based cluster suitable for a migration followed by backup and restore."""
     servers, _ = await create_cluster(BACKUP_TOPOLOGY, manager, logger, object_storage,
-                                      extra_config={'num_tokens': 16, 'tablet_load_stats_refresh_interval_in_seconds': 1},
+                                      extra_config=MIGRATION_CFG | {'num_tokens': 16, 'tablet_load_stats_refresh_interval_in_seconds': 1},
                                       # More than one shard so that the storage upgrade reshards for real
                                       extra_cmdline=['--smp', '2'] + extra_cmdline)
     return servers

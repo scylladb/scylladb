@@ -49,7 +49,7 @@ async def test_default_rf(manager: ScyllaClusterManager):
     # FIXME: This test verifies that guardrails work. However, if we set `rf_rack_valid_keyspaces` to true,
     # we'll get a different error, so let's disable it for now. For more context, see issues:
     #   scylladb/scylladb#23071 and scylladb/scylla-dtest#5633.
-    cfg = {"rf_rack_valid_keyspaces": False}
+    cfg = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
 
     await manager.server_add(config=cfg, property_file={"dc": "dc1", "rack": "r1"})
     await manager.server_add(config=cfg, property_file={"dc": "dc2", "rack": "r1"})
@@ -77,7 +77,7 @@ async def test_all_rf_limits(manager: ScyllaClusterManager):
     # we'll get a different error, so let's disable it for now. For more context, see issues:
     #   scylladb/scylladb#23071 and scylladb/scylla-dtest#5633.
     cfg = {
-        "rf_rack_valid_keyspaces": False,
+        "rf_rack_valid_keyspaces": False, "enforce_rack_list": False,
         "minimum_replication_factor_fail_threshold": MIN_FAIL_THRESHOLD,
         "minimum_replication_factor_warn_threshold": MIN_WARN_THRESHOLD,
         "maximum_replication_factor_warn_threshold": MAX_WARN_THRESHOLD,

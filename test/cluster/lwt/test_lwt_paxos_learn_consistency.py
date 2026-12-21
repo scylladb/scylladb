@@ -31,7 +31,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
 
-CONFIG = {"rf_rack_valid_keyspaces": False}
+CONFIG = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
 CMDLINE = ["--logger-log-level", "paxos=trace"]
 KS_OPTS = ("WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
            "AND tablets = {'initial': 1}")
