@@ -9,6 +9,7 @@
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/core/with_scheduling_group.hh>
 #include "state_machine.hh"
 #include "db/schema_tables.hh"
 #include "mutation/frozen_mutation.hh"
@@ -155,8 +156,14 @@ public:
                             _sys_ks.query_processor(), _group_id, this_shard_id());
                     // Taken after the read above, which yields. The record goes to the
                     // system.raft_groups memtable with this reference.
-                    co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record,
-                            _persistence.pin_raft_groups_for_apply(command[i]->idx));
+                    //
+                    // apply_truncate_command() holds every flush permit of the shard's user dirty_memory_manager while
+                    // it invalidates the cache, so no user table can flush. Running it in `main` keeps a CPU-starved
+                    // sl:default from making the stall longer.
+                    co_await with_scheduling_group(default_scheduling_group(), [&] {
+                        return apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record,
+                                _persistence.pin_raft_groups_for_apply(command[i]->idx));
+                    });
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
@@ -289,9 +296,13 @@ future<schema_store::schema_entry> schema_store::get_schema(table_id table, tabl
         co_return schema_entry{std::move(schema), std::move(cm_ptr)};
     }
 
+    // Read in `main`, so the read uses the system reader semaphore and is not rejected under overload,
+    // as in raft_groups_storage::read_row().
+    auto cm_opt = co_await with_scheduling_group(default_scheduling_group(), [this, table, schema_version] {
+        return db::schema_tables::get_column_mapping_if_exists(_sys_ks, table, schema_version);
+    });
     // We may not find the column mapping if the mutation schema is newer than the present schema.
     // In this case, we should trigger the barrier to wait for the schema to be updated and then try again.
-    auto cm_opt = co_await db::schema_tables::get_column_mapping_if_exists(_sys_ks, table, schema_version);
     if (!cm_opt) {
         co_return schema_entry{nullptr, nullptr};
     }

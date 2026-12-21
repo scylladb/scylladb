@@ -207,6 +207,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // start() releases those of the groups this shard does not host. Empty once start()
     // is done.
     recovered_raft_logs _recovered_logs;
+    seastar::scheduling_group _sl_default_scheduling_group;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -379,7 +380,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 public:
     groups_manager(netw::messaging_service& ms, raft_group_registry& raft_gr,
         cql3::query_processor& qp, replica::database& _db, service::migration_manager& mm, db::system_keyspace& sys_ks,
-        gms::feature_service& features, gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker);
+        gms::feature_service& features, gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker,
+        seastar::scheduling_group sl_default_scheduling_group);
 
     // Called whenever a new token_metadata is published on this shard.
     // Starts raft::server instances for all strongly consistent tablets now

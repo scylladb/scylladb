@@ -44,6 +44,7 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/abort_source.hh>
+#include <seastar/coroutine/switch_to.hh>
 #include <seastar/util/defer.hh>
 
 namespace service::strong_consistency {
@@ -260,7 +261,8 @@ static std::chrono::milliseconds lease_duration(const db::config& db_config) {
 groups_manager::groups_manager(netw::messaging_service& ms, 
         raft_group_registry& raft_gr, cql3::query_processor& qp,
         replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
-        gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker)
+        gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker,
+        seastar::scheduling_group sl_default_scheduling_group)
     : _ms(ms)
     , _raft_gr(raft_gr)
     , _qp(qp)
@@ -270,6 +272,7 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     , _features(features)
     , _gossiper(gossiper)
     , _resize_tracker(resize_tracker.local())
+    , _sl_default_scheduling_group(sl_default_scheduling_group)
 {
     // Construct the selected LeaseGuard clock backend eagerly, but only when
     // leader leases are enabled: the clockbound backend's constructor throws
@@ -1294,6 +1297,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
             recovered = std::move(recovered)] () mutable -> future<> {
+        // The raft server's fibers, ticker and leader_info_updater keep the scheduling group they start in.
+        // update() runs in `gossip` in the group0 apply path and in `main` from start(), so switch to sl:default.
+        co_await coroutine::switch_to(_sl_default_scheduling_group);
         std::tie(state.server, state.storage) = co_await start_raft_group(tablet, id, std::move(tm),
                 std::move(server_stats), std::move(rpc_stats), std::move(apply_stats),
                 state.effective_priority_members(), std::move(table), std::move(recovered));
