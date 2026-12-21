@@ -1924,6 +1924,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         // Rollback: delete tablet maps for all tables in the keyspace.
                         for (const auto& schema : tables) {
                             updates.emplace_back(replica::make_drop_tablet_map_mutation(schema->id(), guard.write_timestamp()));
+                            if (cdc::is_log_schema(*schema)) {
+                                for (auto& m : cdc::make_drop_table_streams_mutations(schema->id(), guard.write_timestamp())) {
+                                    updates.emplace_back(m);
+                                }
+                            }
                         }
                     }
                 } catch (const std::exception& e) {
@@ -4309,6 +4314,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             for (const auto& [tid, _] : *req.prepare_migration_tables) {
                 if (tmptr->tablets().has_tablet_map(tid)) {
                     updates.emplace_back(replica::make_drop_tablet_map_mutation(tid, guard.write_timestamp()));
+                    if (_db.column_family_exists(tid) && cdc::is_log_schema(*_db.find_schema(tid))) {
+                        for (auto& m : cdc::make_drop_table_streams_mutations(tid, guard.write_timestamp())) {
+                            updates.emplace_back(std::move(m));
+                        }
+                    }
                     ++dropped;
                 }
             }
