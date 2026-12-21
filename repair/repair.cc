@@ -2174,7 +2174,7 @@ future<> repair_service::do_decommission_removenode_with_repair(locator::token_m
             // leaving_node might or might not be 'leaving'. If it was not leaving (that is, removenode
             // command was used), it is still present in temp and must be removed.
             if (temp.is_normal_token_owner(leaving_node_id)) {
-                temp.remove_endpoint(leaving_node_id);
+                temp.remove_endpoint(leaving_node_id).get();
             }
             std::unordered_map<dht::token_range, repair_neighbors> range_sources;
             dht::token_range_vector ranges_for_removenode;

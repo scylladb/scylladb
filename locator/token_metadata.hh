@@ -262,7 +262,7 @@ public:
     void add_leaving_endpoint(host_id endpoint);
     void del_leaving_endpoint(host_id endpoint);
 
-    void remove_endpoint(host_id endpoint);
+    future<> remove_endpoint(host_id endpoint);
 
     // Checks if the node is part of the token ring. If yes, the node is one of
     // the nodes that owns the tokens and inside the set _normal_token_owners.
