@@ -906,9 +906,9 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     * @GroupDescription Be sure to set the properties in the Quick start section as well.
     */
     , compaction_throughput_mb_per_sec(this, "compaction_throughput_mb_per_sec", liveness::LiveUpdate, value_status::Used, 0,
-        "Throttles compaction to the specified total throughput across the entire system. The faster you insert data, the faster you need to compact in order to keep the SSTable count down. The recommended Value is 16 to 32 times the rate of write throughput (in MBs/second). Setting the value to 0 disables compaction throttling.\n"
-        "\n"
-        "Related information: Configuring compaction")
+        "Throttles automatic (regular) compaction to the specified total throughput (in MiB/s) across the entire system. The faster you insert data, the faster you need to compact in order to keep the SSTable count down. The recommended value is 16 to 32 times the rate of write throughput (in MiB/s). Setting the value to 0 disables compaction throttling. "
+        "This limit does not apply to maintenance compactions, such as major compaction, cleanup, scrub, upgrade, or off-strategy compaction. Their throughput is limited by maintenance_io_throughput_mb_per_sec. "
+        "You can also change this value at runtime with nodetool setcompactionthroughput.")
     , compaction_large_partition_warning_threshold_mb(this, "compaction_large_partition_warning_threshold_mb", liveness::LiveUpdate, value_status::Used, 1000,
         "Log a warning when writing partitions larger than this value.")
     , compaction_large_row_warning_threshold_mb(this, "compaction_large_row_warning_threshold_mb", liveness::LiveUpdate, value_status::Used, 10,
