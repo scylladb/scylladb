@@ -331,10 +331,10 @@ public:
      */
     scheduling_group get_cached_user_scheduling_group(const std::optional<auth::authenticated_user>& usr);
     /**
-     * @return the name of the currently active service level if such exists or an empty
-     * optional if no active service level.
+     * @return the name of the currently active service level, or nullptr if no service level is active.
+     * The name lives until the service level is removed, so do not keep the pointer across a preemption point.
      */
-    std::optional<sstring> get_active_service_level();
+    const sstring* active_service_level_name() const;
 
     /**
      * Get mutations required to:

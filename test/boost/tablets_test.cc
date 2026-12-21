@@ -25,6 +25,7 @@
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/core/metrics_api.hh>
 #include "test/lib/cql_test_env.hh"
+#include "message/messaging_service.hh"
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
@@ -8187,6 +8188,28 @@ SEASTAR_THREAD_TEST_CASE(test_strongly_consistent_raft_servers_run_in_sl_default
         BOOST_REQUIRE_GE(tasks_processed_in(env, sl_default_group) - tasks_before, uint64_t(writes));
         BOOST_REQUIRE_EQUAL(reader_semaphore_reads(env, sl_default_group), reads_before);
     }, strongly_consistent_tablet_cql_test_config(), thread_attributes{default_scheduling_group()}).get();
+}
+
+// SCYLLADB-7012: a raft verb sent from a service level's scheduling group, by a raft server or as a forwarded
+// group0 request, uses the connection of a statement verb sent from that group. So the peer handles the verb
+// in the same group. A raft verb sent from `gossip`, where the group0 server runs, keeps index 0.
+SEASTAR_THREAD_TEST_CASE(test_raft_verbs_from_service_level_use_its_statement_connection) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& messaging = env.get_messaging_service().local();
+        const auto sl_default_group = env.service_level_controller_service().local().get_default_scheduling_group();
+        const auto gossip_group = env.local_db().get_gossip_scheduling_group();
+        auto client_idx_in = [&messaging] (scheduling_group group, netw::messaging_verb verb) {
+            return with_scheduling_group(group, [&messaging, verb] { return messaging.get_rpc_client_idx(verb); }).get();
+        };
+        const auto statement_idx = client_idx_in(sl_default_group, netw::messaging_verb::MUTATION);
+        BOOST_REQUIRE_NE(statement_idx, 0u);
+        for (auto verb : {netw::messaging_verb::RAFT_APPEND_ENTRIES, netw::messaging_verb::RAFT_ADD_ENTRY}) {
+            BOOST_REQUIRE_EQUAL(client_idx_in(sl_default_group, verb), statement_idx);
+            BOOST_REQUIRE_EQUAL(client_idx_in(gossip_group, verb), 0u);
+        }
+        // Only group0 code sends RAFT_READ_BARRIER.
+        BOOST_REQUIRE_EQUAL(client_idx_in(sl_default_group, netw::messaging_verb::RAFT_READ_BARRIER), 0u);
+    }).get();
 }
 
 SEASTAR_THREAD_TEST_CASE(test_tablet_range_splitter_for_reads) {

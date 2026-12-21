@@ -659,13 +659,9 @@ scheduling_group service_level_controller::get_cached_user_scheduling_group(cons
     return _auth_integration->get_user_cached_scheduling_group(usr);
 }
 
-std::optional<sstring> service_level_controller::get_active_service_level() {
+const sstring* service_level_controller::active_service_level_name() const {
     auto it = _sl_lookup.find(current_scheduling_group());
-    if (it != _sl_lookup.end() && it->second.first) {
-        return sstring(*it->second.first);
-    } else {
-        return std::nullopt;
-    }
+    return it != _sl_lookup.end() ? it->second.first : nullptr;
 }
 
 future<> service_level_controller::notify_effective_service_levels_cache_reloaded() {
