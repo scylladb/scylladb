@@ -30,6 +30,7 @@
 #include "cdc/cdc_options.hh"
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "db/system_distributed_keyspace.hh"
@@ -4121,8 +4122,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         // that cannot be co-located with their base table.
         std::vector<map_to_build> tables_to_build_maps;
         // Tables that share the tablet map of another table, keyed by the
-        // table whose map they share. Currently, these are views co-located
-        // with their base table. Each only needs an entry saying so, written
+        // table whose map they share: views co-located with their base table
+        // and CDC log tables. Each only needs an entry saying so, written
         // in the same command as the base table's map.
         std::unordered_map<table_id, std::vector<std::pair<table_id, sstring>>> tables_to_colocate;
         for (const auto& [name, schema] : ks.metadata()->cf_meta_data()) {
@@ -4131,7 +4132,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 continue;
             }
             ++remaining_tables;
-            if (auto base_id = schema->is_view() ? _db.get_base_table_for_tablet_colocation(*schema, {}) : std::nullopt) {
+            bool may_colocate = schema->is_view() || cdc::is_log_schema(*schema);
+            if (auto base_id = may_colocate ? _db.get_base_table_for_tablet_colocation(*schema, {}) : std::nullopt) {
                 tables_to_colocate[*base_id].push_back({schema->id(), name});
             } else {
                 tables_to_build_maps.emplace_back(map_to_build{0, schema->id(), name});
@@ -4180,7 +4182,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             batch_budget = 0;
         }
 
-        // Appends to `out` the entries of the views co-located with `base_id`, adding their
+        // Appends to `out` the entries of the tables co-located with `base_id`, adding their
         // size to `size`, and returns how many there are.
         auto append_colocated_tablet_map_mutations = [&] (table_id base_id, utils::chunked_vector<canonical_mutation>& out,
                 size_t& size) -> future<size_t> {
@@ -4226,7 +4228,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         table_updates.emplace_back(std::move(cm));
                     });
             measured = table_size;
-            // The views co-located with the table go into the same command as its map.
+            // The tables co-located with the table go into the same command as its map.
             const size_t colocated = co_await append_colocated_tablet_map_mutations(tid, table_updates, table_size);
 
             // A single map can't be split: its rows have to be applied together. A command
