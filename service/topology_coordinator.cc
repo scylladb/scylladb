@@ -968,7 +968,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         };
 
         auto gen_uuid = guard.new_group0_state_id();
-        auto gen_desc = cdc::make_new_generation_description(
+        auto gen_desc = co_await cdc::make_new_generation_description(
             binfo ? binfo->bootstrap_tokens : std::unordered_set<token>{}, get_sharding_info, tmptr);
         auto gen_table_schema = _db.find_schema(
             db::system_keyspace::NAME, db::system_keyspace::CDC_GENERATIONS_V3);
