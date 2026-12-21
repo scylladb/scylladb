@@ -2812,25 +2812,6 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     });
             }).get();
 
-            // Until this node starts its group 0 server, which the Raft-based recovery procedure
-            // defers to join_cluster(), other nodes see it as dead in all raft groups, so the
-            // tablets' raft groups can't get a leader. Don't wait for them in vain then.
-            if (raft_gr.local().is_group0_alive()) {
-                groups_manager.invoke_on_all([] (service::strong_consistency::groups_manager& m) -> future<> {
-                    co_await m.wait_for_groups_to_start(lowres_clock::now() + std::chrono::seconds(30)).handle_exception([] (auto&& e) {
-                        startlog.warn("Not all Raft groups started: {}", e);
-                    });
-                    // A replica which restarted may lack entries that the others committed
-                    // while it was down. Until it has them, it can't help the leader commit
-                    // new ones: with one more replica down, e.g. the next one in a rolling
-                    // restart, the group may take no writes.
-                    //
-                    // This is a best-effort step. A failure won't prevent the start-up.
-                    abort_on_expiry catch_up_aoe(lowres_clock::now() + std::chrono::seconds(30));
-                    co_await m.catch_up_with_leaders(catch_up_aoe.abort_source());
-                }).get();
-            }
-
             api::set_server_client_routes(ctx, client_routes).get();
             auto stop_cr_api = defer_verbose_shutdown("client routes API", [&ctx] {
                 api::unset_server_client_routes(ctx).get();
@@ -2856,6 +2837,25 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 return ss.local().join_cluster(proxy, service::start_hint_manager::yes, generation_number);
             }).get();
             stop_signal.ready(false);
+
+            // Give the raft groups of strongly consistent tablets time to elect leaders before CQL opens.
+            // They need gossip, started by join_cluster(), to reach each other. Don't wait in the Raft-based
+            // recovery procedure, where replicas outside the new group 0 look dead and no leader can be elected.
+            if (!cfg->recovery_leader.is_set()) {
+                groups_manager.invoke_on_all([] (service::strong_consistency::groups_manager& m) -> future<> {
+                    co_await m.wait_for_groups_to_start(lowres_clock::now() + std::chrono::seconds(30)).handle_exception([] (auto&& e) {
+                        startlog.warn("Not all Raft groups started: {}", e);
+                    });
+                    // A replica which restarted may lack entries that the others committed
+                    // while it was down. Until it has them, it can't help the leader commit
+                    // new ones: with one more replica down, e.g. the next one in a rolling
+                    // restart, the group may take no writes.
+                    //
+                    // This is a best-effort step. A failure won't prevent the start-up.
+                    abort_on_expiry catch_up_aoe(lowres_clock::now() + std::chrono::seconds(30));
+                    co_await m.catch_up_with_leaders(catch_up_aoe.abort_source());
+                }).get();
+            }
 
             // The node may have learned cluster config while joining. Wait for it to be
             // applied, so that what starts from here on, the protocol servers in particular,
