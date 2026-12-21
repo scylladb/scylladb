@@ -373,6 +373,10 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_only_tok
     ret->_normal_token_owners = _normal_token_owners;
     ret->_topology = co_await _topology.clone_gently();
     if (clone_sorted_tokens) {
+        // The tokens are copied synchronously rather than with utils::clone_gently(),
+        // as copying them is too quick to stall: they are trivially copyable,
+        // and copying the tokens of even a 1000-node cluster with 256 tokens per node (4 MB)
+        // takes tens of microseconds.
         ret->_sorted_tokens = _sorted_tokens;
         co_await coroutine::maybe_yield();
     }
@@ -738,6 +742,7 @@ future<> token_metadata_impl::update_topology_change_info(dc_rack_fn& get_dc_rac
 
     // merge tokens from token_to_endpoint and bootstrap_tokens,
     // preserving tokens of leaving endpoints
+    // Copied synchronously, see the comment in clone_only_token_map().
     auto all_tokens = sorted_tokens();
     all_tokens.reserve(sorted_tokens().size() + get_bootstrap_tokens().size());
     for (const auto& p: get_bootstrap_tokens()) {
