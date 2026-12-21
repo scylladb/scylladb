@@ -4190,12 +4190,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (it == tables_to_colocate.end()) {
                 co_return 0;
             }
-            for (const auto& [tid, cf_name] : it->second) {
-                auto cm = co_await make_canonical_mutation_gently(
-                        replica::colocated_tablet_map_to_mutation(tid, ks_name, cf_name, base_id, guard.write_timestamp()));
+            auto append = [&] (canonical_mutation cm) {
                 size += cm.representation().size();
                 out.emplace_back(std::move(cm));
+            };
+            for (const auto& [tid, cf_name] : it->second) {
+                append(co_await make_canonical_mutation_gently(
+                        replica::colocated_tablet_map_to_mutation(tid, ks_name, cf_name, base_id, guard.write_timestamp())));
                 rtlogger.info("Built co-located tablet map for {}.{} (shares the tablet map of {})", ks_name, cf_name, base_id);
+                if (cdc::is_log_schema(*_db.find_schema(tid))) {
+                    append(co_await make_canonical_mutation_gently(co_await cdc::create_table_streams_mutation(
+                            tid, cdc::vnode_streams_timestamp, utils::chunked_vector<cdc::stream_id>{cdc::vnode_streams_set_stream()},
+                            guard.write_timestamp())));
+                }
             }
             co_return it->second.size();
         };
